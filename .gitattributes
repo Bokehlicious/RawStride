@@ -10,6 +10,7 @@
 *.jpg  binary
 *.jpeg binary
 *.png  binary
+*.ttf  binary
 *.ico  binary
 *.icns binary
 *.tif  binary

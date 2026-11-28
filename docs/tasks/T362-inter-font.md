@@ -1,4 +1,4 @@
-# T362. ADR 0017 U16: the font Inter for normal text — Blocked
+# T362. ADR 0017 U16: the font Inter for normal text — Open
 
 - **Why:** ADR 0017 §2.5 and §6.6, U16-Q6 (approved by the owner 2026-11-28): normal text uses
   **Inter (Regular)** in place of egui's `Ubuntu-Light`, whose light strokes read faintly at small
@@ -80,3 +80,4 @@
 |---|---|---|
 | 2026-11-28 | Blocked | Added after U16-Q6 (owner, 2026-11-28) and T360's hand check; waits for the owner's approval of Inter 4.1 (OFL-1.1) and the download, the font files and its cold read |
 | 2026-11-28 | Blocked | Cold read: `Ubuntu-Light` stays in `font_data` (egui panics if a family names a missing font), with a test that every family name is in `font_data`; the glyph test's baseline is built in the test, one-character strings, stop and ask if it fails; the notices script's top comment named. Before Open the reviewer checks, with the placed file, that Inter 4.1 plus `Hack` cover every character Ubuntu-Light covers today, and that `Inter-LICENSE.txt` has no e-mail address (`check.ps1`'s personal-data search). Still waits for the owner's approval of Inter 4.1 and the download |
+| 2026-11-28 | Open | The owner approved Inter 4.1 (OFL-1.1) and its download (2026-11-28). The reviewer placed the files from `Inter-4.1.zip` (GitHub release v4.1 of rsms/inter, 33,707,794 bytes, SHA-256 `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`): `Inter-Regular.ttf` (411,640 bytes, SHA-256 `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`) and `Inter-LICENSE.txt` (the zip's `LICENSE.txt`, SHA-256 `262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a`, no e-mail address); `.gitattributes` got `*.ttf binary`. Glyph check from the fonts' cmap tables: every character of the list is in Inter or `Hack` wherever `Ubuntu-Light` or `Hack` had it today, and Inter also has ★ and ✓; ✕, ３ and ５ are in none of the fonts, before or after. The 61 code points only `Ubuntu-Light` has (rare Latin and Cyrillic letters, combining marks, ligatures such as ﬁ) are not in the program's texts |
