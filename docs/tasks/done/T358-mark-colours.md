@@ -1,4 +1,4 @@
-# T358. ADR 0027 W7: the colours of the clipping marks and the focus marking — Open
+# T358. ADR 0027 W7: the colours of the clipping marks and the focus marking — Done
 
 - **Why:** ADR 0027 §3.7 and W7-Q5, W7-Q8, W7-Q10 (answered by the owner 2026-11-28, ADR 0027
   §4.7). The clipped highlights are drawn red, the deep shadows blue and the focus marking green,
@@ -102,3 +102,5 @@
 | 2026-11-28 | Blocked | Cold read: the swatch, the text cases (`SettingsText` cases and `mark_colour_name`), the exact problem string, the labels "… colour" (apart from T357's slider "Deep shadows"), the `Kept` fields, `ImageAreaShown::mark_colours` and its two callers, the Restore Defaults line, glossary rows 266–267 and the mechanical update of the existing tests (an exception to rule 5) written in; Model moved to Opus (five code files) |
 | 2026-11-28 | Blocked | Chain review (T355–T359): `lib.rs` added (the re-export of `mark_colour_name`); `changed_shell()` and the six whole-file settings tests named, with the mechanical update allowed |
 | 2026-11-28 | Open | T357 Done; set to Open by the reviewer |
+| 2026-11-28 | Ready for review | Added and persisted the eight colour choices for each mark, applied them in the preview and Compare, and added nine tests. The full check passed with 2982 passed, 116 ignored and 0 failed. The drawing awaits the owner's hand check. |
+| 2026-11-28 | Done | Reviewed: every point of What and the tests done as written; the existing tests changed only mechanically (points 2 and 3). Besides the points: `ctx.request_repaint()` after Save in `main.rs`, so the new colours show at once; accepted. The compare's two sides share one `ImageAreaShown`, so one field fills both. No extra code review: one crate, six code files. `.\tools\check.ps1` run by the reviewer: all OK, 2982 passed, 116 ignored, no clippy warnings. CHANGELOG line under Added. Leftovers: none. The drawing awaits the owner's hand check of W7 |

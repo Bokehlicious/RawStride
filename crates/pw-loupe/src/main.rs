@@ -22,7 +22,7 @@ use metadata::{
     MoveAnswer, StatusLine,
 };
 use pw_imagecheck::RawImageCheck;
-use pw_loupe::clipping::{ClipChoice, OverlayCache, overlay_uv};
+use pw_loupe::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
 use pw_loupe::file_stamp;
 use pw_loupe::filter_text::{
     BetweenPart, FilterText, between_parts, condition_text, field_label, filter_button_text,
@@ -73,10 +73,10 @@ use pw_loupe::{
     ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where, WindowRect,
     apply_text_sizes, clamp_column_width, column_width_range, command_text, exiftool_message,
     external_program_limit_text, fallback_text, font_definitions, image_area,
-    image_context_entries, key_action_width, key_text, menu_text, no_images_text, open_error_text,
-    palette, path_resolution_error_text, prune_error_text, recovery_text, rect_on_a_screen,
-    settings_save_error_text, settings_text, shell_text, start_window, status_line_text,
-    submenu_text, theme_text, tidied_programs, visuals,
+    image_context_entries, key_action_width, key_text, mark_colour_name, menu_text, no_images_text,
+    open_error_text, palette, path_resolution_error_text, prune_error_text, recovery_text,
+    rect_on_a_screen, settings_save_error_text, settings_text, shell_text, start_window,
+    status_line_text, submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
     CaptureReader, SORT_KEYS, SortFollow, SortKey, SortOrder, modified_time, read_order,
@@ -2157,6 +2157,7 @@ impl Loupe {
                 auto_exposure_at_start: chosen.shell.auto_exposure_at_start,
                 levels: chosen.shell.levels,
                 focus_threshold: chosen.shell.focus_threshold,
+                mark_colours: chosen.shell.mark_colours,
                 ..self.settings.shell.clone()
             },
             ..chosen
@@ -2495,6 +2496,7 @@ impl Loupe {
                                     ui,
                                     &mut chosen.shell.levels,
                                     &mut chosen.shell.focus_threshold,
+                                    &mut chosen.shell.mark_colours,
                                 );
                             }
                         }
@@ -2543,6 +2545,7 @@ impl Loupe {
             chosen.shell.auto_exposure_at_start = true;
             chosen.shell.levels = Levels::DEFAULT;
             chosen.shell.focus_threshold = FocusMap::FOCUS_THRESHOLD;
+            chosen.shell.mark_colours = MarkColours::DEFAULT;
         }
         for click in layout_clicks {
             let layout = &mut chosen.editor_layout;
@@ -2591,6 +2594,7 @@ impl Loupe {
                 self.save_key_page(map);
             }
             ctx.set_theme(egui_theme(self.settings.shell.theme));
+            ctx.request_repaint();
         } else if cancel {
             self.settings_window = None;
             self.close_key_page();
@@ -10635,6 +10639,7 @@ impl Loupe {
                 shadows: self.settings.shell.clip_shadows,
             },
             focus: self.settings.shell.focus_marking,
+            mark_colours: self.settings.shell.mark_colours,
             metadata: &self.metadata,
             indicator_after: self.indicator_after,
             message: self.message.as_deref(),
@@ -10904,6 +10909,8 @@ struct ImageAreaShown<'a> {
     choice: ClipChoice,
     /// The focus marking is on (T168).
     focus: bool,
+    /// The saved colours shared by the preview and both sides of Compare.
+    mark_colours: MarkColours,
     /// The shown ratings, for the rating badge.
     metadata: &'a MetadataCache,
     /// The loading indicator appears after this long (V2).
@@ -11010,7 +11017,7 @@ fn draw_image_area(
     // below and before them, so a clipping mark is on top; from this frame's map and `Draw` only.
     match (&frame.focus, frame.draw) {
         (FocusState::Ready { map, uv }, Some(draw)) if image_shown && shown.focus => {
-            let marks = focus_overlay.texture(map, max_side, |overlay| {
+            let marks = focus_overlay.texture(map, shown.mark_colours.focus, max_side, |overlay| {
                 ctx.load_texture(
                     "focus-marks",
                     egui::ColorImage::from_rgba_unmultiplied(overlay.size, &overlay.rgba),
@@ -11038,13 +11045,14 @@ fn draw_image_area(
     let choice = shown.choice;
     match (&frame.clipping, frame.draw) {
         (ClippingState::Ready { map, uv }, Some(draw)) if image_shown && choice.any() => {
-            let marks = clip_overlay.texture(map, choice, max_side, |overlay| {
-                ctx.load_texture(
-                    "clipping-marks",
-                    egui::ColorImage::from_rgba_unmultiplied(overlay.size, &overlay.rgba),
-                    egui::TextureOptions::NEAREST,
-                )
-            });
+            let marks =
+                clip_overlay.texture(map, choice, shown.mark_colours, max_side, |overlay| {
+                    ctx.load_texture(
+                        "clipping-marks",
+                        egui::ColorImage::from_rgba_unmultiplied(overlay.size, &overlay.rgba),
+                        egui::TextureOptions::NEAREST,
+                    )
+                });
             if let Some((texture, uv_scale)) = marks {
                 let draw = pw_viewcore::Draw {
                     uv: overlay_uv(*uv, uv_scale),
@@ -11409,7 +11417,12 @@ fn draw_exposure_section(ui: &mut egui::Ui, at_start: &mut bool) {
 }
 
 /// The Marks section of the Settings page Preview (ADR 0027 §4.7, T357).
-fn draw_marks_section(ui: &mut egui::Ui, levels: &mut Levels, focus_threshold: &mut u16) {
+fn draw_marks_section(
+    ui: &mut egui::Ui,
+    levels: &mut Levels,
+    focus_threshold: &mut u16,
+    mark_colours: &mut MarkColours,
+) {
     ui.heading(settings_text(SettingsText::MarksHeading));
     ui.add(
         egui::Label::new(egui::RichText::new(settings_text(SettingsText::MarksNote)).small())
@@ -11445,6 +11458,42 @@ fn draw_marks_section(ui: &mut egui::Ui, levels: &mut Levels, focus_threshold: &
         )
         .wrap(),
     );
+    draw_mark_colour(
+        ui,
+        SettingsText::HighlightColour,
+        &mut mark_colours.highlights,
+    );
+    draw_mark_colour(ui, SettingsText::ShadowColour, &mut mark_colours.shadows);
+    draw_mark_colour(ui, SettingsText::FocusColour, &mut mark_colours.focus);
+}
+
+fn draw_mark_colour(ui: &mut egui::Ui, label: SettingsText, colour: &mut MarkColour) {
+    let label = ui.add(egui::Label::new(settings_text(label)).wrap());
+    egui::ComboBox::from_id_salt(label.id)
+        .selected_text(mark_colour_name(*colour))
+        .show_ui(ui, |ui| {
+            for candidate in MarkColour::ALL {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(12.0), egui::Sense::hover());
+                    let [r, g, b, a] = candidate.rgba();
+                    ui.painter().rect_filled(
+                        rect,
+                        0.0,
+                        egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+                    );
+                    ui.painter().rect_stroke(
+                        rect,
+                        0.0,
+                        egui::Stroke::new(1.0, ui.visuals().text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.selectable_value(colour, candidate, mark_colour_name(candidate));
+                });
+            }
+        })
+        .response
+        .labelled_by(label.id);
 }
 
 /// The rows of the Settings window's page Metadata Window (ADR 0017 U10b-Q6, T278): for each

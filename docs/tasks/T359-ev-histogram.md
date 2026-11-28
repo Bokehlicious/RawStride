@@ -1,4 +1,4 @@
-# T359. ADR 0027 W7: the histogram's EV scale — Blocked
+# T359. ADR 0027 W7: the histogram's EV scale — Open
 
 - **Why:** ADR 0027 §3.7 and W7-Q6, W7-Q7, W7-Q10 (answered by the owner 2026-11-28, ADR 0027
   §4.7). The histogram's horizontal axis is the "Standard" one: the RAW values on an sRGB-like
@@ -112,3 +112,4 @@
 | 2026-11-28 | Blocked | Added; waits for T358, the cold read and the chain review |
 | 2026-11-28 | Blocked | Cold read: `lib.rs` added; `HistogramAxis` passed to `histogram_view`, `histogram_panel` and `shown`, with a mechanical update of the existing calls allowed; bin 0 wholly to the leftmost bar, bin 255's upper end clamped, `f64` and a shared helper for the heights; the JPEG/TIFF approximation stated; the tick order, colour and a concrete bin-128 example with tolerances; Model moved to Opus (five code files) |
 | 2026-11-28 | Blocked | Chain review (T355–T359): `HistogramAxis` dropped; the scale is passed and E comes from `Statistics::levels`, so the axis matches the texts; `bad("standard or ev")`, `changed_shell()` and the six whole-file settings tests named; the note says "below the white level" (W7-Q2). The axis's 0 EV is the white level after the white balance, so for R and B its left edge differs from the counted deep-shadow level by the multiplier: accepted, recorded in `known-limits.md` at Done |
+| 2026-11-28 | Open | T358 Done; set to Open by the reviewer |

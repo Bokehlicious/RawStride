@@ -13,6 +13,7 @@ use pw_metadata::journal::Recovered;
 use pw_metadata::{MIN_EXIFTOOL_VERSION, ToolVersion};
 use pw_viewcore::Channel;
 
+use crate::clipping::MarkColour;
 use crate::external_text::{open_in_another_text, program_number_text};
 use crate::keymap::{KeyAction, KeyGroup, KeyRefusal};
 use crate::monitor_profile::ProfileSource;
@@ -358,6 +359,9 @@ pub enum SettingsText {
     DeepShadowsSuffix,
     FocusThreshold,
     FocusThresholdNote,
+    HighlightColour,
+    ShadowColour,
+    FocusColour,
 }
 
 /// The text of `text` in the settings window.
@@ -423,6 +427,23 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::DeepShadowsSuffix => " EV below the white level",
         SettingsText::FocusThreshold => "Focus threshold",
         SettingsText::FocusThresholdNote => "Lower marks more edges.",
+        SettingsText::HighlightColour => "Clipped highlights colour",
+        SettingsText::ShadowColour => "Deep shadows colour",
+        SettingsText::FocusColour => "Focus marking colour",
+    }
+}
+
+/// The name shown for a mark colour in Settings.
+pub fn mark_colour_name(colour: MarkColour) -> &'static str {
+    match colour {
+        MarkColour::Red => "Red",
+        MarkColour::Orange => "Orange",
+        MarkColour::Yellow => "Yellow",
+        MarkColour::Green => "Green",
+        MarkColour::Cyan => "Cyan",
+        MarkColour::Blue => "Blue",
+        MarkColour::Magenta => "Magenta",
+        MarkColour::White => "White",
     }
 }
 
@@ -749,6 +770,28 @@ pub fn key_text(chord: KeyChord) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mark_colour_choices_have_english_labels_and_names() {
+        assert_eq!(
+            settings_text(SettingsText::HighlightColour),
+            "Clipped highlights colour"
+        );
+        assert_eq!(
+            settings_text(SettingsText::ShadowColour),
+            "Deep shadows colour"
+        );
+        assert_eq!(
+            settings_text(SettingsText::FocusColour),
+            "Focus marking colour"
+        );
+        assert_eq!(
+            MarkColour::ALL.map(mark_colour_name),
+            [
+                "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Magenta", "White"
+            ]
+        );
+    }
+
     #[test]
     fn search_text_is_shared_by_the_box_command_and_shortcut() {
         assert_eq!(shell_text(ShellText::SearchHint), "Search");

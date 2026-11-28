@@ -364,3 +364,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T355](T355-libraw-levels-for-the-marks.md) | ADR 0027 W7: the clipping and deep-shadow levels in the shim and `pw-libraw` |
 | [T356](T356-levels-and-focus-threshold-in-the-view-core.md) | ADR 0027 W7: the levels and the focus threshold in the view core |
 | [T357](T357-levels-settings-and-texts.md) | ADR 0027 W7: the levels and the focus threshold as settings, and the histogram's texts |
+| [T358](T358-mark-colours.md) | ADR 0027 W7: the colours of the clipping marks and the focus marking |

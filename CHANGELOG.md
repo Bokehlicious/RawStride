@@ -20,6 +20,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Settings → Preview has a new section, Marks: the clipping level (90–100 %) and the deep-shadow
   level (5–12 EV below the white level) for RAW files, and the focus marking's threshold. The
   lines under the histogram name a level that is not its default.
+- The section Marks in Settings → Preview also chooses the colours of the clipped highlights,
+  the deep shadows and the focus marking, each from eight named colours (by default red, blue
+  and green).
 
 ## [0.8.0] - 2026-11-27
 

@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T358](T358-mark-colours.md) | ADR 0027 W7: the colours of the clipping marks and the focus marking | Open | Opus |
-| [T359](T359-ev-histogram.md) | ADR 0027 W7: the histogram's EV scale | Blocked | Opus |
+| [T359](T359-ev-histogram.md) | ADR 0027 W7: the histogram's EV scale | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

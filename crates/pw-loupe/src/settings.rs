@@ -19,6 +19,7 @@ use pw_metadata::iim::Fallback;
 use pw_metadata::write_plan::WriteSettings;
 use pw_viewcore::{FocusMap, Levels, Sharpening, shadows};
 
+use crate::clipping::{MarkColour, MarkColours};
 use crate::editor::EditorSection;
 use crate::editor_layout::{EditorItem, EditorLayout, section_from_name, section_name};
 use crate::shell::{
@@ -98,6 +99,9 @@ const AUTO_EXPOSURE_AT_START: &str = "auto_exposure_at_start";
 const CLIP_LEVEL: &str = "clip_level";
 const DEEP_SHADOW_EV: &str = "deep_shadow_ev";
 const FOCUS_THRESHOLD: &str = "focus_threshold";
+const HIGHLIGHT_COLOUR: &str = "highlight_colour";
+const SHADOW_COLOUR: &str = "shadow_colour";
+const FOCUS_COLOUR: &str = "focus_colour";
 /// The companion suffixes by default (U9-Q10).
 const DEFAULT_COMPANION_SUFFIXES: [&str; 3] = ["dop", "pp3", "on1"];
 /// The keys of the metadata window's sections, open or collapsed (ADR 0017 U10-Q6, T123).
@@ -278,6 +282,7 @@ pub struct ShellSettings {
     pub auto_exposure_at_start: bool,
     pub levels: Levels,
     pub focus_threshold: u16,
+    pub mark_colours: MarkColours,
 }
 
 /// The library's lists as `settings.txt` keeps them (T135, U4-Q3, U4-Q4): the favourites in the
@@ -358,6 +363,7 @@ impl Default for ShellSettings {
             auto_exposure_at_start: true,
             levels: Levels::DEFAULT,
             focus_threshold: FocusMap::FOCUS_THRESHOLD,
+            mark_colours: MarkColours::DEFAULT,
         }
     }
 }
@@ -662,6 +668,28 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     FocusMap::THRESHOLD_RANGE.end()
                 ))),
             },
+            HIGHLIGHT_COLOUR | SHADOW_COLOUR | FOCUS_COLOUR => {
+                let (colour, default) = match key {
+                    HIGHLIGHT_COLOUR => (
+                        &mut shell.mark_colours.highlights,
+                        MarkColours::DEFAULT.highlights,
+                    ),
+                    SHADOW_COLOUR => (
+                        &mut shell.mark_colours.shadows,
+                        MarkColours::DEFAULT.shadows,
+                    ),
+                    _ => (&mut shell.mark_colours.focus, MarkColours::DEFAULT.focus),
+                };
+                *colour = match parse_mark_colour(value) {
+                    Some(parsed) => parsed,
+                    None => {
+                        problems.push(bad(
+                            "red, orange, yellow, green, cyan, blue, magenta or white",
+                        ));
+                        default
+                    }
+                };
+            }
             // An empty value is no template and no problem; anything but a full path is one
             // problem and no template (T295).
             IMPORT_TEMPLATE if value.is_empty() => shell.import_template = None,
@@ -909,6 +937,12 @@ fn shell_lines(shell: &ShellSettings) -> String {
     text.push_str(&format!(
         "{CLIP_LEVEL} = {}\n{DEEP_SHADOW_EV} = {}\n{FOCUS_THRESHOLD} = {}\n",
         shell.levels.clip_percent, shell.levels.shadow_ev, shell.focus_threshold
+    ));
+    text.push_str(&format!(
+        "{HIGHLIGHT_COLOUR} = {}\n{SHADOW_COLOUR} = {}\n{FOCUS_COLOUR} = {}\n",
+        mark_colour_value(shell.mark_colours.highlights),
+        mark_colour_value(shell.mark_colours.shadows),
+        mark_colour_value(shell.mark_colours.focus)
     ));
     text
 }
@@ -1168,6 +1202,25 @@ fn parse_theme(value: &str) -> Option<Theme> {
     }
 }
 
+fn mark_colour_value(colour: MarkColour) -> &'static str {
+    match colour {
+        MarkColour::Red => "red",
+        MarkColour::Orange => "orange",
+        MarkColour::Yellow => "yellow",
+        MarkColour::Green => "green",
+        MarkColour::Cyan => "cyan",
+        MarkColour::Blue => "blue",
+        MarkColour::Magenta => "magenta",
+        MarkColour::White => "white",
+    }
+}
+
+fn parse_mark_colour(value: &str) -> Option<MarkColour> {
+    MarkColour::ALL
+        .into_iter()
+        .find(|&colour| mark_colour_value(colour) == value)
+}
+
 fn sort_key_value(key: SortKey) -> &'static str {
     match key {
         SortKey::Name => "name",
@@ -1255,6 +1308,7 @@ mod tests {
         load_settings, load_settings_and_library, save_settings, save_settings_with_library,
         settings_path, tidied_programs,
     };
+    use crate::clipping::{MarkColour, MarkColours};
     use crate::editor::EditorSection;
     use crate::editor_layout::{EditorItem, EditorLayout};
     use crate::shell::{ColumnState, Theme};
@@ -1376,7 +1430,8 @@ mod tests {
              move_to_subfolders = false\ncompanion_suffixes = dop, pp3, on1\n\
              thumbnail_buttons = true\n\
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\nshadows_amount = 50\n\
-             auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
+             auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
+             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
         );
     }
 
@@ -1588,6 +1643,11 @@ mod tests {
                 shadow_ev: 6,
             },
             focus_threshold: 220,
+            mark_colours: MarkColours {
+                highlights: MarkColour::Orange,
+                shadows: MarkColour::Cyan,
+                focus: MarkColour::Magenta,
+            },
         }
     }
 
@@ -2583,7 +2643,8 @@ mod tests {
                     "\nthumbnail_buttons = {on}\n\
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
-                     clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
+                     clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
                 )),
                 "{text}"
             );
@@ -2750,7 +2811,8 @@ mod tests {
             assert!(
                 text.ends_with(&format!(
                     "\nsharpen_threshold = 2\nshadows_amount = {shadows_amount}\n\
-                     auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
+                     auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
                 )),
                 "{text}"
             );
@@ -2801,7 +2863,8 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.ends_with(&format!(
                 "\nshadows_amount = 50\nauto_exposure_at_start = {auto_exposure_at_start}\n\
-                 clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
+                 clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
+                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2852,7 +2915,8 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.ends_with(&format!(
                 "\nauto_exposure_at_start = true\nclip_level = {clip_percent}\n\
-                 deep_shadow_ev = {shadow_ev}\nfocus_threshold = {focus_threshold}\n"
+                 deep_shadow_ev = {shadow_ev}\nfocus_threshold = {focus_threshold}\n\
+                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2889,6 +2953,60 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(settings.shell.levels, Levels::DEFAULT);
         assert_eq!(settings.shell.focus_threshold, FocusMap::FOCUS_THRESHOLD);
+    }
+
+    #[test]
+    fn every_mark_colour_is_written_and_read_back_for_each_key() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let values = [
+            "red", "orange", "yellow", "green", "cyan", "blue", "magenta", "white",
+        ];
+        for (colour, value) in MarkColour::ALL.into_iter().zip(values) {
+            let mark_colours = MarkColours {
+                highlights: colour,
+                shadows: colour,
+                focus: colour,
+            };
+            let settings = Settings {
+                shell: ShellSettings {
+                    mark_colours,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.ends_with(&format!(
+                "focus_threshold = 160\nhighlight_colour = {value}\n\
+                 shadow_colour = {value}\nfocus_colour = {value}\n"
+            )));
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded.shell.mark_colours, mark_colours);
+        }
+    }
+
+    #[test]
+    fn each_invalid_mark_colour_gives_one_problem_and_keeps_its_default() {
+        for key in ["highlight_colour", "shadow_colour", "focus_colour"] {
+            let (_dir, path) = TempDir::with_file(&format!("# RawStride\n{key} = purple\n"));
+            let (loaded, problems) = load_settings(&path);
+            assert_one_problem_on_line(&problems, 2);
+            assert!(
+                problems[0]
+                    .contains("expected red, orange, yellow, green, cyan, blue, magenta or white")
+            );
+            assert_eq!(loaded.shell.mark_colours, MarkColours::DEFAULT);
+        }
+    }
+
+    #[test]
+    fn missing_mark_colour_keys_keep_the_defaults_without_problems() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nfocus_threshold = 160\n");
+        let (loaded, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.shell.mark_colours, MarkColours::DEFAULT);
     }
 
     // ---------- the compare's layout and lock (ADR 0017 §2.2, U6-Q7, U6-Q8, T151) ----------
@@ -3145,7 +3263,8 @@ mod tests {
                      thumbnail_buttons = true\n\
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
-                     clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
+                     clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
                 )),
                 "{text}"
             );
@@ -3292,6 +3411,7 @@ mod tests {
              shadows_amount = 50\n\
              auto_exposure_at_start = true\n\
              clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
+             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n\
              external_program = Capture One | C:\\Program Files\\Capture One\\CaptureOne.exe\n\
              favourite = {}\n",
             full("Favourite").display()

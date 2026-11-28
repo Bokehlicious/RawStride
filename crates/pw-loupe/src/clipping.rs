@@ -7,10 +7,61 @@ use std::sync::Arc;
 
 use pw_viewcore::ClippingMap;
 
-/// The colour of a cell with clipped highlights: solid red (U7b-Q4), as RGBA.
-pub const HIGHLIGHT_RGBA: [u8; 4] = [255, 0, 0, 255];
-/// The colour of a cell in the deepest shadows: solid blue (U7b-Q4), as RGBA.
-pub const SHADOW_RGBA: [u8; 4] = [0, 0, 255, 255];
+/// The available colours for marks drawn over the preview image (W7-Q5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkColour {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Magenta,
+    White,
+}
+
+impl MarkColour {
+    pub const ALL: [Self; 8] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Cyan,
+        Self::Blue,
+        Self::Magenta,
+        Self::White,
+    ];
+
+    pub fn rgba(self) -> [u8; 4] {
+        match self {
+            Self::Red => [255, 0, 0, 255],
+            Self::Orange => [255, 128, 0, 255],
+            Self::Yellow => [255, 255, 0, 255],
+            Self::Green => [0, 255, 0, 255],
+            Self::Cyan => [0, 255, 255, 255],
+            Self::Blue => [0, 0, 255, 255],
+            Self::Magenta => [255, 0, 255, 255],
+            Self::White => [255, 255, 255, 255],
+        }
+    }
+}
+
+/// The chosen colours for the clipping overlays and focus marking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkColours {
+    pub highlights: MarkColour,
+    pub shadows: MarkColour,
+    pub focus: MarkColour,
+}
+
+impl MarkColours {
+    pub const DEFAULT: Self = Self {
+        highlights: MarkColour::Red,
+        shadows: MarkColour::Blue,
+        focus: MarkColour::Green,
+    };
+}
+
 /// A cell without a mark: fully transparent.
 pub const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 0];
 
@@ -28,28 +79,29 @@ impl ClipChoice {
     }
 }
 
-/// The overlay's pixels for one clipping map and choice.
+/// The overlay's pixels for one clipping map, choice and set of colours.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {
     /// Width and height in pixels: one pixel per cell of the map, or per joined cell.
     pub size: [usize; 2],
-    /// `size[0] × size[1]` RGBA pixels, row by row; each is [`HIGHLIGHT_RGBA`], [`SHADOW_RGBA`]
-    /// or [`CLEAR_RGBA`], so premultiplied and unmultiplied alpha are the same.
+    /// `size[0] × size[1]` RGBA pixels, row by row. Each uses the chosen colour or [`CLEAR_RGBA`],
+    /// so premultiplied and unmultiplied alpha are the same.
     pub rgba: Vec<u8>,
     /// What the map's texture coordinates are multiplied by, for u and v ([`overlay_uv`]): 1.0
     /// unless cells were joined on a side with an odd number of them.
     pub uv_scale: [f32; 2],
 }
 
-/// The colour of one cell (U7b-Q4): red where a clipped bit (any of R, G, B) is set and the
-/// highlight overlay is on, blue where the deep-shadow bit is set and the shadow overlay is on,
-/// transparent elsewhere. A joined cell can hold both; the highlights are drawn then.
-pub fn cell_rgba(bits: u8, choice: ClipChoice) -> [u8; 4] {
+/// A cell uses the chosen colour for highlights when a clipped bit (any of R, G, B) is set and
+/// the highlight overlay is on, or the chosen colour for shadows when the deep-shadow bit is set
+/// and the shadow overlay is on. Other cells are transparent. Highlights take priority when both
+/// overlays are on and a joined cell holds both bits.
+pub fn cell_rgba(bits: u8, choice: ClipChoice, colours: MarkColours) -> [u8; 4] {
     let clipped = ClippingMap::CLIPPED_R | ClippingMap::CLIPPED_G | ClippingMap::CLIPPED_B;
     if choice.highlights && bits & clipped != 0 {
-        HIGHLIGHT_RGBA
+        colours.highlights.rgba()
     } else if choice.shadows && bits & ClippingMap::DEEP_SHADOWS != 0 {
-        SHADOW_RGBA
+        colours.shadows.rgba()
     } else {
         CLEAR_RGBA
     }
@@ -82,7 +134,12 @@ pub(crate) fn join(width: usize, data: &[u8]) -> (usize, Vec<u8>) {
 /// cell, and `uv_scale` is `w / (2 · ceil(w / 2))` per joining for it, so the marks stay in
 /// place. `None` (nothing is drawn) for a map without cells, a map whose `data` length is not
 /// `width × height`, or a `max_side` of 0.
-pub fn overlay(map: &ClippingMap, choice: ClipChoice, max_side: usize) -> Option<Overlay> {
+pub fn overlay(
+    map: &ClippingMap,
+    choice: ClipChoice,
+    colours: MarkColours,
+    max_side: usize,
+) -> Option<Overlay> {
     let mut width = usize::try_from(map.width).ok()?;
     let mut height = usize::try_from(map.height).ok()?;
     if width == 0 || height == 0 || max_side == 0 || width.checked_mul(height)? != map.data.len() {
@@ -102,7 +159,7 @@ pub fn overlay(map: &ClippingMap, choice: ClipChoice, max_side: usize) -> Option
     let cells = joined.as_deref().unwrap_or(&map.data);
     let mut rgba = Vec::with_capacity(cells.len().saturating_mul(4));
     for &bits in cells {
-        rgba.extend_from_slice(&cell_rgba(bits, choice));
+        rgba.extend_from_slice(&cell_rgba(bits, choice, colours));
     }
     Some(Overlay {
         size: [width, height],
@@ -121,14 +178,15 @@ pub fn overlay_uv(uv: [[f32; 2]; 4], uv_scale: [f32; 2]) -> [[f32; 2]; 4] {
 struct Kept<T> {
     map: Arc<ClippingMap>,
     choice: ClipChoice,
+    colours: MarkColours,
     max_side: usize,
     /// `None` when the map cannot be drawn, so it is not tried again every frame.
     texture: Option<(T, [f32; 2])>,
 }
 
-/// The overlay's one texture (`T`; an egui texture in the program), made once per map and choice
-/// (T149 point 3): again only when the map (by `Arc::ptr_eq`), the choice or the largest texture
-/// side changes, and dropped by [`release`](Self::release) when no overlay is shown.
+/// The overlay's one texture (`T`; an egui texture in the program), made again when the map
+/// (by `Arc::ptr_eq`), choice, colours or largest texture side changes, and dropped by
+/// [`release`](Self::release) when no overlay is shown.
 pub struct OverlayCache<T> {
     kept: Option<Kept<T>>,
 }
@@ -148,29 +206,33 @@ impl<T> Default for OverlayCache<T> {
 }
 
 impl<T> OverlayCache<T> {
-    /// The texture of `map` for `choice` and its [`Overlay::uv_scale`]; `make` uploads the pixels
-    /// and is called only when the kept texture is not of this map, choice and `max_side`. The
-    /// texture kept before is dropped first, so there is one at a time. `None` when the map
-    /// cannot be drawn ([`overlay`]).
+    /// The texture of `map` and its [`Overlay::uv_scale`]. When the cache key changes, the old
+    /// texture is dropped before `make` uploads the new pixels. Returns `None` when the map cannot
+    /// be drawn ([`overlay`]).
     pub fn texture(
         &mut self,
         map: &Arc<ClippingMap>,
         choice: ClipChoice,
+        colours: MarkColours,
         max_side: usize,
         make: impl FnOnce(Overlay) -> T,
     ) -> Option<(&T, [f32; 2])> {
         let same = self.kept.as_ref().is_some_and(|kept| {
-            Arc::ptr_eq(&kept.map, map) && kept.choice == choice && kept.max_side == max_side
+            Arc::ptr_eq(&kept.map, map)
+                && kept.choice == choice
+                && kept.colours == colours
+                && kept.max_side == max_side
         });
         if !same {
             self.kept = None;
-            let texture = overlay(map, choice, max_side).map(|overlay| {
+            let texture = overlay(map, choice, colours, max_side).map(|overlay| {
                 let uv_scale = overlay.uv_scale;
                 (make(overlay), uv_scale)
             });
             self.kept = Some(Kept {
                 map: Arc::clone(map),
                 choice,
+                colours,
                 max_side,
                 texture,
             });
@@ -232,26 +294,114 @@ mod tests {
     }
 
     #[test]
+    fn mark_colours_are_opaque_and_in_palette_order() {
+        let palette = [
+            (MarkColour::Red, [255, 0, 0, 255]),
+            (MarkColour::Orange, [255, 128, 0, 255]),
+            (MarkColour::Yellow, [255, 255, 0, 255]),
+            (MarkColour::Green, [0, 255, 0, 255]),
+            (MarkColour::Cyan, [0, 255, 255, 255]),
+            (MarkColour::Blue, [0, 0, 255, 255]),
+            (MarkColour::Magenta, [255, 0, 255, 255]),
+            (MarkColour::White, [255, 255, 255, 255]),
+        ];
+        assert_eq!(MarkColour::ALL, palette.map(|(colour, _)| colour));
+        for (colour, rgba) in palette {
+            assert_eq!(colour.rgba(), rgba);
+        }
+    }
+
+    #[test]
+    fn cells_use_the_chosen_colours_with_highlights_taking_priority() {
+        let colours = MarkColours {
+            highlights: MarkColour::Yellow,
+            shadows: MarkColour::Magenta,
+            ..MarkColours::DEFAULT
+        };
+        assert_eq!(cell_rgba(R, BOTH, colours), MarkColour::Yellow.rgba());
+        assert_eq!(cell_rgba(DARK, BOTH, colours), MarkColour::Magenta.rgba());
+        assert_eq!(
+            cell_rgba(R | DARK, BOTH, colours),
+            MarkColour::Yellow.rgba()
+        );
+        assert_eq!(
+            cell_rgba(R | DARK, SHADOWS, colours),
+            MarkColour::Magenta.rgba()
+        );
+        assert_eq!(cell_rgba(R | DARK, NEITHER, colours), CLEAR_RGBA);
+        assert_eq!(cell_rgba(0, BOTH, colours), CLEAR_RGBA);
+    }
+
+    #[test]
+    fn highlights_and_shadows_can_share_the_same_colour() {
+        let colours = MarkColours {
+            highlights: MarkColour::Cyan,
+            shadows: MarkColour::Cyan,
+            ..MarkColours::DEFAULT
+        };
+        assert_eq!(cell_rgba(R, BOTH, colours), MarkColour::Cyan.rgba());
+        assert_eq!(cell_rgba(DARK, BOTH, colours), MarkColour::Cyan.rgba());
+    }
+
+    #[test]
+    fn changing_the_mark_colours_rebuilds_the_texture_once_per_change() {
+        let map = Arc::new(map(2, 1, vec![R, DARK]));
+        let mut cache = OverlayCache::default();
+        let defaults = MarkColours::DEFAULT;
+        let new_highlights = MarkColours {
+            highlights: MarkColour::Orange,
+            ..defaults
+        };
+        let new_shadows = MarkColours {
+            shadows: MarkColour::White,
+            ..new_highlights
+        };
+        for (colours, expected) in [
+            (defaults, [MarkColour::Red.rgba(), MarkColour::Blue.rgba()]),
+            (
+                new_highlights,
+                [MarkColour::Orange.rgba(), MarkColour::Blue.rgba()],
+            ),
+            (
+                new_shadows,
+                [MarkColour::Orange.rgba(), MarkColour::White.rgba()],
+            ),
+        ] {
+            let expected = expected.to_vec();
+            assert_eq!(
+                cache.texture(&map, BOTH, colours, 16, |overlay| pixels(&overlay)),
+                Some((&expected, [1.0, 1.0]))
+            );
+            assert_eq!(
+                cache.texture(&map, BOTH, colours, 16, |_| panic!(
+                    "rebuilt an unchanged texture"
+                )),
+                Some((&expected, [1.0, 1.0]))
+            );
+        }
+    }
+
+    #[test]
     fn a_highlight_bit_is_red_and_a_shadow_bit_blue_only_when_its_overlay_is_on() {
         // R, G, B alone, two channels, nothing, the deep shadows
         let m = map(3, 2, vec![R, G, B, R | B, 0, DARK]);
-        let (red, blue, clear) = (HIGHLIGHT_RGBA, SHADOW_RGBA, CLEAR_RGBA);
+        let (red, blue, clear) = (MarkColour::Red.rgba(), MarkColour::Blue.rgba(), CLEAR_RGBA);
         assert_eq!(red, [255, 0, 0, 255]);
         assert_eq!(blue, [0, 0, 255, 255]);
         assert_eq!(clear, [0, 0, 0, 0]);
 
-        let both = overlay(&m, BOTH, 16).unwrap();
+        let both = overlay(&m, BOTH, MarkColours::DEFAULT, 16).unwrap();
         assert_eq!(both.size, [3, 2]);
         assert_eq!(both.uv_scale, [1.0, 1.0]);
         assert_eq!(pixels(&both), [red, red, red, red, clear, blue]);
 
-        let highlights = overlay(&m, HIGHLIGHTS, 16).unwrap();
+        let highlights = overlay(&m, HIGHLIGHTS, MarkColours::DEFAULT, 16).unwrap();
         assert_eq!(pixels(&highlights), [red, red, red, red, clear, clear]);
 
-        let shadows = overlay(&m, SHADOWS, 16).unwrap();
+        let shadows = overlay(&m, SHADOWS, MarkColours::DEFAULT, 16).unwrap();
         assert_eq!(pixels(&shadows), [clear, clear, clear, clear, clear, blue]);
 
-        let neither = overlay(&m, NEITHER, 16).unwrap();
+        let neither = overlay(&m, NEITHER, MarkColours::DEFAULT, 16).unwrap();
         assert_eq!(pixels(&neither), [clear; 6]);
         assert!(BOTH.any() && HIGHLIGHTS.any() && SHADOWS.any() && !NEITHER.any());
     }
@@ -259,7 +409,7 @@ mod tests {
     #[test]
     fn a_map_that_fits_is_not_joined() {
         let m = map(4, 3, vec![0; 12]);
-        let o = overlay(&m, BOTH, 4).unwrap();
+        let o = overlay(&m, BOTH, MarkColours::DEFAULT, 4).unwrap();
         assert_eq!(o.size, [4, 3]);
         assert_eq!(o.uv_scale, [1.0, 1.0]);
         assert_eq!(o.rgba.len(), 4 * 3 * 4);
@@ -274,20 +424,20 @@ mod tests {
             0, 0,   0, 0,
             DARK, 0, 0, 0,
         ]);
-        let (red, blue, clear) = (HIGHLIGHT_RGBA, SHADOW_RGBA, CLEAR_RGBA);
+        let (red, blue, clear) = (MarkColour::Red.rgba(), MarkColour::Blue.rgba(), CLEAR_RGBA);
         // 4 × 4 does not fit a side of 2: joined once
-        let o = overlay(&m, BOTH, 2).unwrap();
+        let o = overlay(&m, BOTH, MarkColours::DEFAULT, 2).unwrap();
         assert_eq!(o.size, [2, 2]);
         assert_eq!(o.uv_scale, [1.0, 1.0]);
         assert_eq!(pixels(&o), [red, red, blue, clear]);
         // only the overlay that is on
-        let o = overlay(&m, SHADOWS, 2).unwrap();
+        let o = overlay(&m, SHADOWS, MarkColours::DEFAULT, 2).unwrap();
         assert_eq!(pixels(&o), [clear, clear, blue, clear]);
         // a side of 1: joined twice, and the highlights are drawn over the shadows
-        let o = overlay(&m, BOTH, 1).unwrap();
+        let o = overlay(&m, BOTH, MarkColours::DEFAULT, 1).unwrap();
         assert_eq!(o.size, [1, 1]);
         assert_eq!(pixels(&o), [red]);
-        let o = overlay(&m, SHADOWS, 1).unwrap();
+        let o = overlay(&m, SHADOWS, MarkColours::DEFAULT, 1).unwrap();
         assert_eq!(pixels(&o), [blue]);
     }
 
@@ -298,16 +448,16 @@ mod tests {
         data[8] = B; // the last cell of the first row
         data[9] = DARK; // the first cell of the second row
         let m = map(9, 2, data);
-        let o = overlay(&m, BOTH, 4).unwrap();
+        let o = overlay(&m, BOTH, MarkColours::DEFAULT, 4).unwrap();
         assert_eq!(o.size, [3, 1]);
         assert!(o.size.iter().all(|&side| side <= 4));
         assert_eq!(
             pixels(&o),
-            [SHADOW_RGBA, CLEAR_RGBA, HIGHLIGHT_RGBA],
+            [MarkColour::Blue.rgba(), CLEAR_RGBA, MarkColour::Red.rgba()],
             "the marks stay at their ends"
         );
         for max_side in 1..=9 {
-            let o = overlay(&m, BOTH, max_side).unwrap();
+            let o = overlay(&m, BOTH, MarkColours::DEFAULT, max_side).unwrap();
             assert!(o.size.iter().all(|&side| side <= max_side), "{max_side}");
             assert_eq!(o.rgba.len(), o.size[0] * o.size[1] * 4, "{max_side}");
         }
@@ -324,11 +474,11 @@ mod tests {
         // 5 × 3 cells: before joining the corner (1, 1) is 5 and 3 cells from the top left
         let m = map(5, 3, vec![0; 15]);
         let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let whole = overlay(&m, BOTH, 8).unwrap();
+        let whole = overlay(&m, BOTH, MarkColours::DEFAULT, 8).unwrap();
         assert_eq!(overlay_uv(corners, whole.uv_scale), corners);
 
         // joined once: 3 × 2 joined cells, which reach to 6 and 4 cells
-        let once = overlay(&m, BOTH, 4).unwrap();
+        let once = overlay(&m, BOTH, MarkColours::DEFAULT, 4).unwrap();
         assert_eq!(once.size, [3, 2]);
         assert!((once.uv_scale[0] - 5.0 / 6.0).abs() < 1e-6);
         assert!((once.uv_scale[1] - 3.0 / 4.0).abs() < 1e-6);
@@ -340,7 +490,7 @@ mod tests {
         assert!((cells(uv[3][1], 2, 2) - 3.0).abs() < 1e-5);
 
         // joined twice: 2 × 1 cells of 4 × 4, which reach to 8 and 4 cells
-        let twice = overlay(&m, BOTH, 2).unwrap();
+        let twice = overlay(&m, BOTH, MarkColours::DEFAULT, 2).unwrap();
         assert_eq!(twice.size, [2, 1]);
         let uv = overlay_uv(corners, twice.uv_scale);
         assert!((cells(uv[2][0], 2, 4) - 5.0).abs() < 1e-5);
@@ -358,7 +508,7 @@ mod tests {
     #[test]
     fn an_even_side_keeps_its_coordinates_when_joined() {
         let m = map(8, 6, vec![0; 48]);
-        let o = overlay(&m, BOTH, 4).unwrap();
+        let o = overlay(&m, BOTH, MarkColours::DEFAULT, 4).unwrap();
         assert_eq!(o.size, [4, 3]);
         assert_eq!(o.uv_scale, [1.0, 1.0]);
     }
@@ -366,16 +516,39 @@ mod tests {
     #[test]
     fn a_map_that_cannot_be_drawn_gives_no_overlay() {
         // the data is shorter or longer than width × height
-        assert_eq!(overlay(&map(3, 2, vec![R; 5]), BOTH, 16), None);
-        assert_eq!(overlay(&map(3, 2, vec![R; 7]), BOTH, 16), None);
-        assert_eq!(overlay(&map(3, 2, Vec::new()), BOTH, 1), None);
+        assert_eq!(
+            overlay(&map(3, 2, vec![R; 5]), BOTH, MarkColours::DEFAULT, 16),
+            None
+        );
+        assert_eq!(
+            overlay(&map(3, 2, vec![R; 7]), BOTH, MarkColours::DEFAULT, 16),
+            None
+        );
+        assert_eq!(
+            overlay(&map(3, 2, Vec::new()), BOTH, MarkColours::DEFAULT, 1),
+            None
+        );
         // no cells, or no texture side
-        assert_eq!(overlay(&map(0, 2, Vec::new()), BOTH, 16), None);
-        assert_eq!(overlay(&map(2, 0, Vec::new()), BOTH, 16), None);
-        assert_eq!(overlay(&map(2, 2, vec![R; 4]), BOTH, 0), None);
+        assert_eq!(
+            overlay(&map(0, 2, Vec::new()), BOTH, MarkColours::DEFAULT, 16),
+            None
+        );
+        assert_eq!(
+            overlay(&map(2, 0, Vec::new()), BOTH, MarkColours::DEFAULT, 16),
+            None
+        );
+        assert_eq!(
+            overlay(&map(2, 2, vec![R; 4]), BOTH, MarkColours::DEFAULT, 0),
+            None
+        );
         // a size whose product does not fit is not multiplied blindly
         assert_eq!(
-            overlay(&map(u32::MAX, u32::MAX, vec![R; 4]), BOTH, 16),
+            overlay(
+                &map(u32::MAX, u32::MAX, vec![R; 4]),
+                BOTH,
+                MarkColours::DEFAULT,
+                16
+            ),
             None
         );
     }
@@ -386,7 +559,7 @@ mod tests {
         let mut cache = OverlayCache::<Vec<[u8; 4]>>::default();
         let mut texture = |map: &Arc<ClippingMap>, choice: ClipChoice, max_side: usize| {
             cache
-                .texture(map, choice, max_side, |overlay| {
+                .texture(map, choice, MarkColours::DEFAULT, max_side, |overlay| {
                     made.set(made.get() + 1);
                     pixels(&overlay)
                 })
@@ -394,7 +567,10 @@ mod tests {
         };
 
         let first = Arc::new(map(2, 1, vec![R, DARK]));
-        let both = Some((vec![HIGHLIGHT_RGBA, SHADOW_RGBA], [1.0, 1.0]));
+        let both = Some((
+            vec![MarkColour::Red.rgba(), MarkColour::Blue.rgba()],
+            [1.0, 1.0],
+        ));
         assert_eq!(texture(&first, BOTH, 16), both);
         assert_eq!(made.get(), 1);
         // the same map and choice, frame after frame: not made again
@@ -405,7 +581,7 @@ mod tests {
         assert_eq!(texture(&Arc::clone(&first), BOTH, 16), both);
         assert_eq!(made.get(), 1);
         // another choice
-        let highlights = Some((vec![HIGHLIGHT_RGBA, CLEAR_RGBA], [1.0, 1.0]));
+        let highlights = Some((vec![MarkColour::Red.rgba(), CLEAR_RGBA], [1.0, 1.0]));
         assert_eq!(texture(&first, HIGHLIGHTS, 16), highlights);
         assert_eq!(texture(&first, HIGHLIGHTS, 16), highlights);
         assert_eq!(made.get(), 2);
@@ -415,7 +591,7 @@ mod tests {
         assert_eq!(texture(&second, HIGHLIGHTS, 16), highlights);
         assert_eq!(made.get(), 3);
         // another largest side joins the cells
-        let joined = Some((vec![HIGHLIGHT_RGBA], [1.0, 0.5]));
+        let joined = Some((vec![MarkColour::Red.rgba()], [1.0, 0.5]));
         assert_eq!(texture(&second, HIGHLIGHTS, 1), joined);
         assert_eq!(texture(&second, HIGHLIGHTS, 1), joined);
         assert_eq!(made.get(), 4);
@@ -428,18 +604,18 @@ mod tests {
         assert!(!cache.is_kept());
         // kept between the frames: the second call does not make it
         assert_eq!(
-            cache.texture(&m, SHADOWS, 16, |_| 1),
+            cache.texture(&m, SHADOWS, MarkColours::DEFAULT, 16, |_| 1),
             Some((&1, [1.0, 1.0]))
         );
         assert_eq!(
-            cache.texture(&m, SHADOWS, 16, |_| 2),
+            cache.texture(&m, SHADOWS, MarkColours::DEFAULT, 16, |_| 2),
             Some((&1, [1.0, 1.0]))
         );
         assert!(cache.is_kept());
         cache.release();
         assert!(!cache.is_kept());
         assert_eq!(
-            cache.texture(&m, SHADOWS, 16, |_| 3),
+            cache.texture(&m, SHADOWS, MarkColours::DEFAULT, 16, |_| 3),
             Some((&3, [1.0, 1.0]))
         );
     }
@@ -450,14 +626,18 @@ mod tests {
         let mut cache = OverlayCache::<()>::default();
         let mut tried = 0;
         for _ in 0..3 {
-            let texture = cache.texture(&broken, BOTH, 16, |_| tried += 1);
+            let texture = cache.texture(&broken, BOTH, MarkColours::DEFAULT, 16, |_| tried += 1);
             assert!(texture.is_none());
         }
         assert_eq!(tried, 0, "nothing is uploaded for it");
         assert!(cache.is_kept(), "the note that it cannot be drawn is kept");
         // a good map after it is drawn
         let good = Arc::new(map(1, 1, vec![G]));
-        assert!(cache.texture(&good, BOTH, 16, |_| tried += 1).is_some());
+        assert!(
+            cache
+                .texture(&good, BOTH, MarkColours::DEFAULT, 16, |_| tried += 1)
+                .is_some()
+        );
         assert_eq!(tried, 1);
     }
 }
