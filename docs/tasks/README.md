@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T355](T355-libraw-levels-for-the-marks.md) | ADR 0027 W7: the clipping and deep-shadow levels in the shim and `pw-libraw` | Open | Opus |
-| [T356](T356-levels-and-focus-threshold-in-the-view-core.md) | ADR 0027 W7: the levels and the focus threshold in the view core | Blocked | Opus |
+| [T356](T356-levels-and-focus-threshold-in-the-view-core.md) | ADR 0027 W7: the levels and the focus threshold in the view core | Open | Opus |
 | [T357](T357-levels-settings-and-texts.md) | ADR 0027 W7: the levels and the focus threshold as settings, and the histogram's texts | Blocked | Opus |
 | [T358](T358-mark-colours.md) | ADR 0027 W7: the colours of the clipping marks and the focus marking | Blocked | Opus |
 | [T359](T359-ev-histogram.md) | ADR 0027 W7: the histogram's EV scale | Blocked | Opus |

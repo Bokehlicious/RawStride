@@ -22,10 +22,13 @@
 //!   the top bin; `_DSF4271.RAF` and `_DSF4243.RAF` have the same statistics before and after
 //!   a half-size render and a region render under 512 px (T197: the shim widens it for X-Trans);
 //!   `_DSF4243.RAF` cut short gives an error, not a panic and not statistics.
+//! - The default clipping and deep-shadow levels match the plain methods on every file.
+//!   Lowering the clipping level adds marks without changing white-level counts or the histogram.
+//!   Raising the deep-shadow EV can only remove deep shadows.
 
 use std::path::{Path, PathBuf};
 
-use pw_libraw::{ClippingMap, DAMAGED, Demosaic, RawStatistics, Rect, Session};
+use pw_libraw::{ClippingMap, DAMAGED, Demosaic, Levels, RawStatistics, Rect, Session};
 
 fn testdata() -> PathBuf {
     let Some(dir) = std::env::var_os("PW_TESTDATA") else {
@@ -427,6 +430,102 @@ fn fujifilm_files() -> Vec<PathBuf> {
         dir.display()
     );
     files
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn default_levels_match_the_plain_statistics_and_map_on_every_file() {
+    let files = raws(&testdata());
+    assert!(!files.is_empty(), "no Bayer RAW test files");
+    for file in files.into_iter().chain(fujifilm_files()) {
+        let name = file.display();
+        let mut session = Session::open(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let stats = session.statistics().unwrap().unwrap();
+        let map = session.clipping_map().unwrap().unwrap();
+        assert_eq!(
+            session.statistics_at(Levels::DEFAULT).unwrap().unwrap(),
+            stats,
+            "{name}"
+        );
+        assert_eq!(stats.marked, stats.clipped, "{name}");
+        assert_eq!(
+            session.clipping_map_at(Levels::DEFAULT).unwrap().unwrap(),
+            map,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn lowering_the_clipping_level_adds_marks_and_keeps_white_level_counts() {
+    let levels = Levels {
+        clip_percent: 90,
+        ..Levels::DEFAULT
+    };
+    let clipped_bits = ClippingMap::CLIPPED_R | ClippingMap::CLIPPED_G | ClippingMap::CLIPPED_B;
+    let mut added_marks = false;
+    let mut added_bits = false;
+    for name in ["TN006067.ARW", "_DSF4271.RAF", "P1240231.RW2"] {
+        let mut session = Session::open(&named(name)).unwrap();
+        let base = session.statistics().unwrap().unwrap();
+        let stats = session.statistics_at(levels).unwrap().unwrap();
+        assert_eq!(stats.clipped, base.clipped, "{name}");
+        assert_eq!(stats.histogram, base.histogram, "{name}");
+        for c in 0..3 {
+            assert!(stats.marked[c] >= stats.clipped[c], "{name}: channel {c}");
+            added_marks |= stats.marked[c] > stats.clipped[c];
+        }
+        let base = session.clipping_map().unwrap().unwrap();
+        let map = session.clipping_map_at(levels).unwrap().unwrap();
+        assert_eq!(base.data.len(), map.data.len(), "{name}");
+        for (&old, &new) in base.data.iter().zip(&map.data) {
+            assert_eq!(old & clipped_bits & new, old & clipped_bits, "{name}");
+            added_bits |= new & clipped_bits != old & clipped_bits;
+        }
+    }
+    assert!(added_marks);
+    assert!(added_bits);
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn raising_the_deep_shadow_ev_removes_deep_shadows() {
+    let mut fewer_shadows = false;
+    let mut fewer_bits = false;
+    for name in ["TN100426.ARW", "_DSF4271.RAF", "P1240231.RW2"] {
+        let mut session = Session::open(&named(name)).unwrap();
+        let [ev5, ev8, ev12] = [5, 8, 12].map(|shadow_ev| Levels {
+            shadow_ev,
+            ..Levels::DEFAULT
+        });
+        let [stats5, stats8, stats12] =
+            [ev5, ev8, ev12].map(|levels| session.statistics_at(levels).unwrap().unwrap());
+        assert_eq!(stats5.shadow_pixels, stats8.shadow_pixels, "{name}");
+        assert_eq!(stats8.shadow_pixels, stats12.shadow_pixels, "{name}");
+        assert!(
+            stats5.deep_shadow_share() >= stats8.deep_shadow_share(),
+            "{name}"
+        );
+        assert!(
+            stats8.deep_shadow_share() >= stats12.deep_shadow_share(),
+            "{name}"
+        );
+        fewer_shadows |= stats5.deep_shadows > stats12.deep_shadows;
+
+        let [map5, map8, map12] =
+            [ev5, ev8, ev12].map(|levels| session.clipping_map_at(levels).unwrap().unwrap());
+        assert_eq!(map5.data.len(), map8.data.len(), "{name}");
+        assert_eq!(map8.data.len(), map12.data.len(), "{name}");
+        let deep = ClippingMap::DEEP_SHADOWS;
+        for ((&at5, &at8), &at12) in map5.data.iter().zip(&map8.data).zip(&map12.data) {
+            assert_eq!(at5 & at8 & deep, at8 & deep, "{name}");
+            assert_eq!(at8 & at12 & deep, at12 & deep, "{name}");
+            fewer_bits |= at5 & deep != at12 & deep;
+        }
+    }
+    assert!(fewer_shadows);
+    assert!(fewer_bits);
 }
 
 #[test]

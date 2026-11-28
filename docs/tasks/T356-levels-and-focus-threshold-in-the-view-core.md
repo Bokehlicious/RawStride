@@ -1,4 +1,4 @@
-# T356. ADR 0027 W7: the levels and the focus threshold in the view core — Blocked
+# T356. ADR 0027 W7: the levels and the focus threshold in the view core — Open
 
 - **Why:** ADR 0027 §3.7 and W7-Q1–W7-Q4, W7-Q8 (answered by the owner 2026-11-28, ADR 0027
   §4.7). T355 gave `pw-libraw` statistics and a clipping map at a chosen clipping and deep-shadow
@@ -157,3 +157,4 @@
 | 2026-11-28 | Blocked | Added; waits for T355, the cold read and the chain review |
 | 2026-11-28 | Blocked | Cold read: `of_rgb8` keeps its signatures and the backend stamps the levels (the JPEG cache untouched); `State::set_levels` / `set_focus_threshold` named; "stale" judged by value wherever a job or frame is made; `Unavailable` and the `*_none` sets never stale (the clearing dropped); the order against `return_session`; `waiting_for_auto` unchanged; the RAW test moved to a `raw_statistics` unit test and `tests/native_files.rs`; `pw-loupe`'s `main.rs`, `clipping.rs`, `focus.rs` test backends and literals added; mechanical test updates allowed |
 | 2026-11-28 | Blocked | Chain review (T355–T359): statistics with old levels for an image with no entry are kept as stale (auto exposure need not wait an extra read); `set_levels` and `set_focus_threshold` clamp into the ranges; the tests' calls of `FocusMap::of_rgb8` added to the mechanical updates |
+| 2026-11-28 | Open | T355 Done; cold read and chain review (in T355's log) done; set to Open by the reviewer |

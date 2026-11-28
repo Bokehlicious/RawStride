@@ -444,17 +444,21 @@ void pwlr_free(libraw_processed_image_t *img) { LibRaw::dcraw_clear_mem(img); }
  *   balance applied (smallest multiplier 1, as the render), scaled so the white level is the top
  *   bin, on an sRGB-like curve;
  * - clipped: pixels whose raw value is at or above the white level (linear_max of the channel
- *   when the file gives it, else maximum), before white balance.
- * Deep shadows: pixels where every channel is below 1/256 of the white level above black. A
+ *   when the file gives it, else maximum), before white balance;
+ * - marked: pixels whose raw value is at or above the chosen clipping level.
+ * Deep shadows: pixels where every channel is below the chosen deep-shadow level above black. A
  * mosaic has one channel per photosite, so it is counted in cells that hold every colour (2x2
  * for a Bayer pattern, 3x3 for X-Trans): a cell is dark when all its photosites are. */
 typedef struct {
   unsigned long long histogram[3][256];
   unsigned long long pixels[3];      /* pixels counted per channel (the sum of its bins) */
   unsigned long long clipped[3];     /* of them, at or above the white level */
+  unsigned long long marked[3];      /* of them, at or above the clipping level */
   unsigned long long shadow_pixels;  /* pixels judged for the deep shadows */
   unsigned long long deep_shadows;   /* of them, with every channel in the deep shadows */
 } pwlr_stats;
+
+static_assert(sizeof(pwlr_stats) == 6232, "pwlr_stats must match Rust Stats");
 
 static double pwlr_curve(double x) {
   if (x <= 0.0) return 0.0;
@@ -463,15 +467,15 @@ static double pwlr_curve(double x) {
 }
 
 /* The levels of one CFA colour (0..3): black (LibRaw's common level, the colour's own and
- * `common`, the part every value of a black level pattern shares), white and the deep-shadow
- * limit (a value after black subtraction). */
+ * `common`, the part every value of a black level pattern shares), white and the fixed shadow
+ * limit for channel means. The chosen levels are mark (raw) and deep (after black subtraction). */
 struct PwLimits {
-  unsigned black, white, shadow;
+  unsigned black, white, shadow, mark, deep;
 };
 
 /* The levels of one CFA colour and the histogram bin of every value after black subtraction. */
 struct PwLevels {
-  unsigned black, white, shadow;
+  unsigned black, white, shadow, mark, deep;
   unsigned char bin[65536];
 };
 
@@ -496,7 +500,8 @@ struct PwLayout {
   unsigned cell;
 };
 
-static void pwlr_limits(const libraw_colordata_t &C, unsigned common, PwLimits *lim) {
+static void pwlr_limits(const libraw_colordata_t &C, unsigned common, unsigned clip_percent,
+                        unsigned shadow_ev, PwLimits *lim) {
   for (int c = 0; c < 4; c++) {
     PwLimits &l = lim[c];
     l.black = C.black + C.cblack[c] + common;
@@ -505,6 +510,9 @@ static void pwlr_limits(const libraw_colordata_t &C, unsigned common, PwLimits *
     double span = l.white > l.black ? (double)(l.white - l.black) : 1.0;
     /* "below 1/256 of the white level above black" */
     l.shadow = (unsigned)ceil(span / 256.0);
+    l.mark = l.white > l.black ? l.black + ((l.white - l.black) * clip_percent + 99u) / 100u
+                               : l.white;
+    l.deep = (unsigned)ceil(span / (double)(1u << shadow_ev));
   }
 }
 
@@ -514,6 +522,8 @@ static void pwlr_levels(const PwLimits *lim, const float mul[4], PwLevels *lv) {
     l.black = lim[c].black;
     l.white = lim[c].white;
     l.shadow = lim[c].shadow;
+    l.mark = lim[c].mark;
+    l.deep = lim[c].deep;
     double span = l.white > l.black ? (double)(l.white - l.black) : 1.0;
     for (unsigned v = 0; v < 65536u; v++) {
       int b = (int)(pwlr_curve((double)v / span * (double)mul[c]) * 256.0);
@@ -524,7 +534,8 @@ static void pwlr_levels(const PwLimits *lim, const float mul[4], PwLevels *lv) {
 
 /* The layout checks shared by the statistics and the clipping map: 1 with *L filled, 0 when the
  * layout is not one they are made for (error says which). Allocates nothing and throws nothing. */
-static int pwlr_layout_of(const libraw_rawdata_t &R, PwLayout *L, char *error) {
+static int pwlr_layout_of(const libraw_rawdata_t &R, unsigned clip_percent, unsigned shadow_ev,
+                          PwLayout *L, char *error) {
   const libraw_image_sizes_t &S = R.sizes;
   const libraw_iparams_t &P = R.iparams;
   const libraw_colordata_t &C = R.color;
@@ -567,7 +578,7 @@ static int pwlr_layout_of(const libraw_rawdata_t &R, PwLayout *L, char *error) {
       if (L->rest[i]) L->pattern = true;
     }
   }
-  pwlr_limits(C, common, L->lim);
+  pwlr_limits(C, common, clip_percent, shadow_ev, L->lim);
 
   if (R.raw_image) {
     L->mosaic = true;
@@ -704,7 +715,7 @@ static void pwlr_read_white_balance(PwSession *s, pwlr_info *info) {
   info->preset_count = s->preset_count;
   PwLayout layout;
   char error[200];
-  info->measurable = pwlr_layout_of(R, &layout, error);
+  info->measurable = pwlr_layout_of(R, 100, 8, &layout, error);
   info->presets_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now() - start).count();
 }
@@ -813,19 +824,23 @@ int pwlr_channel_means(void *session, unsigned x, unsigned y, unsigned w, unsign
     return -1;
   }
   PwLayout layout;
-  if (!pwlr_layout_of(R, &layout, error)) return 0;
+  if (!pwlr_layout_of(R, 100, 8, &layout, error)) return 0;
   if (layout.mosaic) pwlr_channel_means_of<true>(R, layout, x, y, x + w, y + h, out);
   else pwlr_channel_means_of<false>(R, layout, x, y, x + w, y + h, out);
   return 1;
 }
 
+} /* extern "C" */
+
 /* The statistics of unpacked RAW data: 1 with *out filled, 0 when the layout is not one they are
  * made for (error says which). `L` and `lv` are work space (one PwLayout, four PwLevels) and
  * `bright` has room for one byte per column of the visible image. Allocates nothing and throws
  * nothing. */
-static int pwlr_statistics_of(const libraw_rawdata_t &R, PwLayout *L, PwLevels *lv,
-                              unsigned char *bright, pwlr_stats *out, char *error) {
-  if (!pwlr_layout_of(R, L, error)) return 0;
+template <bool count_marks>
+static int pwlr_statistics_of(const libraw_rawdata_t &R, unsigned clip_percent, unsigned shadow_ev,
+                              PwLayout *L, PwLevels *lv, unsigned char *bright, pwlr_stats *out,
+                              char *error) {
+  if (!pwlr_layout_of(R, clip_percent, shadow_ev, L, error)) return 0;
   const libraw_image_sizes_t &S = R.sizes;
   const libraw_colordata_t &C = R.color;
   const unsigned width = L->width, height = L->height;
@@ -859,6 +874,7 @@ static int pwlr_statistics_of(const libraw_rawdata_t &R, PwLayout *L, PwLevels *
       const bool in_cells = row / cell < cells_y;
       if (in_cells && row % cell == 0) memset(bright, 0, cells_x);
       unsigned k = 0; /* col % fcols */
+      unsigned cx = 0, in = 0; /* col / cell and col % cell */
       for (unsigned col = 0; col < width; col++) {
         const unsigned c4 = colours[k];
         if (++k == fcols) k = 0;
@@ -869,10 +885,9 @@ static int pwlr_statistics_of(const libraw_rawdata_t &R, PwLayout *L, PwLevels *
         const unsigned above = v > black ? v - black : 0;
         out->histogram[ch][l.bin[above]]++;
         if (v >= l.white) out->clipped[ch]++;
-        if (above >= l.shadow && in_cells) {
-          const unsigned cx = col / cell;
-          if (cx < cells_x) bright[cx] = 1;
-        }
+        if (count_marks && v >= l.mark) out->marked[ch]++;
+        if (above >= l.deep && in_cells && cx < cells_x) bright[cx] = 1;
+        if (++in == cell) { in = 0; cx++; }
       }
       if (in_cells && row % cell == cell - 1)
         for (unsigned cx = 0; cx < cells_x; cx++)
@@ -899,34 +914,49 @@ static int pwlr_statistics_of(const libraw_rawdata_t &R, PwLayout *L, PwLevels *
           const unsigned above = v > black ? v - black : 0;
           out->histogram[c][l.bin[above]]++;
           if (v >= l.white) out->clipped[c]++;
-          if (above >= l.shadow) dark = false;
+          if (count_marks && v >= l.mark) out->marked[c]++;
+          if (above >= l.deep) dark = false;
         }
         if (dark) out->deep_shadows++;
       }
     }
     out->shadow_pixels = (unsigned long long)width * height;
   }
-  for (int c = 0; c < 3; c++)
+  for (int c = 0; c < 3; c++) {
     for (int b = 0; b < 256; b++) out->pixels[c] += out->histogram[c][b];
+    if (!count_marks) out->marked[c] = out->clipped[c];
+  }
   return 1;
 }
+
+extern "C" {
 
 /* Returns 1 with *out filled; 0 when the file's RAW data has a layout the statistics are not made
  * for (error says which); -1 on an internal failure. It calls no LibRaw function and uses no
  * exceptions (the work buffers are allocated with nothrow). */
-int pwlr_statistics(void *session, pwlr_stats *out, char *error) {
+int pwlr_statistics(void *session, unsigned clip_percent, unsigned shadow_ev, pwlr_stats *out,
+                    char *error) {
   memset(out, 0, sizeof *out);
   error[0] = 0;
   PwSession *s = (PwSession *)session;
   if (!s || !s->lr) { strcpy(error, "statistics: no session"); return -1; }
   if (s->spent) { strcpy(error, PWLR_SPENT_TEXT); return -1; }
+  if (clip_percent < 90 || clip_percent > 100 || shadow_ev < 5 || shadow_ev > 12) {
+    strcpy(error, "levels out of range");
+    return -1;
+  }
   const libraw_rawdata_t &R = s->lr->imgdata.rawdata;
   PwLayout *layout = new (std::nothrow) PwLayout;
   PwLevels *lv = new (std::nothrow) PwLevels[4];
   unsigned char *bright = new (std::nothrow) unsigned char[(size_t)R.sizes.width + 1];
   int result = -1;
-  if (layout && lv && bright) result = pwlr_statistics_of(R, layout, lv, bright, out, error);
-  else strcpy(error, "statistics: out of memory");
+  if (layout && lv && bright) {
+    /* At the white level both counts are the same, so count only once per photosite. */
+    if (clip_percent == 100)
+      result = pwlr_statistics_of<false>(R, clip_percent, shadow_ev, layout, lv, bright, out, error);
+    else
+      result = pwlr_statistics_of<true>(R, clip_percent, shadow_ev, layout, lv, bright, out, error);
+  } else strcpy(error, "statistics: out of memory");
   delete layout;
   delete[] lv;
   delete[] bright;
@@ -941,7 +971,7 @@ int pwlr_statistics(void *session, pwlr_stats *out, char *error) {
  * ceil(height / cell) cells, one byte each, row by row; a cell at the right or bottom edge is
  * judged on the photosites it holds. Same data, levels and layout checks as the statistics:
  * - bit 0, 1, 2 (PWLR_MAP_CLIPPED << channel): at least one photosite of R, G, B (both greens of
- *   a mosaic are G) in the cell has a raw value at or above the white level, before white
+ *   a mosaic are G) in the cell has a raw value at or above the clipping level, before white
  *   balance;
  * - bit 3 (PWLR_MAP_DEEP): every photosite of the cell, in every channel, is below the
  *   deep-shadow limit above black;
@@ -949,13 +979,35 @@ int pwlr_statistics(void *session, pwlr_stats *out, char *error) {
 static const unsigned char PWLR_MAP_CLIPPED = 1;
 static const unsigned char PWLR_MAP_DEEP = 8;
 
-/* Fills `map` (cells_x x cells_y bytes, already checked) from the RAW data. The map's own row is
- * the work space of a row of cells: it starts as "deep shadows, nothing clipped" and every
- * photosite of the cell can only add a clipped bit or clear the deep-shadow bit. */
-static void pwlr_clipping_map_of(const libraw_rawdata_t &R, const PwLayout &L, unsigned cells_x,
-                                 unsigned char *map) {
+struct PwMapLevels {
+  unsigned black, mark, deep, clipped_bit;
+};
+
+/* Checks the layout, sets the map's dimensions and fills the buffer if supplied.
+ * The map's own row is the work space of a row of cells: it starts as "deep shadows, nothing
+ * clipped" and every photosite of the cell can only add a clipped bit or clear the deep-shadow
+ * bit. */
+static int pwlr_clipping_map_of(const libraw_rawdata_t &R, unsigned clip_percent, unsigned shadow_ev,
+                                PwLayout &L, unsigned char *map, size_t length, unsigned *out_cell,
+                                unsigned *out_width, unsigned *out_height, char *error) {
+  if (!pwlr_layout_of(R, clip_percent, shadow_ev, &L, error)) return 0;
   const libraw_image_sizes_t &S = R.sizes;
   const unsigned width = L.width, height = L.height, cell = L.cell;
+  const unsigned cells_x = (width + cell - 1) / cell;
+  const unsigned cells_y = (height + cell - 1) / cell;
+  *out_cell = cell;
+  *out_width = cells_x;
+  *out_height = cells_y;
+  if (!map) return 1;
+  if (length != (size_t)cells_x * cells_y) {
+    strcpy(error, "clipping map: the buffer's length is not the map's size");
+    return -1;
+  }
+  PwMapLevels levels[4];
+  for (unsigned c = 0; c < 4; c++) {
+    const PwLimits &l = L.lim[c];
+    levels[c] = {l.black, l.mark, l.deep, (unsigned)PWLR_MAP_CLIPPED << (c == 3 ? 1 : c)};
+  }
   const unsigned *prow = 0;
   if (L.mosaic) {
     const size_t pitch = S.raw_pitch / 2;
@@ -971,14 +1023,13 @@ static void pwlr_clipping_map_of(const libraw_rawdata_t &R, const PwLayout &L, u
       for (unsigned col = 0; col < width; col++) {
         const unsigned c4 = colours[k];
         if (++k == L.fcols) k = 0;
-        const PwLimits &l = L.lim[c4];
-        const unsigned ch = c4 == 3 ? 1 : c4;
+        const PwMapLevels &l = levels[c4];
         const unsigned v = src[col];
         const unsigned black = l.black + (prow ? prow[col % L.pcols] : 0);
         const unsigned above = v > black ? v - black : 0;
         unsigned char m = cells[cx];
-        if (v >= l.white) m = (unsigned char)(m | (PWLR_MAP_CLIPPED << ch));
-        if (above >= l.shadow) m = (unsigned char)(m & ~PWLR_MAP_DEEP);
+        if (v >= l.mark) m = (unsigned char)(m | l.clipped_bit);
+        if (above >= l.deep) m = (unsigned char)(m & ~PWLR_MAP_DEEP);
         cells[cx] = m;
         if (++in == cell) { in = 0; cx++; }
       }
@@ -999,18 +1050,19 @@ static void pwlr_clipping_map_of(const libraw_rawdata_t &R, const PwLayout &L, u
         const unsigned extra = prow ? prow[col % L.pcols] : 0;
         unsigned char m = cells[cx];
         for (unsigned c = 0; c < 3; c++) {
-          const PwLimits &l = L.lim[c];
+          const PwMapLevels &l = levels[c];
           const unsigned v = src[c];
           const unsigned black = l.black + extra;
           const unsigned above = v > black ? v - black : 0;
-          if (v >= l.white) m = (unsigned char)(m | (PWLR_MAP_CLIPPED << c));
-          if (above >= l.shadow) m = (unsigned char)(m & ~PWLR_MAP_DEEP);
+          if (v >= l.mark) m = (unsigned char)(m | l.clipped_bit);
+          if (above >= l.deep) m = (unsigned char)(m & ~PWLR_MAP_DEEP);
         }
         cells[cx] = m;
         if (++in == cell) { in = 0; cx++; }
       }
     }
   }
+  return 1;
 }
 
 /* The clipping map, in two calls. With map == NULL: the layout checks only, and *cell, *width and
@@ -1020,8 +1072,8 @@ static void pwlr_clipping_map_of(const libraw_rawdata_t &R, const PwLayout &L, u
  * (error says which, as pwlr_statistics); -1 on an internal failure. It calls no LibRaw function,
  * uses no exceptions (the work space is allocated with nothrow) and keeps no pointer to the
  * buffer. */
-int pwlr_clipping_map(void *session, unsigned char *map, size_t length, unsigned *cell,
-                      unsigned *width, unsigned *height, char *error) {
+int pwlr_clipping_map(void *session, unsigned clip_percent, unsigned shadow_ev, unsigned char *map,
+                      size_t length, unsigned *cell, unsigned *width, unsigned *height, char *error) {
   *cell = 0;
   *width = 0;
   *height = 0;
@@ -1029,26 +1081,15 @@ int pwlr_clipping_map(void *session, unsigned char *map, size_t length, unsigned
   PwSession *s = (PwSession *)session;
   if (!s || !s->lr) { strcpy(error, "clipping map: no session"); return -1; }
   if (s->spent) { strcpy(error, PWLR_SPENT_TEXT); return -1; }
+  if (clip_percent < 90 || clip_percent > 100 || shadow_ev < 5 || shadow_ev > 12) {
+    strcpy(error, "levels out of range");
+    return -1;
+  }
   const libraw_rawdata_t &R = s->lr->imgdata.rawdata;
   PwLayout *layout = new (std::nothrow) PwLayout;
   if (!layout) { strcpy(error, "clipping map: out of memory"); return -1; }
-  int result = pwlr_layout_of(R, layout, error);
-  if (result == 1) {
-    const unsigned c = layout->cell;
-    const unsigned cells_x = (layout->width + c - 1) / c;
-    const unsigned cells_y = (layout->height + c - 1) / c;
-    *cell = c;
-    *width = cells_x;
-    *height = cells_y;
-    if (map) {
-      if (length != (size_t)cells_x * cells_y) {
-        strcpy(error, "clipping map: the buffer's length is not the map's size");
-        result = -1;
-      } else {
-        pwlr_clipping_map_of(R, *layout, cells_x, map);
-      }
-    }
-  }
+  int result = pwlr_clipping_map_of(R, clip_percent, shadow_ev, *layout, map, length, cell, width,
+                                   height, error);
   delete layout;
   return result;
 }

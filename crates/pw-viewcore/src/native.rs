@@ -1324,6 +1324,7 @@ mod tests {
             histogram: [[0; 256]; 3],
             pixels: [100, 200, 100],
             clipped: [1, 50, 0],
+            marked: [1, 50, 0],
             shadow_pixels: 400,
             deep_shadows: 40,
         };
