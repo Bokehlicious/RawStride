@@ -12,7 +12,8 @@
   change §3.4's range to −2 to +3 EV and make the shadows a display mode for the session. W4's
 questions (§4.5) were answered on 2026-11-26 and W6's W6-Q1–W6-Q8 on 2026-11-28, all as proposed
 (§4.6); W6 hand-checked and approved by the owner on 2026-11-28 with no change (§4.6). W7's
-W7-Q1–W7-Q10 answered by the owner on 2026-11-28, all as proposed (§4.7).
+W7-Q1–W7-Q10 answered by the owner on 2026-11-28, all as proposed (§4.7); W7 hand-checked and
+approved by the owner on 2026-11-28 with no change (§4.7).
 - Date: 2026-11-18
 - Related:
   - ADR 0006 §2 (decode settings identical everywhere; the view already uses PPG instead of its
@@ -907,6 +908,13 @@ What the code says today (reviewer, 2026-11-28, code read):
 | W7-Q8 | When a change applies, and when it goes wrong | At **Save** in Settings, not while a slider is dragged. The shown image's statistics, clipping map and focus map are made again; the kept clipping and focus maps and the inspector's kept histograms (`KEPT_HISTOGRAMS`) are dropped, since their shares depend on the levels. Cancel changes nothing. A missing or invalid value in `settings.txt` becomes its default, as the other settings. |
 | W7-Q9 | The texts | When a level is not its default, the lines under the histogram name it, for example "Clipped at 95 %: R … G … B …" and "Deep shadows (6 EV): …"; at the defaults the texts are as today. |
 | W7-Q10 | The page Preview | Two new sections: **Marks** (clipping level, deep shadows, focus threshold, the three colours, and the note of W7-Q3) and **Histogram** (the scale). The page's Restore Defaults also restores them. W7 adds no key. |
+
+**W7's hand check (owner, 2026-11-28, the build of T359):** approved as built, with no change: the
+sections Marks and Histogram of the page Preview, the clipping and deep-shadow levels on RAW files
+and their texts, JPEG and TIFF unchanged, the focus threshold, the eight colours in the preview and
+the compare, and the EV scale in the preview and the inspector were checked. Raised at the hand
+check, not a fault of W7: the Settings window is getting hard to read as pages and sections are
+added; a clearer layout is proposed in ADR 0017 before W8.
 
 ## 5. Steps
 
