@@ -11,7 +11,8 @@
   check"). W5's W5-Q1–W5-Q9 answered by the owner on 2026-11-25, all as proposed (§4.4); they
   change §3.4's range to −2 to +3 EV and make the shadows a display mode for the session. W4's
 questions (§4.5) were answered on 2026-11-26 and W6's W6-Q1–W6-Q8 on 2026-11-28, all as proposed
-(§4.6); W6 hand-checked and approved by the owner on 2026-11-28 with no change (§4.6).
+(§4.6); W6 hand-checked and approved by the owner on 2026-11-28 with no change (§4.6). W7's
+W7-Q1–W7-Q10 answered by the owner on 2026-11-28, all as proposed (§4.7).
 - Date: 2026-11-18
 - Related:
   - ADR 0006 §2 (decode settings identical everywhere; the view already uses PPG instead of its
@@ -266,8 +267,11 @@ A prerequisite: `Session::render_region_with` fails on every RAF file tried (bac
 - In Settings (U8's page or the Preview page): the **clipping level** as a share of the white level
   (100 % today), the **deep-shadow level** (1/256 today), the **focus threshold** (160 today) and the
   **colours** of the marks (red, blue, green today; the focus point's colour, §3.9, is added).
-- The histogram (U7) gets a choice between a **linear** and an **EV (logarithmic)** horizontal axis,
-  so the headroom below clipping can be read in stops.
+- The histogram (U7) gets a choice between its **standard** axis (today's, on an sRGB-like curve;
+  "linear" until W7-Q6) and an **EV (logarithmic)** horizontal axis, so the headroom below
+  clipping can be read in stops.
+- W7's answers (§4.7, owner 2026-11-28): the levels apply to RAW data only and not to auto
+  exposure; the colours are chosen from eight named colours; a change applies at Save.
 
 ### 3.8 The camera's crop frame
 
@@ -866,6 +870,43 @@ nothing measurable and they stay read there (§4.6, "Cost with everything off");
 on the key W showed only its first press (61.5 ms to the first change, 114 ms settled) and no
 change or work in the program after it; taken as the measurement's, not the program's (the owner
 saw W work by hand), as for W5's Ctrl+↑, and not measured again (owner). **W6 is done.**
+
+### 4.7 W7's questions (answered by the owner, 2026-11-28, all as proposed)
+
+Thresholds, colours and the histogram scale (§3.7). W7 changes no render: only what the
+measurements count, how the marks are drawn and how the histogram's axis is drawn. Batch and import
+do not apply. Each proposal below also answers the edge cases of `docs/tasks/README.md` ("Edge
+cases before the tasks") where they apply.
+
+What the code says today (reviewer, 2026-11-28, code read):
+
+- The clipping level is the white level of each CFA colour (`linear_max`, else `maximum`) and the
+  deep-shadow level 1/256 of the span above black (8 EV below the white level), both worked out in
+  `pwlr.cpp` (`pwlr_limits`) and used by the statistics, the clipping map and the exposure means.
+  A JPEG's or TIFF's statistics and clipping map count 255 as clipped and 0 in every channel as
+  deep shadow (`Statistics::of_rgb8`, `ClippingMap::of_rgb8` in `backend.rs`).
+- The focus threshold `FocusMap::FOCUS_THRESHOLD` = 160 is applied when the focus map is made
+  (`FocusMap::of_rgb8`); the map holds only the marked bit, so another threshold needs a new map.
+- The colours are constants: `HIGHLIGHT_RGBA` red and `SHADOW_RGBA` blue (`clipping.rs`),
+  `FOCUS_RGBA` green (`focus.rs`).
+- The histogram's horizontal axis is **not linear**: the shim bins the RAW values on an sRGB-like
+  curve (`pwlr_curve`), and a JPEG's or TIFF's bins are its own 8-bit values. §3.7's "linear" means
+  this axis.
+- The page Preview of Settings has the sections Sharpening, Shadows and Exposure, and one Restore
+  Defaults.
+
+| # | Question | Answer |
+|---|---|---|
+| W7-Q1 | The clipping level | A setting, **90–100 % of the white level in steps of 1 %, default 100 %**. It sets what the red mark and the "Clipped" shares under the histogram count (RAW data). Auto exposure's rule (A-Q11: 0 EV when more than 0.1 % is clipped) and its means keep the real white level, so the setting never changes the exposure. |
+| W7-Q2 | The deep-shadow level | A setting in **EV below the white level, 5–12 EV in steps of 1 EV, default 8 EV** (today's 1/256). It sets what the blue mark and the "Deep shadows" share count (RAW data); the exposure means keep today's 1/256. |
+| W7-Q3 | JPEG and TIFF | They keep 255 and 0: the two levels apply to RAW data only (the embedded JPEG, a JPEG file and a TIFF have no white level above their own top value). A short note on the settings page says so. |
+| W7-Q4 | The focus threshold | A setting, **40–400 in steps of 10, default 160**; lower marks more. After a change the shown image's focus map is made again (a new half-size render by the focus job, as when the marking is turned on); the other kept maps are dropped. |
+| W7-Q5 | The colours | Three settings (clipped highlights, deep shadows, focus marking), each chosen from a **fixed list of eight named colours: Red, Orange, Yellow, Green, Cyan, Blue, Magenta, White**; defaults Red, Blue, Green. The same colour may be chosen twice. No free colour picker (egui's picker has texts of its own outside the text modules, rule 13). The focus point's colour (§3.9) is added to the same section by W9. |
+| W7-Q6 | The histogram's scale | A choice between **"Standard"** (today's axis) and **"EV"**, not "linear" and "EV" (§3.7 is corrected). A setting on the page Preview, used by the preview's histogram and the inspector's; default Standard. |
+| W7-Q7 | The EV axis | The right edge is clipping (0 EV), the left edge the deep-shadow level of W7-Q2 (−8 EV by default), with a thin line at every whole EV. Values below the left edge are drawn in the leftmost bar. The axis is made from the existing 256 bins in `pw-loupe` (each bin's value turned back into linear light and into EV), so the shim is not changed; below about −7 EV the bars are coarse (one bin spans a quarter of an EV or more), which is accepted. A JPEG or TIFF is drawn the same way, relative to its own top value. |
+| W7-Q8 | When a change applies, and when it goes wrong | At **Save** in Settings, not while a slider is dragged. The shown image's statistics, clipping map and focus map are made again; the kept clipping and focus maps and the inspector's kept histograms (`KEPT_HISTOGRAMS`) are dropped, since their shares depend on the levels. Cancel changes nothing. A missing or invalid value in `settings.txt` becomes its default, as the other settings. |
+| W7-Q9 | The texts | When a level is not its default, the lines under the histogram name it, for example "Clipped at 95 %: R … G … B …" and "Deep shadows (6 EV): …"; at the defaults the texts are as today. |
+| W7-Q10 | The page Preview | Two new sections: **Marks** (clipping level, deep shadows, focus threshold, the three colours, and the note of W7-Q3) and **Histogram** (the scale). The page's Restore Defaults also restores them. W7 adds no key. |
 
 ## 5. Steps
 
