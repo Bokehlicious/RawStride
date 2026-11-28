@@ -14486,7 +14486,8 @@ fn draw_tree(
             continue;
         };
 
-        let id = ui.make_persistent_id(&node.path);
+        // Salted as the lists' rows are, so the same folder in a list is another row.
+        let id = ui.make_persistent_id(("library-tree", &node.path));
         let sense = if node.expandable {
             egui::Sense::click()
         } else {
@@ -14611,7 +14612,9 @@ fn draw_folder_list(
             let mut has_focus = false;
             for entry in list.entries() {
                 let (_, rect) = ui.allocate_space(size);
-                let id = ui.make_persistent_id(&entry.path);
+                // Every scroll area's content has the same id scope, so the list's salt keeps a
+                // folder in both Favourites and Recent (or the tree) two rows (T361 hand check).
+                let id = ui.make_persistent_id((salt, &entry.path));
                 // A missing entry retains its context menu but has no primary action.
                 let sense = if entry.exists {
                     egui::Sense::click()
