@@ -115,7 +115,9 @@ use pw_loupe::{
     value_choices,
 };
 use pw_loupe::{FolderWatcher, WatchEvent};
-use pw_loupe::{HISTOGRAM_BINS, HistogramPanel, HistogramText, histogram_panel, histogram_text};
+use pw_loupe::{
+    HISTOGRAM_BINS, HistogramPanel, HistogramScale, HistogramText, histogram_panel, histogram_text,
+};
 use pw_loupe::{HistogramInspector, HistogramReader, HistogramReads};
 use pw_loupe::{ImportPosition, ImportTabs, PlacedInFolder, with_placed};
 use pw_loupe::{
@@ -2158,6 +2160,7 @@ impl Loupe {
                 levels: chosen.shell.levels,
                 focus_threshold: chosen.shell.focus_threshold,
                 mark_colours: chosen.shell.mark_colours,
+                histogram_scale: chosen.shell.histogram_scale,
                 ..self.settings.shell.clone()
             },
             ..chosen
@@ -2498,6 +2501,8 @@ impl Loupe {
                                     &mut chosen.shell.focus_threshold,
                                     &mut chosen.shell.mark_colours,
                                 );
+                                ui.add_space(PANEL_ROW_SPACING);
+                                draw_histogram_section(ui, &mut chosen.shell.histogram_scale);
                             }
                         }
                     });
@@ -2546,6 +2551,7 @@ impl Loupe {
             chosen.shell.levels = Levels::DEFAULT;
             chosen.shell.focus_threshold = FocusMap::FOCUS_THRESHOLD;
             chosen.shell.mark_colours = MarkColours::DEFAULT;
+            chosen.shell.histogram_scale = HistogramScale::default();
         }
         for click in layout_clicks {
             let layout = &mut chosen.editor_layout;
@@ -7028,7 +7034,7 @@ impl Loupe {
             (Some((path, statistics)), Some(image)) if path == image => statistics.as_ref(),
             _ => None,
         };
-        histogram_panel(statistics)
+        histogram_panel(statistics, self.settings.shell.histogram_scale)
     }
 
     /// Whether the active tab shows the preview (ADR 0017 §2.2, T111).
@@ -10158,7 +10164,11 @@ impl Loupe {
                 let image = inspector_subject(self.tabs.active(), cwd.as_deref());
                 // The inspector's own statistics, the preview's included (U7c-Q1, T144).
                 let histogram = image.as_deref().map_or(HistogramPanel::Reading, |image| {
-                    self.histograms.shown(image, self.display_mode)
+                    self.histograms.shown(
+                        image,
+                        self.display_mode,
+                        self.settings.shell.histogram_scale,
+                    )
                 });
                 let (exif, metadata) = (&self.exif, &self.metadata);
                 let mut toggled = [false; 3];
@@ -11465,6 +11475,25 @@ fn draw_marks_section(
     );
     draw_mark_colour(ui, SettingsText::ShadowColour, &mut mark_colours.shadows);
     draw_mark_colour(ui, SettingsText::FocusColour, &mut mark_colours.focus);
+}
+
+/// The Histogram section of the Settings page Preview (ADR 0027 §4.7, T359).
+fn draw_histogram_section(ui: &mut egui::Ui, scale: &mut HistogramScale) {
+    ui.heading(settings_text(SettingsText::HistogramHeading));
+    let label = ui.add(egui::Label::new(settings_text(SettingsText::HistogramScale)).wrap());
+    ui.horizontal_wrapped(|ui| {
+        for (value, text) in [
+            (HistogramScale::Standard, SettingsText::HistogramStandard),
+            (HistogramScale::Ev, SettingsText::HistogramEv),
+        ] {
+            ui.radio_value(scale, value, settings_text(text))
+                .labelled_by(label.id);
+        }
+    });
+    ui.add(
+        egui::Label::new(egui::RichText::new(settings_text(SettingsText::HistogramNote)).small())
+            .wrap(),
+    );
 }
 
 fn draw_mark_colour(ui: &mut egui::Ui, label: SettingsText, colour: &mut MarkColour) {
@@ -14340,6 +14369,11 @@ fn draw_histogram(ui: &mut egui::Ui, panel: &HistogramPanel) {
             mesh.add_colored_rect(bar, colour);
         }
         painter.add(egui::Shape::mesh(mesh));
+    }
+    let tick_stroke = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(40));
+    for &tick in &view.ticks {
+        let x = rect.left() + tick * rect.width();
+        painter.vline(x, rect.y_range(), tick_stroke);
     }
     ui.add_space(PANEL_ROW_SPACING);
     ui.add(egui::Label::new(egui::RichText::new(histogram_text(view.source)).weak()).wrap());

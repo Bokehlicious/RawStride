@@ -22,6 +22,7 @@ use pw_viewcore::{FocusMap, Levels, Sharpening, shadows};
 use crate::clipping::{MarkColour, MarkColours};
 use crate::editor::EditorSection;
 use crate::editor_layout::{EditorItem, EditorLayout, section_from_name, section_name};
+use crate::histogram::HistogramScale;
 use crate::shell::{
     ColumnState, DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, KEY_ACTION_WIDTH_DEFAULT, Theme,
 };
@@ -102,6 +103,7 @@ const FOCUS_THRESHOLD: &str = "focus_threshold";
 const HIGHLIGHT_COLOUR: &str = "highlight_colour";
 const SHADOW_COLOUR: &str = "shadow_colour";
 const FOCUS_COLOUR: &str = "focus_colour";
+const HISTOGRAM_SCALE: &str = "histogram_scale";
 /// The companion suffixes by default (U9-Q10).
 const DEFAULT_COMPANION_SUFFIXES: [&str; 3] = ["dop", "pp3", "on1"];
 /// The keys of the metadata window's sections, open or collapsed (ADR 0017 U10-Q6, T123).
@@ -283,6 +285,7 @@ pub struct ShellSettings {
     pub levels: Levels,
     pub focus_threshold: u16,
     pub mark_colours: MarkColours,
+    pub histogram_scale: HistogramScale,
 }
 
 /// The library's lists as `settings.txt` keeps them (T135, U4-Q3, U4-Q4): the favourites in the
@@ -364,6 +367,7 @@ impl Default for ShellSettings {
             levels: Levels::DEFAULT,
             focus_threshold: FocusMap::FOCUS_THRESHOLD,
             mark_colours: MarkColours::DEFAULT,
+            histogram_scale: HistogramScale::default(),
         }
     }
 }
@@ -690,6 +694,16 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     }
                 };
             }
+            HISTOGRAM_SCALE => {
+                shell.histogram_scale = match value {
+                    "standard" => HistogramScale::Standard,
+                    "ev" => HistogramScale::Ev,
+                    _ => {
+                        problems.push(bad("standard or ev"));
+                        HistogramScale::default()
+                    }
+                };
+            }
             // An empty value is no template and no problem; anything but a full path is one
             // problem and no template (T295).
             IMPORT_TEMPLATE if value.is_empty() => shell.import_template = None,
@@ -944,6 +958,11 @@ fn shell_lines(shell: &ShellSettings) -> String {
         mark_colour_value(shell.mark_colours.shadows),
         mark_colour_value(shell.mark_colours.focus)
     ));
+    let scale = match shell.histogram_scale {
+        HistogramScale::Standard => "standard",
+        HistogramScale::Ev => "ev",
+    };
+    text.push_str(&format!("{HISTOGRAM_SCALE} = {scale}\n"));
     text
 }
 
@@ -1311,6 +1330,7 @@ mod tests {
     use crate::clipping::{MarkColour, MarkColours};
     use crate::editor::EditorSection;
     use crate::editor_layout::{EditorItem, EditorLayout};
+    use crate::histogram::HistogramScale;
     use crate::shell::{ColumnState, Theme};
     use crate::sort::{SORT_KEYS, SortKey, SortOrder};
 
@@ -1431,7 +1451,7 @@ mod tests {
              thumbnail_buttons = true\n\
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\nshadows_amount = 50\n\
              auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
+             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
         );
     }
 
@@ -1648,6 +1668,7 @@ mod tests {
                 shadows: MarkColour::Cyan,
                 focus: MarkColour::Magenta,
             },
+            histogram_scale: HistogramScale::Ev,
         }
     }
 
@@ -2644,7 +2665,7 @@ mod tests {
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
                      clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
                 )),
                 "{text}"
             );
@@ -2812,7 +2833,7 @@ mod tests {
                 text.ends_with(&format!(
                     "\nsharpen_threshold = 2\nshadows_amount = {shadows_amount}\n\
                      auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
                 )),
                 "{text}"
             );
@@ -2864,7 +2885,7 @@ mod tests {
             assert!(text.ends_with(&format!(
                 "\nshadows_amount = 50\nauto_exposure_at_start = {auto_exposure_at_start}\n\
                  clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
+                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2916,7 +2937,7 @@ mod tests {
             assert!(text.ends_with(&format!(
                 "\nauto_exposure_at_start = true\nclip_level = {clip_percent}\n\
                  deep_shadow_ev = {shadow_ev}\nfocus_threshold = {focus_threshold}\n\
-                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
+                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2979,7 +3000,7 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.ends_with(&format!(
                 "focus_threshold = 160\nhighlight_colour = {value}\n\
-                 shadow_colour = {value}\nfocus_colour = {value}\n"
+                 shadow_colour = {value}\nfocus_colour = {value}\nhistogram_scale = standard\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -3007,6 +3028,52 @@ mod tests {
         let (loaded, problems) = load_settings(&path);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(loaded.shell.mark_colours, MarkColours::DEFAULT);
+    }
+
+    #[test]
+    fn each_histogram_scale_is_written_after_the_focus_colour_and_read_back() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for (histogram_scale, value) in [
+            (HistogramScale::Standard, "standard"),
+            (HistogramScale::Ev, "ev"),
+        ] {
+            let settings = Settings {
+                shell: ShellSettings {
+                    histogram_scale,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.ends_with(&format!(
+                "\nfocus_colour = green\nhistogram_scale = {value}\n"
+            )));
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded.shell.histogram_scale, histogram_scale);
+        }
+    }
+
+    #[test]
+    fn a_bad_histogram_scale_gives_one_problem_and_keeps_standard() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nhistogram_scale = log\n");
+        let (loaded, problems) = load_settings(&path);
+        assert_one_problem_on_line(&problems, 2);
+        assert!(
+            problems[0].contains("expected standard or ev"),
+            "{problems:?}"
+        );
+        assert_eq!(loaded.shell.histogram_scale, HistogramScale::Standard);
+    }
+
+    #[test]
+    fn a_file_without_a_histogram_scale_uses_standard_without_a_problem() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nfocus_colour = blue\n");
+        let (loaded, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.shell.histogram_scale, HistogramScale::Standard);
     }
 
     // ---------- the compare's layout and lock (ADR 0017 §2.2, U6-Q7, U6-Q8, T151) ----------
@@ -3264,7 +3331,7 @@ mod tests {
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
                      clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n"
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
                 )),
                 "{text}"
             );
@@ -3411,7 +3478,7 @@ mod tests {
              shadows_amount = 50\n\
              auto_exposure_at_start = true\n\
              clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\n\
+             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n\
              external_program = Capture One | C:\\Program Files\\Capture One\\CaptureOne.exe\n\
              favourite = {}\n",
             full("Favourite").display()

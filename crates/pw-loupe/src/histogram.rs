@@ -32,6 +32,14 @@ pub const HISTOGRAM_BINS: usize = 256;
 /// height), one per bin.
 pub type HistogramBars = [[f32; HISTOGRAM_BINS]; 3];
 
+/// The horizontal scale of the preview and inspector histograms (ADR 0027 W7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HistogramScale {
+    #[default]
+    Standard,
+    Ev,
+}
+
 /// What the Histogram section shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistogramPanel {
@@ -47,6 +55,8 @@ pub enum HistogramPanel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistogramView {
     pub bars: HistogramBars,
+    /// Whole-stop tick positions as fractions of the histogram's width from the left.
+    pub ticks: Vec<f32>,
     /// Where the numbers come from (G1): RAW data, Embedded JPEG or TIFF.
     pub source: HistogramText,
     /// The share marked in each channel, with the clipping level when applicable.
@@ -56,26 +66,40 @@ pub struct HistogramView {
 }
 
 /// The panel for the statistics of the shown image: `None` while they are not ready.
-pub fn histogram_panel(statistics: Option<&ImageStatistics>) -> HistogramPanel {
+pub fn histogram_panel(
+    statistics: Option<&ImageStatistics>,
+    scale: HistogramScale,
+) -> HistogramPanel {
     match statistics {
         None => HistogramPanel::Reading,
         Some(ImageStatistics::Unavailable) => HistogramPanel::NoHistogram,
         Some(ImageStatistics::Available(statistics)) => {
-            HistogramPanel::Ready(Box::new(histogram_view(statistics)))
+            HistogramPanel::Ready(Box::new(histogram_view(statistics, scale)))
         }
     }
 }
 
 /// The histogram and the lines under it for `statistics`.
-pub fn histogram_view(statistics: &Statistics) -> HistogramView {
+pub fn histogram_view(statistics: &Statistics, scale: HistogramScale) -> HistogramView {
     let [r, g, b] = statistics.marked;
     let Levels {
         clip_percent,
         shadow_ev,
     } = statistics.levels;
+    let (bars, ticks) = match scale {
+        HistogramScale::Standard => (histogram_bars(&statistics.histogram), Vec::new()),
+        HistogramScale::Ev => {
+            let stops = clamped_shadow_ev(shadow_ev);
+            let ticks = (1..stops)
+                .map(|stop| f32::from(stop) / f32::from(stops))
+                .collect();
+            (histogram_bars_ev(&statistics.histogram, shadow_ev), ticks)
+        }
+    };
     let raw = statistics.origin == StatisticsOrigin::RawData;
     HistogramView {
-        bars: histogram_bars(&statistics.histogram),
+        bars,
+        ticks,
         source: histogram_source_text(statistics.origin),
         clipped: if raw && clip_percent != Levels::DEFAULT.clip_percent {
             clipped_at_text(clip_percent, r, g, b)
@@ -106,14 +130,78 @@ pub fn histogram_source_text(origin: StatisticsOrigin) -> HistogramText {
 /// rest; an end bin higher than that is drawn at the full height. A histogram with pixels only in
 /// its end bins is scaled to those.
 pub fn histogram_bars(histogram: &[[u64; HISTOGRAM_BINS]; 3]) -> HistogramBars {
+    histogram_bar_heights(histogram.map(|channel| channel.map(|count| count as f64)))
+}
+
+/// Rebin the histogram to an axis from the deep-shadow level to white in stops (ADR 0027 W7).
+pub fn histogram_bars_ev(histogram: &[[u64; HISTOGRAM_BINS]; 3], shadow_ev: u8) -> HistogramBars {
+    histogram_bar_heights(histogram_counts_ev(histogram, shadow_ev))
+}
+
+fn clamped_shadow_ev(shadow_ev: u8) -> u8 {
+    shadow_ev.clamp(
+        *Levels::SHADOW_EV_RANGE.start(),
+        *Levels::SHADOW_EV_RANGE.end(),
+    )
+}
+
+fn srgb_to_linear(value: f64) -> f64 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn histogram_counts_ev(
+    histogram: &[[u64; HISTOGRAM_BINS]; 3],
+    shadow_ev: u8,
+) -> [[f64; HISTOGRAM_BINS]; 3] {
+    let stops = f64::from(clamped_shadow_ev(shadow_ev));
+    let bins = HISTOGRAM_BINS as f64;
+    let bars_per_stop = bins / stops;
+    // Boundaries in units of one output bar. RAW bins use the sRGB curve. For JPEG and TIFF,
+    // the same intervals approximate the single code values on their own 8-bit scale.
+    let edges: [f64; HISTOGRAM_BINS] = std::array::from_fn(|index| {
+        let ev = srgb_to_linear((index + 1) as f64 / bins).log2().min(0.0);
+        (ev + stops) * bars_per_stop
+    });
+    let mut counts = [[0.0; HISTOGRAM_BINS]; 3];
+    for ([zero, input @ ..], output) in histogram.iter().zip(counts.iter_mut()) {
+        let [first_bar, ..] = output;
+        *first_bar = *zero as f64;
+        for (&count, (&low, &high)) in input.iter().zip(edges.iter().zip(edges.iter().skip(1))) {
+            if count == 0 {
+                continue;
+            }
+            let first = (low.floor() as usize).min(HISTOGRAM_BINS - 1);
+            let last = (high.ceil() as usize)
+                .saturating_sub(1)
+                .min(HISTOGRAM_BINS - 1);
+            for (index, bar) in output.iter_mut().enumerate().take(last + 1).skip(first) {
+                // Bar zero also receives the part of the interval below the axis.
+                let start = if index == 0 {
+                    low
+                } else {
+                    low.max(index as f64)
+                };
+                let end = high.min((index + 1) as f64);
+                *bar += count as f64 * ((end - start) / (high - low));
+            }
+        }
+    }
+    counts
+}
+
+fn histogram_bar_heights(counts: [[f64; HISTOGRAM_BINS]; 3]) -> HistogramBars {
     let mut shares = [[0.0f64; HISTOGRAM_BINS]; 3];
-    for (channel, shares) in histogram.iter().zip(shares.iter_mut()) {
-        let pixels: u64 = channel.iter().sum();
-        if pixels == 0 {
+    for (channel, shares) in counts.iter().zip(shares.iter_mut()) {
+        let pixels: f64 = channel.iter().sum();
+        if pixels == 0.0 {
             continue;
         }
         for (count, share) in channel.iter().zip(shares.iter_mut()) {
-            *share = *count as f64 / pixels as f64;
+            *share = count / pixels;
         }
     }
     let highest = |bins: &[f64]| bins.iter().copied().fold(0.0f64, f64::max);
@@ -692,17 +780,17 @@ impl HistogramInspector {
     /// What the Histogram section shows for `image` (absolute path) in the tab's display mode:
     /// its kept result, or "Reading …" until it comes; a failed read and a stopped reader give
     /// "No histogram for this file" (U7c-Q6).
-    pub fn shown(&self, image: &Path, mode: Source) -> HistogramPanel {
+    pub fn shown(&self, image: &Path, mode: Source, scale: HistogramScale) -> HistogramPanel {
         let source = histogram_source(image, mode);
         if let Some(kept) = self
             .kept
             .iter()
             .find(|kept| kept.path == image && kept.source == source)
         {
-            return histogram_panel(Some(&kept.statistics));
+            return histogram_panel(Some(&kept.statistics), scale);
         }
         if self.is_image(image, source) {
-            return histogram_panel(self.stopped.as_ref());
+            return histogram_panel(self.stopped.as_ref(), scale);
         }
         HistogramPanel::Reading
     }
@@ -806,6 +894,130 @@ mod tests {
     }
 
     #[test]
+    fn standard_bar_heights_preserve_the_channel_normalization_and_end_bins() {
+        let mut histogram = empty();
+        histogram[0][0] = 1;
+        histogram[0][128] = 2;
+        histogram[0][255] = 5;
+        histogram[1][127] = 1;
+        histogram[1][128] = 3;
+        let mut expected = [[0.0; HISTOGRAM_BINS]; 3];
+        expected[0][0] = 1.0 / 6.0;
+        expected[0][128] = 1.0 / 3.0;
+        expected[0][255] = 5.0 / 6.0;
+        expected[1][127] = 1.0 / 3.0;
+        expected[1][128] = 1.0;
+        assert_eq!(histogram_bars(&histogram), expected);
+    }
+
+    #[test]
+    fn srgb_to_linear_inverts_the_raw_curve() {
+        for linear in [0.0_f64, 0.001, 0.003, 0.004, 0.018, 0.18, 0.5, 1.0] {
+            let encoded = if linear <= 0.0031308 {
+                12.92 * linear
+            } else {
+                1.055 * linear.powf(1.0 / 2.4) - 0.055
+            };
+            assert!((srgb_to_linear(encoded) - linear).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn ev_puts_black_and_white_only_in_the_end_bars() {
+        let mut histogram = empty();
+        histogram[0][0] = 400;
+        histogram[1][255] = 200;
+        let mut expected = [[0.0; HISTOGRAM_BINS]; 3];
+        expected[0][0] = 400.0;
+        expected[1][255] = 200.0;
+        for stops in [5, 12] {
+            assert_eq!(histogram_counts_ev(&histogram, stops), expected);
+            assert_eq!(histogram_bars_ev(&histogram, stops)[0][0], 1.0);
+            assert_eq!(histogram_bars_ev(&histogram, stops)[1][255], 1.0);
+        }
+    }
+
+    #[test]
+    fn ev_rebinning_preserves_each_channels_pixel_count() {
+        let histogram = std::array::from_fn(|channel| {
+            std::array::from_fn(|bin| ((bin + 7 * channel) * (bin + 11)) as u64)
+        });
+        for stops in Levels::SHADOW_EV_RANGE {
+            let rebinned = histogram_counts_ev(&histogram, stops);
+            for (input, output) in histogram.iter().zip(rebinned) {
+                let pixels = input.iter().sum::<u64>() as f64;
+                assert!((output.iter().sum::<f64>() - pixels).abs() <= 1e-9 * pixels);
+                assert!(output.iter().all(|count| *count >= 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn ev_shares_bin_128_by_interval_overlap() {
+        let mut histogram = empty();
+        histogram[0][128] = 100;
+        for (stops, first, fraction) in [(8, 184, 0.218), (5, 142, 0.700)] {
+            let counts = histogram_counts_ev(&histogram, stops);
+            for (index, count) in counts[0].iter().enumerate() {
+                if index == first {
+                    assert!((count / 100.0 - fraction).abs() < 1e-3);
+                } else if index == first + 1 {
+                    assert!((count / 100.0 - (1.0 - fraction)).abs() < 1e-3);
+                } else {
+                    assert_eq!(*count, 0.0, "bar {index} at {stops} EV");
+                }
+            }
+            assert!((counts[0].iter().sum::<f64>() - 100.0).abs() <= 1e-7);
+        }
+    }
+
+    #[test]
+    fn ev_bin_1_moves_from_the_left_end_into_the_axis_as_it_widens() {
+        let mut histogram = empty();
+        histogram[0][1] = 100;
+        let at_eight = histogram_counts_ev(&histogram, 8);
+        assert!((at_eight[0][0] - 100.0).abs() <= 1e-7);
+        assert!(at_eight[0][1..].iter().all(|count| *count == 0.0));
+        let at_twelve = histogram_counts_ev(&histogram, 12);
+        for (index, count) in at_twelve[0].iter().enumerate() {
+            assert_eq!(*count > 0.0, (6..=27).contains(&index), "bar {index}");
+        }
+        assert!((at_twelve[0].iter().sum::<f64>() - 100.0).abs() <= 1e-7);
+    }
+
+    #[test]
+    fn ev_ticks_are_in_whole_stops_from_the_statistics_levels() {
+        let mut raw = statistics(StatisticsOrigin::RawData);
+        raw.levels.shadow_ev = 8;
+        assert_eq!(
+            histogram_view(&raw, HistogramScale::Ev).ticks,
+            [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
+        );
+        raw.levels.shadow_ev = 5;
+        let ev = histogram_view(&raw, HistogramScale::Ev);
+        assert_eq!(ev.ticks, [0.2, 0.4, 0.6, 0.8]);
+        assert_eq!(ev.bars, histogram_bars_ev(&raw.histogram, 5));
+        let standard = histogram_view(&raw, HistogramScale::Standard);
+        assert!(standard.ticks.is_empty());
+        assert_eq!(standard.bars, histogram_bars(&raw.histogram));
+        assert_eq!(ev.deep_shadows, standard.deep_shadows);
+        assert_eq!(ev.clipped, standard.clipped);
+    }
+
+    #[test]
+    fn ev_bars_and_ticks_clamp_out_of_range_shadow_levels() {
+        let mut raw = statistics(StatisticsOrigin::RawData);
+        for (outside, limit) in [(3, 5), (20, 12)] {
+            raw.levels.shadow_ev = limit;
+            let expected = histogram_view(&raw, HistogramScale::Ev);
+            raw.levels.shadow_ev = outside;
+            let actual = histogram_view(&raw, HistogramScale::Ev);
+            assert_eq!(actual.bars, expected.bars);
+            assert_eq!(actual.ticks, expected.ticks);
+        }
+    }
+
+    #[test]
     fn the_source_text_names_where_the_numbers_come_from() {
         assert_eq!(
             histogram_source_text(StatisticsOrigin::RawData),
@@ -823,7 +1035,10 @@ mod tests {
 
     #[test]
     fn the_view_has_the_bars_the_source_and_the_share_texts() {
-        let view = histogram_view(&statistics(StatisticsOrigin::RawData));
+        let view = histogram_view(
+            &statistics(StatisticsOrigin::RawData),
+            HistogramScale::Standard,
+        );
         assert_eq!(view.source, HistogramText::RawData);
         assert_eq!(view.clipped, "Clipped: R 0.12 %  G 3.40 %  B 0.00 %");
         assert_eq!(view.deep_shadows, "Deep shadows: 1.25 %");
@@ -834,9 +1049,15 @@ mod tests {
         // blue is only in the top bin, drawn at the full height
         assert_eq!(view.bars[2][255], 1.0);
 
-        let view = histogram_view(&statistics(StatisticsOrigin::EmbeddedJpeg));
+        let view = histogram_view(
+            &statistics(StatisticsOrigin::EmbeddedJpeg),
+            HistogramScale::Standard,
+        );
         assert_eq!(view.source, HistogramText::EmbeddedJpeg);
-        let view = histogram_view(&statistics(StatisticsOrigin::Tiff));
+        let view = histogram_view(
+            &statistics(StatisticsOrigin::Tiff),
+            HistogramScale::Standard,
+        );
         assert_eq!(view.source, HistogramText::Tiff);
     }
 
@@ -845,7 +1066,7 @@ mod tests {
         let mut raw = statistics(StatisticsOrigin::RawData);
         raw.clipped = [0.0; 3];
         raw.levels.clip_percent = 95;
-        let view = histogram_view(&raw);
+        let view = histogram_view(&raw, HistogramScale::Standard);
         assert_eq!(
             view.clipped,
             "Clipped at 95 %: R 0.12 %  G 3.40 %  B 0.00 %"
@@ -854,7 +1075,7 @@ mod tests {
 
         raw.levels.clip_percent = Levels::DEFAULT.clip_percent;
         raw.levels.shadow_ev = 6;
-        let view = histogram_view(&raw);
+        let view = histogram_view(&raw, HistogramScale::Standard);
         assert_eq!(view.clipped, "Clipped: R 0.12 %  G 3.40 %  B 0.00 %");
         assert_eq!(view.deep_shadows, "Deep shadows (6 EV): 1.25 %");
     }
@@ -864,7 +1085,7 @@ mod tests {
         for origin in [StatisticsOrigin::EmbeddedJpeg, StatisticsOrigin::Tiff] {
             let mut statistics = statistics(origin);
             statistics.levels = CHOSEN_LEVELS;
-            let view = histogram_view(&statistics);
+            let view = histogram_view(&statistics, HistogramScale::Standard);
             assert_eq!(view.clipped, "Clipped: R 0.12 %  G 3.40 %  B 0.00 %");
             assert_eq!(view.deep_shadows, "Deep shadows: 1.25 %");
         }
@@ -954,7 +1175,7 @@ mod tests {
     }
 
     fn ready(share: f64) -> HistogramPanel {
-        histogram_panel(Some(&found(share)))
+        histogram_panel(Some(&found(share)), HistogramScale::Standard)
     }
 
     /// Asks for `path` and lets the delay pass, so its read is sent; returns the time after.
@@ -983,7 +1204,10 @@ mod tests {
         assert!(!histograms.needs_read);
         histograms.set_levels(CHOSEN_LEVELS);
         assert!(!histograms.has_fresh(&path, Source::Raw));
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.1));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.1)
+        );
         assert_eq!(
             histograms.request(Some(&path), Source::Raw, true, now, &mut reader),
             Some(POLL)
@@ -1001,8 +1225,8 @@ mod tests {
         );
         assert!(histograms.has_fresh(&path, Source::Raw));
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
-            histogram_panel(Some(&fresh))
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            histogram_panel(Some(&fresh), HistogramScale::Standard)
         );
     }
 
@@ -1022,7 +1246,7 @@ mod tests {
             assert!(histograms.needs_read);
             assert!(!histograms.has_fresh(&path, Source::Raw));
             assert_eq!(
-                histograms.shown(&path, Source::Raw),
+                histograms.shown(&path, Source::Raw, HistogramScale::Standard),
                 ready(if already_kept { 0.1 } else { 0.2 })
             );
             assert_eq!(
@@ -1048,7 +1272,7 @@ mod tests {
         histograms.set_levels(CHOSEN_LEVELS);
         assert!(histograms.has_fresh(&path, Source::Raw));
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
             HistogramPanel::NoHistogram
         );
         assert_eq!(
@@ -1071,7 +1295,9 @@ mod tests {
         histograms.request(Some(&path), Source::Raw, true, now, &mut reader);
         histograms.preview_result(&path, Source::Raw, &found_at(0.0125, CHOSEN_LEVELS));
         assert!(!histograms.has_fresh(&path, Source::Raw));
-        let HistogramPanel::Ready(view) = histograms.shown(&path, Source::Raw) else {
+        let HistogramPanel::Ready(view) =
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard)
+        else {
             panic!("the stale preview result should be shown");
         };
         assert_eq!(
@@ -1122,7 +1348,7 @@ mod tests {
         );
         assert!(reader.reads.is_empty());
         assert_eq!(
-            histograms.shown(&other, Source::Raw),
+            histograms.shown(&other, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
 
@@ -1186,11 +1412,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            histograms.shown(&first, Source::Raw),
+            histograms.shown(&first, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
         assert_eq!(
-            histograms.shown(&third, Source::Raw),
+            histograms.shown(&third, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
 
@@ -1200,7 +1426,10 @@ mod tests {
             histograms.request(Some(&third), Source::Raw, true, t, &mut reader),
             Some(Duration::ZERO)
         );
-        assert_eq!(histograms.shown(&third, Source::Raw), ready(0.3));
+        assert_eq!(
+            histograms.shown(&third, Source::Raw, HistogramScale::Standard),
+            ready(0.3)
+        );
         assert_eq!(
             histograms.request(Some(&third), Source::Raw, true, t, &mut reader),
             None
@@ -1218,11 +1447,11 @@ mod tests {
         reader.answer(&second, Source::Raw, found(0.2));
         histograms.request(Some(&second), Source::Jpeg, true, t, &mut reader);
         assert_eq!(
-            histograms.shown(&second, Source::Jpeg),
+            histograms.shown(&second, Source::Jpeg, HistogramScale::Standard),
             HistogramPanel::Reading
         );
         assert_eq!(
-            histograms.shown(&second, Source::Raw),
+            histograms.shown(&second, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
     }
@@ -1295,7 +1524,7 @@ mod tests {
             Some(Duration::ZERO)
         );
         assert_eq!(
-            histograms.shown(&fifth, Source::Raw),
+            histograms.shown(&fifth, Source::Raw, HistogramScale::Standard),
             HistogramPanel::NoHistogram
         );
     }
@@ -1314,8 +1543,14 @@ mod tests {
         );
         reader.answer(&tiff, Source::Jpeg, found(0.4));
         histograms.request(Some(&tiff), Source::Raw, true, start + DELAY, &mut reader);
-        assert_eq!(histograms.shown(&tiff, Source::Raw), ready(0.4));
-        assert_eq!(histograms.shown(&tiff, Source::Jpeg), ready(0.4));
+        assert_eq!(
+            histograms.shown(&tiff, Source::Raw, HistogramScale::Standard),
+            ready(0.4)
+        );
+        assert_eq!(
+            histograms.shown(&tiff, Source::Jpeg, HistogramScale::Standard),
+            ready(0.4)
+        );
         assert_eq!(
             histogram_source(Path::new("a.JPG"), Source::Raw),
             Source::Jpeg
@@ -1344,7 +1579,10 @@ mod tests {
         // the real reader answers a file it cannot open with `Unavailable`
         reader.answer(&path, Source::Raw, ImageStatistics::Unavailable);
         histograms.request(Some(&path), Source::Raw, true, t, &mut reader);
-        assert_eq!(histograms.shown(&path, Source::Raw), no_histogram);
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            no_histogram
+        );
         assert_eq!(reader.reads.len(), 1, "not read again");
 
         // the reader stops while a read is in flight
@@ -1357,7 +1595,10 @@ mod tests {
         );
         reader.stopped = true;
         histograms.request(Some(&other), Source::Raw, true, t, &mut reader);
-        assert_eq!(histograms.shown(&other, Source::Raw), no_histogram);
+        assert_eq!(
+            histograms.shown(&other, Source::Raw, HistogramScale::Standard),
+            no_histogram
+        );
 
         // a read asked of a stopped reader
         let last = image("pw-loupe-histogram-last.ARW");
@@ -1367,7 +1608,10 @@ mod tests {
             &last,
             t + Duration::from_secs(1),
         );
-        assert_eq!(histograms.shown(&last, Source::Raw), no_histogram);
+        assert_eq!(
+            histograms.shown(&last, Source::Raw, HistogramScale::Standard),
+            no_histogram
+        );
     }
 
     #[test]
@@ -1385,10 +1629,13 @@ mod tests {
         let later = start + Duration::from_secs(1);
         histograms.request(Some(&path), Source::Raw, true, later, &mut reader);
         assert!(reader.reads.is_empty());
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.6));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.6)
+        );
         // in JPEG mode it is another image
         assert_eq!(
-            histograms.shown(&path, Source::Jpeg),
+            histograms.shown(&path, Source::Jpeg, HistogramScale::Standard),
             HistogramPanel::Reading
         );
 
@@ -1398,7 +1645,10 @@ mod tests {
         histograms.preview_result(&other, Source::Raw, &found(0.7));
         histograms.request(Some(&other), Source::Raw, true, later + DELAY, &mut reader);
         assert!(reader.reads.is_empty());
-        assert_eq!(histograms.shown(&other, Source::Raw), ready(0.7));
+        assert_eq!(
+            histograms.shown(&other, Source::Raw, HistogramScale::Standard),
+            ready(0.7)
+        );
     }
 
     #[test]
@@ -1420,11 +1670,14 @@ mod tests {
             panic!("no paths");
         };
         assert_eq!(
-            histograms.shown(oldest, Source::Raw),
+            histograms.shown(oldest, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
         for (n, path) in kept.iter().enumerate() {
-            assert_eq!(histograms.shown(path, Source::Raw), ready((n + 1) as f64));
+            assert_eq!(
+                histograms.shown(path, Source::Raw, HistogramScale::Standard),
+                ready((n + 1) as f64)
+            );
         }
         let Some(back) = kept.first() else {
             panic!("no kept path");
@@ -1454,16 +1707,22 @@ mod tests {
         let t = read_now(&mut histograms, &mut reader, &path, Instant::now());
         reader.answer(&path, Source::Raw, found(0.5));
         histograms.request(Some(&path), Source::Raw, true, t, &mut reader);
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.5));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.5)
+        );
 
         // the same folder loaded again (contact sheet ↔ loupe) keeps them
         histograms.folder_loaded(std::slice::from_ref(&path));
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.5));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.5)
+        );
 
         // another folder empties them
         histograms.folder_loaded(&[image("pw-loupe-histogram-elsewhere.ARW")]);
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
     }
@@ -1479,14 +1738,20 @@ mod tests {
         let t = read_now(&mut histograms, &mut reader, &path, Instant::now());
         reader.answer(&path, Source::Raw, found(0.5));
         histograms.request(Some(&path), Source::Raw, true, t, &mut reader);
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.5));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.5)
+        );
 
         histograms.folder_loaded(std::slice::from_ref(&path));
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.5));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.5)
+        );
 
         histograms.folder_reloaded();
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
 
@@ -1497,7 +1762,7 @@ mod tests {
         histograms.folder_reloaded();
         assert!(histograms.in_flight, "the read in flight stays in flight");
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
         histograms.request(Some(&path), Source::Raw, true, t + DELAY, &mut reader);
@@ -1536,7 +1801,7 @@ mod tests {
         histograms.request(Some(&path), Source::Raw, true, t + DELAY, &mut reader);
         assert_eq!(reader.reads.len(), 2);
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
         let _ = std::fs::remove_dir_all(&folder);
@@ -1593,12 +1858,18 @@ mod tests {
             visit(&mut histograms, &mut reader, &other, &path, Source::Raw, t),
             0
         );
-        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.1));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
+            ready(0.1)
+        );
         assert_eq!(
             visit(&mut histograms, &mut reader, &other, &path, Source::Jpeg, t),
             0
         );
-        assert_eq!(histograms.shown(&path, Source::Jpeg), ready(0.2));
+        assert_eq!(
+            histograms.shown(&path, Source::Jpeg, HistogramScale::Standard),
+            ready(0.2)
+        );
         // the noted stamp is forgotten
         assert_eq!(reads.take_before_write(&path), None);
         let _ = std::fs::remove_dir_all(&folder);
@@ -1681,10 +1952,13 @@ mod tests {
         assert_eq!(reads.take_before_write(&path), None);
         // nothing is kept for the written file, the other's result is as it was
         assert_eq!(
-            histograms.shown(&path, Source::Raw),
+            histograms.shown(&path, Source::Raw, HistogramScale::Standard),
             HistogramPanel::Reading
         );
-        assert_eq!(histograms.shown(&kept, Source::Raw), ready(0.1));
+        assert_eq!(
+            histograms.shown(&kept, Source::Raw, HistogramScale::Standard),
+            ready(0.1)
+        );
         let t = Instant::now();
         assert_eq!(
             visit(&mut histograms, &mut reader, &path, &kept, Source::Raw, t),
@@ -1692,7 +1966,10 @@ mod tests {
         );
         // a write answered with nothing noted does nothing either
         histograms.written(&kept, true, &reads);
-        assert_eq!(histograms.shown(&kept, Source::Raw), ready(0.1));
+        assert_eq!(
+            histograms.shown(&kept, Source::Raw, HistogramScale::Standard),
+            ready(0.1)
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1785,16 +2062,25 @@ mod tests {
 
     #[test]
     fn the_panel_reads_until_the_statistics_come_and_says_when_there_are_none() {
-        assert_eq!(histogram_panel(None), HistogramPanel::Reading);
         assert_eq!(
-            histogram_panel(Some(&ImageStatistics::Unavailable)),
+            histogram_panel(None, HistogramScale::Standard),
+            HistogramPanel::Reading
+        );
+        assert_eq!(
+            histogram_panel(
+                Some(&ImageStatistics::Unavailable),
+                HistogramScale::Standard
+            ),
             HistogramPanel::NoHistogram
         );
         let statistics = statistics(StatisticsOrigin::Tiff);
         let available = ImageStatistics::Available(Arc::new(statistics.clone()));
         assert_eq!(
-            histogram_panel(Some(&available)),
-            HistogramPanel::Ready(Box::new(histogram_view(&statistics)))
+            histogram_panel(Some(&available), HistogramScale::Standard),
+            HistogramPanel::Ready(Box::new(histogram_view(
+                &statistics,
+                HistogramScale::Standard
+            )))
         );
     }
 }

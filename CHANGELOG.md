@@ -23,6 +23,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The section Marks in Settings → Preview also chooses the colours of the clipped highlights,
   the deep shadows and the focus marking, each from eight named colours (by default red, blue
   and green).
+- A new section Histogram in Settings → Preview chooses the histogram's scale: Standard, as
+  before, or EV, which shows the stops below the white level down to the deep-shadow level, with
+  a line at each whole stop.
 
 ## [0.8.0] - 2026-11-27
 

@@ -656,6 +656,7 @@ only if it is seen in use.)
 - *A backend must stamp the values it was asked with*: the view core judges a kept statistics entry, clipping map or focus map by its own `levels` or `threshold`, so a backend that returned `of_rgb8`'s `Levels::DEFAULT` at other levels would have the result asked again without end. The native backend and the test backends stamp them, and the `Backend` trait's doc says so.
 - *A failed refresh hides the histogram*: when the statistics at the new levels fail on a session that is still usable, `Unavailable` replaces the good entry, so the histogram goes and auto exposure falls back to its no-statistics value (the view is made again). Only seen if LibRaw fails on a file it read a moment before.
 - *The same image read twice after a change* (T357, accepted in W7's chain review): while the preview reads the shown image again at the new levels, the inspector may read it too, since the preview's stale result does not count as fresh for it.
+- *The EV histogram's left edge for R and B* (T359, accepted in W7's chain review): the axis's 0 EV is the white level after the white balance, so for the red and blue channels its left edge (−E EV) differs from the counted deep-shadow level by the channel's white balance multiplier. Green, and the texts under the histogram, are exact.
 
 ## Filter on text and metadata (ADR 0022)
 

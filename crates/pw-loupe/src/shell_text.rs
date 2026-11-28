@@ -362,6 +362,11 @@ pub enum SettingsText {
     HighlightColour,
     ShadowColour,
     FocusColour,
+    HistogramHeading,
+    HistogramScale,
+    HistogramStandard,
+    HistogramEv,
+    HistogramNote,
 }
 
 /// The text of `text` in the settings window.
@@ -430,6 +435,13 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::HighlightColour => "Clipped highlights colour",
         SettingsText::ShadowColour => "Deep shadows colour",
         SettingsText::FocusColour => "Focus marking colour",
+        SettingsText::HistogramHeading => "Histogram",
+        SettingsText::HistogramScale => "Scale",
+        SettingsText::HistogramStandard => "Standard",
+        SettingsText::HistogramEv => "EV",
+        SettingsText::HistogramNote => {
+            "EV shows the stops below the white level, down to the deep-shadow level."
+        }
     }
 }
 
@@ -1514,6 +1526,22 @@ mod tests {
             (SettingsText::DeepShadowsSuffix, " EV below the white level"),
             (SettingsText::FocusThreshold, "Focus threshold"),
             (SettingsText::FocusThresholdNote, "Lower marks more edges."),
+        ] {
+            assert_eq!(settings_text(text), expected);
+        }
+    }
+
+    #[test]
+    fn histogram_settings_texts() {
+        for (text, expected) in [
+            (SettingsText::HistogramHeading, "Histogram"),
+            (SettingsText::HistogramScale, "Scale"),
+            (SettingsText::HistogramStandard, "Standard"),
+            (SettingsText::HistogramEv, "EV"),
+            (
+                SettingsText::HistogramNote,
+                "EV shows the stops below the white level, down to the deep-shadow level.",
+            ),
         ] {
             assert_eq!(settings_text(text), expected);
         }

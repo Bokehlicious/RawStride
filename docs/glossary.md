@@ -306,6 +306,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Reset Adjustments | the View menu item (Backspace) that turns off the preview's adjustments, including the exposure mode and Shadows, clears manual exposure steps, returns the channel view to Color, cancels Pick Gray and restores white balance to As Shot (ADR 0027 A-Q3, W3-Q8, W4-Q5, W6-Q6). Added by T318, updated by T335, T347, T351 and T353 |
 | – | Amount (%), Radius (pixels), Threshold (levels) | the unsharp mask's three values, the labels of the sliders in the section Sharpening: the strength in percent (10–300), the blur's radius in pixels (0.3–2.0) and the smallest difference, in levels of 0–255, that is sharpened (0–20) (ADR 0027 §3.3, W3-Q7); added by T317 |
 | – | Shadows (Settings page section), Amount | the amount (0–100) of the lift of dark tones in the RAW preview, default 50 (ADR 0027 §3.4, W5-Q6). "Deep shadows" names the clipping marks. "Amount (%)" sets the strength of sharpening. The mode's menu item and mark are covered by T335. Added by T334 |
+| – | Histogram scale, Scale, Standard, EV | Settings ▸ Preview ▸ Histogram ▸ Scale sets the horizontal axis for the preview and inspector (ADR 0027 §4.7, T359). Standard (the default) shows the existing bins on the sRGB-like curve for RAW data, or the file's own 8-bit scale for JPEG and TIFF. EV shows stops below the white level, with a tick at each whole stop inside the axis. The deep-shadow level used by the displayed statistics sets the left edge. |
 
 ## 7. Recurring sentence parts
 
