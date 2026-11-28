@@ -1,4 +1,4 @@
-# T361. ADR 0017 U17: the library's section bands and tree rows — Blocked
+# T361. ADR 0017 U17: the library's section bands and tree rows — Open
 
 - **Why:** ADR 0017 §6.7, U17-Q1–U17-Q3 (approved by the owner 2026-11-28; U17-Q4–U17-Q7 wait
   for this task's hand check). The left column's sections (Folders, Favourites, Recent, Tasks) are
@@ -128,3 +128,4 @@
 |---|---|---|
 | 2026-11-28 | Blocked | Added after U17-Q1–U17-Q3 (owner, 2026-11-28); waits for its cold read and for T360 |
 | 2026-11-28 | Blocked | Cold read: `band_menu(LibrarySection)` could not cover Tasks, so a `BandSection` and the band's result type are named; decided by the reviewer (point 7): colours from `palette`, the band's "…" and right-click, the triangle kept as its own Tab stop, ids from paths, a focus outline, Enter and Space kept from the central key loop while the column has focus, screen-reader roles, rows as wide as the widest, long list names cut with the path as hover text, spacing, and the pure functions named; glossary rows 144–146; the glyphs "−" and "…" are in both bundled fonts. Waits for T360 |
+| 2026-11-28 | Open | T360 done and hand-checked (2026-11-28), so this task is unblocked. T360 moved `main.rs`'s lines after about line 11360 about 65 lines down: `column_note` is now about line 14005 and the other "about" lines past it move the same way |
