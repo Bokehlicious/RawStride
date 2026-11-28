@@ -60,6 +60,11 @@
   chooses a template file instead of its six fields; the right-click menu gets Apply Template;
   the variables are turned into each image's own values when written (§6.5, U13-Q1–U13-Q11).
   Changes ADR 0007 §10 (revision 33). Tasks not yet written.
+- **Steps U16 and U17 added by the owner (2026-11-28, at ADR 0027 W7's hand check):** a clearer
+  Settings window (cards, two columns, a page menu on the left, the page Preview split) and the
+  font Inter for normal text, which changes §2.5 (§6.6, U16-Q1–U16-Q6, all approved); and the
+  library's section bands and tree rows (§6.7, U17-Q1–U17-Q3 approved; U17-Q4–U17-Q7 wait for
+  that hand check). Both before ADR 0027 W8.
 - Date: 2026-11-12; amended 2026-11-13
 - Related:
   - [GUI_REQUIREMENTS.md](../GUI_REQUIREMENTS.md) (GR1–GR13), in particular GR6 (keyboard first),
@@ -305,6 +310,10 @@ a full photo-desk caption window.
   **Owner, 2026-11-16 (T155):** normal text uses egui's bundled fonts, and egui's bundled `Hack` is the
   last font of normal text, so that the arrows ↔ → ↑ ↓ are drawn instead of boxes. No new font and no
   emoji fonts.
+  **Changed by the owner, 2026-11-28 (U16-Q6):** normal text uses **Inter (Regular)**, a bundled
+  font under the SIL Open Font License 1.1, in place of egui's `Ubuntu-Light`, after a licence
+  check against `GPL-3.0-or-later` (ADR 0002); `Hack` stays for figures in columns and last for the
+  arrows. Still no emoji fonts.
 - One accent colour for selection and active controls.
 - **Icons:** an openly licensed icon set is a new dependency. It is chosen in its step with the
   owner's approval and a licence check (GR10, ADR 0002).
@@ -766,6 +775,59 @@ reviewer's proposal in each of the three questions asked.
 | U13-Q27 | (owner, 2026-11-24, U13d) Apply Template from the right-click menu? | The chosen file is read first (by the template thread) and its variables checked (`TemplateFile::check_variables`); a file that cannot be read, holds no field or has an unknown variable gives a message and no question. Otherwise the question `Apply the template {name} to {n} images?` (U13-Q8); on Yes the batch runs as "Apply to {n} Marked" does, each image through `apply_template_file_safely`, with its progress in the status bar. When every image was written with no notice, the status bar says so; when an image failed or a notice was given (qualifiers kept, a text cut in IIM, a conflict kept), a message box lists the same lines as the batch's summary. The submenu's items are greyed while a batch runs or the metadata window has unsaved changes (T302, T303). **Wording settled at T303's cold read (reviewer, 2026-11-24, within the decision):** the question's buttons are **Apply** and **Cancel**; as the metadata window is modal the menu cannot be opened while it is open, so the items are greyed while a batch runs, while a chosen template is being read, or without a current image; images without metadata support are left out of the batch and counted in the question |
 | U13-Q28 | (owner, 2026-11-24, U13d) A template's + list with an open conflict? | As in the metadata window (U12d-Q6): a list with its + box checked whose property has an **open conflict** between IIM and XMP is **left alone** and named with a `ConflictKept` notice, also when nothing else was written. A replacing field is unchanged (it decides the conflict, as typing does). This changes `apply_template_file_safely`, so the import follows it too (T299) |
 
+### 6.6 Questions of step U16 (answered by the owner, 2026-11-28: every proposal approved)
+
+Raised by the owner at ADR 0027 W7's hand check (2026-11-28): the Settings window is getting hard
+to read. It has five pages in a row of tabs that wraps, and the page Preview now holds five
+sections (Sharpening, Shadows, Exposure, Marks, Histogram), each only a heading followed by its
+controls. Its sliders carry their label to the right (`Slider::text`), so the rows have a ragged
+edge. The owner proposed cards, a two-column grid and a page menu on the left; the reviewer added
+U16-Q4. At the same time the owner asked about the program's fonts (U16-Q6). Today normal text is
+egui's bundled `Ubuntu-Light`, a light weight, with `Hack` last for the arrows (§2.5, T155).
+
+Edge cases (`docs/tasks/README.md`): batch and import do not apply; nothing in `settings.txt`
+changes (no key is added, moved or renamed); Save, Cancel and a missing or invalid value behave as
+today; nothing new can go wrong for the user.
+
+| # | Question | Proposal |
+|---|---|---|
+| U16-Q1 | Cards | Each section of a page is drawn in a **card**: a frame with a slightly different background from the window's, a thin border and small rounded corners, the section's heading inside it, and a gap between cards. Both themes; text inside a card meets WCAG AA (§2.5) and the border the non-text contrast already used, tested as the palette's other pairs. A page with one section (External Programs, Metadata Window) is one card without a heading. Keyboard Shortcuts keeps its own table, without cards. One shared function draws a card, so every page looks the same |
+| U16-Q2 | Two columns | Inside a card the controls are in a **grid of two columns**: the label left, the control (slider, drop-down list, text field) right, the label column as wide as its longest label within the card. A slider shows only its value, no text of its own. A check box spans both columns (its text is its label). A note that wraps (for example the RAW-only note of ADR 0027 W7-Q3) is placed full width above the grid, in small text. Applies to General, Preview and the page of U16-Q4 |
+| U16-Q3 | A page menu on the left | The row of tabs is replaced by a **list of the pages on the left** of the window, as wide as its longest name, the chosen page marked with the accent colour (§2.5). The list stays while the page scrolls. Save, Cancel and Restore Defaults stay at the bottom across the window's whole width. The window opens at about **760 × 560** points (740 × 560 in T360, so it stays below two of the template window's columns) (U8-Q14: smaller in a small program window, in the middle, not saved); the smallest size goes from 440 × 320 to about **600 × 360**, so a page keeps room for its two columns. The pages are reached with the pointer and with Tab, as the tabs today |
+| U16-Q4 | Preview split in two | The page Preview keeps **Sharpening, Shadows and Exposure**; a new page **Marks and Histogram**, after it, gets the sections **Marks** and **Histogram** (ADR 0027 W7-Q10). Each page's Restore Defaults restores only its own sections. The focus point's colour (ADR 0027 §3.9) is added to the section Marks by W9, as planned. The page's name goes into the glossary and the text module (rule 13) |
+| U16-Q5 | Order and tasks | Step **U16** in §7, one task in `pw-loupe` (`shell.rs`, `main.rs`, `shell_text.rs`), done **before ADR 0027 W8**. The page list, the page each control belongs to and Restore Defaults per page are tested without a window; the look is the owner's hand check. No `latency.ps1` (no image is drawn differently) |
+| U16-Q6 | The fonts (asked by the owner) | **Proposal: Inter (Regular) for all normal text**, in place of `Ubuntu-Light`, whose light strokes read faintly at small sizes. Camera values and file names stay in the same font as the rest; a **monospace font only where figures must line up in columns** (for example exposure values in a table), and for that the bundled `Hack` is kept rather than a third font. JetBrains Mono (or IBM Plex Mono) is a choice for the owner if `Hack` is not liked there. Each font is a bundled file under the SIL Open Font License 1.1, checked against `GPL-3.0-or-later` with the owner (ADR 0002; GR10), and adds about 0.3 MB to the program. `Hack` stays last for the arrows if the new font lacks one. Changes §2.5's "no new font" (owner, 2026-11-16). **A task of its own after U16**, since every text in the program changes width and needs its own hand check |
+
+### 6.7 Questions of step U17 (U17-Q1–U17-Q3 approved by the owner, 2026-11-28; U17-Q4–U17-Q7 wait)
+
+Asked by the owner on 2026-11-28, with U16: the library in the left column (U4) looks open and
+loose. Each section (Folders, Favourites, Recent, and Tasks below them) is egui's plain collapsing
+heading; the tree has egui's small triangle, a highlight only behind the folder's name, no icons,
+and starts at the drives (U4-Q2). The owner wants a closed, tidier column: each section under a
+band of its own, a tree with icons, and the folders a user starts from besides the drives.
+Described in RawStride's own words (`docs/clean-room.md`); no icon or graphic is taken from
+another program or from Windows.
+
+**The owner, 2026-11-28:** U17-Q1–U17-Q3 are approved as proposed and done first, as one task
+after U16, to see how the column looks; U17-Q4–U17-Q7 are taken up after that hand check. Until
+then a row has no icon (U17-Q3), and the tree starts at the drives as today (U4-Q2).
+
+Edge cases (`docs/tasks/README.md`): batch and import do not apply. A folder of U17-Q4 that does
+not exist or cannot be read is left out, without a message, as an empty drive is shown today. A
+folder reached twice (Pictures under the user's folder and under its drive) is two rows, and both
+are highlighted when they show the active tab's folder (U4-Q5). Favourites, Recent and every line
+of `settings.txt` stay as they are; the sections' open or closed state is kept as today.
+
+| # | Question | Proposal |
+|---|---|---|
+| U17-Q1 | The section bands | Each section of the column (**Folders, Favourites, Recent, Tasks**) gets a **band**: a full-width strip in a shade darker than the column (lighter in the light theme), its name in small capitals at the left, and at the right a **"−" / "+"** that closes and opens it (a click on the band does the same, as today). While the pointer is over a band, a thin strip of the accent colour (§2.5) marks its left edge. Under the band the section's rows sit close, with no gap of their own. Text on a band meets WCAG AA in both themes, tested as the palette's other pairs. The names stay the glossary's ("Folders" and so on); only their drawing is in capitals |
+| U17-Q2 | The section menu | A band with actions gets a **"…"** button at its right, before "−": Folders opens a menu with **Refresh** (today a small button inside the section), Recent with **Clear Recent Folders** (today only on right-click). A right-click on the band opens the same menu. Favourites and Tasks get no "…" (Tasks keeps its own buttons in its rows) |
+| U17-Q3 | The tree's rows | Every row is the column's whole width and one fixed height: a **▸ / ▾** to expand, an even indent per level, an **icon**, then the name. The pointer over a row shades the whole row; the active tab's folder (U4-Q5) has the whole row in the selection colour. A click on ▸ / ▾ expands, a click on the rest opens the folder (U4-Q6); the right-click menu stays (Add to Favourites). A folder that cannot be expanded keeps its dimmed name, without ▸. Favourites and Recent get the same row look and the folder icon. **Owner, 2026-11-28:** without the icon until U17-Q5 is decided; no empty space is kept for it |
+| U17-Q4 | Where the tree starts | Instead of the drives alone, the tree's top level is: **Desktop, Pictures, Documents, Downloads**, the **user's own folder** (shown by its folder name), then **This PC** with the drives under it as today. The four folders' paths come from Windows (`SHGetKnownFolderPath`), so a folder moved elsewhere (for example into a cloud folder) is found where it is; their names are RawStride's English texts (GR14, glossary), not Windows' names in the user's language. This PC is expanded the first time and then kept as the user leaves it, as other tree folders today. Not included: Libraries, Network, Music, Videos and cloud services as tree roots (they are not plain folders; a cloud folder is reached through the user's folder) |
+| U17-Q5 | The icons | **Drawn by RawStride's own code** (shapes in egui's painter), no icon set and no file: a folder, a fixed drive, a removable drive or card, a network drive, an optical drive, a computer (This PC) and the Desktop. One colour, the text's grey (dimmed with the row), so the column stays colour-neutral beside the images (§2.5); **the owner may choose a muted yellow for folders instead**. Each icon is tested to draw inside its square at 100 % and 200 % scale |
+| U17-Q6 | The Windows features | U17-Q4 needs two more features of the existing `windows-sys` crate (`Win32_UI_Shell` for `SHGetKnownFolderPath`, `Win32_System_Com` for `CoTaskMemFree`). No new crate and no new licence; a change to `crates/pw-loupe/Cargo.toml` that the owner approves here (AGENTS.md §3). The call sits beside `read_drives`, and the rest of the tree takes its result as data, so it is tested without the real folders |
+| U17-Q7 | Order and tasks | Step **U17** in §7, after U16 and before ADR 0027 W8, in two tasks: **U17a** the tree's top level (U17-Q4, U17-Q6) in `library.rs` as plain Rust, tested with folders given as data; **U17b** the look (U17-Q1–U17-Q3, U17-Q5) in `main.rs`, `shell.rs` and the text modules. The owner's hand check after U17b; no `latency.ps1` (no image is drawn differently) |
+
 ## 7. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown, `latency.ps1`.
@@ -788,6 +850,8 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **U13** | Metadata window: templates from the window (with the modes of ADR 0007 §10) and variables in text fields. **Also the import's template (owner, 2026-11-15):** instead of the template fields in the import dialog, a template window of its own, opened from the import dialog; the template is saved as an XMP template file (ADR 0007 §10) and chosen in the import. **Also (owner, 2026-11-19):** the right-click menu on images gets a submenu to apply a template, after Metadata… (ADR 0019 §2.9, E-Q17). **Decided by the owner (2026-11-22, §6.5):** a check box per field instead of modes, only standard XMP in the file, a checked field replaces; the parts U13a–U13d (U13-Q11). **Amended (owner, 2026-11-23):** a + box on lists of plain text values adds instead (U13-Q12); the template window in two columns (U13-Q13) |
 | **U14** | Sort order in the command bar and the contact sheet |
 | **U15** | *Addition, accepted by the owner 2026-11-21; two tasks (U15-Q8): U15a the steps between the marked, U15b the buttons:* the four buttons on a thumbnail (§2.8): where they are and which one is under the pointer worked out in plain Rust and tested without a window; drawing, clicks, hover texts and the View setting in the binary; texts in the glossary; the metadata window's steps between the marked (U15-Q9) in plain Rust with tests. Hand check: each button on a marked and an image not marked, Preview on a marked image shows only the marked, the metadata window steps only between the marked, a double click on a rotation button, a file without metadata support, the setting off and after a restart, the smallest and largest thumbnail size |
+| **U16** | *Accepted by the owner 2026-11-28 (§6.6):* the Settings window: sections in cards, two columns, a page menu on the left, the page Preview split (Marks and Histogram). Then the fonts (U16-Q6) as a task of their own |
+| **U17** | *U17-Q1–U17-Q3 accepted by the owner 2026-11-28 (§6.7):* the library's section bands, their "…" menus and the tree's rows, without icons. U17-Q4–U17-Q7 (the tree's top level, the icons, the Windows features) after that hand check |
 
 ### 7.1 Order: a usable version first (owner, 2026-11-12)
 
