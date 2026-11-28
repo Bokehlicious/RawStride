@@ -160,9 +160,9 @@ use pw_render::{Textures, view_px};
 use pw_thumbcache::{ThumbWorker, ThumbnailRequest};
 use pw_viewcore::native::NativeBackend;
 use pw_viewcore::{
-    Channel, ClippingState, Config, ExposureMode, FocusState, Frame, ImageStatistics, PickResult,
-    PickState, Sharpening, Source, Status, ViewCore, WbMode, WbPreset, WhiteBalanceState, Zoom,
-    shadows,
+    Channel, ClippingState, Config, ExposureMode, FocusMap, FocusState, Frame, ImageStatistics,
+    Levels, PickResult, PickState, Sharpening, Source, Status, ViewCore, WbMode, WbPreset,
+    WhiteBalanceState, Zoom, shadows,
 };
 
 mod inspector;
@@ -2147,8 +2147,7 @@ impl Loupe {
             chosen.shell.auto_exposure_at_start,
         );
         // The settings window uses a copy of the layout. Take its theme, companion suffixes
-        // (T281), sharpening values (T317), shadows amount (T334) and Auto exposure at start
-        // (T340) while saving the current window and columns (T109).
+        // (T281) and Preview settings while saving the current window and columns (T109).
         let chosen = Settings {
             shell: ShellSettings {
                 theme: chosen.shell.theme,
@@ -2156,10 +2155,22 @@ impl Loupe {
                 sharpening: chosen.shell.sharpening,
                 shadows_amount: chosen.shell.shadows_amount,
                 auto_exposure_at_start: chosen.shell.auto_exposure_at_start,
+                levels: chosen.shell.levels,
+                focus_threshold: chosen.shell.focus_threshold,
                 ..self.settings.shell.clone()
             },
             ..chosen
         };
+        if chosen.shell.levels != self.settings.shell.levels {
+            self.core.set_levels(chosen.shell.levels);
+            self.second_core.set_levels(chosen.shell.levels);
+            self.histograms.set_levels(chosen.shell.levels);
+        }
+        if chosen.shell.focus_threshold != self.settings.shell.focus_threshold {
+            self.core.set_focus_threshold(chosen.shell.focus_threshold);
+            self.second_core
+                .set_focus_threshold(chosen.shell.focus_threshold);
+        }
         self.settings = chosen.clone();
         self.pending_options = Some(chosen.edit_options());
         self.send_pending_options();
@@ -2479,6 +2490,12 @@ impl Loupe {
                                 draw_shadows_section(ui, &mut chosen.shell.shadows_amount);
                                 ui.add_space(PANEL_ROW_SPACING);
                                 draw_exposure_section(ui, &mut chosen.shell.auto_exposure_at_start);
+                                ui.add_space(PANEL_ROW_SPACING);
+                                draw_marks_section(
+                                    ui,
+                                    &mut chosen.shell.levels,
+                                    &mut chosen.shell.focus_threshold,
+                                );
                             }
                         }
                     });
@@ -2524,6 +2541,8 @@ impl Loupe {
             chosen.shell.sharpening = Sharpening::DEFAULT;
             chosen.shell.shadows_amount = shadows::DEFAULT_AMOUNT;
             chosen.shell.auto_exposure_at_start = true;
+            chosen.shell.levels = Levels::DEFAULT;
+            chosen.shell.focus_threshold = FocusMap::FOCUS_THRESHOLD;
         }
         for click in layout_clicks {
             let layout = &mut chosen.editor_layout;
@@ -10804,7 +10823,7 @@ impl Loupe {
             };
             (path, frame.statistics.clone())
         });
-        // The inspector keeps them too, so it reads nothing for this image (U7c-Q1, T144).
+        // The inspector can reuse the preview's statistics (U7c-Q1, T144).
         self.display_mode = frame.mode;
         if let Some((path, Some(statistics))) = &self.last_statistics {
             self.histograms
@@ -11387,6 +11406,45 @@ fn draw_exposure_section(ui: &mut egui::Ui, at_start: &mut bool) {
     );
     ui.add_space(PANEL_ROW_SPACING);
     ui.checkbox(at_start, settings_text(SettingsText::AutoExposureAtStart));
+}
+
+/// The Marks section of the Settings page Preview (ADR 0027 §4.7, T357).
+fn draw_marks_section(ui: &mut egui::Ui, levels: &mut Levels, focus_threshold: &mut u16) {
+    ui.heading(settings_text(SettingsText::MarksHeading));
+    ui.add(
+        egui::Label::new(egui::RichText::new(settings_text(SettingsText::MarksNote)).small())
+            .wrap(),
+    );
+    ui.add_space(PANEL_ROW_SPACING);
+    let clipping = ui.add(egui::Label::new(settings_text(SettingsText::ClippingLevel)).wrap());
+    ui.add(
+        egui::Slider::new(&mut levels.clip_percent, Levels::CLIP_PERCENT_RANGE)
+            .clamping(egui::SliderClamping::Edits)
+            .step_by(1.0)
+            .suffix(settings_text(SettingsText::ClippingLevelSuffix)),
+    )
+    .labelled_by(clipping.id);
+    let shadows = ui.add(egui::Label::new(settings_text(SettingsText::DeepShadowsLevel)).wrap());
+    ui.add(
+        egui::Slider::new(&mut levels.shadow_ev, Levels::SHADOW_EV_RANGE)
+            .clamping(egui::SliderClamping::Edits)
+            .step_by(1.0)
+            .suffix(settings_text(SettingsText::DeepShadowsSuffix)),
+    )
+    .labelled_by(shadows.id);
+    let focus = ui.add(egui::Label::new(settings_text(SettingsText::FocusThreshold)).wrap());
+    ui.add(
+        egui::Slider::new(focus_threshold, FocusMap::THRESHOLD_RANGE)
+            .clamping(egui::SliderClamping::Edits)
+            .step_by(10.0),
+    )
+    .labelled_by(focus.id);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(settings_text(SettingsText::FocusThresholdNote)).small(),
+        )
+        .wrap(),
+    );
 }
 
 /// The rows of the Settings window's page Metadata Window (ADR 0017 U10b-Q6, T278): for each
@@ -14825,6 +14883,10 @@ fn run(options: Options) -> Result<(), String> {
     .with_monitor_profile(monitor_profile.profile.clone());
     let core = ViewCore::start(backend.clone(), config)?;
     let second_core = ViewCore::start(second_backend, second_config)?;
+    for view in [&core, &second_core] {
+        view.set_levels(settings.shell.levels);
+        view.set_focus_threshold(settings.shell.focus_threshold);
+    }
     let histogram_reads = HistogramReads::default();
     let setup = journal.clone().map(|journal| WriteSetup {
         journal,
@@ -14902,6 +14964,11 @@ fn run(options: Options) -> Result<(), String> {
                 move || ctx.request_repaint()
             });
             let folder_watcher = FolderWatcher::start(Box::new(move || ctx.request_repaint()));
+            let mut histograms = HistogramInspector::new(
+                inspector::INSPECTOR_READ_DELAY,
+                inspector::INSPECTOR_POLL_INTERVAL,
+            );
+            histograms.set_levels(settings.shell.levels);
             let mut loupe = Loupe {
                 core,
                 second_core,
@@ -14960,10 +15027,7 @@ fn run(options: Options) -> Result<(), String> {
                 exif_reader: ExifReader::start(),
                 exif: ExifInspector::default(),
                 histogram_reader: HistogramReader::start(backend, histogram_reads),
-                histograms: HistogramInspector::new(
-                    inspector::INSPECTOR_READ_DELAY,
-                    inspector::INSPECTOR_POLL_INTERVAL,
-                ),
+                histograms,
                 capture_reader: CaptureReader::start(),
                 capture_in_flight: HashSet::new(),
                 filter_read_paths: Vec::new(),
@@ -16607,7 +16671,8 @@ mod tests {
         use pw_loupe::{HistogramReader, HistogramReads, HistogramSubmit, file_stamp};
         use pw_metadata::safe_write::ImageCheck;
         use pw_viewcore::{
-            Backend, DecodeError, ImageSize, Rect, Rgb, Source, Statistics, StatisticsOrigin,
+            Backend, DecodeError, ImageSize, Levels, Rect, Rgb, Source, Statistics,
+            StatisticsOrigin,
         };
         use std::path::{Path, PathBuf};
         use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -16712,7 +16777,11 @@ mod tests {
             let reads = HistogramReads::default();
             let mut reader = HistogramReader::start(backend.clone(), reads.clone());
             let path = std::env::temp_dir().join("pw-loupe-write-waits.DNG");
-            assert!(reader.read_histogram(path.clone(), Source::Raw).is_ok());
+            assert!(
+                reader
+                    .read_histogram(path.clone(), Source::Raw, Levels::DEFAULT)
+                    .is_ok()
+            );
             backend.wait_until_reading();
 
             let core_log = log.clone();
@@ -16781,7 +16850,11 @@ mod tests {
             let reads = HistogramReads::default();
             let mut reader = HistogramReader::start(backend.clone(), reads.clone());
             let path = std::env::temp_dir().join("pw-loupe-move-waits.DNG");
-            assert!(reader.read_histogram(path.clone(), Source::Raw).is_ok());
+            assert!(
+                reader
+                    .read_histogram(path.clone(), Source::Raw, Levels::DEFAULT)
+                    .is_ok()
+            );
             backend.wait_until_reading();
 
             let core_log = log.clone();
@@ -16831,7 +16904,11 @@ mod tests {
             let reader_reads = reads.clone();
             let mut reader = HistogramReader::start(backend.clone(), reader_reads);
             let path = std::env::temp_dir().join("pw-loupe-write-releases-both.DNG");
-            assert!(reader.read_histogram(path.clone(), Source::Raw).is_ok());
+            assert!(
+                reader
+                    .read_histogram(path.clone(), Source::Raw, Levels::DEFAULT)
+                    .is_ok()
+            );
             backend.wait_until_reading();
 
             let second_log = log.clone();

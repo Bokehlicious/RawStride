@@ -9,8 +9,9 @@
 //! has been the current one for the inspector's read delay; one read in flight; the newest image
 //! asked for when it comes back; a result for another image dropped. The last
 //! [`KEPT_HISTOGRAMS`] results are kept by path and display mode ([`HistogramInspector`]), also
-//! those the preview gave, so nothing is read for an image the preview showed. A metadata write
-//! by RawStride does not change the pixels, so a kept result follows it (U7c-Q7, T145).
+//! those the preview gave. A result at older levels stays visible while it is read again.
+//! A metadata write by RawStride does not change the pixels, so a kept result follows it
+//! (U7c-Q7, T145).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use pw_viewcore::{Backend, ImageStatistics, Levels, Source, Statistics, StatisticsOrigin};
 
-use crate::preview_text::{HistogramText, clipped_text, deep_shadows_text};
+use crate::preview_text::{
+    HistogramText, clipped_at_text, clipped_text, deep_shadows_at_text, deep_shadows_text,
+};
 
 /// The bins of one channel.
 pub const HISTOGRAM_BINS: usize = 256;
@@ -46,9 +49,9 @@ pub struct HistogramView {
     pub bars: HistogramBars,
     /// Where the numbers come from (G1): RAW data, Embedded JPEG or TIFF.
     pub source: HistogramText,
-    /// "Clipped: R 0.12 %  G 3.40 %  B 0.00 %".
+    /// The share marked in each channel, with the clipping level when applicable.
     pub clipped: String,
-    /// "Deep shadows: 1.25 %".
+    /// The deep-shadow share, with the deep-shadow level when applicable.
     pub deep_shadows: String,
 }
 
@@ -65,12 +68,25 @@ pub fn histogram_panel(statistics: Option<&ImageStatistics>) -> HistogramPanel {
 
 /// The histogram and the lines under it for `statistics`.
 pub fn histogram_view(statistics: &Statistics) -> HistogramView {
-    let [r, g, b] = statistics.clipped;
+    let [r, g, b] = statistics.marked;
+    let Levels {
+        clip_percent,
+        shadow_ev,
+    } = statistics.levels;
+    let raw = statistics.origin == StatisticsOrigin::RawData;
     HistogramView {
         bars: histogram_bars(&statistics.histogram),
         source: histogram_source_text(statistics.origin),
-        clipped: clipped_text(r, g, b),
-        deep_shadows: deep_shadows_text(statistics.deep_shadows),
+        clipped: if raw && clip_percent != Levels::DEFAULT.clip_percent {
+            clipped_at_text(clip_percent, r, g, b)
+        } else {
+            clipped_text(r, g, b)
+        },
+        deep_shadows: if raw && shadow_ev != Levels::DEFAULT.shadow_ev {
+            deep_shadows_at_text(shadow_ev, statistics.deep_shadows)
+        } else {
+            deep_shadows_text(statistics.deep_shadows)
+        },
     }
 }
 
@@ -162,6 +178,8 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
 pub struct HistogramRead {
     pub path: PathBuf,
     pub source: Source,
+    /// The levels requested for this read.
+    pub levels: Levels,
     /// The file's stamp just before it was opened.
     pub stamp: Option<FileStamp>,
     /// `Unavailable` also when the file could not be opened (U7c-Q6).
@@ -179,6 +197,7 @@ pub trait HistogramSubmit {
         &mut self,
         path: PathBuf,
         source: Source,
+        levels: Levels,
     ) -> Result<(), HistogramReaderStopped>;
 
     fn try_recv(&mut self) -> Result<HistogramRead, TryRecvError>;
@@ -272,12 +291,17 @@ impl HistogramReads {
 
 /// The statistics of `path` as `source`: the file is opened with `backend`, asked for its
 /// statistics and closed at once; nothing is rendered (U7c-Q2). A file that cannot be opened has
-/// none.
-pub fn read_statistics<B: Backend>(backend: &B, path: &Path, source: Source) -> ImageStatistics {
+/// none. The caller supplies levels within the supported ranges.
+pub fn read_statistics<B: Backend>(
+    backend: &B,
+    path: &Path,
+    source: Source,
+    levels: Levels,
+) -> ImageStatistics {
     let Ok((mut session, _)) = backend.open(path, source) else {
         return ImageStatistics::Unavailable;
     };
-    let statistics = backend.statistics(&mut session, Levels::DEFAULT);
+    let statistics = backend.statistics(&mut session, levels);
     drop(session);
     statistics.map_or(ImageStatistics::Unavailable, |statistics| {
         ImageStatistics::Available(Arc::new(statistics))
@@ -288,7 +312,7 @@ pub fn read_statistics<B: Backend>(backend: &B, path: &Path, source: Source) -> 
 /// view core's backend. The thread ends when the reader is dropped.
 #[derive(Debug)]
 pub struct HistogramReader {
-    requests: Sender<(PathBuf, Source)>,
+    requests: Sender<(PathBuf, Source, Levels)>,
     results: Receiver<HistogramRead>,
     reads: HistogramReads,
 }
@@ -299,19 +323,20 @@ impl HistogramReader {
     /// be started, every read fails with `HistogramReaderStopped` (the section then says the
     /// file has no histogram); RawStride still runs.
     pub fn start<B: Backend>(backend: B, reads: HistogramReads) -> Self {
-        let (requests, request_receiver) = mpsc::channel::<(PathBuf, Source)>();
+        let (requests, request_receiver) = mpsc::channel::<(PathBuf, Source, Levels)>();
         let (result_sender, results) = mpsc::channel();
         let held = reads.clone();
         let started = std::thread::Builder::new()
             .name("pw-histogram-reader".into())
             .spawn(move || {
-                for (path, source) in request_receiver {
+                for (path, source, levels) in request_receiver {
                     let stamp = file_stamp(&path);
-                    let statistics = read_statistics(&backend, &path, source);
+                    let statistics = read_statistics(&backend, &path, source, levels);
                     held.finished(&path);
                     let read = HistogramRead {
                         path,
                         source,
+                        levels,
                         stamp,
                         statistics,
                     };
@@ -336,12 +361,13 @@ impl HistogramSubmit for HistogramReader {
         &mut self,
         path: PathBuf,
         source: Source,
+        levels: Levels,
     ) -> Result<(), HistogramReaderStopped> {
         // listed before it is sent, so a write asked for meanwhile already waits for it
         self.reads.asked(&path);
         self.requests
-            .send((path, source))
-            .map_err(|mpsc::SendError((path, _))| {
+            .send((path, source, levels))
+            .map_err(|mpsc::SendError((path, _, _))| {
                 self.reads.finished(&path);
                 HistogramReaderStopped
             })
@@ -364,14 +390,22 @@ impl HistogramReader {
 struct Kept {
     path: PathBuf,
     source: Source,
+    levels: Levels,
     stamp: Option<FileStamp>,
     statistics: ImageStatistics,
+}
+
+impl Kept {
+    fn matches_levels(&self, levels: Levels) -> bool {
+        self.levels == levels || matches!(self.statistics, ImageStatistics::Unavailable)
+    }
 }
 
 /// The inspector's Histogram section (U7c, T144): its image, the read in flight and the kept
 /// results.
 #[derive(Debug)]
 pub struct HistogramInspector {
+    levels: Levels,
     /// How long an image must have been the current one before it is read, and how often a frame
     /// is asked for while a read is in flight (the inspector's, T110).
     delay: Duration,
@@ -393,6 +427,7 @@ impl HistogramInspector {
     /// for a frame every `poll` while a read is in flight.
     pub fn new(delay: Duration, poll: Duration) -> Self {
         Self {
+            levels: Levels::DEFAULT,
             delay,
             poll,
             image: None,
@@ -400,6 +435,20 @@ impl HistogramInspector {
             in_flight: false,
             stopped: None,
             kept: VecDeque::new(),
+        }
+    }
+
+    /// Uses the new levels for future reads. Kept results remain visible during a reread.
+    pub fn set_levels(&mut self, levels: Levels) {
+        if self.levels == levels {
+            return;
+        }
+        self.levels = levels;
+        if let Some((path, source, _)) = &self.image {
+            self.needs_read = !self
+                .kept_index(path, *source)
+                .and_then(|index| self.kept.get(index))
+                .is_some_and(|kept| kept.matches_levels(levels) && kept.stamp == file_stamp(path));
         }
     }
 
@@ -427,25 +476,23 @@ impl HistogramInspector {
         }
     }
 
-    /// Whether a kept result of `path` as `source` is there and its file has not changed since;
-    /// a changed file's result is dropped.
+    /// Whether a kept result still matches the file and levels. A changed file's result is
+    /// dropped; a result at older levels remains visible.
     fn has_fresh(&mut self, path: &Path, source: Source) -> bool {
         let Some(index) = self.kept_index(path, source) else {
             return false;
         };
-        let fresh = self
-            .kept
-            .get(index)
-            .is_some_and(|kept| kept.stamp == file_stamp(path));
-        if !fresh {
-            self.kept.remove(index);
+        if let Some(kept) = self.kept.get(index)
+            && kept.stamp == file_stamp(path)
+        {
+            return kept.matches_levels(self.levels);
         }
-        fresh
+        self.kept.remove(index);
+        false
     }
 
     /// The statistics the preview's last frame gave for `path` (absolute) as `source` (U7c-Q1):
-    /// kept like a read's result, so the inspector reads nothing for that image. Called every
-    /// frame; an unchanged result is not stored again.
+    /// kept like a read's result. Called every frame; an unchanged result is not stored again.
     pub fn preview_result(&mut self, path: &Path, source: Source, statistics: &ImageStatistics) {
         if let Some(index) = self.kept_index(path, source)
             && self
@@ -455,15 +502,21 @@ impl HistogramInspector {
         {
             return;
         }
-        self.keep(Kept {
+        let levels = match statistics {
+            ImageStatistics::Available(statistics) => statistics.levels,
+            ImageStatistics::Unavailable => self.levels,
+        };
+        let kept = Kept {
             path: path.to_path_buf(),
             source,
+            levels,
             stamp: file_stamp(path),
             statistics: statistics.clone(),
-        });
+        };
         if self.is_image(path, source) {
-            self.needs_read = false;
+            self.needs_read = !kept.matches_levels(self.levels);
         }
+        self.keep(kept);
     }
 
     /// Called every frame with the inspector's image (absolute path), the tab's display mode and
@@ -529,7 +582,7 @@ impl HistogramInspector {
             return Some(self.delay - waited);
         }
         self.needs_read = false;
-        match reader.read_histogram(path, source) {
+        match reader.read_histogram(path, source, self.levels) {
             Ok(()) => {
                 self.in_flight = true;
                 Some(self.poll)
@@ -551,14 +604,18 @@ impl HistogramInspector {
                 Ok(read) => {
                     self.in_flight = false;
                     if self.is_image(&read.path, read.source) {
-                        changed = true;
-                        self.needs_read = false;
-                        self.keep(Kept {
-                            path: read.path,
-                            source: read.source,
-                            stamp: read.stamp,
-                            statistics: read.statistics,
-                        });
+                        let at_current_levels = read.levels == self.levels;
+                        self.needs_read = !at_current_levels;
+                        changed |= at_current_levels;
+                        if at_current_levels || self.kept_index(&read.path, read.source).is_none() {
+                            self.keep(Kept {
+                                path: read.path,
+                                source: read.source,
+                                levels: read.levels,
+                                stamp: read.stamp,
+                                statistics: read.statistics,
+                            });
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => return changed,
@@ -626,6 +683,7 @@ impl HistogramInspector {
     /// Empties the kept results; a read in flight stays in flight.
     fn empty(&mut self) {
         *self = Self {
+            levels: self.levels,
             in_flight: self.in_flight,
             ..Self::new(self.delay, self.poll)
         };
@@ -782,6 +840,36 @@ mod tests {
         assert_eq!(view.source, HistogramText::Tiff);
     }
 
+    #[test]
+    fn the_lines_show_marked_shares_and_name_each_non_default_raw_level() {
+        let mut raw = statistics(StatisticsOrigin::RawData);
+        raw.clipped = [0.0; 3];
+        raw.levels.clip_percent = 95;
+        let view = histogram_view(&raw);
+        assert_eq!(
+            view.clipped,
+            "Clipped at 95 %: R 0.12 %  G 3.40 %  B 0.00 %"
+        );
+        assert_eq!(view.deep_shadows, "Deep shadows: 1.25 %");
+
+        raw.levels.clip_percent = Levels::DEFAULT.clip_percent;
+        raw.levels.shadow_ev = 6;
+        let view = histogram_view(&raw);
+        assert_eq!(view.clipped, "Clipped: R 0.12 %  G 3.40 %  B 0.00 %");
+        assert_eq!(view.deep_shadows, "Deep shadows (6 EV): 1.25 %");
+    }
+
+    #[test]
+    fn the_lines_name_no_levels_for_jpeg_or_tiff() {
+        for origin in [StatisticsOrigin::EmbeddedJpeg, StatisticsOrigin::Tiff] {
+            let mut statistics = statistics(origin);
+            statistics.levels = CHOSEN_LEVELS;
+            let view = histogram_view(&statistics);
+            assert_eq!(view.clipped, "Clipped: R 0.12 %  G 3.40 %  B 0.00 %");
+            assert_eq!(view.deep_shadows, "Deep shadows: 1.25 %");
+        }
+    }
+
     // ---------- the inspector's reader (U7c, T144), with a fake as the Exif reader's tests ----------
 
     use crate::preview_text::histogram_text;
@@ -789,19 +877,34 @@ mod tests {
 
     const DELAY: Duration = Duration::from_millis(200);
     const POLL: Duration = Duration::from_millis(100);
+    const CHOSEN_LEVELS: Levels = Levels {
+        clip_percent: 95,
+        shadow_ev: 6,
+    };
 
     #[derive(Default)]
     struct FakeReader {
-        reads: Vec<(PathBuf, Source)>,
+        reads: Vec<(PathBuf, Source, Levels)>,
         results: VecDeque<HistogramRead>,
         stopped: bool,
     }
 
     impl FakeReader {
         fn answer(&mut self, path: &Path, source: Source, statistics: ImageStatistics) {
+            self.answer_at(path, source, Levels::DEFAULT, statistics);
+        }
+
+        fn answer_at(
+            &mut self,
+            path: &Path,
+            source: Source,
+            levels: Levels,
+            statistics: ImageStatistics,
+        ) {
             self.results.push_back(HistogramRead {
                 path: path.to_path_buf(),
                 source,
+                levels,
                 stamp: file_stamp(path),
                 statistics,
             });
@@ -813,11 +916,12 @@ mod tests {
             &mut self,
             path: PathBuf,
             source: Source,
+            levels: Levels,
         ) -> Result<(), HistogramReaderStopped> {
             if self.stopped {
                 return Err(HistogramReaderStopped);
             }
-            self.reads.push((path, source));
+            self.reads.push((path, source, levels));
             Ok(())
         }
 
@@ -839,8 +943,13 @@ mod tests {
     }
 
     fn found(share: f64) -> ImageStatistics {
+        found_at(share, Levels::DEFAULT)
+    }
+
+    fn found_at(share: f64, levels: Levels) -> ImageStatistics {
         let mut statistics = statistics(StatisticsOrigin::RawData);
         statistics.deep_shadows = share;
+        statistics.levels = levels;
         ImageStatistics::Available(Arc::new(statistics))
     }
 
@@ -859,6 +968,129 @@ mod tests {
         let after = at + DELAY;
         histograms.request(Some(path), Source::Raw, true, after, reader);
         after
+    }
+
+    #[test]
+    fn changing_levels_keeps_the_old_histogram_visible_until_a_fresh_read_arrives() {
+        let mut histograms = inspector();
+        let mut reader = FakeReader::default();
+        let path = image("pw-loupe-histogram-new-levels.ARW");
+        let now = read_now(&mut histograms, &mut reader, &path, Instant::now());
+        reader.answer(&path, Source::Raw, found(0.1));
+        assert!(histograms.drain(&mut reader));
+
+        histograms.set_levels(Levels::DEFAULT);
+        assert!(!histograms.needs_read);
+        histograms.set_levels(CHOSEN_LEVELS);
+        assert!(!histograms.has_fresh(&path, Source::Raw));
+        assert_eq!(histograms.shown(&path, Source::Raw), ready(0.1));
+        assert_eq!(
+            histograms.request(Some(&path), Source::Raw, true, now, &mut reader),
+            Some(POLL)
+        );
+        assert_eq!(
+            reader.reads.last(),
+            Some(&(path.clone(), Source::Raw, CHOSEN_LEVELS))
+        );
+
+        let fresh = found_at(0.2, CHOSEN_LEVELS);
+        reader.answer_at(&path, Source::Raw, CHOSEN_LEVELS, fresh.clone());
+        assert_eq!(
+            histograms.request(Some(&path), Source::Raw, true, now, &mut reader),
+            Some(Duration::ZERO)
+        );
+        assert!(histograms.has_fresh(&path, Source::Raw));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw),
+            histogram_panel(Some(&fresh))
+        );
+    }
+
+    #[test]
+    fn an_old_read_is_kept_only_without_an_existing_result_and_does_not_finish_the_reread() {
+        for already_kept in [false, true] {
+            let mut histograms = inspector();
+            let mut reader = FakeReader::default();
+            let path = image("pw-loupe-histogram-old-levels.ARW");
+            let now = read_now(&mut histograms, &mut reader, &path, Instant::now());
+            if already_kept {
+                histograms.preview_result(&path, Source::Raw, &found(0.1));
+            }
+            histograms.set_levels(CHOSEN_LEVELS);
+            reader.answer(&path, Source::Raw, found(0.2));
+            assert!(!histograms.drain(&mut reader));
+            assert!(histograms.needs_read);
+            assert!(!histograms.has_fresh(&path, Source::Raw));
+            assert_eq!(
+                histograms.shown(&path, Source::Raw),
+                ready(if already_kept { 0.1 } else { 0.2 })
+            );
+            assert_eq!(
+                histograms.request(Some(&path), Source::Raw, true, now, &mut reader),
+                Some(POLL)
+            );
+            assert_eq!(
+                reader.reads.last(),
+                Some(&(path, Source::Raw, CHOSEN_LEVELS))
+            );
+        }
+    }
+
+    #[test]
+    fn unavailability_stays_fresh_at_new_levels() {
+        let mut histograms = inspector();
+        let mut reader = FakeReader::default();
+        let path = image("pw-loupe-histogram-unavailable-levels.ARW");
+        let now = read_now(&mut histograms, &mut reader, &path, Instant::now());
+        reader.answer(&path, Source::Raw, ImageStatistics::Unavailable);
+        assert!(histograms.drain(&mut reader));
+
+        histograms.set_levels(CHOSEN_LEVELS);
+        assert!(histograms.has_fresh(&path, Source::Raw));
+        assert_eq!(
+            histograms.shown(&path, Source::Raw),
+            HistogramPanel::NoHistogram
+        );
+        assert_eq!(
+            histograms.request(Some(&path), Source::Raw, true, now, &mut reader),
+            None
+        );
+        assert_eq!(reader.reads.len(), 1);
+    }
+
+    #[test]
+    fn a_stale_preview_result_names_its_own_levels_and_needs_a_read() {
+        let mut histograms = inspector();
+        let mut reader = FakeReader::default();
+        let path = image("pw-loupe-histogram-preview-levels.ARW");
+        let now = Instant::now();
+        histograms.set_levels(Levels {
+            clip_percent: 90,
+            shadow_ev: 12,
+        });
+        histograms.request(Some(&path), Source::Raw, true, now, &mut reader);
+        histograms.preview_result(&path, Source::Raw, &found_at(0.0125, CHOSEN_LEVELS));
+        assert!(!histograms.has_fresh(&path, Source::Raw));
+        let HistogramPanel::Ready(view) = histograms.shown(&path, Source::Raw) else {
+            panic!("the stale preview result should be shown");
+        };
+        assert_eq!(
+            view.clipped,
+            "Clipped at 95 %: R 0.12 %  G 3.40 %  B 0.00 %"
+        );
+        assert_eq!(view.deep_shadows, "Deep shadows (6 EV): 1.25 %");
+        assert!(histograms.needs_read);
+    }
+
+    #[test]
+    fn a_folder_reload_keeps_the_levels_of_the_next_read() {
+        let mut histograms = inspector();
+        let mut reader = FakeReader::default();
+        let path = image("pw-loupe-histogram-reload-levels.ARW");
+        histograms.set_levels(CHOSEN_LEVELS);
+        histograms.folder_reloaded();
+        read_now(&mut histograms, &mut reader, &path, Instant::now());
+        assert_eq!(reader.reads, [(path, Source::Raw, CHOSEN_LEVELS)]);
     }
 
     #[test]
@@ -899,7 +1131,7 @@ mod tests {
             histograms.request(Some(&other), Source::Raw, true, later + DELAY, &mut reader),
             Some(POLL)
         );
-        assert_eq!(reader.reads, [(other, Source::Raw)]);
+        assert_eq!(reader.reads, [(other, Source::Raw, Levels::DEFAULT)]);
 
         // moving on quickly reads nothing more; no image asks for nothing
         let mut histograms = inspector();
@@ -926,7 +1158,10 @@ mod tests {
         let second = image("pw-loupe-histogram-second.RW2");
         let third = image("pw-loupe-histogram-third.NEF");
         let t = read_now(&mut histograms, &mut reader, &first, Instant::now());
-        assert_eq!(reader.reads, [(first.clone(), Source::Raw)]);
+        assert_eq!(
+            reader.reads,
+            [(first.clone(), Source::Raw, Levels::DEFAULT)]
+        );
 
         // the image changes twice while the read runs: nothing more is sent
         let t = t + Duration::from_millis(300);
@@ -945,7 +1180,10 @@ mod tests {
         histograms.request(Some(&third), Source::Raw, true, t, &mut reader);
         assert_eq!(
             reader.reads,
-            [(first.clone(), Source::Raw), (third.clone(), Source::Raw)]
+            [
+                (first.clone(), Source::Raw, Levels::DEFAULT),
+                (third.clone(), Source::Raw, Levels::DEFAULT),
+            ]
         );
         assert_eq!(
             histograms.shown(&first, Source::Raw),
@@ -973,7 +1211,10 @@ mod tests {
         histograms.request(Some(&second), Source::Jpeg, true, t, &mut reader);
         let t = t + DELAY;
         histograms.request(Some(&second), Source::Jpeg, true, t, &mut reader);
-        assert_eq!(reader.reads.last(), Some(&(second.clone(), Source::Jpeg)));
+        assert_eq!(
+            reader.reads.last(),
+            Some(&(second.clone(), Source::Jpeg, Levels::DEFAULT))
+        );
         reader.answer(&second, Source::Raw, found(0.2));
         histograms.request(Some(&second), Source::Jpeg, true, t, &mut reader);
         assert_eq!(
@@ -1067,7 +1308,10 @@ mod tests {
         let start = Instant::now();
         histograms.request(Some(&tiff), Source::Raw, true, start, &mut reader);
         histograms.request(Some(&tiff), Source::Raw, true, start + DELAY, &mut reader);
-        assert_eq!(reader.reads, [(tiff.clone(), Source::Jpeg)]);
+        assert_eq!(
+            reader.reads,
+            [(tiff.clone(), Source::Jpeg, Levels::DEFAULT)]
+        );
         reader.answer(&tiff, Source::Jpeg, found(0.4));
         histograms.request(Some(&tiff), Source::Raw, true, start + DELAY, &mut reader);
         assert_eq!(histograms.shown(&tiff, Source::Raw), ready(0.4));
@@ -1196,7 +1440,10 @@ mod tests {
         // the oldest is read again
         histograms.request(Some(oldest), Source::Raw, true, t, &mut reader);
         histograms.request(Some(oldest), Source::Raw, true, t + DELAY, &mut reader);
-        assert_eq!(reader.reads.last(), Some(&(oldest.clone(), Source::Raw)));
+        assert_eq!(
+            reader.reads.last(),
+            Some(&(oldest.clone(), Source::Raw, Levels::DEFAULT))
+        );
     }
 
     #[test]
@@ -1484,8 +1731,14 @@ mod tests {
         let mut reader = HistogramReader::start(Fake, reads.clone());
         let good = image("pw-loupe-histogram-good.ARW");
         let broken = image("broken.ARW");
-        assert_eq!(reader.read_histogram(good.clone(), Source::Raw), Ok(()));
-        assert_eq!(reader.read_histogram(broken.clone(), Source::Jpeg), Ok(()));
+        assert_eq!(
+            reader.read_histogram(good.clone(), Source::Raw, Levels::DEFAULT),
+            Ok(())
+        );
+        assert_eq!(
+            reader.read_histogram(broken.clone(), Source::Jpeg, Levels::DEFAULT),
+            Ok(())
+        );
         let mut answers = Vec::new();
         let end = Instant::now() + Duration::from_secs(10);
         while answers.len() < 2 && Instant::now() < end {

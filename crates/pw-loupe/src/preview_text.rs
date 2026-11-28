@@ -137,10 +137,25 @@ pub fn clipped_text(r: f64, g: f64, b: f64) -> String {
     )
 }
 
+/// The clipped shares at a non-default RAW clipping level.
+pub fn clipped_at_text(percent: u8, r: f64, g: f64, b: f64) -> String {
+    format!(
+        "Clipped at {percent} %: R {:.2} %  G {:.2} %  B {:.2} %",
+        r * 100.0,
+        g * 100.0,
+        b * 100.0
+    )
+}
+
 /// The share of the pixels in the deepest shadows, under the histogram (U7-Q7): "Deep shadows:
 /// 1.25 %". The share is from 0 to 1 and is shown in percent with two decimals.
 pub fn deep_shadows_text(share: f64) -> String {
     format!("Deep shadows: {:.2} %", share * 100.0)
+}
+
+/// The deep-shadow share at a non-default RAW shadow level.
+pub fn deep_shadows_at_text(ev: u8, share: f64) -> String {
+    format!("Deep shadows ({ev} EV): {:.2} %", share * 100.0)
 }
 
 /// A fixed text of the Clipping section of the preview's right column (ADR 0017 §2.6, U7b-Q9,
@@ -845,6 +860,30 @@ mod tests {
         assert_eq!(deep_shadows_text(0.0), "Deep shadows: 0.00 %");
         assert_eq!(deep_shadows_text(1.0), "Deep shadows: 100.00 %");
         assert_eq!(deep_shadows_text(0.141733), "Deep shadows: 14.17 %");
+    }
+
+    #[test]
+    fn the_clipped_shares_name_the_level_and_round_to_two_decimals() {
+        assert_eq!(
+            clipped_at_text(95, 0.0012, 0.034, 0.0),
+            "Clipped at 95 %: R 0.12 %  G 3.40 %  B 0.00 %"
+        );
+        assert_eq!(
+            clipped_at_text(90, 1.0, 0.5, 0.123456),
+            "Clipped at 90 %: R 100.00 %  G 50.00 %  B 12.35 %"
+        );
+    }
+
+    #[test]
+    fn the_deep_shadow_share_names_the_ev_and_rounds_to_two_decimals() {
+        assert_eq!(
+            deep_shadows_at_text(6, 0.0125),
+            "Deep shadows (6 EV): 1.25 %"
+        );
+        assert_eq!(
+            deep_shadows_at_text(12, 0.141733),
+            "Deep shadows (12 EV): 14.17 %"
+        );
     }
 
     #[test]

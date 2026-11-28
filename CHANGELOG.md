@@ -17,6 +17,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   the balance for the current image from one click on a neutral gray area. A mark in the preview
   shows the choice, and the histogram and overlays stay as shot. Reset Adjustments (Backspace)
   returns to As Shot.
+- Settings → Preview has a new section, Marks: the clipping level (90–100 %) and the deep-shadow
+  level (5–12 EV below the white level) for RAW files, and the focus marking's threshold. The
+  lines under the histogram name a level that is not its default.
 
 ## [0.8.0] - 2026-11-27
 

@@ -1,4 +1,4 @@
-# T358. ADR 0027 W7: the colours of the clipping marks and the focus marking — Blocked
+# T358. ADR 0027 W7: the colours of the clipping marks and the focus marking — Open
 
 - **Why:** ADR 0027 §3.7 and W7-Q5, W7-Q8, W7-Q10 (answered by the owner 2026-11-28, ADR 0027
   §4.7). The clipped highlights are drawn red, the deep shadows blue and the focus marking green,
@@ -101,3 +101,4 @@
 | 2026-11-28 | Blocked | Added; waits for T357, the cold read and the chain review |
 | 2026-11-28 | Blocked | Cold read: the swatch, the text cases (`SettingsText` cases and `mark_colour_name`), the exact problem string, the labels "… colour" (apart from T357's slider "Deep shadows"), the `Kept` fields, `ImageAreaShown::mark_colours` and its two callers, the Restore Defaults line, glossary rows 266–267 and the mechanical update of the existing tests (an exception to rule 5) written in; Model moved to Opus (five code files) |
 | 2026-11-28 | Blocked | Chain review (T355–T359): `lib.rs` added (the re-export of `mark_colour_name`); `changed_shell()` and the six whole-file settings tests named, with the mechanical update allowed |
+| 2026-11-28 | Open | T357 Done; set to Open by the reviewer |

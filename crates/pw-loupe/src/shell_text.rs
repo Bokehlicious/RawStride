@@ -350,6 +350,14 @@ pub enum SettingsText {
     ExposureNote,
     /// The label of the auto exposure checkbox (T340).
     AutoExposureAtStart,
+    MarksHeading,
+    MarksNote,
+    ClippingLevel,
+    ClippingLevelSuffix,
+    DeepShadowsLevel,
+    DeepShadowsSuffix,
+    FocusThreshold,
+    FocusThresholdNote,
 }
 
 /// The text of `text` in the settings window.
@@ -405,6 +413,16 @@ pub fn settings_text(text: SettingsText) -> &'static str {
             "Auto exposure sets the RAW preview's brightness from the RAW histogram. B turns it on or off for the session. Not saved in the images."
         }
         SettingsText::AutoExposureAtStart => "Auto exposure at start",
+        SettingsText::MarksHeading => "Marks",
+        SettingsText::MarksNote => {
+            "The clipping and deep-shadow levels apply to RAW data. JPEG and TIFF files are marked at their top and bottom values."
+        }
+        SettingsText::ClippingLevel => "Clipping level",
+        SettingsText::ClippingLevelSuffix => " %",
+        SettingsText::DeepShadowsLevel => "Deep shadows",
+        SettingsText::DeepShadowsSuffix => " EV below the white level",
+        SettingsText::FocusThreshold => "Focus threshold",
+        SettingsText::FocusThresholdNote => "Lower marks more edges.",
     }
 }
 
@@ -1437,6 +1455,25 @@ mod tests {
             settings_text(SettingsText::AutoExposureAtStart),
             "Auto exposure at start"
         );
+    }
+
+    #[test]
+    fn marks_settings_texts() {
+        for (text, expected) in [
+            (SettingsText::MarksHeading, "Marks"),
+            (
+                SettingsText::MarksNote,
+                "The clipping and deep-shadow levels apply to RAW data. JPEG and TIFF files are marked at their top and bottom values.",
+            ),
+            (SettingsText::ClippingLevel, "Clipping level"),
+            (SettingsText::ClippingLevelSuffix, " %"),
+            (SettingsText::DeepShadowsLevel, "Deep shadows"),
+            (SettingsText::DeepShadowsSuffix, " EV below the white level"),
+            (SettingsText::FocusThreshold, "Focus threshold"),
+            (SettingsText::FocusThresholdNote, "Lower marks more edges."),
+        ] {
+            assert_eq!(settings_text(text), expected);
+        }
     }
 
     /// The page Keyboard Shortcuts lists every action of `KeyAction::ALL` in that order, under the

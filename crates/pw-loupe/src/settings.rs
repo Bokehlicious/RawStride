@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use pw_metadata::edit::EditOptions;
 use pw_metadata::iim::Fallback;
 use pw_metadata::write_plan::WriteSettings;
-use pw_viewcore::{Sharpening, shadows};
+use pw_viewcore::{FocusMap, Levels, Sharpening, shadows};
 
 use crate::editor::EditorSection;
 use crate::editor_layout::{EditorItem, EditorLayout, section_from_name, section_name};
@@ -94,6 +94,10 @@ const SHARPEN_THRESHOLD: &str = "sharpen_threshold";
 const SHADOWS_AMOUNT: &str = "shadows_amount";
 /// The key of the default exposure mode at start (ADR 0027 §4.4, T340).
 const AUTO_EXPOSURE_AT_START: &str = "auto_exposure_at_start";
+/// The keys of the Marks settings (ADR 0027 §4.7, T357).
+const CLIP_LEVEL: &str = "clip_level";
+const DEEP_SHADOW_EV: &str = "deep_shadow_ev";
+const FOCUS_THRESHOLD: &str = "focus_threshold";
 /// The companion suffixes by default (U9-Q10).
 const DEFAULT_COMPANION_SUFFIXES: [&str; 3] = ["dop", "pp3", "on1"];
 /// The keys of the metadata window's sections, open or collapsed (ADR 0017 U10-Q6, T123).
@@ -272,6 +276,8 @@ pub struct ShellSettings {
     pub shadows_amount: u8,
     /// Whether the app starts with auto exposure on (ADR 0027 §4.4, T340).
     pub auto_exposure_at_start: bool,
+    pub levels: Levels,
+    pub focus_threshold: u16,
 }
 
 /// The library's lists as `settings.txt` keeps them (T135, U4-Q3, U4-Q4): the favourites in the
@@ -350,6 +356,8 @@ impl Default for ShellSettings {
             sharpening: Sharpening::DEFAULT,
             shadows_amount: shadows::DEFAULT_AMOUNT,
             auto_exposure_at_start: true,
+            levels: Levels::DEFAULT,
+            focus_threshold: FocusMap::FOCUS_THRESHOLD,
         }
     }
 }
@@ -624,6 +632,36 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     shadows::AMOUNT_RANGE.end()
                 ))),
             },
+            CLIP_LEVEL => match value.parse::<u8>() {
+                Ok(percent) if Levels::CLIP_PERCENT_RANGE.contains(&percent) => {
+                    shell.levels.clip_percent = percent;
+                }
+                _ => problems.push(bad(&format!(
+                    "a whole number from {} to {}",
+                    Levels::CLIP_PERCENT_RANGE.start(),
+                    Levels::CLIP_PERCENT_RANGE.end()
+                ))),
+            },
+            DEEP_SHADOW_EV => match value.parse::<u8>() {
+                Ok(ev) if Levels::SHADOW_EV_RANGE.contains(&ev) => {
+                    shell.levels.shadow_ev = ev;
+                }
+                _ => problems.push(bad(&format!(
+                    "a whole number from {} to {}",
+                    Levels::SHADOW_EV_RANGE.start(),
+                    Levels::SHADOW_EV_RANGE.end()
+                ))),
+            },
+            FOCUS_THRESHOLD => match value.parse::<u16>() {
+                Ok(threshold) if FocusMap::THRESHOLD_RANGE.contains(&threshold) => {
+                    shell.focus_threshold = threshold;
+                }
+                _ => problems.push(bad(&format!(
+                    "a whole number from {} to {}",
+                    FocusMap::THRESHOLD_RANGE.start(),
+                    FocusMap::THRESHOLD_RANGE.end()
+                ))),
+            },
             // An empty value is no template and no problem; anything but a full path is one
             // problem and no template (T295).
             IMPORT_TEMPLATE if value.is_empty() => shell.import_template = None,
@@ -867,6 +905,10 @@ fn shell_lines(shell: &ShellSettings) -> String {
     text.push_str(&format!(
         "{AUTO_EXPOSURE_AT_START} = {}\n",
         shell.auto_exposure_at_start
+    ));
+    text.push_str(&format!(
+        "{CLIP_LEVEL} = {}\n{DEEP_SHADOW_EV} = {}\n{FOCUS_THRESHOLD} = {}\n",
+        shell.levels.clip_percent, shell.levels.shadow_ev, shell.focus_threshold
     ));
     text
 }
@@ -1206,7 +1248,7 @@ mod tests {
     use pw_metadata::edit::EditOptions;
     use pw_metadata::iim::Fallback;
     use pw_metadata::write_plan::WriteSettings;
-    use pw_viewcore::Sharpening;
+    use pw_viewcore::{FocusMap, Levels, Sharpening};
 
     use super::{
         ExternalProgram, MAX_EXTERNAL_PROGRAMS, SavedLibrary, Settings, ShellSettings, WindowRect,
@@ -1334,7 +1376,7 @@ mod tests {
              move_to_subfolders = false\ncompanion_suffixes = dop, pp3, on1\n\
              thumbnail_buttons = true\n\
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\nshadows_amount = 50\n\
-             auto_exposure_at_start = true\n"
+             auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
         );
     }
 
@@ -1541,6 +1583,11 @@ mod tests {
             },
             shadows_amount: 35,
             auto_exposure_at_start: false,
+            levels: Levels {
+                clip_percent: 95,
+                shadow_ev: 6,
+            },
+            focus_threshold: 220,
         }
     }
 
@@ -2535,7 +2582,8 @@ mod tests {
                 text.ends_with(&format!(
                     "\nthumbnail_buttons = {on}\n\
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
-                     shadows_amount = 50\nauto_exposure_at_start = true\n"
+                     shadows_amount = 50\nauto_exposure_at_start = true\n\
+                     clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
                 )),
                 "{text}"
             );
@@ -2702,7 +2750,7 @@ mod tests {
             assert!(
                 text.ends_with(&format!(
                     "\nsharpen_threshold = 2\nshadows_amount = {shadows_amount}\n\
-                     auto_exposure_at_start = true\n"
+                     auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
                 )),
                 "{text}"
             );
@@ -2752,7 +2800,8 @@ mod tests {
             save_settings(&path, &settings).unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.ends_with(&format!(
-                "\nshadows_amount = 50\nauto_exposure_at_start = {auto_exposure_at_start}\n"
+                "\nshadows_amount = 50\nauto_exposure_at_start = {auto_exposure_at_start}\n\
+                 clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2778,6 +2827,68 @@ mod tests {
         let (settings, problems) = load_settings(&path);
         assert!(problems.is_empty(), "{problems:?}");
         assert!(settings.shell.auto_exposure_at_start);
+    }
+
+    #[test]
+    fn marks_settings_are_written_and_read_back() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for (clip_percent, shadow_ev, focus_threshold) in
+            [(90, 5, 40), (100, 12, 400), (95, 6, 165)]
+        {
+            let levels = Levels {
+                clip_percent,
+                shadow_ev,
+            };
+            let settings = Settings {
+                shell: ShellSettings {
+                    levels,
+                    focus_threshold,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.ends_with(&format!(
+                "\nauto_exposure_at_start = true\nclip_level = {clip_percent}\n\
+                 deep_shadow_ev = {shadow_ev}\nfocus_threshold = {focus_threshold}\n"
+            )));
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded.shell.levels, levels);
+            assert_eq!(loaded.shell.focus_threshold, focus_threshold);
+        }
+    }
+
+    #[test]
+    fn a_bad_marks_value_gives_one_problem_and_keeps_the_defaults() {
+        for (key, outside, range) in [
+            ("clip_level", ["89", "101"], "90 to 100"),
+            ("deep_shadow_ev", ["4", "13"], "5 to 12"),
+            ("focus_threshold", ["39", "401"], "40 to 400"),
+        ] {
+            for value in ["half", "95.5"].into_iter().chain(outside) {
+                let (_dir, path) = TempDir::with_file(&format!("# RawStride\n{key} = {value}\n"));
+                let (settings, problems) = load_settings(&path);
+                assert_one_problem_on_line(&problems, 2);
+                assert!(
+                    problems[0].contains(&format!("expected a whole number from {range}")),
+                    "{key} = {value}: {problems:?}"
+                );
+                assert_eq!(settings.shell.levels, Levels::DEFAULT);
+                assert_eq!(settings.shell.focus_threshold, FocusMap::FOCUS_THRESHOLD);
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_without_marks_settings_gives_the_defaults_and_no_problem() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nauto_exposure_at_start = false\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(settings.shell.levels, Levels::DEFAULT);
+        assert_eq!(settings.shell.focus_threshold, FocusMap::FOCUS_THRESHOLD);
     }
 
     // ---------- the compare's layout and lock (ADR 0017 §2.2, U6-Q7, U6-Q8, T151) ----------
@@ -3033,7 +3144,8 @@ mod tests {
                     "\nimport_incremental = true\nmove_to_subfolders = {on}\n{line}\n\
                      thumbnail_buttons = true\n\
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
-                     shadows_amount = 50\nauto_exposure_at_start = true\n"
+                     shadows_amount = 50\nauto_exposure_at_start = true\n\
+                     clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n"
                 )),
                 "{text}"
             );
@@ -3179,6 +3291,7 @@ mod tests {
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
              shadows_amount = 50\n\
              auto_exposure_at_start = true\n\
+             clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
              external_program = Capture One | C:\\Program Files\\Capture One\\CaptureOne.exe\n\
              favourite = {}\n",
             full("Favourite").display()
