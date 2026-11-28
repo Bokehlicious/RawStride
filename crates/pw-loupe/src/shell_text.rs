@@ -304,7 +304,7 @@ pub enum SettingsText {
     ChooseProgram,
     /// The name of the file dialog's filter for `.exe` files.
     ProgramsFilter,
-    /// The name of a page's button at the top of the window (ADR 0017 U10b-Q6, T278).
+    /// The name of a page in the Settings menu (ADR 0017 U16-Q3, T360).
     Page(SettingsPage),
     /// The button under the page Metadata Window that sets its default layout back (T278); also
     /// the one under the page Keyboard Shortcuts that sets every action's default keys back (T281).
@@ -393,6 +393,7 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::Page(SettingsPage::MetadataWindow) => "Metadata Window",
         SettingsText::Page(SettingsPage::KeyboardShortcuts) => "Keyboard Shortcuts",
         SettingsText::Page(SettingsPage::Preview) => "Preview",
+        SettingsText::Page(SettingsPage::MarksAndHistogram) => "Marks and Histogram",
         SettingsText::RestoreDefaults => "Restore Defaults",
         SettingsText::ChangeKey => "Change",
         SettingsText::ClearKey => "Clear",
@@ -1447,6 +1448,7 @@ mod tests {
                 SettingsPage::MetadataWindow,
                 SettingsPage::KeyboardShortcuts,
                 SettingsPage::Preview,
+                SettingsPage::MarksAndHistogram,
             ]
         );
         let names: Vec<&str> = SettingsPage::ALL
@@ -1460,7 +1462,8 @@ mod tests {
                 "External Programs",
                 "Metadata Window",
                 "Keyboard Shortcuts",
-                "Preview"
+                "Preview",
+                "Marks and Histogram",
             ]
         );
         for (index, name) in names.iter().enumerate() {
@@ -1470,6 +1473,14 @@ mod tests {
         assert_eq!(
             settings_text(SettingsText::RestoreDefaults),
             "Restore Defaults"
+        );
+    }
+
+    #[test]
+    fn the_marks_and_histogram_page_has_its_name() {
+        assert_eq!(
+            settings_text(SettingsText::Page(SettingsPage::MarksAndHistogram)),
+            "Marks and Histogram"
         );
     }
 

@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T360](T360-settings-window-layout.md) | ADR 0017 U16: the Settings window in cards, two columns and a page menu | Open | Opus |
 | [T361](T361-library-bands-and-rows.md) | ADR 0017 U17: the library's section bands and tree rows | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)

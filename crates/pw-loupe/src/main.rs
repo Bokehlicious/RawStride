@@ -128,7 +128,8 @@ use pw_loupe::{
 };
 use pw_loupe::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, companion_suffixes_field, key_page_groups,
-    key_refusal_text, keys_save_error_text, parse_companion_suffixes, save_key_map,
+    key_refusal_text, keys_save_error_text, parse_companion_suffixes, restore_marks_defaults,
+    restore_preview_defaults, save_key_map, settings_card, settings_menu_width,
     settings_window_size, take_key_press,
 };
 use pw_loupe::{
@@ -2250,18 +2251,9 @@ impl Loupe {
         }
     }
 
-    /// The settings window "Inställningar" (ADR 0007 §5.2, §5.4/Q10, T106). Every text comes
-    /// from `settings_text`, `fallback_text` or `editor_text` (`shell_text.rs`, `editor.rs`); an
-    /// encoding is chosen by its value (T116). The buttons at the top choose a page (ADR 0017
-    /// U10b-Q6, T278): General (the IIM check box, the encoding, the theme), External Programs (the
-    /// list of programs, ADR 0019 E-Q2, T200) and Metadata Window (the sections and items of the
-    /// metadata window, shown or hidden and in their order, then "Restore Defaults") and Keyboard
-    /// Shortcuts (each action's two keys with Change and Clear, then "Restore Defaults"; ADR 0017
-    /// U8-Q7, T281). Save and Cancel are under every page; like every choice, the programs, the
-    /// layout, the keys and the companion suffixes are applied and saved only by "Save". The window
-    /// opens in the middle of the program's window at `settings_window_size` and can be resized;
-    /// every page is one scroll area above a bottom panel with "Restore Defaults", Save and Cancel
-    /// (ADR 0017 U8-Q14, T283).
+    /// The resizable Settings window has a page menu on the left, a scroll area for each page,
+    /// and a full-width button panel below them (ADR 0017 U16, T360). Restore Defaults applies to
+    /// the current page's draft. Save applies and saves the draft.
     fn draw_settings_window(&mut self, ctx: &egui::Context) {
         let Some(mut chosen) = self.settings_window.clone() else {
             return;
@@ -2280,8 +2272,8 @@ impl Loupe {
         // drawing, and whether the pointer is on the waiting slot's Change.
         let mut key_clicks: Vec<KeyClick> = Vec::new();
         let mut restore_keys = false;
-        // The page Preview's Restore Defaults (T317, T334).
         let mut restore_preview = false;
+        let mut restore_marks = false;
         let mut wait_hovered = false;
         let pointer_pressed = ctx.input(|input| input.pointer.any_pressed());
         let keys = self.settings_keys.clone();
@@ -2307,17 +2299,7 @@ impl Loupe {
             .default_size(size)
             .default_pos(screen.center() - size / 2.0)
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for each in SettingsPage::ALL {
-                        let text = settings_text(SettingsText::Page(each));
-                        if ui.selectable_label(page == each, text).clicked() {
-                            page = each;
-                        }
-                    }
-                });
-                ui.separator();
-                // Save and Cancel, with "Restore Defaults" above them on the pages Metadata
-                // Window, Keyboard Shortcuts and Preview, stay at the bottom (T283, T317).
+                // Draw the buttons first so the bottom panel spans the full window.
                 egui::Panel::bottom("settings-window-buttons")
                     .resizable(false)
                     .frame(egui::Frame::NONE)
@@ -2342,11 +2324,47 @@ impl Loupe {
                                     .clicked();
                                 ui.add_space(PANEL_ROW_SPACING);
                             }
+                            SettingsPage::MarksAndHistogram => {
+                                restore_marks = ui
+                                    .button(settings_text(SettingsText::RestoreDefaults))
+                                    .clicked();
+                                ui.add_space(PANEL_ROW_SPACING);
+                            }
                             SettingsPage::General | SettingsPage::ExternalPrograms => {}
                         }
                         ui.horizontal(|ui| {
                             save = ui.button(settings_text(SettingsText::Save)).clicked();
                             cancel = ui.button(settings_text(SettingsText::Cancel)).clicked();
+                        });
+                    });
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let names = SettingsPage::ALL.map(|page| {
+                    ui.painter().layout_no_wrap(
+                        settings_text(SettingsText::Page(page)).to_owned(),
+                        font.clone(),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                });
+                let name_widths = names.each_ref().map(|name| name.size().x);
+                let menu_width = settings_menu_width(&name_widths, ui.spacing().button_padding.x);
+                egui::Panel::left("settings-pages")
+                    .resizable(false)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                        right: 8,
+                        ..Default::default()
+                    }))
+                    .exact_size(menu_width + 8.0)
+                    .show(ui, |ui| {
+                        // The separator uses a point of the panel's margin.
+                        ui.set_width(menu_width);
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                            for (each, name) in SettingsPage::ALL.into_iter().zip(names) {
+                                if ui.selectable_label(page == each, name).clicked() {
+                                    page = each;
+                                    // The bottom panel picks up the page change next frame.
+                                    ui.ctx().request_repaint();
+                                }
+                            }
                         });
                     });
                 // Every page in one scroll area that fills the rest of the window, so its content
@@ -2357,6 +2375,7 @@ impl Loupe {
                     SettingsPage::MetadataWindow => "settings-metadata-window",
                     SettingsPage::KeyboardShortcuts => "settings-keyboard-shortcuts",
                     SettingsPage::Preview => "settings-preview",
+                    SettingsPage::MarksAndHistogram => "settings-marks-and-histogram",
                 };
                 // The page Keyboard Shortcuts: its widths worked out with the page's width before
                 // the scroll area, then the heading row above it, which stays at the top while the
@@ -2383,127 +2402,107 @@ impl Loupe {
                 let scrolled = scroll_area
                     .id_salt(scroll_id)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        match page {
-                            SettingsPage::General => {
-                                ui.checkbox(
-                                    &mut chosen.create_iim,
-                                    settings_text(SettingsText::CreateIim),
-                                );
-                                ui.label(
-                                    egui::RichText::new(settings_text(SettingsText::CreateIimNote))
-                                        .small(),
-                                );
-                                ui.add_space(PANEL_ROW_SPACING);
-                                ui.label(settings_text(SettingsText::Encoding));
-                                egui::ComboBox::from_id_salt("fallback-encoding")
-                                    .selected_text(fallback_text(chosen.fallback))
-                                    .show_ui(ui, |ui| {
-                                        for fallback in FALLBACK_CHOICES {
-                                            ui.selectable_value(
-                                                &mut chosen.fallback,
-                                                fallback,
-                                                fallback_text(fallback),
-                                            );
-                                        }
-                                    });
-                                ui.add_space(PANEL_ROW_SPACING);
-                                ui.label(shell_text(ShellText::ThemeLabel));
-                                egui::ComboBox::from_id_salt("theme")
-                                    .selected_text(theme_text(chosen.shell.theme))
-                                    .show_ui(ui, |ui| {
-                                        for theme in THEMES {
-                                            ui.selectable_value(
-                                                &mut chosen.shell.theme,
-                                                theme,
-                                                theme_text(theme),
-                                            );
-                                        }
-                                    });
-                                // ADR 0017 U8-Q10, T281: read only by Save.
-                                ui.add_space(PANEL_ROW_SPACING);
-                                ui.label(settings_text(SettingsText::CompanionSuffixes));
-                                ui.text_edit_singleline(&mut suffixes);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(settings_text(
-                                            SettingsText::CompanionSuffixesNote,
-                                        ))
-                                        .small(),
-                                    )
-                                    .wrap(),
-                                );
+                    .show(ui, |ui| match page {
+                        SettingsPage::General => {
+                            self.draw_settings_card(ui, None, |ui| {
+                                draw_general_settings(ui, &mut chosen, &mut suffixes);
+                            });
+                        }
+                        SettingsPage::ExternalPrograms => self.draw_settings_card(ui, None, |ui| {
+                            if chosen.external_programs.is_empty() {
+                                ui.label(settings_text(SettingsText::NoPrograms));
                             }
-                            SettingsPage::ExternalPrograms => {
-                                if chosen.external_programs.is_empty() {
-                                    ui.label(settings_text(SettingsText::NoPrograms));
-                                }
-                                for (index, program) in
-                                    chosen.external_programs.iter_mut().enumerate()
-                                {
-                                    ui.push_id(index, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.text_edit_singleline(&mut program.name);
-                                            let up = egui::Button::new(settings_text(
-                                                SettingsText::MoveUp,
-                                            ));
-                                            if ui.add_enabled(index > 0, up).clicked() {
-                                                move_up = Some(index);
-                                            }
-                                            if ui
-                                                .button(settings_text(SettingsText::RemoveProgram))
-                                                .clicked()
-                                            {
-                                                remove = Some(index);
-                                            }
-                                        });
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(
-                                                    program.path.display().to_string(),
-                                                )
+                            for (index, program) in chosen.external_programs.iter_mut().enumerate()
+                            {
+                                ui.push_id(index, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.text_edit_singleline(&mut program.name);
+                                        let up =
+                                            egui::Button::new(settings_text(SettingsText::MoveUp));
+                                        if ui.add_enabled(index > 0, up).clicked() {
+                                            move_up = Some(index);
+                                        }
+                                        if ui
+                                            .button(settings_text(SettingsText::RemoveProgram))
+                                            .clicked()
+                                        {
+                                            remove = Some(index);
+                                        }
+                                    });
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(program.path.display().to_string())
                                                 .small(),
-                                            )
-                                            .wrap(),
-                                        );
-                                    });
-                                }
-                                let room = chosen.external_programs.len() < MAX_EXTERNAL_PROGRAMS;
-                                add_program = ui
-                                    .add_enabled(
-                                        room,
-                                        egui::Button::new(settings_text(SettingsText::AddProgram)),
-                                    )
-                                    .on_disabled_hover_text(external_program_limit_text(
-                                        MAX_EXTERNAL_PROGRAMS,
-                                    ))
-                                    .clicked();
+                                        )
+                                        .wrap(),
+                                    );
+                                });
                             }
-                            SettingsPage::MetadataWindow => {
+                            let room = chosen.external_programs.len() < MAX_EXTERNAL_PROGRAMS;
+                            add_program = ui
+                                .add_enabled(
+                                    room,
+                                    egui::Button::new(settings_text(SettingsText::AddProgram)),
+                                )
+                                .on_disabled_hover_text(external_program_limit_text(
+                                    MAX_EXTERNAL_PROGRAMS,
+                                ))
+                                .clicked();
+                        }),
+                        SettingsPage::MetadataWindow => {
+                            self.draw_settings_card(ui, None, |ui| {
                                 layout_clicks = draw_layout_rows(ui, &chosen.editor_layout);
+                            });
+                        }
+                        SettingsPage::KeyboardShortcuts => {
+                            if let (Some(map), Some(columns)) = (&keys, key_table) {
+                                (key_clicks, wait_hovered) =
+                                    draw_key_rows(ui, map, columns, key_wait, key_refusal);
                             }
-                            SettingsPage::KeyboardShortcuts => {
-                                if let (Some(map), Some(columns)) = (&keys, key_table) {
-                                    (key_clicks, wait_hovered) =
-                                        draw_key_rows(ui, map, columns, key_wait, key_refusal);
-                                }
-                            }
-                            SettingsPage::Preview => {
-                                draw_sharpening_section(ui, &mut chosen.shell.sharpening);
-                                ui.add_space(PANEL_ROW_SPACING);
-                                draw_shadows_section(ui, &mut chosen.shell.shadows_amount);
-                                ui.add_space(PANEL_ROW_SPACING);
-                                draw_exposure_section(ui, &mut chosen.shell.auto_exposure_at_start);
-                                ui.add_space(PANEL_ROW_SPACING);
-                                draw_marks_section(
-                                    ui,
-                                    &mut chosen.shell.levels,
-                                    &mut chosen.shell.focus_threshold,
-                                    &mut chosen.shell.mark_colours,
-                                );
-                                ui.add_space(PANEL_ROW_SPACING);
-                                draw_histogram_section(ui, &mut chosen.shell.histogram_scale);
-                            }
+                        }
+                        SettingsPage::Preview => {
+                            self.draw_settings_card(
+                                ui,
+                                Some(settings_text(SettingsText::SharpeningHeading)),
+                                |ui| draw_sharpening_section(ui, &mut chosen.shell.sharpening),
+                            );
+                            ui.add_space(PANEL_ROW_SPACING);
+                            self.draw_settings_card(
+                                ui,
+                                Some(settings_text(SettingsText::ShadowsHeading)),
+                                |ui| draw_shadows_section(ui, &mut chosen.shell.shadows_amount),
+                            );
+                            ui.add_space(PANEL_ROW_SPACING);
+                            self.draw_settings_card(
+                                ui,
+                                Some(settings_text(SettingsText::ExposureHeading)),
+                                |ui| {
+                                    draw_exposure_section(
+                                        ui,
+                                        &mut chosen.shell.auto_exposure_at_start,
+                                    )
+                                },
+                            );
+                        }
+                        SettingsPage::MarksAndHistogram => {
+                            self.draw_settings_card(
+                                ui,
+                                Some(settings_text(SettingsText::MarksHeading)),
+                                |ui| {
+                                    draw_marks_section(
+                                        ui,
+                                        &mut chosen.shell.levels,
+                                        &mut chosen.shell.focus_threshold,
+                                        &mut chosen.shell.mark_colours,
+                                    );
+                                },
+                            );
+                            ui.add_space(PANEL_ROW_SPACING);
+                            self.draw_settings_card(
+                                ui,
+                                Some(settings_text(SettingsText::HistogramHeading)),
+                                |ui| draw_histogram_section(ui, &mut chosen.shell.histogram_scale),
+                            );
                         }
                     });
                 if page == SettingsPage::KeyboardShortcuts {
@@ -2543,15 +2542,11 @@ impl Loupe {
         if restore_defaults {
             chosen.editor_layout = EditorLayout::default();
         }
-        // Like every change on the page, kept only by Save (T317, T334, T340).
         if restore_preview {
-            chosen.shell.sharpening = Sharpening::DEFAULT;
-            chosen.shell.shadows_amount = shadows::DEFAULT_AMOUNT;
-            chosen.shell.auto_exposure_at_start = true;
-            chosen.shell.levels = Levels::DEFAULT;
-            chosen.shell.focus_threshold = FocusMap::FOCUS_THRESHOLD;
-            chosen.shell.mark_colours = MarkColours::DEFAULT;
-            chosen.shell.histogram_scale = HistogramScale::default();
+            restore_preview_defaults(&mut chosen.shell);
+        }
+        if restore_marks {
+            restore_marks_defaults(&mut chosen.shell);
         }
         for click in layout_clicks {
             let layout = &mut chosen.editor_layout;
@@ -2607,6 +2602,22 @@ impl Loupe {
         } else {
             self.settings_window = Some(chosen);
         }
+    }
+
+    fn draw_settings_card(
+        &self,
+        ui: &mut egui::Ui,
+        heading: Option<&str>,
+        add: impl FnOnce(&mut egui::Ui),
+    ) {
+        settings_card(&palette(self.settings.shell.theme)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if let Some(heading) = heading {
+                ui.heading(heading);
+                ui.add_space(8.0);
+            }
+            add(ui);
+        });
     }
 
     /// Whether the filter of the active tab can use the ratings (ADR 0014 Q7): they have been read,
@@ -11357,147 +11368,200 @@ enum LayoutClick {
     ItemUp(EditorItem),
 }
 
-/// The section Sharpening of the Settings window's page Preview (ADR 0027 §3.3, W3-Q7, T317): a
-/// heading, a note that wraps and three sliders on the window's copy of the values. The amount
-/// moves in steps of 5, so a value from the file that is not a multiple of 5 is kept until its
-/// slider is dragged; the radius is shown in pixels with one decimal and kept in tenths.
-fn draw_sharpening_section(ui: &mut egui::Ui, sharpening: &mut Sharpening) {
-    ui.heading(settings_text(SettingsText::SharpeningHeading));
-    ui.add(
-        egui::Label::new(egui::RichText::new(settings_text(SettingsText::SharpeningNote)).small())
-            .wrap(),
-    );
+fn settings_grid(id: &str) -> egui::Grid {
+    egui::Grid::new(id).num_columns(2).spacing([12.0, 6.0])
+}
+
+fn draw_settings_note(ui: &mut egui::Ui, note: SettingsText) {
+    ui.add(egui::Label::new(egui::RichText::new(settings_text(note)).small()).wrap());
+}
+
+fn draw_general_settings(ui: &mut egui::Ui, chosen: &mut Settings, suffixes: &mut String) {
+    settings_grid("general-controls").show(ui, |ui| {
+        let encoding = ui.add(egui::Label::new(settings_text(SettingsText::Encoding)));
+        egui::ComboBox::from_id_salt("fallback-encoding")
+            .selected_text(fallback_text(chosen.fallback))
+            .show_ui(ui, |ui| {
+                for fallback in FALLBACK_CHOICES {
+                    ui.selectable_value(&mut chosen.fallback, fallback, fallback_text(fallback));
+                }
+            })
+            .response
+            .labelled_by(encoding.id);
+        ui.end_row();
+
+        let theme = ui.add(egui::Label::new(shell_text(ShellText::ThemeLabel)));
+        egui::ComboBox::from_id_salt("theme")
+            .selected_text(theme_text(chosen.shell.theme))
+            .show_ui(ui, |ui| {
+                for theme in THEMES {
+                    ui.selectable_value(&mut chosen.shell.theme, theme, theme_text(theme));
+                }
+            })
+            .response
+            .labelled_by(theme.id);
+        ui.end_row();
+
+        // ADR 0017 U8-Q10, T281: read only by Save.
+        let label = ui.add(egui::Label::new(settings_text(
+            SettingsText::CompanionSuffixes,
+        )));
+        ui.text_edit_singleline(suffixes).labelled_by(label.id);
+        ui.end_row();
+    });
+    draw_settings_note(ui, SettingsText::CompanionSuffixesNote);
     ui.add_space(PANEL_ROW_SPACING);
-    ui.add(
-        egui::Slider::new(&mut sharpening.amount, Sharpening::AMOUNT_RANGE)
-            .step_by(5.0)
-            .text(settings_text(SettingsText::SharpenAmount)),
+    ui.checkbox(
+        &mut chosen.create_iim,
+        settings_text(SettingsText::CreateIim),
     );
-    let tenths = &Sharpening::RADIUS_TENTHS_RANGE;
-    let mut radius = f64::from(sharpening.radius_tenths) / 10.0;
-    let radius_range = f64::from(*tenths.start()) / 10.0..=f64::from(*tenths.end()) / 10.0;
-    if ui
-        .add(
-            egui::Slider::new(&mut radius, radius_range)
-                .step_by(0.1)
-                .fixed_decimals(1)
-                .text(settings_text(SettingsText::SharpenRadius)),
+    draw_settings_note(ui, SettingsText::CreateIimNote);
+}
+
+/// The section Sharpening of the Settings window's page Preview (ADR 0027 §3.3, W3-Q7, T317).
+/// The amount moves in steps of 5, so a value from the file that is not a multiple of 5 is kept
+/// until its slider is dragged. The radius is shown in pixels with one decimal and kept in tenths.
+fn draw_sharpening_section(ui: &mut egui::Ui, sharpening: &mut Sharpening) {
+    draw_settings_note(ui, SettingsText::SharpeningNote);
+    ui.add_space(PANEL_ROW_SPACING);
+    settings_grid("sharpening-controls").show(ui, |ui| {
+        let amount = ui.add(egui::Label::new(settings_text(SettingsText::SharpenAmount)));
+        ui.add(egui::Slider::new(&mut sharpening.amount, Sharpening::AMOUNT_RANGE).step_by(5.0))
+            .labelled_by(amount.id);
+        ui.end_row();
+
+        let label = ui.add(egui::Label::new(settings_text(SettingsText::SharpenRadius)));
+        let tenths = &Sharpening::RADIUS_TENTHS_RANGE;
+        let mut radius = f64::from(sharpening.radius_tenths) / 10.0;
+        let radius_range = f64::from(*tenths.start()) / 10.0..=f64::from(*tenths.end()) / 10.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut radius, radius_range)
+                    .step_by(0.1)
+                    .fixed_decimals(1),
+            )
+            .labelled_by(label.id)
+            .changed()
+        {
+            let rounded = (radius * 10.0)
+                .round()
+                .clamp(f64::from(*tenths.start()), f64::from(*tenths.end()));
+            sharpening.radius_tenths = rounded as u8;
+        }
+        ui.end_row();
+
+        let threshold = ui.add(egui::Label::new(settings_text(
+            SettingsText::SharpenThreshold,
+        )));
+        ui.add(
+            egui::Slider::new(&mut sharpening.threshold, Sharpening::THRESHOLD_RANGE).step_by(1.0),
         )
-        .changed()
-    {
-        let rounded = (radius * 10.0)
-            .round()
-            .clamp(f64::from(*tenths.start()), f64::from(*tenths.end()));
-        sharpening.radius_tenths = rounded as u8;
-    }
-    ui.add(
-        egui::Slider::new(&mut sharpening.threshold, Sharpening::THRESHOLD_RANGE)
-            .step_by(1.0)
-            .text(settings_text(SettingsText::SharpenThreshold)),
-    );
+        .labelled_by(threshold.id);
+        ui.end_row();
+    });
 }
 
 /// The Shadows section of the Settings page Preview (ADR 0027 §3.4, W5-Q6, T334).
 /// The amount moves in steps of 5. A value from the file that is between steps is kept until
 /// the slider is dragged or otherwise edited.
 fn draw_shadows_section(ui: &mut egui::Ui, amount: &mut u8) {
-    ui.heading(settings_text(SettingsText::ShadowsHeading));
-    ui.add(
-        egui::Label::new(egui::RichText::new(settings_text(SettingsText::ShadowsNote)).small())
-            .wrap(),
-    );
+    draw_settings_note(ui, SettingsText::ShadowsNote);
     ui.add_space(PANEL_ROW_SPACING);
-    ui.add(
-        egui::Slider::new(amount, shadows::AMOUNT_RANGE)
-            .clamping(egui::SliderClamping::Edits)
-            .step_by(5.0)
-            .text(settings_text(SettingsText::ShadowsAmount)),
-    );
+    settings_grid("shadows-controls").show(ui, |ui| {
+        let label = ui.add(egui::Label::new(settings_text(SettingsText::ShadowsAmount)));
+        ui.add(
+            egui::Slider::new(amount, shadows::AMOUNT_RANGE)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(5.0),
+        )
+        .labelled_by(label.id);
+        ui.end_row();
+    });
 }
 
 /// The Exposure section of the Settings page Preview (ADR 0027 §4.4, T340).
 fn draw_exposure_section(ui: &mut egui::Ui, at_start: &mut bool) {
-    ui.heading(settings_text(SettingsText::ExposureHeading));
-    ui.add(
-        egui::Label::new(egui::RichText::new(settings_text(SettingsText::ExposureNote)).small())
-            .wrap(),
-    );
+    draw_settings_note(ui, SettingsText::ExposureNote);
     ui.add_space(PANEL_ROW_SPACING);
     ui.checkbox(at_start, settings_text(SettingsText::AutoExposureAtStart));
 }
 
-/// The Marks section of the Settings page Preview (ADR 0027 §4.7, T357).
+/// The Marks section of Marks and Histogram (ADR 0027 §4.7, T357).
 fn draw_marks_section(
     ui: &mut egui::Ui,
     levels: &mut Levels,
     focus_threshold: &mut u16,
     mark_colours: &mut MarkColours,
 ) {
-    ui.heading(settings_text(SettingsText::MarksHeading));
-    ui.add(
-        egui::Label::new(egui::RichText::new(settings_text(SettingsText::MarksNote)).small())
-            .wrap(),
-    );
+    draw_settings_note(ui, SettingsText::MarksNote);
     ui.add_space(PANEL_ROW_SPACING);
-    let clipping = ui.add(egui::Label::new(settings_text(SettingsText::ClippingLevel)).wrap());
-    ui.add(
-        egui::Slider::new(&mut levels.clip_percent, Levels::CLIP_PERCENT_RANGE)
-            .clamping(egui::SliderClamping::Edits)
-            .step_by(1.0)
-            .suffix(settings_text(SettingsText::ClippingLevelSuffix)),
-    )
-    .labelled_by(clipping.id);
-    let shadows = ui.add(egui::Label::new(settings_text(SettingsText::DeepShadowsLevel)).wrap());
-    ui.add(
-        egui::Slider::new(&mut levels.shadow_ev, Levels::SHADOW_EV_RANGE)
-            .clamping(egui::SliderClamping::Edits)
-            .step_by(1.0)
-            .suffix(settings_text(SettingsText::DeepShadowsSuffix)),
-    )
-    .labelled_by(shadows.id);
-    let focus = ui.add(egui::Label::new(settings_text(SettingsText::FocusThreshold)).wrap());
-    ui.add(
-        egui::Slider::new(focus_threshold, FocusMap::THRESHOLD_RANGE)
-            .clamping(egui::SliderClamping::Edits)
-            .step_by(10.0),
-    )
-    .labelled_by(focus.id);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(settings_text(SettingsText::FocusThresholdNote)).small(),
+    settings_grid("marks-controls").show(ui, |ui| {
+        let clipping = ui.add(egui::Label::new(settings_text(SettingsText::ClippingLevel)));
+        ui.add(
+            egui::Slider::new(&mut levels.clip_percent, Levels::CLIP_PERCENT_RANGE)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(1.0)
+                .suffix(settings_text(SettingsText::ClippingLevelSuffix)),
         )
-        .wrap(),
-    );
-    draw_mark_colour(
-        ui,
-        SettingsText::HighlightColour,
-        &mut mark_colours.highlights,
-    );
-    draw_mark_colour(ui, SettingsText::ShadowColour, &mut mark_colours.shadows);
-    draw_mark_colour(ui, SettingsText::FocusColour, &mut mark_colours.focus);
+        .labelled_by(clipping.id);
+        ui.end_row();
+
+        let shadows = ui.add(egui::Label::new(settings_text(
+            SettingsText::DeepShadowsLevel,
+        )));
+        ui.add(
+            egui::Slider::new(&mut levels.shadow_ev, Levels::SHADOW_EV_RANGE)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(1.0)
+                .suffix(settings_text(SettingsText::DeepShadowsSuffix)),
+        )
+        .labelled_by(shadows.id);
+        ui.end_row();
+
+        let focus = ui.add(egui::Label::new(settings_text(
+            SettingsText::FocusThreshold,
+        )));
+        ui.add(
+            egui::Slider::new(focus_threshold, FocusMap::THRESHOLD_RANGE)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(10.0),
+        )
+        .labelled_by(focus.id);
+        ui.end_row();
+
+        draw_mark_colour(
+            ui,
+            SettingsText::HighlightColour,
+            &mut mark_colours.highlights,
+        );
+        draw_mark_colour(ui, SettingsText::ShadowColour, &mut mark_colours.shadows);
+        draw_mark_colour(ui, SettingsText::FocusColour, &mut mark_colours.focus);
+    });
+    draw_settings_note(ui, SettingsText::FocusThresholdNote);
 }
 
-/// The Histogram section of the Settings page Preview (ADR 0027 §4.7, T359).
+/// The Histogram section of Marks and Histogram (ADR 0027 §4.7, T359).
 fn draw_histogram_section(ui: &mut egui::Ui, scale: &mut HistogramScale) {
-    ui.heading(settings_text(SettingsText::HistogramHeading));
-    let label = ui.add(egui::Label::new(settings_text(SettingsText::HistogramScale)).wrap());
-    ui.horizontal_wrapped(|ui| {
-        for (value, text) in [
-            (HistogramScale::Standard, SettingsText::HistogramStandard),
-            (HistogramScale::Ev, SettingsText::HistogramEv),
-        ] {
-            ui.radio_value(scale, value, settings_text(text))
-                .labelled_by(label.id);
-        }
+    settings_grid("histogram-controls").show(ui, |ui| {
+        let label = ui.add(egui::Label::new(settings_text(
+            SettingsText::HistogramScale,
+        )));
+        ui.horizontal(|ui| {
+            for (value, text) in [
+                (HistogramScale::Standard, SettingsText::HistogramStandard),
+                (HistogramScale::Ev, SettingsText::HistogramEv),
+            ] {
+                ui.radio_value(scale, value, settings_text(text))
+                    .labelled_by(label.id);
+            }
+        });
+        ui.end_row();
     });
-    ui.add(
-        egui::Label::new(egui::RichText::new(settings_text(SettingsText::HistogramNote)).small())
-            .wrap(),
-    );
+    draw_settings_note(ui, SettingsText::HistogramNote);
 }
 
 fn draw_mark_colour(ui: &mut egui::Ui, label: SettingsText, colour: &mut MarkColour) {
-    let label = ui.add(egui::Label::new(settings_text(label)).wrap());
+    let label = ui.add(egui::Label::new(settings_text(label)));
     egui::ComboBox::from_id_salt(label.id)
         .selected_text(mark_colour_name(*colour))
         .show_ui(ui, |ui| {
@@ -11523,6 +11587,7 @@ fn draw_mark_colour(ui: &mut egui::Ui, label: SettingsText, colour: &mut MarkCol
         })
         .response
         .labelled_by(label.id);
+    ui.end_row();
 }
 
 /// The rows of the Settings window's page Metadata Window (ADR 0017 U10b-Q6, T278): for each

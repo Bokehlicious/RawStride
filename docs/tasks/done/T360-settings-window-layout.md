@@ -1,4 +1,4 @@
-# T360. ADR 0017 U16: the Settings window in cards, two columns and a page menu — Open
+# T360. ADR 0017 U16: the Settings window in cards, two columns and a page menu — Done
 
 - **Why:** ADR 0017 §6.6, U16-Q1–U16-Q5 (approved by the owner 2026-11-28, raised at ADR 0027
   W7's hand check). The Settings window has become hard to read: five pages in a row of tabs that
@@ -118,3 +118,5 @@
 |---|---|---|
 | 2026-11-28 | Blocked | Added after U16-Q1–U16-Q5 (owner, 2026-11-28); waits for its cold read |
 | 2026-11-28 | Open | Cold read: the default width 760 broke the const check that it stays below two template columns (760), so 740 × 560 (ADR 0017 U16-Q3 notes it); `lib.rs` added for the re-exports; the five window-size tests get new inputs, and the neutral-grey test checks `card` (named exceptions to rule 5); restore functions from `ShellSettings::default()`; the menu panel's frame, margin, separator and `exact_size` named; grid labels without `.wrap()`; cards full width, from the applied theme; the narrower Keyboard Shortcuts page accepted; the glossary rows 266, 267, 286 and 293 added. Contrast of `card` computed: all pairs pass (dark border 3.08) |
+| 2026-11-28 | Ready for review | Implemented the six-page menu, Settings cards and grids, and page-specific Restore Defaults. The Windows check was all OK with 3002 passed and 116 ignored by default. The visual hand check awaits the owner. |
+| 2026-11-28 | Done | Review (reviewer): all seven points and the named tests done; `check.ps1` all OK (3002 passed, 0 failed, 116 ignored; clippy clean, the only warnings are cargo's incremental-cache hard-link notices). Read differently from the text, left for the hand check: the 8-point gap sits under a card's heading and cards are `PANEL_ROW_SPACING` (6) apart; General's order is the grid, then Create IIM last; External Programs' rows use `horizontal_wrapped` (not named); the window's doc comment was shortened. No extra code review needed (one crate, seven files). No new owner decision. CHANGELOG: one Changed line, and the three unreleased W7 lines now say Settings → Marks and Histogram. Leftovers: the three look points are in the U16 row of `plans/adr-0018-0025-steps.md` for the hand check; the fonts task (U16-Q6) is still to be written. T361 stays Blocked until this hand check (its own text) |

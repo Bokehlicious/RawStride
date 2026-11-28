@@ -42,7 +42,7 @@ pub enum Theme {
 /// The themes in the order of the menu and the settings window.
 pub const THEMES: [Theme; 2] = [Theme::Dark, Theme::Light];
 
-/// A page of the Settings window (ADR 0017 U10b-Q6, T278), chosen by the buttons at its top. The
+/// A page of the Settings window (ADR 0017 U16-Q3, T360), chosen from its menu on the left. The
 /// chosen page is kept while the window is open, not saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -54,19 +54,21 @@ pub enum SettingsPage {
     MetadataWindow,
     /// The key map: each action's two keys, changed and cleared (ADR 0017 U8-Q7, T281).
     KeyboardShortcuts,
-    /// The preview's display settings: today the sharpening's three values (ADR 0027 §3.3,
-    /// W3-Q7, T317).
+    /// The preview's display settings: sharpening, shadows and exposure.
     Preview,
+    /// The preview's clipping and focus marks, and the histogram scale.
+    MarksAndHistogram,
 }
 
 impl SettingsPage {
-    /// The pages in the order of their buttons.
-    pub const ALL: [SettingsPage; 5] = [
+    /// The pages in the order of the menu.
+    pub const ALL: [SettingsPage; 6] = [
         SettingsPage::General,
         SettingsPage::ExternalPrograms,
         SettingsPage::MetadataWindow,
         SettingsPage::KeyboardShortcuts,
         SettingsPage::Preview,
+        SettingsPage::MarksAndHistogram,
     ];
 }
 
@@ -211,9 +213,9 @@ pub fn key_action_width(width: f32, page_width: f32, keys_width: f32) -> f32 {
 }
 
 /// The Settings window's smallest size in points, title bar included (ADR 0017 U8-Q14, T283).
-pub const SETTINGS_WINDOW_MIN: egui::Vec2 = egui::vec2(440.0, 320.0);
+pub const SETTINGS_WINDOW_MIN: egui::Vec2 = egui::vec2(600.0, 360.0);
 /// The size in points the Settings window opens with in a large program window (U8-Q14, T283).
-pub const SETTINGS_WINDOW_DEFAULT: egui::Vec2 = egui::vec2(640.0, 560.0);
+pub const SETTINGS_WINDOW_DEFAULT: egui::Vec2 = egui::vec2(740.0, 560.0);
 /// The room in points kept free on each side of the Settings window when it opens (T283).
 pub const SETTINGS_WINDOW_MARGIN: f32 = 24.0;
 
@@ -225,6 +227,28 @@ pub fn settings_window_size(screen: egui::Vec2) -> egui::Vec2 {
     (screen - egui::Vec2::splat(2.0 * SETTINGS_WINDOW_MARGIN))
         .clamp(SETTINGS_WINDOW_MIN, SETTINGS_WINDOW_DEFAULT)
         .min(screen)
+}
+
+/// The width of the longest Settings page name plus the button padding on each side.
+pub fn settings_menu_width(name_widths: &[f32], padding: f32) -> f32 {
+    name_widths.iter().copied().fold(0.0, f32::max) + 2.0 * padding
+}
+
+/// Restores the settings on the Preview page.
+pub fn restore_preview_defaults(shell: &mut ShellSettings) {
+    let defaults = ShellSettings::default();
+    shell.sharpening = defaults.sharpening;
+    shell.shadows_amount = defaults.shadows_amount;
+    shell.auto_exposure_at_start = defaults.auto_exposure_at_start;
+}
+
+/// Restores the settings on the Marks and Histogram page.
+pub fn restore_marks_defaults(shell: &mut ShellSettings) {
+    let defaults = ShellSettings::default();
+    shell.levels = defaults.levels;
+    shell.focus_threshold = defaults.focus_threshold;
+    shell.mark_colours = defaults.mark_colours;
+    shell.histogram_scale = defaults.histogram_scale;
 }
 
 /// The template window's smallest column width in points (ADR 0017 U13-Q13, T293): two columns
@@ -347,6 +371,8 @@ pub fn rect_on_a_screen(_rect: [i32; 4]) -> bool {
 pub struct Palette {
     /// Panels, bars, columns and windows.
     pub panel: Color32,
+    /// Settings section cards.
+    pub card: Color32,
     /// Text fields and the inside of lists.
     pub extreme: Color32,
     /// A button or list at rest, when hovered, and when pressed or open.
@@ -376,6 +402,7 @@ pub fn palette(theme: Theme) -> Palette {
     match theme {
         Theme::Dark => Palette {
             panel: grey(0x26),
+            card: grey(0x2e),
             extreme: grey(0x1a),
             inactive: grey(0x3a),
             hovered: grey(0x46),
@@ -391,6 +418,7 @@ pub fn palette(theme: Theme) -> Palette {
         },
         Theme::Light => Palette {
             panel: grey(0xf2),
+            card: grey(0xfa),
             extreme: grey(0xff),
             inactive: grey(0xe0),
             hovered: grey(0xd4),
@@ -405,6 +433,15 @@ pub fn palette(theme: Theme) -> Palette {
             error: Color32::from_rgb(0xb3, 0x26, 0x1e),
         },
     }
+}
+
+/// The frame shared by the Settings section cards in the applied theme.
+pub fn settings_card(palette: &Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(palette.card)
+        .stroke(egui::Stroke::new(1.0, palette.border))
+        .corner_radius(4)
+        .inner_margin(10)
 }
 
 /// The contact sheet's and the image area's colours, the same in both themes (U1-Q4).
@@ -567,11 +604,13 @@ pub fn text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
     let p = palette(theme);
     let mut pairs = vec![
         ("text on panel", p.text, p.panel),
+        ("text on a card", p.text, p.card),
         ("text in a field", p.text, p.extreme),
         ("text on a button", p.text, p.inactive),
         ("text on a hovered button", p.text, p.hovered),
         ("text on a pressed button", p.text, p.active),
         ("weak text on panel", p.weak_text, p.panel),
+        ("weak text on a card", p.weak_text, p.card),
         ("weak text in a field", p.weak_text, p.extreme),
         ("warning on panel", p.warning, p.panel),
         ("warning in a field", p.warning, p.extreme),
@@ -612,9 +651,11 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
     let (white, black, cell) = (Color32::WHITE, Color32::BLACK, image_area::CELL);
     vec![
         ("accent on panel", p.accent, p.panel),
+        ("accent on a card", p.accent, p.card),
         ("accent in a field", p.accent, p.extreme),
         ("accent on a button", p.accent, p.inactive),
         ("border on panel", p.border, p.panel),
+        ("border on a card", p.border, p.card),
         ("border around a field", p.border, p.extreme),
         (
             "marked cell frame on the contact sheet",
@@ -1446,6 +1487,7 @@ mod tests {
             let p = palette(theme);
             for colour in [
                 p.panel,
+                p.card,
                 p.extreme,
                 p.inactive,
                 p.hovered,
@@ -1462,6 +1504,32 @@ mod tests {
                     "{theme:?}: {colour:?} is not neutral"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn settings_card_uses_the_theme_and_section_frame_dimensions() {
+        for (theme, fill) in [(Theme::Dark, grey(0x2e)), (Theme::Light, grey(0xfa))] {
+            let palette = palette(theme);
+            let frame = settings_card(&palette);
+            assert_eq!(palette.card, fill);
+            assert_eq!(frame.fill, palette.card);
+            assert_eq!(frame.stroke, egui::Stroke::new(1.0, palette.border));
+            assert_eq!(frame.corner_radius, egui::CornerRadius::same(4));
+            assert_eq!(frame.inner_margin, egui::Margin::same(10));
+        }
+    }
+
+    #[test]
+    fn settings_card_colours_are_in_the_contrast_pairs_of_both_themes() {
+        for theme in THEMES {
+            let p = palette(theme);
+            let text = text_pairs(theme);
+            assert!(text.contains(&("text on a card", p.text, p.card)));
+            assert!(text.contains(&("weak text on a card", p.weak_text, p.card)));
+            let non_text = non_text_pairs(theme);
+            assert!(non_text.contains(&("accent on a card", p.accent, p.card)));
+            assert!(non_text.contains(&("border on a card", p.border, p.card)));
         }
     }
 
@@ -1536,51 +1604,154 @@ mod tests {
         assert_eq!(key_action_width(f32::NAN, 600.0, 400.0), 200.0);
     }
 
-    /// A large program window gives the default size (ADR 0017 U8-Q14, T283).
+    #[test]
+    fn settings_menu_lists_pages_in_order() {
+        assert_eq!(
+            SettingsPage::ALL,
+            [
+                SettingsPage::General,
+                SettingsPage::ExternalPrograms,
+                SettingsPage::MetadataWindow,
+                SettingsPage::KeyboardShortcuts,
+                SettingsPage::Preview,
+                SettingsPage::MarksAndHistogram,
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_menu_width_adds_padding_to_the_widest_name() {
+        assert_eq!(settings_menu_width(&[70.0, 120.0, 92.0], 5.0), 130.0);
+        assert_eq!(settings_menu_width(&[32.5], 6.0), 44.5);
+        assert_eq!(settings_menu_width(&[], 3.0), 6.0);
+    }
+
+    fn nondefault_preview_and_marks() -> ShellSettings {
+        use crate::clipping::{MarkColour, MarkColours};
+        use crate::histogram::HistogramScale;
+        use pw_viewcore::{Levels, Sharpening};
+
+        ShellSettings {
+            theme: Theme::Light,
+            sharpening: Sharpening {
+                amount: 95,
+                radius_tenths: 12,
+                threshold: 5,
+            },
+            shadows_amount: 60,
+            auto_exposure_at_start: false,
+            levels: Levels {
+                clip_percent: 95,
+                shadow_ev: 10,
+            },
+            focus_threshold: 280,
+            mark_colours: MarkColours {
+                highlights: MarkColour::Yellow,
+                shadows: MarkColour::Cyan,
+                focus: MarkColour::Magenta,
+            },
+            histogram_scale: HistogramScale::Ev,
+            ..ShellSettings::default()
+        }
+    }
+
+    #[test]
+    fn restore_preview_defaults_changes_only_preview_settings() {
+        let mut settings = nondefault_preview_and_marks();
+        let defaults = ShellSettings::default();
+        let expected = ShellSettings {
+            sharpening: defaults.sharpening,
+            shadows_amount: defaults.shadows_amount,
+            auto_exposure_at_start: defaults.auto_exposure_at_start,
+            ..settings.clone()
+        };
+
+        restore_preview_defaults(&mut settings);
+
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn restore_marks_defaults_changes_only_marks_and_histogram_settings() {
+        let mut settings = nondefault_preview_and_marks();
+        let defaults = ShellSettings::default();
+        let expected = ShellSettings {
+            levels: defaults.levels,
+            focus_threshold: defaults.focus_threshold,
+            mark_colours: defaults.mark_colours,
+            histogram_scale: defaults.histogram_scale,
+            ..settings.clone()
+        };
+
+        restore_marks_defaults(&mut settings);
+
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn settings_window_fits_large_small_and_tiny_program_windows() {
+        assert_eq!(
+            settings_window_size(egui::vec2(1024.0, 768.0)),
+            SETTINGS_WINDOW_DEFAULT
+        );
+        assert_eq!(
+            settings_window_size(egui::vec2(630.0, 390.0)),
+            SETTINGS_WINDOW_MIN
+        );
+        let narrow = egui::vec2(300.0, 768.0);
+        assert_eq!(
+            settings_window_size(narrow),
+            egui::vec2(narrow.x, SETTINGS_WINDOW_DEFAULT.y)
+        );
+        let tiny = egui::vec2(240.0, 160.0);
+        assert_eq!(settings_window_size(tiny), tiny);
+    }
+
+    /// A large program window gives the default size (ADR 0017 U8-Q14, U16-Q3).
     #[test]
     fn the_settings_window_has_its_default_size_in_a_large_program_window() {
         let size = settings_window_size(egui::vec2(1920.0, 1080.0));
-        assert_eq!(size, egui::vec2(640.0, 560.0));
+        assert_eq!(size, egui::vec2(740.0, 560.0));
         // Exactly the default plus the margins.
-        assert_eq!(settings_window_size(egui::vec2(688.0, 608.0)), size);
+        assert_eq!(settings_window_size(egui::vec2(788.0, 608.0)), size);
     }
 
     /// A mid-sized program window gives each side 2 × 24 points less (T283).
     #[test]
     fn the_settings_window_leaves_a_margin_in_a_mid_sized_program_window() {
-        let size = settings_window_size(egui::vec2(600.0, 500.0));
-        assert_eq!(size, egui::vec2(552.0, 452.0));
+        let size = settings_window_size(egui::vec2(700.0, 500.0));
+        assert_eq!(size, egui::vec2(652.0, 452.0));
         // Each side apart: a wide but low window keeps the default width.
         let size = settings_window_size(egui::vec2(1920.0, 500.0));
-        assert_eq!(size, egui::vec2(640.0, 452.0));
+        assert_eq!(size, egui::vec2(740.0, 452.0));
     }
 
     /// A program window that leaves exactly the minimum gives the minimum (T283).
     #[test]
     fn the_settings_window_has_its_minimum_when_the_margins_leave_exactly_it() {
-        let size = settings_window_size(egui::vec2(488.0, 368.0));
-        assert_eq!(size, egui::vec2(440.0, 320.0));
+        let size = settings_window_size(egui::vec2(648.0, 408.0));
+        assert_eq!(size, egui::vec2(600.0, 360.0));
     }
 
     /// A program window between the minimum and the minimum plus the margins gives the minimum
     /// (T283).
     #[test]
     fn the_settings_window_keeps_its_minimum_in_a_program_window_just_above_it() {
-        let size = settings_window_size(egui::vec2(460.0, 340.0));
-        assert_eq!(size, egui::vec2(440.0, 320.0));
-        let size = settings_window_size(egui::vec2(440.0, 320.0));
-        assert_eq!(size, egui::vec2(440.0, 320.0));
+        let size = settings_window_size(egui::vec2(620.0, 380.0));
+        assert_eq!(size, egui::vec2(600.0, 360.0));
+        let size = settings_window_size(egui::vec2(600.0, 360.0));
+        assert_eq!(size, egui::vec2(600.0, 360.0));
     }
 
     /// In a program window smaller than the minimum, fitting wins: the program window's own size
     /// (T283).
     #[test]
     fn the_settings_window_fits_a_program_window_smaller_than_its_minimum() {
-        let size = settings_window_size(egui::vec2(400.0, 300.0));
-        assert_eq!(size, egui::vec2(400.0, 300.0));
+        let size = settings_window_size(egui::vec2(500.0, 340.0));
+        assert_eq!(size, egui::vec2(500.0, 340.0));
         // Each side apart: only the low side shrinks below the minimum.
-        let size = settings_window_size(egui::vec2(800.0, 300.0));
-        assert_eq!(size, egui::vec2(640.0, 300.0));
+        let size = settings_window_size(egui::vec2(900.0, 340.0));
+        assert_eq!(size, egui::vec2(740.0, 340.0));
     }
 
     #[test]
