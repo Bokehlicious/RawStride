@@ -34,6 +34,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   and Restore Defaults on Preview or on Marks and Histogram resets only that page.
 - Normal text uses the font Inter, which reads more clearly at small sizes than the earlier light
   font.
+- The left column's sections (Folders, Favourites, Recent, Tasks) each have a band with "+" or
+  "−" to open or close them; Refresh and Clear Recent Folders are on the "…" menu of their band.
+  The folder tree and the folder lists use rows of the column's whole width, which can also be
+  reached and opened from the keyboard.
 
 ## [0.8.0] - 2026-11-27
 

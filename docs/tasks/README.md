@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T361](T361-library-bands-and-rows.md) | ADR 0017 U17: the library's section bands and tree rows | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

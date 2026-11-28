@@ -69,10 +69,10 @@ use pw_loupe::{
 };
 use pw_loupe::{
     COLLAPSED_WIDTH, ColumnState, Command, ExternalProgram, MAX_EXTERNAL_PROGRAMS, MENUS,
-    MenuEntry, MenuItem, RatingKey, STATUS_TEXT_SIZE, SettingsPage, SettingsText, ShellAction,
-    ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where, WindowRect,
-    apply_text_sizes, clamp_column_width, column_width_range, command_text, exiftool_message,
-    external_program_limit_text, fallback_text, font_definitions, image_area,
+    MenuEntry, MenuItem, Palette, RatingKey, STATUS_TEXT_SIZE, SettingsPage, SettingsText,
+    ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where,
+    WindowRect, apply_text_sizes, clamp_column_width, column_width_range, command_text,
+    exiftool_message, external_program_limit_text, fallback_text, font_definitions, image_area,
     image_context_entries, key_action_width, key_text, mark_colour_name, menu_text, no_images_text,
     open_error_text, palette, path_resolution_error_text, prune_error_text, recovery_text,
     rect_on_a_screen, settings_save_error_text, settings_text, shell_text, start_window,
@@ -1871,6 +1871,8 @@ struct Loupe {
     /// Whether the left column took F5 for the library's "Refresh" this frame (U4-Q1, T242), so
     /// the key loop does not reload the tab too; reset at the start of every frame.
     library_took_f5: bool,
+    /// Whether a library band, row or control is using Enter and Space this frame (T361).
+    library_has_focus: bool,
     /// When a button on a thumbnail was last clicked (`InputState::time`; ADR 0017 §2.8, T245):
     /// egui counts a double click per pointer, so a cell's double click soon after it is a plain
     /// click.
@@ -10113,9 +10115,17 @@ impl Loupe {
                             active_folder.as_deref(),
                             &refresh_hover,
                             &mut library_actions,
+                            &mut self.library_has_focus,
                         );
                         ui.add_space(PANEL_ROW_SPACING * 2.0);
-                        draw_tasks(ui, tasks, &shell, &pending, &mut task_actions);
+                        draw_tasks(
+                            ui,
+                            tasks,
+                            &shell,
+                            &pending,
+                            &mut task_actions,
+                            &mut self.library_has_focus,
+                        );
                         collapse
                     });
                 // Reload Folder's keys (F5 by default) while the library has the pointer read the
@@ -10495,7 +10505,9 @@ impl Loupe {
                 shift,
                 alt,
             };
-            let keyboard_taken = search_took_key || ctx.egui_wants_keyboard_input();
+            let keyboard_taken = search_took_key
+                || ctx.egui_wants_keyboard_input()
+                || (self.library_has_focus && matches!(key, egui::Key::Enter | egui::Key::Space));
             // The key map first (ADR 0017 §2.4, U8-Q1–U8-Q13, T280): every changeable key is
             // looked up in it, so a key moved away from an action no longer does it. Never while a
             // text field has the keyboard: a key moved to a letter must not act while the user
@@ -14036,10 +14048,161 @@ const TREE_INDENT: f32 = 12.0;
 const TREE_HEIGHT_SHARE: f32 = 0.45;
 const LIST_HEIGHT_SHARE: f32 = 0.2;
 
+#[derive(Clone, Copy, Debug, Hash)]
+enum BandSection {
+    Folders,
+    Favourites,
+    Recent,
+    Tasks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BandItem {
+    Refresh,
+    ClearRecent,
+}
+
+fn band_menu(section: BandSection) -> &'static [BandItem] {
+    match section {
+        BandSection::Folders => &[BandItem::Refresh],
+        BandSection::Recent => &[BandItem::ClearRecent],
+        BandSection::Favourites | BandSection::Tasks => &[],
+    }
+}
+
+fn band_title(title: &str) -> String {
+    title.to_uppercase()
+}
+
+fn band_symbol(state: ColumnState) -> LibraryText {
+    match state {
+        ColumnState::Open => LibraryText::Collapse,
+        ColumnState::Collapsed => LibraryText::Expand,
+    }
+}
+
+fn library_focus_outline(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    colours: &Palette,
+    selected: bool,
+) -> bool {
+    let focused = response.has_focus();
+    if focused {
+        if selected {
+            // Keep the accent stroke visible against the selection, including when they match.
+            ui.painter().rect_stroke(
+                response.rect,
+                0.0,
+                egui::Stroke::new(2.5, colours.selection_text),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter().rect_stroke(
+            response.rect,
+            0.0,
+            egui::Stroke::new(1.5, colours.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    focused
+}
+
+struct BandResponse {
+    toggled: bool,
+    item: Option<BandItem>,
+}
+
+fn draw_library_band(
+    ui: &mut egui::Ui,
+    section: BandSection,
+    state: ColumnState,
+    title: &str,
+    refresh_hover: &str,
+    colours: &Palette,
+    has_focus: &mut bool,
+) -> BandResponse {
+    let height = ui.spacing().interact_size.y + 4.0;
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    ui.spacing_mut().item_spacing.y = spacing;
+    let id = ui.make_persistent_id(section);
+    let band = ui.interact(rect, id, egui::Sense::click());
+    band.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+
+    let symbol_pos = rect.right_center() - egui::vec2(height / 2.0, 0.0);
+    let items = band_menu(section);
+    let more = (!items.is_empty()).then(|| {
+        let menu_rect = egui::Rect::from_center_size(
+            symbol_pos - egui::vec2(height, 0.0),
+            egui::Vec2::splat(height),
+        );
+        ui.interact(menu_rect, id.with("more"), egui::Sense::click())
+    });
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, colours.extreme);
+    if band.hovered() || more.as_ref().is_some_and(egui::Response::hovered) {
+        let strip = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, height));
+        painter.rect_filled(strip, 0.0, colours.accent);
+    }
+    painter.text(
+        rect.left_center() + egui::vec2(6.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        band_title(title),
+        font.clone(),
+        colours.text,
+    );
+    painter.text(
+        symbol_pos,
+        egui::Align2::CENTER_CENTER,
+        library_text(band_symbol(state)),
+        font.clone(),
+        colours.text,
+    );
+    *has_focus |= library_focus_outline(ui, &band, colours, false);
+
+    let mut item = None;
+    if let Some(more) = more {
+        let text = library_text(LibraryText::More);
+        painter.text(
+            more.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font,
+            colours.text,
+        );
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
+        *has_focus |= library_focus_outline(ui, &more, colours, false);
+
+        let mut draw_items = |ui: &mut egui::Ui| {
+            for &entry in items {
+                let button = match entry {
+                    BandItem::Refresh => ui
+                        .button(library_text(LibraryText::Refresh))
+                        .on_hover_text(refresh_hover),
+                    BandItem::ClearRecent => ui.button(library_text(LibraryText::ClearRecent)),
+                };
+                if button.clicked() {
+                    item = Some(entry);
+                    ui.close();
+                }
+            }
+        };
+        band.union(more.clone()).context_menu(&mut draw_items);
+        egui::Popup::menu(&more).show(draw_items);
+    }
+    BandResponse {
+        toggled: band.clicked(),
+        item,
+    }
+}
+
 /// The library (ADR 0017 §2.1, U4-Q7, T135): the sections Folders, Favourites and Recent, each
 /// collapsible as `shell` says and in its own scroll area when long. `active` is the
 /// [`folder_key`] of the active tab's folder, highlighted in the tree when it is visible.
-/// `refresh_hover` is the Refresh button's hover text with the key map's key (T280). Every text
+/// `refresh_hover` is the Refresh item's hover text with the key map's key (T280). Every text
 /// comes from `library_text.rs`; names and paths are data.
 fn draw_library(
     ui: &mut egui::Ui,
@@ -14048,64 +14211,81 @@ fn draw_library(
     active: Option<&str>,
     refresh_hover: &str,
     actions: &mut Vec<LibraryAction>,
+    has_focus: &mut bool,
 ) {
     let height = ui.available_height().max(0.0);
-    let folders = egui::CollapsingHeader::new(library_text(LibraryText::Folders))
-        .id_salt("library-folders")
-        .open(Some(shell.library_folders == ColumnState::Open))
-        .show(ui, |ui| {
-            if ui
-                .small_button(library_text(LibraryText::Refresh))
-                .on_hover_text(refresh_hover)
-                .clicked()
-            {
-                actions.push(LibraryAction::Refresh);
-            }
-            egui::ScrollArea::both()
-                .id_salt("library-tree")
-                .max_height(height * TREE_HEIGHT_SHARE)
-                .auto_shrink([false, true])
-                .show(ui, |ui| draw_tree(ui, library, active, actions));
-        });
-    if folders.header_response.clicked() {
-        actions.push(LibraryAction::ToggleSection(LibrarySection::Folders));
-    }
-    let favourites = egui::CollapsingHeader::new(library_text(LibraryText::Favourites))
-        .id_salt("library-favourites")
-        .open(Some(shell.library_favourites == ColumnState::Open))
-        .show(ui, |ui| {
-            draw_folder_list(
-                ui,
-                &library.favourites,
-                LibrarySection::Favourites,
-                height * LIST_HEIGHT_SHARE,
-                actions,
-            );
-        });
-    if favourites.header_response.clicked() {
-        actions.push(LibraryAction::ToggleSection(LibrarySection::Favourites));
-    }
-    let recent = egui::CollapsingHeader::new(library_text(LibraryText::Recent))
-        .id_salt("library-recent")
-        .open(Some(shell.library_recent == ColumnState::Open))
-        .show(ui, |ui| {
-            draw_folder_list(
-                ui,
-                &library.recent,
-                LibrarySection::Recent,
-                height * LIST_HEIGHT_SHARE,
-                actions,
-            );
-        });
-    if recent.header_response.clicked() {
-        actions.push(LibraryAction::ToggleSection(LibrarySection::Recent));
-    }
-    recent.header_response.context_menu(|ui| {
-        if ui.button(library_text(LibraryText::ClearRecent)).clicked() {
-            actions.push(LibraryAction::ClearRecent);
-            ui.close();
+    let colours = palette(shell.theme);
+    let sections = [
+        (
+            BandSection::Folders,
+            LibrarySection::Folders,
+            LibraryText::Folders,
+            shell.library_folders,
+        ),
+        (
+            BandSection::Favourites,
+            LibrarySection::Favourites,
+            LibraryText::Favourites,
+            shell.library_favourites,
+        ),
+        (
+            BandSection::Recent,
+            LibrarySection::Recent,
+            LibraryText::Recent,
+            shell.library_recent,
+        ),
+    ];
+    for (band, section, title, state) in sections {
+        let result = draw_library_band(
+            ui,
+            band,
+            state,
+            library_text(title),
+            refresh_hover,
+            &colours,
+            has_focus,
+        );
+        if result.toggled {
+            actions.push(LibraryAction::ToggleSection(section));
         }
-    });
+        if let Some(item) = result.item {
+            actions.push(match item {
+                BandItem::Refresh => LibraryAction::Refresh,
+                BandItem::ClearRecent => LibraryAction::ClearRecent,
+            });
+        }
+        if state == ColumnState::Collapsed {
+            if section != LibrarySection::Recent {
+                ui.add_space(2.0);
+            }
+            continue;
+        }
+        *has_focus |= match section {
+            LibrarySection::Folders => {
+                egui::ScrollArea::both()
+                    .id_salt("library-tree")
+                    .max_height(height * TREE_HEIGHT_SHARE)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| draw_tree(ui, library, active, &colours, actions))
+                    .inner
+            }
+            LibrarySection::Favourites | LibrarySection::Recent => {
+                let list = if section == LibrarySection::Favourites {
+                    &library.favourites
+                } else {
+                    &library.recent
+                };
+                draw_folder_list(
+                    ui,
+                    list,
+                    section,
+                    height * LIST_HEIGHT_SHARE,
+                    &colours,
+                    actions,
+                )
+            }
+        };
+    }
 }
 
 /// What was clicked in the Tasks area, done after the column is drawn (`Loupe::task_action`).
@@ -14132,48 +14312,53 @@ fn draw_tasks(
     shell: &ShellSettings,
     pending: &[PendingWrite],
     actions: &mut Vec<TaskAction>,
+    has_focus: &mut bool,
 ) {
-    let section = egui::CollapsingHeader::new(tasks_text(TasksText::Tasks))
-        .id_salt("library-tasks")
-        .open(Some(shell.library_tasks == ColumnState::Open))
-        .show(ui, |ui| {
-            if tasks.is_empty() && pending.is_empty() {
-                column_note(ui, tasks_text(TasksText::NoTasks));
-                return;
-            }
-            if let Some(row) = tasks.import() {
-                draw_import_row(ui, row, actions);
-            }
-            for write in pending {
-                column_note(ui, &pending_write_text(*write));
-            }
-            let count = tasks.errors().len();
-            if count > 0 {
-                ui.add_space(PANEL_ROW_SPACING);
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(errors_heading_text(count));
-                    if ui.small_button(tasks_text(TasksText::Clear)).clicked() {
-                        actions.push(TaskAction::ClearErrors);
-                    }
-                });
-                let error_colour = ui.visuals().error_fg_color;
-                egui::ScrollArea::vertical()
-                    .id_salt("tasks-errors")
-                    .max_height(ui.available_height().max(TASKS_ERRORS_MIN_HEIGHT))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for error in tasks.errors() {
-                            let text = error_entry_text(error.time, &error.text);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(text).color(error_colour))
-                                    .wrap(),
-                            );
-                        }
-                    });
+    let section = draw_library_band(
+        ui,
+        BandSection::Tasks,
+        shell.library_tasks,
+        tasks_text(TasksText::Tasks),
+        "",
+        &palette(shell.theme),
+        has_focus,
+    );
+    if section.toggled {
+        actions.push(TaskAction::ToggleSection);
+    }
+    if shell.library_tasks == ColumnState::Collapsed {
+        return;
+    }
+    if tasks.is_empty() && pending.is_empty() {
+        column_note(ui, tasks_text(TasksText::NoTasks));
+        return;
+    }
+    if let Some(row) = tasks.import() {
+        draw_import_row(ui, row, actions);
+    }
+    for write in pending {
+        column_note(ui, &pending_write_text(*write));
+    }
+    let count = tasks.errors().len();
+    if count > 0 {
+        ui.add_space(PANEL_ROW_SPACING);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(errors_heading_text(count));
+            if ui.small_button(tasks_text(TasksText::Clear)).clicked() {
+                actions.push(TaskAction::ClearErrors);
             }
         });
-    if section.header_response.clicked() {
-        actions.push(TaskAction::ToggleSection);
+        let error_colour = ui.visuals().error_fg_color;
+        egui::ScrollArea::vertical()
+            .id_salt("tasks-errors")
+            .max_height(ui.available_height().max(TASKS_ERRORS_MIN_HEIGHT))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for error in tasks.errors() {
+                    let text = error_entry_text(error.time, &error.text);
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(error_colour)).wrap());
+                }
+            });
     }
 }
 
@@ -14232,53 +14417,162 @@ fn draw_import_row(ui: &mut egui::Ui, row: &ImportRow, actions: &mut Vec<TaskAct
     }
 }
 
-/// The folder tree's rows (U4-Q2): a triangle that only expands or collapses, and the name, whose
-/// click opens the folder and whose right-click menu adds it to the favourites. A drive without a
-/// disk has neither triangle nor click; a failed expand is one greyed line.
+fn tree_row_layout(depth: usize, indent: f32, triangle_width: f32) -> (f32, f32) {
+    let triangle_x = depth as f32 * indent;
+    (triangle_x, triangle_x + triangle_width)
+}
+
+fn tree_row_width(column_width: f32, widest_row: f32) -> f32 {
+    column_width.max(widest_row)
+}
+
+fn paint_folder_row(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    selected: bool,
+    hovered: bool,
+    colours: &Palette,
+) {
+    if selected {
+        ui.painter().rect_filled(rect, 0.0, colours.selection);
+    } else if hovered {
+        ui.painter().rect_filled(rect, 0.0, colours.hovered);
+    }
+}
+
+/// The folder tree's rows (U4-Q2, U17-Q3). A drive without a disk has no click action,
+/// and a failed expand is one greyed line.
 fn draw_tree(
     ui: &mut egui::Ui,
     library: &Library,
     active: Option<&str>,
+    colours: &Palette,
     actions: &mut Vec<LibraryAction>,
-) {
-    let icon_size = egui::vec2(ui.spacing().icon_width, ui.spacing().icon_width);
-    for row in library.tree.visible_rows() {
-        ui.horizontal(|ui| {
-            ui.add_space(row.depth as f32 * TREE_INDENT);
-            match row.kind {
-                TreeRowKind::Failed(reason) => {
-                    ui.add_space(icon_size.x);
-                    ui.label(egui::RichText::new(reason).weak());
-                }
-                TreeRowKind::Folder(node) if !node.expandable => {
-                    ui.add_space(icon_size.x);
-                    ui.label(egui::RichText::new(node.text.as_str()).weak());
-                }
-                TreeRowKind::Folder(node) => {
-                    let (_, icon) = ui.allocate_exact_size(icon_size, egui::Sense::click());
-                    let openness = if node.expanded { 1.0 } else { 0.0 };
-                    egui::collapsing_header::paint_default_icon(ui, openness, &icon);
-                    if icon.clicked() {
-                        actions.push(LibraryAction::Toggle(node.path.clone()));
-                    }
-                    let highlighted = active.is_some_and(|key| node.is_folder(key));
-                    let name = ui.selectable_label(highlighted, node.text.as_str());
-                    if name.clicked() {
-                        actions.push(LibraryAction::Open(node.path.clone()));
-                    }
-                    name.context_menu(|ui| {
-                        if ui
-                            .button(library_text(LibraryText::AddToFavourites))
-                            .clicked()
-                        {
-                            actions.push(LibraryAction::AddFavourite(node.path.clone()));
-                            ui.close();
-                        }
-                    });
-                }
+) -> bool {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let height = ui.spacing().interact_size.y;
+    let triangle_width = ui.spacing().icon_width;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut width = ui.available_width();
+    let rows: Vec<_> = library
+        .tree
+        .visible_rows()
+        .into_iter()
+        .map(|row| {
+            let (triangle_x, name_x) = tree_row_layout(row.depth, TREE_INDENT, triangle_width);
+            let text = match &row.kind {
+                TreeRowKind::Folder(node) => node.text.as_str(),
+                TreeRowKind::Failed(reason) => reason,
+            };
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            );
+            width = tree_row_width(width, name_x + galley.size().x);
+            (row.kind, triangle_x, name_x, galley)
+        })
+        .collect();
+
+    let mut has_focus = false;
+    for (kind, triangle_x, name_x, galley) in rows {
+        let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+        let name_pos = egui::pos2(
+            rect.left() + name_x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        let TreeRowKind::Folder(node) = kind else {
+            ui.painter().galley(name_pos, galley, colours.weak_text);
+            continue;
+        };
+
+        let id = ui.make_persistent_id(&node.path);
+        let sense = if node.expandable {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let row = ui.interact(rect, id, sense);
+        let selected = node.expandable && active.is_some_and(|key| node.is_folder(key));
+        row.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::TreeItem,
+                ui.is_enabled() && node.expandable,
+                selected,
+                &node.text,
+            )
+        });
+        if !node.expandable {
+            ui.painter().galley(name_pos, galley, colours.weak_text);
+            continue;
+        }
+
+        let triangle_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.left() + triangle_x,
+                rect.center().y - triangle_width / 2.0,
+            ),
+            egui::Vec2::splat(triangle_width),
+        );
+        let triangle = ui.interact(triangle_rect, id.with("triangle"), egui::Sense::click());
+        let whole_row = row.union(triangle.clone());
+        paint_folder_row(ui, rect, selected, whole_row.hovered(), colours);
+        let text_colour = if selected {
+            colours.selection_text
+        } else {
+            colours.text
+        };
+        ui.painter().galley(name_pos, galley, text_colour);
+
+        let openness = if node.expanded { 1.0 } else { 0.0 };
+        let original_style = selected.then(|| {
+            let original = ui.style().clone();
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                state.fg_stroke.color = colours.selection_text;
+            }
+            original
+        });
+        egui::collapsing_header::paint_default_icon(ui, openness, &triangle);
+        if let Some(style) = original_style {
+            ui.set_style(style);
+        }
+        triangle.widget_info(|| {
+            let state = if node.expanded {
+                ColumnState::Open
+            } else {
+                ColumnState::Collapsed
+            };
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                ui.is_enabled(),
+                library_text(band_symbol(state)),
+            )
+        });
+        has_focus |= library_focus_outline(ui, &row, colours, selected);
+        has_focus |= library_focus_outline(ui, &triangle, colours, selected);
+
+        if triangle.clicked() {
+            actions.push(LibraryAction::Toggle(node.path.clone()));
+        }
+        if row.clicked() {
+            actions.push(LibraryAction::Open(node.path.clone()));
+        }
+        whole_row.context_menu(|ui| {
+            if ui
+                .button(library_text(LibraryText::AddToFavourites))
+                .clicked()
+            {
+                actions.push(LibraryAction::AddFavourite(node.path.clone()));
+                ui.close();
             }
         });
     }
+    has_focus
 }
 
 /// The favourites or the recent folders (U4-Q3, U4-Q4): each by its name with the full path as
@@ -14289,18 +14583,20 @@ fn draw_folder_list(
     list: &FolderList,
     section: LibrarySection,
     max_height: f32,
+    colours: &Palette,
     actions: &mut Vec<LibraryAction>,
-) {
+) -> bool {
+    let favourites = section == LibrarySection::Favourites;
     if list.is_empty() {
-        let empty = if section == LibrarySection::Favourites {
+        let empty = if favourites {
             LibraryText::NoFavourites
         } else {
             LibraryText::NoRecent
         };
         column_note(ui, library_text(empty));
-        return;
+        return false;
     }
-    let salt = if section == LibrarySection::Favourites {
+    let salt = if favourites {
         "library-favourites-list"
     } else {
         "library-recent-list"
@@ -14310,22 +14606,58 @@ fn draw_folder_list(
         .max_height(max_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let mut has_focus = false;
             for entry in list.entries() {
-                let item = if entry.exists {
-                    ui.selectable_label(false, entry.name.as_str())
-                        .on_hover_text(entry.path.display().to_string())
+                let (_, rect) = ui.allocate_space(size);
+                let id = ui.make_persistent_id(&entry.path);
+                // A missing entry retains its context menu but has no primary action.
+                let sense = if entry.exists {
+                    egui::Sense::click()
                 } else {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(entry.name.as_str()).weak())
-                            .sense(egui::Sense::click()),
+                    egui::Sense::CLICK
+                };
+                let item = ui.interact(rect, id, sense);
+                item.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::ListItem,
+                        ui.is_enabled() && entry.exists,
+                        false,
+                        &entry.name,
                     )
-                    .on_hover_text(library_text(LibraryText::FolderNotFound))
+                });
+                paint_folder_row(ui, rect, false, entry.exists && item.hovered(), colours);
+
+                let mut label_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(id.with("name"))
+                        .max_rect(rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                let (pos, galley, _) = egui::Label::new(entry.name.as_str())
+                    .truncate()
+                    .selectable(false)
+                    .sense(egui::Sense::hover())
+                    .layout_in_ui(&mut label_ui);
+                let text_colour = if entry.exists {
+                    colours.text
+                } else {
+                    colours.weak_text
+                };
+                ui.painter().galley(pos, galley, text_colour);
+
+                has_focus |= library_focus_outline(ui, &item, colours, false);
+                let item = if entry.exists {
+                    item.on_hover_text(entry.path.display().to_string())
+                } else {
+                    item.on_hover_text(library_text(LibraryText::FolderNotFound))
                 };
                 if entry.exists && item.clicked() {
                     actions.push(LibraryAction::Open(entry.path.clone()));
                 }
                 item.context_menu(|ui| {
-                    let (text, action) = if section == LibrarySection::Favourites {
+                    let (text, action) = if favourites {
                         (
                             LibraryText::RemoveFromFavourites,
                             LibraryAction::RemoveFavourite(entry.path.clone()),
@@ -14339,7 +14671,9 @@ fn draw_folder_list(
                     }
                 });
             }
-        });
+            has_focus
+        })
+        .inner
 }
 
 /// The inspector's contents (ADR 0017 §2.1, T110): the file name of the current image (wrapped,
@@ -14599,6 +14933,7 @@ impl eframe::App for Loupe {
         // Set by the left column when it takes F5 this frame (T242); in the preview, or with the
         // column collapsed, it is not drawn.
         self.library_took_f5 = false;
+        self.library_has_focus = false;
         // Set again below when the central panel is drawn (T131).
         self.image_area = None;
         if self.in_preview() {
@@ -15193,6 +15528,7 @@ fn run(options: Options) -> Result<(), String> {
                 grid_note: None,
                 grid_anchor: None,
                 library_took_f5: false,
+                library_has_focus: false,
                 thumb_button_clicked_at: None,
                 metadata_window: None,
                 metadata_window_shown: false,
@@ -15278,6 +15614,60 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_band_menus_follow_the_section() {
+        use super::{BandItem, BandSection, band_menu};
+
+        assert_eq!(band_menu(BandSection::Folders), &[BandItem::Refresh]);
+        assert_eq!(band_menu(BandSection::Recent), &[BandItem::ClearRecent]);
+        assert!(band_menu(BandSection::Favourites).is_empty());
+        assert!(band_menu(BandSection::Tasks).is_empty());
+    }
+
+    #[test]
+    fn library_band_symbols_follow_the_open_state() {
+        use super::{ColumnState, LibraryText, band_symbol};
+
+        assert_eq!(band_symbol(ColumnState::Open), LibraryText::Collapse);
+        assert_eq!(band_symbol(ColumnState::Collapsed), LibraryText::Expand);
+    }
+
+    #[test]
+    fn library_band_titles_draw_the_section_names_in_capitals() {
+        use super::{LibraryText, TasksText, band_title, library_text, tasks_text};
+
+        for (name, expected) in [
+            (library_text(LibraryText::Folders), "FOLDERS"),
+            (library_text(LibraryText::Favourites), "FAVOURITES"),
+            (library_text(LibraryText::Recent), "RECENT"),
+            (tasks_text(TasksText::Tasks), "TASKS"),
+        ] {
+            assert_eq!(band_title(name), expected);
+        }
+    }
+
+    #[test]
+    fn tree_names_align_with_or_without_a_triangle_at_each_depth() {
+        use super::{TREE_INDENT, tree_row_layout};
+
+        let triangle_width = 14.0;
+        for (depth, triangle_start, name_start) in
+            [(0, 0.0, 14.0), (1, 12.0, 26.0), (3, 36.0, 50.0)]
+        {
+            // Both folder kinds reserve the same triangle square, even when it is empty.
+            let (triangle_x, name_x) = tree_row_layout(depth, TREE_INDENT, triangle_width);
+            assert_eq!((triangle_x, name_x), (triangle_start, name_start));
+        }
+    }
+
+    #[test]
+    fn tree_rows_fill_the_column_and_make_room_for_the_widest_name() {
+        use super::tree_row_width;
+
+        assert_eq!(tree_row_width(200.0, 120.0), 200.0);
+        assert_eq!(tree_row_width(200.0, 340.0), 340.0);
+    }
+
     use super::section_estimates;
     use super::{ApplyPlan, apply_allowed, marked_subjects, metadata_subject};
     use super::{

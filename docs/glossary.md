@@ -141,9 +141,9 @@ Every other property already uses IPTC's English name in both languages.
 | Läge: RAW / JPEG | Mode: RAW / JPEG | |
 | Storlek | Size | thumbnail size |
 | mapp | folder | |
-| – | Folders, Favourites, Recent | the Library's sections in the left column (ADR 0017 U4-Q7); added by T135 |
-| – | Add to Favourites / Remove from Favourites / Clear Recent Folders | the right-click menus of a folder in the tree, a folder tab, a favourite and the Recent section, and the File menu item (U4-Q3, U4-Q4); added by T135 |
-| – | Refresh | reads the drives again (also F5 with the pointer over the left column; F5 elsewhere is Reload Folder); added by T135 |
+| – | Folders, Favourites, Recent | the Library's sections in the left column (ADR 0017 U4-Q7); added by T135. Each section has a band with "+" to expand or "−" to collapse it. Folders and Recent have a "…" menu (U17-Q1, U17-Q2, T361). |
+| – | Add to Favourites / Remove from Favourites / Clear Recent Folders | the right-click menus of a folder in the tree, a folder tab, a favourite and the Recent section, and the File menu item (U4-Q3, U4-Q4); added by T135. Clear Recent Folders is also on the Recent band's "…" menu (U17-Q2, T361). |
+| – | Refresh | the Folders band's "…" menu item that reads the drives again (U17-Q2, T361). F5 over the left column also reads the drives again. F5 elsewhere is Reload Folder (U4-Q1, T135). |
 | – | Reload Folder | the File menu item and F5 elsewhere than over the left column: the active tab's folder listed and read again (ADR 0026 F1); added by T241 |
 | – | {letter}: (no disk) | an empty card reader or DVD drive in the folder tree (U4-Q1); added by T135 |
 | – | Folder not found | the hover text of a favourite or recent folder that no longer exists, and an expand that fails because the folder is gone; added by T135 |

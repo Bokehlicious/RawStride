@@ -18,7 +18,11 @@ pub enum LibraryText {
     Favourites,
     /// The recent folders' section heading.
     Recent,
-    /// The button that reads the drives again, and its hover text.
+    /// The section band's controls.
+    Expand,
+    Collapse,
+    More,
+    /// The menu item that reads the drives again, and its hover text.
     Refresh,
     RefreshHover,
     /// The right-click menu of a folder in the tree, of a folder tab and the File menu item.
@@ -41,6 +45,9 @@ pub fn library_text(text: LibraryText) -> &'static str {
         LibraryText::Folders => "Folders",
         LibraryText::Favourites => "Favourites",
         LibraryText::Recent => "Recent",
+        LibraryText::Expand => "+",
+        LibraryText::Collapse => "−",
+        LibraryText::More => "…",
         LibraryText::Refresh => "Refresh",
         LibraryText::RefreshHover => "Read the drives again (F5)",
         LibraryText::AddToFavourites => "Add to Favourites",
@@ -52,7 +59,7 @@ pub fn library_text(text: LibraryText) -> &'static str {
     }
 }
 
-/// The hover text of the library's Refresh button with the key the key map gives Reload Folder,
+/// The hover text of the library's Refresh item with the key the key map gives Reload Folder,
 /// which reads the drives again while the pointer is over the left column (ADR 0017 U4-Q1, U8-Q8,
 /// T280): "Read the drives again (F5)" with the key given, without the parentheses when it has no
 /// key.
@@ -104,6 +111,9 @@ mod tests {
             (LibraryText::Folders, "Folders"),
             (LibraryText::Favourites, "Favourites"),
             (LibraryText::Recent, "Recent"),
+            (LibraryText::Expand, "+"),
+            (LibraryText::Collapse, "−"),
+            (LibraryText::More, "…"),
             (LibraryText::Refresh, "Refresh"),
             (LibraryText::RefreshHover, "Read the drives again (F5)"),
             (LibraryText::AddToFavourites, "Add to Favourites"),
