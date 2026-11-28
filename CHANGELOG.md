@@ -32,6 +32,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The Settings window lists its pages in a menu on the left, shows each section in a card with
   the labels in a column of their own, and opens wider. Marks and Histogram is a page of its own,
   and Restore Defaults on Preview or on Marks and Histogram resets only that page.
+- Normal text uses the font Inter, which reads more clearly at small sizes than the earlier light
+  font.
 
 ## [0.8.0] - 2026-11-27
 

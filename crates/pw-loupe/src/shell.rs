@@ -3,6 +3,8 @@
 //! program starts with. Plain Rust, tested without a window; `main.rs` draws it. Every text is in
 //! `shell_text.rs` (rule 13).
 
+use std::sync::Arc;
+
 use egui::{Color32, Key};
 use pw_viewcore::Channel;
 
@@ -514,16 +516,26 @@ pub fn apply_text_sizes(style: &mut egui::Style) {
     }
 }
 
-/// egui's default fonts with `Hack` added as the last font of normal (proportional) text.
+/// Use Inter for normal text (ADR 0017 U16-Q6, T362).
 ///
-/// The default proportional fonts (`Ubuntu-Light` first, then `egui-icons`) have no arrows
-/// `↔ → ↑ ↓`, which egui then draws as boxes (the Zoom button "Fit ↔ 100% (Z)", the menu,
-/// the sort direction button and the import preview). `Hack`, which egui bundles for monospace
-/// text, has them; as the last font it is used only for characters the others lack (owner,
-/// 2026-11-16, T155). The fonts come from egui's `default_fonts` feature, which `pw-loupe` gets
-/// through `eframe`. If the proportional family is missing, the defaults are returned unchanged.
+/// Inter takes Ubuntu-Light's place in each family. Ubuntu-Light stays in the font data.
+/// Proportional uses Inter, egui-icons and Hack in that order. Monospace uses Hack, Inter
+/// and egui-icons. Any missing family is left absent. `Hack` stays last in normal text for the
+/// characters the others lack, such as the arrows `↔ → ↑ ↓` before Inter (owner, 2026-11-16,
+/// T155).
 pub fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Inter".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    for name in fonts.families.values_mut().flatten() {
+        if name == "Ubuntu-Light" {
+            *name = "Inter".to_owned();
+        }
+    }
     if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         list.push("Hack".to_owned());
     }
@@ -2750,18 +2762,26 @@ mod tests {
     #[test]
     fn font_definitions_append_hack_last_to_proportional() {
         use egui::FontFamily;
-        let defaults = egui::FontDefinitions::default();
         let fonts = font_definitions();
-        let default_proportional = defaults.families.get(&FontFamily::Proportional);
-        let proportional = fonts.families.get(&FontFamily::Proportional);
-        let mut expected = default_proportional.cloned().unwrap_or_default();
-        assert!(!expected.is_empty(), "egui's default fonts are present");
-        expected.push("Hack".to_owned());
-        assert_eq!(proportional, Some(&expected));
         assert_eq!(
-            fonts.families.get(&FontFamily::Monospace),
-            defaults.families.get(&FontFamily::Monospace)
+            fonts.families[&FontFamily::Proportional],
+            ["Inter", "egui-icons", "Hack"]
         );
+        assert_eq!(
+            fonts.families[&FontFamily::Monospace],
+            ["Hack", "Inter", "egui-icons"]
+        );
+    }
+
+    #[test]
+    fn font_definitions_register_all_fonts_used_by_the_families() {
+        let fonts = font_definitions();
+        assert!(fonts.font_data.contains_key("Inter"));
+        assert!(fonts.font_data.contains_key("Ubuntu-Light"));
+        for name in fonts.families.values().flatten() {
+            assert_ne!(name, "Ubuntu-Light");
+            assert!(fonts.font_data.contains_key(name), "missing font: {name}");
+        }
     }
 
     /// The user-visible texts with arrows (T155), each from its own text function.
@@ -2821,6 +2841,30 @@ mod tests {
             .filter(|text| !ctx.fonts_mut(|fonts| fonts.has_glyphs(&font_id, text)))
             .cloned()
             .collect()
+    }
+
+    #[test]
+    fn font_definitions_preserve_proportional_glyph_coverage() {
+        let texts: Vec<String> = "…·åäöÄÅøé⅓⅔×−–→↔↑↓←≥≤•©«»★✕§３５"
+            .chars()
+            .map(|character| character.to_string())
+            .collect();
+        let mut previous_fonts = egui::FontDefinitions::default();
+        previous_fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .expect("default proportional family")
+            .push("Hack".to_owned());
+        let previously_missing = texts_missing_glyphs(previous_fonts, &texts);
+        let missing = texts_missing_glyphs(font_definitions(), &texts);
+        let lost: Vec<_> = missing
+            .iter()
+            .filter(|text| !previously_missing.contains(text))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "glyphs lost after switching to Inter: {lost:?}"
+        );
     }
 
     #[test]

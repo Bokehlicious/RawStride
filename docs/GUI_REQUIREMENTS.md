@@ -121,7 +121,8 @@ Left out:
 - **`self_cell`** is offered as "Apache-2.0 OR GPL-2.0-only" and is used under **Apache-2.0**.
 - **Notices required in the distribution:**
   - the Apache-2.0 and MIT licence texts;
-  - the OFL-1.1 and Ubuntu Font Licence, for the fonts;
+  - the OFL-1.1 and Ubuntu Font Licence, for the fonts (and OFL-1.1 for Inter, the font of normal
+    text bundled in `pw-loupe` since T362; owner, 2026-11-28, ADR 0017 U16-Q6);
   - Unicode-3.0, for `unicode-ident` and `unicode-properties`.
 
   These are collected in THIRD-PARTY-NOTICES before a first release (ADR 0002).

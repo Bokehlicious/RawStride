@@ -6,7 +6,7 @@ good). Left: **U0**, the separate preview window, postponed until the owner has 
 test with (ADR 0017 §7, §7.2). The rows of U10b, U8 and U13 below are kept up to date in
 [`adr-0018-0025-steps.md`](adr-0018-0025-steps.md), order 2b.
 
-**Added by the owner on 2026-11-28:** U16 (the Settings window's layout and the font Inter, T360)
+**Added by the owner on 2026-11-28:** U16 (the Settings window's layout and the font Inter, T360 and T362)
 and U17 (the library's bands and rows, T361), ADR 0017 §6.6 and §6.7; their rows are in
 [`adr-0018-0025-steps.md`](adr-0018-0025-steps.md), order 2d, before ADR 0027 W8.
 

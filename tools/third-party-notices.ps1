@@ -1,7 +1,7 @@
 # Makes THIRD-PARTY-NOTICES.txt in the repository root (ADR 0031 RL3, task T227): the notices of
 # everything in a RawStride release that is not RawStride's own. The C libraries come from the vcpkg
-# packages' copyright files, the fonts from egui's epaint_default_fonts, the Rust packages from
-# cargo-about with about.toml and tools/third-party-notices.hbs.
+# packages' copyright files, the fonts from Inter-LICENSE.txt and egui's epaint_default_fonts, the
+# Rust packages from cargo-about with about.toml and tools/third-party-notices.hbs.
 #
 # Needs cargo-about 0.9.3 (cargo install cargo-about --locked --version 0.9.3 --features cli) and
 # the vcpkg packages (docs/building.md). Run it from the repository root, again whenever Cargo.lock,
@@ -268,9 +268,12 @@ try {
         "$entry`n`n$($library.Text)"
     }
 
-    $fontEntries = foreach ($fontFile in $fontFiles) {
-        "$fontFile`n`n" + (Read-TextFile (Join-Path $fontDir $fontFile))
-    }
+    $fontEntries = @(
+        "Inter-LICENSE.txt`n`n" + (Read-TextFile (Join-Path $repositoryRoot 'crates/pw-loupe/assets/fonts/Inter-LICENSE.txt'))
+        foreach ($fontFile in $fontFiles) {
+            "$fontFile`n`n" + (Read-TextFile (Join-Path $fontDir $fontFile))
+        }
+    )
 
     $header = @"
 Third-party notices for RawStride $rawStrideVersion

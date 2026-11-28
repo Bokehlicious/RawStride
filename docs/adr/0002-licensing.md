@@ -17,6 +17,10 @@
   Unlicense) and a few with MPL-2.0 (`cssparser`, `selectors` and others, through the Tauri app);
   packages with a choice that includes the GPL (`self_cell`, `r-efi`) also offer a permissive
   licence. egui's bundled fonts carry OFL-1.1 and the Ubuntu Font Licence (GUI_REQUIREMENTS §6).
+  **Inter (owner, 2026-11-28, ADR 0017 U16-Q6, T362):** the font of normal text is Inter 4.1
+  Regular, bundled in `crates/pw-loupe/assets/fonts/` under the SIL Open Font License 1.1, which
+  allows a font to be bundled and embedded with any software, a GPL program included; its licence
+  is in THIRD-PARTY-NOTICES.
 - The code is written by the owner with coding agents; git records one author. Before a release
   it was asked whether RawStride should be open source, and under which licence.
 
