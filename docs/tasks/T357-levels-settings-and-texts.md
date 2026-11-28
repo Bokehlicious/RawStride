@@ -1,4 +1,4 @@
-# T357. ADR 0027 W7: the levels and the focus threshold as settings, and the histogram's texts — Blocked
+# T357. ADR 0027 W7: the levels and the focus threshold as settings, and the histogram's texts — Open
 
 - **Why:** ADR 0027 §3.7 and W7-Q1–W7-Q4, W7-Q8–W7-Q10 (answered by the owner 2026-11-28, ADR
   0027 §4.7). T356 made the view core count with chosen levels and a chosen focus threshold.
@@ -128,3 +128,4 @@
 | 2026-11-28 | Blocked | Added; waits for T356, the cold read and the chain review |
 | 2026-11-28 | Blocked | Cold read: the whole-file settings tests and `changed_shell()` named (mechanical update allowed); `read_histogram`'s new parameter, `HistogramRead::levels`, `FakeReader`'s three values and `main.rs`'s three tests; the inspector's levels at start (one `set_levels` after `new`), across `empty()`, in `has_fresh` and for a read in flight; `Unavailable` kept; the `SettingsText` cases, the slider suffixes and clamping; the two text functions and where the origin is judged; the glossary's Histogram row; line numbers fixed |
 | 2026-11-28 | Blocked | Chain review (T355–T359): the slider's suffix says "below the white level" (W7-Q2); the inspector's kept results get `levels` and stay shown while stale (as the preview in T356) instead of being dropped, `Unavailable` never stale, an old-levels read kept only when the image has none; the texts follow `Statistics::levels`; a duplicate read after a change accepted (known-limits at Done) |
+| 2026-11-28 | Open | T356 Done. From T356's code review: the native backend's `statistics` and `clipping_map` do not clamp the levels (out-of-range levels give `None`, so "Unavailable"); the view core clamps, but the inspector's `read_statistics` must be given levels already clamped into `Levels::CLIP_PERCENT_RANGE` and `SHADOW_EV_RANGE` (the settings' values are). Set to Open by the reviewer |

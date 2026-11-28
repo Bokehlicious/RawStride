@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use pw_colour::{Profile, TransformCache, jpeg_source_profile};
 use pw_viewcore::native::{NativeBackend, NativeSession};
 use pw_viewcore::{
-    Backend, Config, Ev, FineState, Frame, Rect, Rgb, Source, Status, Stop, ViewCore, ViewKind,
-    ViewOut, Wb, WbInfo, Zoom,
+    Backend, Config, Ev, FineState, Frame, Levels, Rect, Rgb, Source, Status, Stop, ViewCore,
+    ViewKind, ViewOut, Wb, WbInfo, Zoom,
 };
 
 const VIEW: [u32; 2] = [1920, 1080];
@@ -726,6 +726,33 @@ fn until_statistics(screen: &mut Screen<'_>) -> Frame {
     }
 }
 
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn a_camera_raw_counts_marked_pixels_at_the_requested_level() {
+    use pw_viewcore::{ImageStatistics, StatisticsOrigin};
+
+    let core = start();
+    let levels = Levels {
+        clip_percent: 90,
+        shadow_ev: 8,
+    };
+    core.set_levels(levels);
+    core.open_folder(vec![test_files("TN006067").remove(0)]);
+    let mut screen = Screen {
+        core: &core,
+        textures: HashMap::new(),
+    };
+    let frame = until_statistics(&mut screen);
+    let Some(ImageStatistics::Available(stats)) = frame.statistics else {
+        panic!("no RAW statistics: {:?}", frame.statistics);
+    };
+    assert_eq!(stats.origin, StatisticsOrigin::RawData);
+    assert_eq!(stats.levels, levels);
+    for (marked, clipped) in stats.marked.into_iter().zip(stats.clipped) {
+        assert!(marked >= clipped);
+    }
+}
+
 /// ADR 0017 §2.6, U7 (T142): the core gives the statistics of the current image after its first
 /// view: in RAW mode those of the unpacked RAW data, as `pw-libraw` computes them; in JPEG mode
 /// those of the embedded JPEG.
@@ -813,7 +840,7 @@ fn a_camera_raw_gets_its_clipping_map_in_both_modes_when_it_is_wanted() {
     // straight from the backend: T146's map, with its size
     let backend = NativeBackend::default();
     let (mut session, size) = backend.open(&file, Source::Raw).unwrap();
-    let map = backend.clipping_map(&mut session).unwrap();
+    let map = backend.clipping_map(&mut session, Levels::DEFAULT).unwrap();
     assert_eq!((size.w, size.h), (raw_width, raw_height));
     assert_eq!(
         (map.cell, map.width, map.height),

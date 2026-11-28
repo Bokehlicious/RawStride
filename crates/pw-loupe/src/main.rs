@@ -16681,7 +16681,11 @@ mod tests {
             fn render_region(&self, _: &mut Session, _: Rect) -> Result<Rgb, DecodeError> {
                 Err(DecodeError::new("nothing is rendered"))
             }
-            fn statistics(&self, _: &mut Session) -> Option<Statistics> {
+            fn statistics(
+                &self,
+                _: &mut Session,
+                _levels: pw_viewcore::Levels,
+            ) -> Option<Statistics> {
                 let (state, changed) = &*self.gate;
                 let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 state.0 = true;

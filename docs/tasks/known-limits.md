@@ -649,6 +649,13 @@ only if it is seen in use.)
   forest, a sunset) gets a cast of the other kind; Pick Gray and the file's presets are the
   answer, and the hover text says what the rule is.
 
+## The levels and the focus threshold (ADR 0027 W7)
+
+(T356, from its code review, 2026-11-28.)
+
+- *A backend must stamp the values it was asked with*: the view core judges a kept statistics entry, clipping map or focus map by its own `levels` or `threshold`, so a backend that returned `of_rgb8`'s `Levels::DEFAULT` at other levels would have the result asked again without end. The native backend and the test backends stamp them, and the `Backend` trait's doc says so.
+- *A failed refresh hides the histogram*: when the statistics at the new levels fail on a session that is still usable, `Unavailable` replaces the good entry, so the histogram goes and auto exposure falls back to its no-statistics value (the view is made again). Only seen if LibRaw fails on a file it read a moment before.
+
 ## Filter on text and metadata (ADR 0022)
 
 - *A sidecar changed by another program* (**accepted for good, 2026-11-26**; ADR 0022 S2-Q6, owner 2026-11-25): the filter's values

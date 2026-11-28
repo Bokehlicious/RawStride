@@ -362,3 +362,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T352](T352-click-on-gray-in-the-state.md) | ADR 0027 W6: the click on gray in the view core's state (pw-viewcore) |
 | [T353](T353-pick-gray-keys-and-mode.md) | ADR 0027 W6: Pick Gray, the key, the menu item, the pick mode and its click (pw-loupe) |
 | [T355](T355-libraw-levels-for-the-marks.md) | ADR 0027 W7: the clipping and deep-shadow levels in the shim and `pw-libraw` |
+| [T356](T356-levels-and-focus-threshold-in-the-view-core.md) | ADR 0027 W7: the levels and the focus threshold in the view core |

@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use pw_viewcore::{Backend, ImageStatistics, Source, Statistics, StatisticsOrigin};
+use pw_viewcore::{Backend, ImageStatistics, Levels, Source, Statistics, StatisticsOrigin};
 
 use crate::preview_text::{HistogramText, clipped_text, deep_shadows_text};
 
@@ -277,7 +277,7 @@ pub fn read_statistics<B: Backend>(backend: &B, path: &Path, source: Source) -> 
     let Ok((mut session, _)) = backend.open(path, source) else {
         return ImageStatistics::Unavailable;
     };
-    let statistics = backend.statistics(&mut session);
+    let statistics = backend.statistics(&mut session, Levels::DEFAULT);
     drop(session);
     statistics.map_or(ImageStatistics::Unavailable, |statistics| {
         ImageStatistics::Available(Arc::new(statistics))
@@ -668,6 +668,8 @@ mod tests {
             origin,
             histogram,
             clipped: [0.0012, 0.034, 0.0],
+            marked: [0.0012, 0.034, 0.0],
+            levels: Levels::DEFAULT,
             deep_shadows: 0.0125,
         }
     }
@@ -1471,7 +1473,7 @@ mod tests {
         fn render_region(&self, _: &mut (), _: Rect) -> Result<Rgb, DecodeError> {
             Err(DecodeError::new("nothing is rendered"))
         }
-        fn statistics(&self, _: &mut ()) -> Option<Statistics> {
+        fn statistics(&self, _: &mut (), _levels: Levels) -> Option<Statistics> {
             Some(statistics(StatisticsOrigin::RawData))
         }
     }

@@ -218,6 +218,7 @@ mod tests {
 
     fn map(width: u32, height: u32, data: Vec<u8>) -> ClippingMap {
         ClippingMap {
+            levels: pw_viewcore::Levels::DEFAULT,
             cell: 2,
             width,
             height,

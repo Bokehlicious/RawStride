@@ -150,6 +150,24 @@ pub enum StatisticsOrigin {
     Tiff,
 }
 
+/// Thresholds for RAW statistics and clipping marks (ADR 0027 W7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Levels {
+    /// Clipping in percent of the span from black to white.
+    pub clip_percent: u8,
+    /// Deep shadows in EV below white, measured over the span from black to white.
+    pub shadow_ev: u8,
+}
+
+impl Levels {
+    pub const DEFAULT: Self = Self {
+        clip_percent: 100,
+        shadow_ev: 8,
+    };
+    pub const CLIP_PERCENT_RANGE: std::ops::RangeInclusive<u8> = 90..=100;
+    pub const SHADOW_EV_RANGE: std::ops::RangeInclusive<u8> = 5..=12;
+}
+
 /// The histogram and the exposure statistics of an opened image (ADR 0017 §2.6, U7), per colour
 /// channel in the order R, G, B.
 #[derive(Clone, PartialEq)]
@@ -159,12 +177,15 @@ pub struct Statistics {
     /// camera's white balance applied, scaled so the white level is the top bin, on an sRGB-like
     /// curve (U7-Q3). JPEG and TIFF: the 8-bit values themselves.
     pub histogram: [[u64; 256]; 3],
-    /// The share (0 to 1) of each channel's pixels at the clipping level (U7-Q4, U7-Q5): RAW data
+    /// The share (0 to 1) of each channel's pixels at the white level (U7-Q4, U7-Q5): RAW data
     /// at or above the white level before white balance; JPEG and TIFF at 255.
     pub clipped: [f64; 3],
+    /// The share of each channel at or above the chosen clipping level (W7-Q1).
+    pub marked: [f64; 3],
     /// The share (0 to 1) of the pixels in the deepest shadows: RAW data with every channel below
-    /// 1/256 of the white level above black; JPEG and TIFF with every channel at 0.
+    /// the chosen deep-shadow level above black; JPEG and TIFF with every channel at 0.
     pub deep_shadows: f64,
+    pub levels: Levels,
 }
 
 impl fmt::Debug for Statistics {
@@ -172,7 +193,9 @@ impl fmt::Debug for Statistics {
         f.debug_struct("Statistics")
             .field("origin", &self.origin)
             .field("clipped", &self.clipped)
+            .field("marked", &self.marked)
             .field("deep_shadows", &self.deep_shadows)
+            .field("levels", &self.levels)
             .finish_non_exhaustive()
     }
 }
@@ -203,15 +226,16 @@ impl Statistics {
                 count as f64 / pixels as f64
             }
         };
+        let clipped = histogram
+            .each_ref()
+            .map(|bins| share(bins.last().copied().unwrap_or_default()));
         Statistics {
             origin,
-            clipped: [
-                share(histogram[0][255]),
-                share(histogram[1][255]),
-                share(histogram[2][255]),
-            ],
+            clipped,
+            marked: clipped,
             deep_shadows: share(dark),
             histogram,
+            levels: Levels::DEFAULT,
         }
     }
 }
@@ -233,14 +257,15 @@ pub enum ImageStatistics {
 /// holds fewer pixels and is judged on those), and `data` holds one byte per cell, row by row:
 /// - [`CLIPPED_R`](Self::CLIPPED_R), [`CLIPPED_G`](Self::CLIPPED_G),
 ///   [`CLIPPED_B`](Self::CLIPPED_B) (bits 0–2): at least one pixel of the cell has that channel
-///   at the clipping level (RAW data: at or above the white level, before white balance; JPEG
+///   at the chosen clipping level (RAW data: before white balance; JPEG
 ///   and TIFF: at 255);
 /// - [`DEEP_SHADOWS`](Self::DEEP_SHADOWS) (bit 3): every pixel of the cell is in the deepest
-///   shadows in every channel (RAW data: below 1/256 of the white level above black; JPEG and
+///   shadows in every channel (RAW data: below the chosen deep-shadow level; JPEG and
 ///   TIFF: at 0);
 /// - bits 4–7 are 0.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClippingMap {
+    pub levels: Levels,
     pub cell: u32,
     pub width: u32,
     pub height: u32,
@@ -316,6 +341,7 @@ impl ClippingMap {
             }
         }
         Some(ClippingMap {
+            levels: Levels::DEFAULT,
             cell: Self::RGB8_CELL,
             width: columns,
             height: rows,
@@ -345,6 +371,7 @@ impl ClippingMap {
 /// [`EDGE`](Self::EDGE) when the cell is on an edge, 0 when it is not.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FocusMap {
+    pub threshold: u16,
     pub cell: u32,
     pub width: u32,
     pub height: u32,
@@ -368,9 +395,13 @@ impl fmt::Debug for FocusMap {
 impl FocusMap {
     /// The cell is on an edge of high local contrast.
     pub const EDGE: u8 = 1;
-    /// The least Sobel gradient `|gx| + |gy|` of the luminance (0–255) that marks an edge (U9-Q3;
-    /// the owner tunes it after the hand check).
+    /// The default minimum Sobel gradient `|gx| + |gy|` that marks an edge (W7-Q4).
     pub const FOCUS_THRESHOLD: u16 = 160;
+    pub const THRESHOLD_RANGE: std::ops::RangeInclusive<u16> = 40..=400;
+
+    pub(crate) fn clamp_threshold(threshold: u16) -> u16 {
+        threshold.clamp(*Self::THRESHOLD_RANGE.start(), *Self::THRESHOLD_RANGE.end())
+    }
     /// The side of a cell: a pixel of the half-size render covers 2 × 2 pixels of the image's
     /// grid.
     pub const HALF_CELL: u32 = 2;
@@ -378,10 +409,11 @@ impl FocusMap {
     /// The map of a half-size render of `width` × `height` 8-bit RGB pixels (3 bytes per pixel,
     /// rows top to bottom), one cell per pixel of the render: a pixel gets [`EDGE`](Self::EDGE)
     /// when the Sobel gradient `|gx| + |gy|` of the luminance `(54·R + 183·G + 19·B) >> 8` over
-    /// its 3 × 3 neighbours is at least [`FOCUS_THRESHOLD`](Self::FOCUS_THRESHOLD). The outermost
+    /// its 3 × 3 neighbours reaches the threshold after clamping into
+    /// [`THRESHOLD_RANGE`](Self::THRESHOLD_RANGE). The outermost
     /// rows and columns have no full neighbourhood and are never marked. `None` for an image
     /// narrower or lower than 3 pixels, or a buffer shorter than the image.
-    pub fn of_rgb8(width: u32, height: u32, data: &[u8]) -> Option<FocusMap> {
+    pub fn of_rgb8(width: u32, height: u32, data: &[u8], threshold: u16) -> Option<FocusMap> {
         if width < 3 || height < 3 {
             return None;
         }
@@ -398,7 +430,7 @@ impl FocusMap {
                 u8::try_from(y).unwrap_or(u8::MAX)
             })
             .collect();
-        let threshold = i32::from(Self::FOCUS_THRESHOLD);
+        let threshold = Self::clamp_threshold(threshold);
         let mut map = vec![0u8; pixels];
         let rows: Vec<&[u8]> = luminance.chunks(w).collect();
         // every row but the first and the last, and in it every pixel but the first and the last:
@@ -422,12 +454,13 @@ impl FocusMap {
                     [t0, t1, t2, m0, m2, b0, b1, b2].map(i32::from);
                 let gx = (t2 + 2 * m2 + b2) - (t0 + 2 * m0 + b0);
                 let gy = (b0 + 2 * b1 + b2) - (t0 + 2 * t1 + t2);
-                if gx.abs() + gy.abs() >= threshold {
+                if gx.abs() + gy.abs() >= i32::from(threshold) {
                     *value = Self::EDGE;
                 }
             }
         }
         Some(FocusMap {
+            threshold,
             cell: Self::HALF_CELL,
             width,
             height,
@@ -542,17 +575,19 @@ pub trait Backend: Send + Sync + 'static {
 
     /// The histogram and the exposure statistics of the opened image (ADR 0017 §2.6, U7): RAW
     /// from the unpacked RAW data, JPEG and TIFF from the decoded image before the conversion to
-    /// the screen profile. The core asks once per opened image, after its first view is on the
-    /// screen (U7-Q6), so this may take as long as a render. `None` when the file has none.
-    fn statistics(&self, _session: &mut Self::Session) -> Option<Statistics> {
+    /// the screen profile. Stamp the requested levels even for JPEG and TIFF. The core asks after
+    /// the first view is on the screen (U7-Q6) and when the levels change. This may take as long
+    /// as a render. `None` when the file has none.
+    fn statistics(&self, _session: &mut Self::Session, _levels: Levels) -> Option<Statistics> {
         None
     }
 
     /// Where the clipped highlights and the deepest shadows of the opened image are (ADR 0017
     /// §2.6, U7b), from the same data and by the same rules as [`statistics`](Self::statistics).
+    /// Stamp the requested levels even for JPEG and TIFF.
     /// The core asks only while an overlay wants it (U7b-Q8), after the image's statistics, so
     /// this may take as long as a render. `None` when the file has none, or on a failure.
-    fn clipping_map(&self, _session: &mut Self::Session) -> Option<ClippingMap> {
+    fn clipping_map(&self, _session: &mut Self::Session, _levels: Levels) -> Option<ClippingMap> {
         None
     }
 
@@ -592,6 +627,16 @@ mod tests {
     }
 
     #[test]
+    fn rgb8_statistics_and_clipping_maps_carry_default_levels() {
+        let data = [255, 0, 0, 0, 255, 0];
+        let stats = Statistics::of_rgb8(StatisticsOrigin::EmbeddedJpeg, &data);
+        assert_eq!(stats.marked, stats.clipped);
+        assert_eq!(stats.levels, Levels::DEFAULT);
+        let map = ClippingMap::of_rgb8(2, 1, &data).unwrap();
+        assert_eq!(map.levels, Levels::DEFAULT);
+    }
+
+    #[test]
     fn rgb8_statistics_of_no_pixels_are_zero() {
         let s = Statistics::of_rgb8(StatisticsOrigin::EmbeddedJpeg, &[]);
         assert_eq!(s.clipped, [0.0; 3]);
@@ -616,8 +661,8 @@ mod tests {
 
     #[test]
     fn a_backend_without_statistics_has_none() {
-        assert_eq!(Plain.statistics(&mut ()), None);
-        assert_eq!(Plain.clipping_map(&mut ()), None);
+        assert_eq!(Plain.statistics(&mut (), Levels::DEFAULT), None);
+        assert_eq!(Plain.clipping_map(&mut (), Levels::DEFAULT), None);
     }
 
     #[test]
@@ -775,12 +820,12 @@ mod tests {
     fn a_flat_image_has_no_edges() {
         for value in [0, 128, 255] {
             let data = vec![value; 6 * 5 * 3];
-            let map = FocusMap::of_rgb8(6, 5, &data).unwrap();
+            let map = FocusMap::of_rgb8(6, 5, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
             assert!(map.data.iter().all(|v| *v == 0), "value {value}");
         }
         // also a colour, whatever its luminance
         let data = [200u8, 30, 90].repeat(4 * 4);
-        let map = FocusMap::of_rgb8(4, 4, &data).unwrap();
+        let map = FocusMap::of_rgb8(4, 4, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
         assert!(map.data.iter().all(|v| *v == 0));
     }
 
@@ -788,7 +833,7 @@ mod tests {
     fn a_vertical_step_marks_the_cells_on_both_sides_of_it_and_nothing_else() {
         // the step lies between columns 3 and 4: both get 4 · 100 = 400, the rest 0
         let data = vertical_step(8, 5, 4, 20, 120);
-        let map = FocusMap::of_rgb8(8, 5, &data).unwrap();
+        let map = FocusMap::of_rgb8(8, 5, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
         let none: Vec<u32> = Vec::new();
         assert_eq!(
             marked_columns(&map),
@@ -796,14 +841,17 @@ mod tests {
         );
         // the other way round (dark on the right) is the same edge
         let data = vertical_step(8, 5, 4, 120, 20);
-        assert_eq!(FocusMap::of_rgb8(8, 5, &data).unwrap(), map);
+        assert_eq!(
+            FocusMap::of_rgb8(8, 5, &data, FocusMap::FOCUS_THRESHOLD).unwrap(),
+            map
+        );
         // a horizontal step too, turned
         let mut data = Vec::new();
         for y in 0..8 {
             let v: u8 = if y < 4 { 20 } else { 120 };
             data.extend_from_slice(&[v; 5 * 3]);
         }
-        let map = FocusMap::of_rgb8(5, 8, &data).unwrap();
+        let map = FocusMap::of_rgb8(5, 8, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
         for y in 0..8 {
             for x in 0..5 {
                 let edge = (1..4).contains(&x) && (y == 3 || y == 4);
@@ -827,7 +875,7 @@ mod tests {
                 data.extend_from_slice(&[v, v, v]);
             }
         }
-        let map = FocusMap::of_rgb8(7, 6, &data).unwrap();
+        let map = FocusMap::of_rgb8(7, 6, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
         for y in 0..6 {
             for x in 0..7 {
                 let outer = x == 0 || y == 0 || x == 6 || y == 5;
@@ -838,9 +886,25 @@ mod tests {
         // steps at the very edges: the pixels next to them are marked, the edge pixels are not
         let data = vertical_step(6, 4, 1, 255, 0);
         assert_eq!(
-            marked_columns(&FocusMap::of_rgb8(6, 4, &data).unwrap()),
+            marked_columns(&FocusMap::of_rgb8(6, 4, &data, FocusMap::FOCUS_THRESHOLD).unwrap()),
             vec![vec![], vec![1], vec![1], vec![]]
         );
+    }
+
+    #[test]
+    fn focus_uses_and_carries_the_clamped_threshold() {
+        let data = vertical_step(6, 3, 3, 10, 20);
+        for (requested, threshold, marked) in [
+            (10, 40, FocusMap::EDGE),
+            (40, 40, FocusMap::EDGE),
+            (160, 160, 0),
+            (1000, 400, 0),
+        ] {
+            let map = FocusMap::of_rgb8(6, 3, &data, requested).unwrap();
+            assert_eq!(map.threshold, threshold);
+            assert_eq!(map.at(2, 1), Some(marked));
+            assert_eq!(map.at(3, 1), Some(marked));
+        }
     }
 
     #[test]
@@ -853,7 +917,7 @@ mod tests {
         assert!(4 * u32::from(at) >= threshold);
         let marked = |d: u8| {
             let data = vertical_step(6, 3, 3, 10, 10 + d);
-            marked_columns(&FocusMap::of_rgb8(6, 3, &data).unwrap())
+            marked_columns(&FocusMap::of_rgb8(6, 3, &data, FocusMap::FOCUS_THRESHOLD).unwrap())
         };
         let none: Vec<u32> = Vec::new();
         assert_eq!(
@@ -875,7 +939,9 @@ mod tests {
                     data.extend_from_slice(&if x < 2 { [0, 0, 0] } else { colour });
                 }
             }
-            FocusMap::of_rgb8(4, 3, &data).unwrap().at(1, 1)
+            FocusMap::of_rgb8(4, 3, &data, FocusMap::FOCUS_THRESHOLD)
+                .unwrap()
+                .at(1, 1)
         };
         assert_eq!(step([0, 255, 0]), Some(EDGE));
         assert_eq!(step([0, 0, 255]), Some(0));
@@ -884,7 +950,7 @@ mod tests {
     #[test]
     fn the_map_has_one_cell_of_two_pixels_per_pixel_of_the_render() {
         let data = vertical_step(9, 7, 4, 0, 255);
-        let map = FocusMap::of_rgb8(9, 7, &data).unwrap();
+        let map = FocusMap::of_rgb8(9, 7, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
         assert_eq!((map.cell, map.width, map.height), (2, 9, 7));
         assert_eq!(map.data.len(), 9 * 7);
         assert_eq!(map.at(9, 0), None);
@@ -895,15 +961,30 @@ mod tests {
 
     #[test]
     fn too_small_an_image_or_too_few_bytes_give_no_focus_map() {
-        assert_eq!(FocusMap::of_rgb8(2, 2, &[0; 12]), None);
-        assert_eq!(FocusMap::of_rgb8(2, 5, &[0; 30]), None);
-        assert_eq!(FocusMap::of_rgb8(5, 2, &[0; 30]), None);
-        assert_eq!(FocusMap::of_rgb8(0, 0, &[]), None);
-        assert_eq!(FocusMap::of_rgb8(3, 3, &[0; 26]), None);
+        assert_eq!(
+            FocusMap::of_rgb8(2, 2, &[0; 12], FocusMap::FOCUS_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            FocusMap::of_rgb8(2, 5, &[0; 30], FocusMap::FOCUS_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            FocusMap::of_rgb8(5, 2, &[0; 30], FocusMap::FOCUS_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            FocusMap::of_rgb8(0, 0, &[], FocusMap::FOCUS_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            FocusMap::of_rgb8(3, 3, &[0; 26], FocusMap::FOCUS_THRESHOLD),
+            None
+        );
         // the smallest: one inner pixel; bytes after the image are not read
         let mut data = vertical_step(3, 3, 1, 0, 255);
         data.extend_from_slice(&[255; 6]);
-        let map = FocusMap::of_rgb8(3, 3, &data).unwrap();
+        let map = FocusMap::of_rgb8(3, 3, &data, FocusMap::FOCUS_THRESHOLD).unwrap();
         assert_eq!(map.data, vec![0, 0, 0, 0, EDGE, 0, 0, 0, 0]);
     }
 }

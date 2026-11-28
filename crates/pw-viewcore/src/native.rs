@@ -27,7 +27,7 @@ use pw_libraw::{Adjust, DAMAGED, Demosaic, Exposure, Multipliers, Session, White
 use pw_raw::ExifColourSpace;
 
 use crate::backend::{
-    Backend, ClippingMap, DecodeError, Rgb, Source, Statistics, StatisticsOrigin, Stop,
+    Backend, ClippingMap, DecodeError, Levels, Rgb, Source, Statistics, StatisticsOrigin, Stop,
 };
 use crate::exposure::Ev;
 use crate::geometry::{ImageSize, Rect};
@@ -319,7 +319,7 @@ fn measured_white_balance(session: &mut Session, area: pw_libraw::Rect) -> Optio
 }
 
 /// The statistics of a RAW file's unpacked data in the core's form.
-fn raw_statistics(raw: &pw_libraw::RawStatistics) -> Statistics {
+fn raw_statistics(raw: &pw_libraw::RawStatistics, levels: Levels) -> Statistics {
     Statistics {
         origin: StatisticsOrigin::RawData,
         histogram: raw.histogram,
@@ -328,7 +328,13 @@ fn raw_statistics(raw: &pw_libraw::RawStatistics) -> Statistics {
             raw.clipped_share(1),
             raw.clipped_share(2),
         ],
+        marked: [
+            raw.marked_share(0),
+            raw.marked_share(1),
+            raw.marked_share(2),
+        ],
         deep_shadows: raw.deep_shadow_share(),
+        levels,
     }
 }
 
@@ -367,8 +373,9 @@ fn tiff_statistics(backend: &NativeBackend, tiff: &TiffSession) -> Option<Statis
 }
 
 /// The clipping map of a RAW file's unpacked data in the core's form (the same layout).
-fn raw_clipping_map(raw: pw_libraw::ClippingMap) -> ClippingMap {
+fn raw_clipping_map(raw: pw_libraw::ClippingMap, levels: Levels) -> ClippingMap {
     ClippingMap {
+        levels,
         cell: raw.cell,
         width: raw.width,
         height: raw.height,
@@ -594,22 +601,32 @@ impl Backend for NativeBackend {
         }
     }
 
-    fn statistics(&self, session: &mut NativeSession) -> Option<Statistics> {
-        match session {
+    fn statistics(&self, session: &mut NativeSession, levels: Levels) -> Option<Statistics> {
+        let mut statistics = match session {
             // an error and a layout without statistics both leave the panel without a histogram
-            NativeSession::Raw(s, _) => s.statistics().ok().flatten().as_ref().map(raw_statistics),
+            NativeSession::Raw(s, _) => {
+                let raw = s.statistics_at(libraw_levels(levels)).ok()??;
+                return Some(raw_statistics(&raw, levels));
+            }
             NativeSession::Jpeg(j) => jpeg_statistics(j),
             NativeSession::Tiff(t) => tiff_statistics(self, t),
-        }
+        }?;
+        statistics.levels = levels;
+        Some(statistics)
     }
 
-    fn clipping_map(&self, session: &mut NativeSession) -> Option<ClippingMap> {
-        match session {
+    fn clipping_map(&self, session: &mut NativeSession, levels: Levels) -> Option<ClippingMap> {
+        let mut map = match session {
             // an error and a layout without a map both leave the overlays without one
-            NativeSession::Raw(s, _) => s.clipping_map().ok().flatten().map(raw_clipping_map),
+            NativeSession::Raw(s, _) => {
+                let raw = s.clipping_map_at(libraw_levels(levels)).ok()??;
+                return Some(raw_clipping_map(raw, levels));
+            }
             NativeSession::Jpeg(j) => jpeg_clipping_map(j),
             NativeSession::Tiff(t) => tiff_clipping_map(self, t),
-        }
+        }?;
+        map.levels = levels;
+        Some(map)
     }
 
     fn profile_unusable(&self, session: &NativeSession) -> bool {
@@ -619,6 +636,13 @@ impl Backend for NativeBackend {
             NativeSession::Jpeg(j) => j.profile_unusable,
             NativeSession::Tiff(t) => t.profile_unusable,
         }
+    }
+}
+
+fn libraw_levels(levels: Levels) -> pw_libraw::Levels {
+    pw_libraw::Levels {
+        clip_percent: levels.clip_percent,
+        shadow_ev: levels.shadow_ev,
     }
 }
 
@@ -1199,7 +1223,7 @@ mod tests {
 
         // before any render: the statistics leave the plain full decode in the session
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
-        let before = backend.statistics(&mut session).unwrap();
+        let before = backend.statistics(&mut session, Levels::DEFAULT).unwrap();
         assert_eq!(before, plain_jpeg_statistics());
         assert_eq!(jpeg_full(&session), Some(&plain));
 
@@ -1208,7 +1232,10 @@ mod tests {
         backend
             .render_region(&mut session, Rect::new(4, 2, 8, 4))
             .unwrap();
-        assert_eq!(backend.statistics(&mut session), Some(before));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(before)
+        );
         assert_eq!(jpeg_full(&session), Some(&plain));
     }
 
@@ -1219,6 +1246,39 @@ mod tests {
         let mut decoder = Decoder::new().unwrap();
         let full = decoder.decode(jpeg_fixture::SMALL, Scale::Full).unwrap();
         Statistics::of_rgb8(StatisticsOrigin::EmbeddedJpeg, &full.data)
+    }
+
+    #[test]
+    fn jpeg_statistics_carry_the_requested_levels_without_changing_the_cache() {
+        let path = temp_file("statistics-levels.jpg", jpeg_fixture::SMALL);
+        let backend = NativeBackend::default();
+        let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
+        let defaults = plain_jpeg_statistics();
+        let levels = Levels {
+            clip_percent: 90,
+            ..Levels::DEFAULT
+        };
+        assert_eq!(
+            backend.statistics(&mut session, levels),
+            Some(Statistics {
+                levels,
+                ..defaults.clone()
+            })
+        );
+        let NativeSession::Jpeg(jpeg) = &session else {
+            panic!("expected a JPEG session");
+        };
+        assert_eq!(jpeg.statistics.as_deref(), Some(&defaults));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(defaults)
+        );
+
+        let map = backend.clipping_map(&mut session, Levels::DEFAULT).unwrap();
+        assert_eq!(
+            backend.clipping_map(&mut session, levels),
+            Some(ClippingMap { levels, ..map })
+        );
     }
 
     #[test]
@@ -1251,22 +1311,34 @@ mod tests {
         // 1. before any render: the statistics decode the JPEG and leave the unconverted full
         //    decode for the 100 % views
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
-        assert_eq!(backend.statistics(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         let region = shown_region(&backend, &mut session, Rect::new(4, 2, 8, 4));
         assert_eq!(region, converted_region);
 
         // 2. after a half-size render
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
         backend.render_half(&mut session).unwrap();
-        assert_eq!(backend.statistics(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
 
         // 3. after a 100 % view, when the session already holds the full decode
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
         let region = shown_region(&backend, &mut session, Rect::new(4, 2, 8, 4));
         assert_eq!(region, converted_region);
-        assert_eq!(backend.statistics(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         // asked again, the same (kept in the session)
-        assert_eq!(backend.statistics(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         let again = shown_region(&backend, &mut session, Rect::new(4, 2, 8, 4));
         assert_eq!(again, converted_region);
 
@@ -1276,7 +1348,10 @@ mod tests {
         backend
             .render_region(&mut session, Rect::new(4, 2, 8, 4))
             .unwrap();
-        assert_eq!(backend.statistics(&mut session), Some(expected));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected)
+        );
     }
 
     #[test]
@@ -1294,7 +1369,10 @@ mod tests {
         let backend = NativeBackend::default();
         let (mut session, _) = backend.open(&plain, Source::Jpeg).unwrap();
         assert!(matches!(&session, NativeSession::Tiff(t) if t.unconverted));
-        assert_eq!(backend.statistics(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
 
         // with an embedded profile the opened image is converted; the statistics are not
         let profiled = temp_file(
@@ -1309,13 +1387,40 @@ mod tests {
             Statistics::of_rgb8(StatisticsOrigin::Tiff, &shown.data),
             expected
         );
-        assert_eq!(backend.statistics(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
 
         // without a profile but with another destination: also the file's own values
         let backend = NativeBackend::default().with_monitor_profile(Profile::adobe_rgb());
         let (mut session, _) = backend.open(&plain, Source::Jpeg).unwrap();
         assert!(matches!(&session, NativeSession::Tiff(t) if !t.unconverted));
-        assert_eq!(backend.statistics(&mut session), Some(expected));
+        assert_eq!(
+            backend.statistics(&mut session, Levels::DEFAULT),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn raw_statistics_distinguish_marking_from_white_level_clipping() {
+        let raw = pw_libraw::RawStatistics {
+            histogram: [[0; 256]; 3],
+            pixels: [100, 200, 100],
+            clipped: [1, 50, 0],
+            marked: [10, 100, 4],
+            shadow_pixels: 400,
+            deep_shadows: 60,
+        };
+        let levels = Levels {
+            clip_percent: 90,
+            shadow_ev: 6,
+        };
+        let stats = raw_statistics(&raw, levels);
+        assert_eq!(stats.clipped, [0.01, 0.25, 0.0]);
+        assert_eq!(stats.marked, [0.1, 0.5, 0.04]);
+        assert_eq!(stats.deep_shadows, 0.15);
+        assert_eq!(stats.levels, levels);
     }
 
     #[test]
@@ -1330,7 +1435,7 @@ mod tests {
         };
         raw.histogram[1][255] = 50;
         raw.histogram[2][7] = 100;
-        let s = raw_statistics(&raw);
+        let s = raw_statistics(&raw, Levels::DEFAULT);
         assert_eq!(s.origin, StatisticsOrigin::RawData);
         assert_eq!(s.histogram, raw.histogram);
         assert_eq!(s.clipped, [0.01, 0.25, 0.0]);
@@ -1380,7 +1485,10 @@ mod tests {
         // 1. before any render: the map decodes the JPEG; the session's own pixels are not
         //    changed, and a 100 % view after it is the converted one
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         assert!(matches!(&session, NativeSession::Jpeg(j) if j.full.is_none()));
         let region = shown_region(&backend, &mut session, Rect::new(4, 2, 8, 4));
         assert_eq!(region, converted_region);
@@ -1388,16 +1496,25 @@ mod tests {
         // 2. after a half-size render
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
         backend.render_half(&mut session).unwrap();
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
 
         // 3. after a 100 % view and the statistics, when the session holds the full decode: the
         //    map is still of the JPEG's own values, and the session's pixels stay
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
         let region = shown_region(&backend, &mut session, Rect::new(4, 2, 8, 4));
         assert_eq!(region, converted_region);
-        assert!(backend.statistics(&mut session).is_some());
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
+        assert!(backend.statistics(&mut session, Levels::DEFAULT).is_some());
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         let again = shown_region(&backend, &mut session, Rect::new(4, 2, 8, 4));
         assert_eq!(again, converted_region);
 
@@ -1406,13 +1523,19 @@ mod tests {
         let backend = NativeBackend::default().with_monitor_profile(adobe);
         let (mut session, _) = backend.open(&path, Source::Jpeg).unwrap();
         assert!(matches!(&session, NativeSession::Jpeg(j) if j.transform.is_identity()));
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         let region = backend
             .render_region(&mut session, Rect::new(4, 2, 8, 4))
             .unwrap();
         assert_eq!(region, scale::crop(&plain, 4, 2, 8, 4).unwrap());
         assert!(matches!(&session, NativeSession::Jpeg(j) if j.full.is_some()));
-        assert_eq!(backend.clipping_map(&mut session), Some(expected));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected)
+        );
     }
 
     #[test]
@@ -1439,7 +1562,10 @@ mod tests {
         let backend = NativeBackend::default();
         let (mut session, _) = backend.open(&plain, Source::Jpeg).unwrap();
         assert!(matches!(&session, NativeSession::Tiff(t) if t.unconverted));
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
 
         // with an embedded profile the opened image is converted; the map is not
         let profiled = temp_file(
@@ -1456,7 +1582,10 @@ mod tests {
             "the conversion changes the map"
         );
         assert_ne!(of_shown, expected);
-        assert_eq!(backend.clipping_map(&mut session), Some(expected.clone()));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected.clone())
+        );
         // the session's own pixels are not changed
         assert_eq!(whole(&backend, &mut session, size), shown);
 
@@ -1464,7 +1593,10 @@ mod tests {
         let backend = NativeBackend::default().with_monitor_profile(Profile::adobe_rgb());
         let (mut session, _) = backend.open(&plain, Source::Jpeg).unwrap();
         assert!(matches!(&session, NativeSession::Tiff(t) if !t.unconverted));
-        assert_eq!(backend.clipping_map(&mut session), Some(expected));
+        assert_eq!(
+            backend.clipping_map(&mut session, Levels::DEFAULT),
+            Some(expected)
+        );
     }
 
     #[test]
@@ -1475,7 +1607,7 @@ mod tests {
             height: 2,
             data: vec![1, 2, 4, 8],
         };
-        let map = raw_clipping_map(raw.clone());
+        let map = raw_clipping_map(raw.clone(), Levels::DEFAULT);
         assert_eq!(
             (map.cell, map.width, map.height, &map.data),
             (raw.cell, raw.width, raw.height, &raw.data)

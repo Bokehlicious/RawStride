@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    ClippingMap, DecodeError, FocusMap, ImageStatistics, Rgb, Source, Statistics, Stop,
+    ClippingMap, DecodeError, FocusMap, ImageStatistics, Levels, Rgb, Source, Statistics, Stop,
 };
 use crate::channel::Channel;
 use crate::exposure::{AutoExposure, Ev, auto_exposure};
@@ -445,14 +445,15 @@ pub struct Frame {
     /// colours rest on a fallback (ADR 0016 §5). Known once the image is opened.
     pub profile_unusable: bool,
     /// The histogram and the exposure statistics of the current image in its display mode (ADR
-    /// 0017 §2.6, U7-Q6): `None` until they are ready. They are asked once per opened image,
-    /// before its first RAW view with auto exposure on, otherwise after its first view is shown.
+    /// 0017 §2.6, U7-Q6): `None` until they are ready. First asked before the first RAW view
+    /// with auto exposure on, otherwise after the first view is shown. During a refresh the
+    /// frame keeps the previous statistics with the levels they were made with (ADR 0027 W7).
     pub statistics: Option<ImageStatistics>,
     /// The clipping map of the current image in its display mode, when an overlay wants one
-    /// (ADR 0017 §2.6, U7b).
+    /// (ADR 0017 §2.6, U7b). During a refresh it may carry the previous levels (ADR 0027 W7).
     pub clipping: ClippingState,
     /// The focus map of the current image in its display mode, when the focus marking is on
-    /// (ADR 0017 §2.6, U9a).
+    /// (ADR 0017 §2.6, U9a). During a refresh it may carry the previous threshold (ADR 0027 W7).
     pub focus: FocusState,
     /// The state of fine details for the current image (ADR 0027 §3.1, W2).
     pub fine: FineState,
@@ -742,6 +743,7 @@ pub(crate) enum Task<S> {
     Statistics {
         generation: u64,
         key: Key,
+        levels: Levels,
         session: S,
     },
     Balance {
@@ -758,11 +760,13 @@ pub(crate) enum Task<S> {
     Clipping {
         generation: u64,
         key: Key,
+        levels: Levels,
         session: S,
     },
     Focus {
         generation: u64,
         key: Key,
+        threshold: u16,
         session: S,
     },
 }
@@ -829,9 +833,10 @@ pub(crate) struct State<S> {
     /// The opened images whose embedded colour profile could not be used (ADR 0016 §5). Kept,
     /// cleared and moved like `sizes`.
     pub profile_unusable: HashSet<Key>,
-    /// The statistics of the opened images that were asked for them (ADR 0017 U7-Q6): once per
-    /// image and display mode. Kept, cleared and moved like `sizes`.
+    /// The latest statistics of each image and display mode. Kept, cleared and moved like
+    /// `sizes`; a refresh keeps the previous result visible until the new one arrives (W7-Q8).
     pub statistics: HashMap<Key, ImageStatistics>,
+    levels: Levels,
     wb_auto: HashMap<Key, AutoWb>,
     /// An overlay wants the current image's clipping map (ADR 0017 U7b-Q8). Set by the shell;
     /// a new folder or list of files does not change it.
@@ -845,6 +850,7 @@ pub(crate) struct State<S> {
     /// The focus marking wants the current image's focus map (ADR 0017 U9a). Set by the shell; a
     /// new folder or list of files does not change it.
     pub focus_wanted: bool,
+    focus_threshold: u16,
     /// The focus maps of the images shown last, the one shown longest ago first; at most
     /// [`KEPT_FOCUS_MAPS`]. Cleared and moved like `clipping_maps`.
     pub focus_maps: Vec<(Key, Arc<FocusMap>)>,
@@ -947,11 +953,13 @@ impl<S> State<S> {
             orientations: HashMap::new(),
             profile_unusable: HashSet::new(),
             statistics: HashMap::new(),
+            levels: Levels::DEFAULT,
             wb_auto: HashMap::new(),
             clipping_wanted: false,
             clipping_maps: Vec::new(),
             clipping_none: HashSet::new(),
             focus_wanted: false,
+            focus_threshold: FocusMap::FOCUS_THRESHOLD,
             focus_maps: Vec::new(),
             focus_none: HashSet::new(),
             fine_details: false,
@@ -1108,6 +1116,41 @@ impl<S> State<S> {
         self.centre = centre;
         self.gesture_at = Some(Instant::now());
         self.still_since = Instant::now();
+        true
+    }
+
+    /// Sets the RAW levels and drops stale clipping maps of other images (ADR 0027 W7).
+    pub fn set_levels(&mut self, levels: Levels) -> bool {
+        let levels = Levels {
+            clip_percent: levels.clip_percent.clamp(
+                *Levels::CLIP_PERCENT_RANGE.start(),
+                *Levels::CLIP_PERCENT_RANGE.end(),
+            ),
+            shadow_ev: levels.shadow_ev.clamp(
+                *Levels::SHADOW_EV_RANGE.start(),
+                *Levels::SHADOW_EV_RANGE.end(),
+            ),
+        };
+        if self.levels == levels {
+            return false;
+        }
+        self.levels = levels;
+        let current = self.cur_key();
+        self.clipping_maps
+            .retain(|(key, map)| Some(*key) == current || map.levels == levels);
+        true
+    }
+
+    /// Sets the focus threshold and drops stale focus maps of other images (ADR 0027 W7).
+    pub fn set_focus_threshold(&mut self, threshold: u16) -> bool {
+        let threshold = FocusMap::clamp_threshold(threshold);
+        if self.focus_threshold == threshold {
+            return false;
+        }
+        self.focus_threshold = threshold;
+        let current = self.cur_key();
+        self.focus_maps
+            .retain(|(key, map)| Some(*key) == current || map.threshold == threshold);
         true
     }
 
@@ -2179,7 +2222,7 @@ impl<S> State<S> {
     }
 
     /// The job for the current image's statistics, when it is due (ADR 0017 U7-Q6): they are
-    /// asked once per opened image, only after its view is on the screen (so the first image is
+    /// asked when missing or stale, only after its view is on the screen (so the first image is
     /// never delayed), after the dwell and not during a zoom gesture (so stepping through images
     /// starts none). An image whose session was closed meanwhile is opened again first.
     ///
@@ -2189,10 +2232,12 @@ impl<S> State<S> {
     /// them.
     fn statistics_job(&self) -> Option<Job> {
         let key = self.cur_key()?;
-        if self.statistics.contains_key(&key)
-            || self.failed.contains_key(&key)
-            || self.wb_of(key).is_none()
-        {
+        let current = match self.statistics.get(&key) {
+            Some(ImageStatistics::Available(statistics)) => statistics.levels == self.levels,
+            Some(ImageStatistics::Unavailable) => true,
+            None => false,
+        };
+        if current || self.failed.contains_key(&key) || self.wb_of(key).is_none() {
             return None;
         }
         if self.in_gesture() || self.since.elapsed() < self.config.dwell {
@@ -2211,7 +2256,7 @@ impl<S> State<S> {
     }
 
     /// The job for the current image's clipping map, when it is due (ADR 0017 U7b-Q8): only
-    /// while an overlay wants a map, once per image and display mode, never for another image
+    /// while an overlay wants a map and it is missing or stale, never for another image
     /// (no prefetch). It is due when the image's statistics are (after its view is on the
     /// screen, after the dwell, not during a zoom gesture, and after a wanted 100 % view;
     /// U7-Q6, U7c-Q5), and it comes after them: [`State::pick`] puts it behind the statistics'
@@ -2226,7 +2271,9 @@ impl<S> State<S> {
         if self.waiting_for_auto(key) {
             return None;
         }
-        if self.clipping_map(key).is_some()
+        if self
+            .clipping_map(key)
+            .is_some_and(|map| map.levels == self.levels)
             || self.clipping_none.contains(&key)
             || self.failed.contains_key(&key)
         {
@@ -2271,8 +2318,8 @@ impl<S> State<S> {
     }
 
     /// The job for the current image's focus map, when it is due (ADR 0017 U9a): by the rules of
-    /// [`State::clipping_job`] (only while the focus marking wants a map, once per image and
-    /// display mode, never for another image, when the image's statistics are due), and after
+    /// [`State::clipping_job`] (only while focus marking wants a missing or stale map,
+    /// never for another image, when the image's statistics are due), and after
     /// both: [`State::pick`] puts it behind the statistics' and the clipping job, and it waits
     /// while either of them runs for the same image. A map that was kept and has been dropped since
     /// (more than [`KEPT_FOCUS_MAPS`] images shown) is asked again; an image that has none is not.
@@ -2284,7 +2331,9 @@ impl<S> State<S> {
         if self.waiting_for_auto(key) {
             return None;
         }
-        if self.focus_map(key).is_some()
+        if self
+            .focus_map(key)
+            .is_some_and(|map| map.threshold == self.focus_threshold)
             || self.focus_none.contains(&key)
             || self.failed.contains_key(&key)
         {
@@ -2809,6 +2858,7 @@ impl<S> State<S> {
                         Task::Statistics {
                             generation,
                             key,
+                            levels: self.levels,
                             session,
                         }
                     });
@@ -2829,6 +2879,7 @@ impl<S> State<S> {
                     return Some(Task::Clipping {
                         generation,
                         key,
+                        levels: self.levels,
                         session,
                     });
                 }
@@ -2848,6 +2899,7 @@ impl<S> State<S> {
                     return Some(Task::Focus {
                         generation,
                         key,
+                        threshold: self.focus_threshold,
                         session,
                     });
                 }
@@ -3177,14 +3229,16 @@ impl<S> State<S> {
     }
 
     /// The statistics of an opened image were computed (`ms` = how long it took; `None` = the
-    /// file has none). The session comes back as after a render; the result is kept for the
-    /// image, so it is not asked again, unless the list of files changed meanwhile. A `None` on a
+    /// file has none). The session comes back as after a render. A result at old levels can
+    /// seed auto exposure when no statistics are kept for this image yet (W7-Q8). A `None` on a
     /// session that is not `usable` (spent by an earlier failed render) stores nothing and drops
     /// the session, so the file is opened and asked again (ADR 0027 W5-Q4).
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_statistics(
         &mut self,
         generation: u64,
         key: Key,
+        levels: Levels,
         session: S,
         result: Option<Statistics>,
         usable: bool,
@@ -3203,6 +3257,9 @@ impl<S> State<S> {
             if !released {
                 self.drop_session(key);
             }
+            return;
+        }
+        if levels != self.levels && (result.is_none() || self.statistics.contains_key(&key)) {
             return;
         }
         let statistics = match result {
@@ -3284,6 +3341,7 @@ impl<S> State<S> {
         &mut self,
         generation: u64,
         key: Key,
+        levels: Levels,
         session: S,
         result: Option<ClippingMap>,
         ms: f64,
@@ -3294,9 +3352,13 @@ impl<S> State<S> {
         if !self.return_session(generation, key, STATISTICS_LEND, session) {
             return;
         }
+        if levels != self.levels {
+            return;
+        }
         match result {
             Some(map) => self.keep_clipping_map(key, Arc::new(map)),
             None => {
+                self.clipping_maps.retain(|(k, _)| *k != key);
                 self.clipping_none.insert(key);
             }
         }
@@ -3310,6 +3372,7 @@ impl<S> State<S> {
         &mut self,
         generation: u64,
         key: Key,
+        threshold: u16,
         session: S,
         result: Option<FocusMap>,
         ms: f64,
@@ -3320,9 +3383,13 @@ impl<S> State<S> {
         if !self.return_session(generation, key, STATISTICS_LEND, session) {
             return;
         }
+        if threshold != self.focus_threshold {
+            return;
+        }
         match result {
             Some(map) => self.keep_focus_map(key, Arc::new(map)),
             None => {
+                self.focus_maps.retain(|(k, _)| *k != key);
                 self.focus_none.insert(key);
             }
         }
@@ -5773,6 +5840,8 @@ mod tests {
             origin: StatisticsOrigin::RawData,
             histogram: [[0; 256]; 3],
             clipped: [share; 3],
+            marked: [share; 3],
+            levels: Levels::DEFAULT,
             deep_shadows: share,
         }
     }
@@ -5798,6 +5867,7 @@ mod tests {
                 generation,
                 key,
                 session,
+                ..
             }) => (generation, key, session),
             other => panic!("expected a statistics task, got {other:?}"),
         }
@@ -5852,7 +5922,15 @@ mod tests {
         assert!(!is_statistics(&s.pick(false)));
         assert_eq!(s.frame(VIEW).statistics, None);
 
-        s.finish_statistics(generation, key, session, Some(statistics(0.25)), true, 3.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.25)),
+            true,
+            3.0,
+        );
         assert_eq!(s.frame(VIEW).statistics, Some(available(0.25)));
         // the session is back, and the statistics are never asked again for this image
         assert!(matches!(s.sessions.get(&k(10)), Some(Some(10))));
@@ -5956,7 +6034,15 @@ mod tests {
         let mut s = state(1024);
         open_and_show(&mut s, 10);
         let (generation, key, session) = lend_for_statistics(&mut s);
-        s.finish_statistics(generation, key, session, Some(statistics(0.5)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
         assert_eq!(s.frame(VIEW).statistics, Some(available(0.5)));
         // another image has none (it is not even opened)
         s.go(11);
@@ -5979,7 +6065,7 @@ mod tests {
         let mut s = state(1024);
         open_and_show(&mut s, 10);
         let (generation, key, session) = lend_for_statistics(&mut s);
-        s.finish_statistics(generation, key, session, None, true, 1.0);
+        s.finish_statistics(generation, key, Levels::DEFAULT, session, None, true, 1.0);
         assert_eq!(s.frame(VIEW).statistics, Some(ImageStatistics::Unavailable));
         assert_eq!(s.statistics_job(), None);
         assert!(!is_statistics(&s.pick(true)));
@@ -6013,7 +6099,15 @@ mod tests {
         let mut s = state(1024);
         open_and_show(&mut s, 10);
         let (generation, key, session) = lend_for_statistics(&mut s);
-        s.finish_statistics(generation, key, session, Some(statistics(0.125)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.125)),
+            true,
+            1.0,
+        );
         // image 3 drops out: image 10 is now at position 9
         s.set_files(without(20, &[3]), 9);
         assert_eq!(s.statistics.get(&k(9)), Some(&available(0.125)));
@@ -6037,7 +6131,15 @@ mod tests {
         let (generation, key, session) = lend_for_statistics(&mut s);
         assert_eq!(s.session_bytes, 24 << 20);
         s.set_files(without(20, &[3]), 9);
-        s.finish_statistics(generation, key, session, Some(statistics(0.5)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
         // neither the old key nor the image's new one got them, and the session is gone
         assert!(s.statistics.is_empty());
         assert_eq!(s.session_bytes, 0);
@@ -6055,13 +6157,273 @@ mod tests {
         assert!(!s.sessions.contains_key(&k(10)));
         assert_eq!(s.session_bytes, 24 << 20);
         assert_eq!(s.release(&path(10)), (false, false));
-        s.finish_statistics(generation, key, session, Some(statistics(0.5)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
         assert_eq!(s.session_bytes, 0);
         assert!(!s.sessions.contains_key(&k(10)));
         assert!(s.released.is_empty() && s.lent.is_empty() && s.lent_paths.is_empty());
         assert_eq!(s.release(&path(10)), (false, true));
         // the statistics themselves are still good
         assert_eq!(s.frame(VIEW).statistics, Some(available(0.5)));
+    }
+
+    const LOWER_LEVELS: Levels = Levels {
+        clip_percent: 95,
+        shadow_ev: 6,
+    };
+
+    #[test]
+    fn changing_levels_refreshes_statistics_and_clipping_without_hiding_them() {
+        let mut s = state(1024);
+        s.clipping_wanted = true;
+        s.focus_wanted = true;
+        show_with_map(&mut s, 10, 1);
+        s.keep_clipping_map(k(11), Arc::new(map(2)));
+        let focus = Arc::new(edges(1));
+        s.keep_focus_map(k(10), focus.clone());
+        s.statistics.insert(k(11), available(0.25));
+        s.set_exposure_mode(ExposureMode::Auto);
+        past_dwell(&mut s);
+
+        assert!(s.set_levels(LOWER_LEVELS));
+        assert!(!s.set_levels(LOWER_LEVELS));
+        assert_eq!(s.statistics.get(&k(11)), Some(&available(0.25)));
+        assert!(s.clipping_map(k(11)).is_none());
+        assert_eq!(s.focus_map(k(10)), Some(&focus));
+        assert_eq!(s.focus_job(), None);
+        assert!(!s.waiting_for_auto(k(10)));
+        let frame = s.frame(VIEW);
+        assert_eq!(frame.statistics, Some(available(0.5)));
+        assert_eq!(frame.exposure.base, ExposureBase::AutoClipped);
+        assert_eq!(ready_map(&frame), Some(Arc::new(map(1))));
+
+        let Some(Task::Statistics {
+            generation,
+            key,
+            levels,
+            session,
+        }) = s.pick(true)
+        else {
+            panic!("expected a statistics refresh");
+        };
+        assert_eq!((key, levels), (k(10), LOWER_LEVELS));
+        assert_eq!(s.clipping_job(), None);
+        let new_stats = Statistics {
+            levels,
+            ..statistics(0.5)
+        };
+        s.finish_statistics(
+            generation,
+            key,
+            levels,
+            session,
+            Some(new_stats.clone()),
+            true,
+            1.0,
+        );
+
+        let Some(Task::Clipping {
+            generation,
+            key,
+            levels,
+            session,
+        }) = s.pick(true)
+        else {
+            panic!("expected a clipping refresh");
+        };
+        assert_eq!((key, levels), (k(10), LOWER_LEVELS));
+        let frame = s.frame(VIEW);
+        assert_eq!(
+            frame.statistics,
+            Some(ImageStatistics::Available(Arc::new(new_stats)))
+        );
+        assert_eq!(ready_map(&frame), Some(Arc::new(map(1))));
+        let new_map = ClippingMap { levels, ..map(3) };
+        s.finish_clipping(generation, key, levels, session, Some(new_map.clone()), 1.0);
+        assert_eq!(ready_map(&s.frame(VIEW)), Some(Arc::new(new_map)));
+        assert_eq!(s.statistics_job(), None);
+        assert_eq!(s.clipping_job(), None);
+    }
+
+    #[test]
+    fn changing_focus_threshold_refreshes_only_the_current_focus_map() {
+        let mut s = state(1024);
+        s.focus_wanted = true;
+        show_with_focus_map(&mut s, 10, 1);
+        s.keep_focus_map(k(11), Arc::new(edges(2)));
+        let clipping = Arc::new(map(1));
+        s.keep_clipping_map(k(10), clipping.clone());
+        s.clipping_wanted = true;
+
+        assert!(s.set_focus_threshold(80));
+        assert!(!s.set_focus_threshold(80));
+        assert_eq!(s.statistics_job(), None);
+        assert_eq!(s.clipping_job(), None);
+        assert!(s.focus_map(k(11)).is_none());
+        let frame = s.frame(VIEW);
+        assert_eq!(frame.statistics, Some(available(0.5)));
+        assert_eq!(ready_map(&frame), Some(clipping));
+        assert_eq!(ready_focus(&frame), Some(Arc::new(edges(1))));
+
+        let Some(Task::Focus {
+            generation,
+            key,
+            threshold,
+            session,
+        }) = s.pick(true)
+        else {
+            panic!("expected a focus refresh");
+        };
+        assert_eq!((key, threshold), (k(10), 80));
+        let new_map = FocusMap {
+            threshold,
+            ..edges(3)
+        };
+        s.finish_focus(
+            generation,
+            key,
+            threshold,
+            session,
+            Some(new_map.clone()),
+            1.0,
+        );
+        assert_eq!(ready_focus(&s.frame(VIEW)), Some(Arc::new(new_map)));
+        assert_eq!(s.focus_job(), None);
+    }
+
+    #[test]
+    fn late_statistics_do_not_replace_the_kept_entry() {
+        let mut s = state(1024);
+        show_with_statistics(&mut s, 10);
+        s.set_levels(LOWER_LEVELS);
+        let (generation, key, session) = lend_for_statistics(&mut s);
+        let latest = Levels {
+            clip_percent: 90,
+            ..LOWER_LEVELS
+        };
+        s.set_levels(latest);
+        assert!(!is_statistics(&s.pick(true)));
+
+        let late = Statistics {
+            levels: LOWER_LEVELS,
+            ..statistics(0.25)
+        };
+        s.finish_statistics(
+            generation,
+            key,
+            LOWER_LEVELS,
+            session,
+            Some(late),
+            true,
+            2.0,
+        );
+        assert_eq!(s.stats.statistics_ms.last(), Some(&2.0));
+        assert_eq!(s.sessions.get(&key), Some(&Some(session)));
+        assert_eq!(s.frame(VIEW).statistics, Some(available(0.5)));
+        assert!(matches!(s.pick(true), Some(Task::Statistics { levels, .. }) if levels == latest));
+    }
+
+    #[test]
+    fn late_first_statistics_are_visible_and_let_auto_exposure_continue() {
+        let mut s = state(1024);
+        open_and_show(&mut s, 10);
+        s.set_exposure_mode(ExposureMode::Auto);
+        let (generation, key, session) = lend_for_statistics(&mut s);
+        assert!(s.waiting_for_auto(key));
+        s.set_levels(LOWER_LEVELS);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
+
+        let frame = s.frame(VIEW);
+        assert_eq!(frame.statistics, Some(available(0.5)));
+        assert_eq!(frame.exposure.base, ExposureBase::AutoClipped);
+        assert!(!s.waiting_for_auto(key));
+        past_dwell(&mut s);
+        assert_eq!(s.statistics_job(), Some(Job::Statistics(key)));
+    }
+
+    #[test]
+    fn unavailable_results_are_level_independent_but_late_none_is_discarded() {
+        let mut s = state(1024);
+        open_and_show(&mut s, 10);
+        let (generation, key, session) = lend_for_statistics(&mut s);
+        s.finish_statistics(generation, key, Levels::DEFAULT, session, None, true, 1.0);
+        s.clipping_wanted = true;
+        let (_, _, session) = lend_for_clipping(&mut s);
+        s.set_levels(LOWER_LEVELS);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, None, 2.0);
+        assert!(!s.clipping_none.contains(&key));
+        assert_eq!(s.statistics_job(), None);
+        assert_eq!(s.frame(VIEW).statistics, Some(ImageStatistics::Unavailable));
+
+        let (_, _, session) = lend_for_clipping(&mut s);
+        s.finish_clipping(generation, key, LOWER_LEVELS, session, None, 1.0);
+        assert!(s.clipping_none.contains(&key));
+        s.set_levels(Levels::DEFAULT);
+        assert_eq!(s.statistics_job(), None);
+        assert_eq!(s.clipping_job(), None);
+    }
+
+    #[test]
+    fn returning_to_the_original_settings_makes_kept_and_in_flight_results_current() {
+        let mut s = state(1024);
+        s.clipping_wanted = true;
+        s.focus_wanted = true;
+        show_with_map(&mut s, 10, 1);
+        let (generation, key, session) = lend_for_focus(&mut s);
+        s.set_levels(LOWER_LEVELS);
+        s.set_focus_threshold(80);
+        s.set_levels(Levels::DEFAULT);
+        s.set_focus_threshold(FocusMap::FOCUS_THRESHOLD);
+        s.finish_focus(
+            generation,
+            key,
+            FocusMap::FOCUS_THRESHOLD,
+            session,
+            Some(edges(1)),
+            1.0,
+        );
+
+        assert_eq!(s.statistics_job(), None);
+        assert_eq!(s.clipping_job(), None);
+        assert_eq!(s.focus_job(), None);
+        let frame = s.frame(VIEW);
+        assert_eq!(frame.statistics, Some(available(0.5)));
+        assert_eq!(ready_map(&frame), Some(Arc::new(map(1))));
+        assert_eq!(ready_focus(&frame), Some(Arc::new(edges(1))));
+    }
+
+    #[test]
+    fn levels_and_focus_threshold_are_clamped_before_comparing_them() {
+        let mut s = state(1024);
+        let outside = Levels {
+            clip_percent: 80,
+            shadow_ev: 15,
+        };
+        let clamped = Levels {
+            clip_percent: 90,
+            shadow_ev: 12,
+        };
+        assert!(s.set_levels(outside));
+        assert_eq!(s.levels, clamped);
+        assert!(!s.set_levels(clamped));
+        assert!(s.set_focus_threshold(1000));
+        assert_eq!(s.focus_threshold, 400);
+        assert!(!s.set_focus_threshold(400));
     }
 
     // ---------- the clipping map (ADR 0017 §2.6, U7b-Q8, T147) ----------
@@ -6073,6 +6435,7 @@ mod tests {
         let mut data = vec![0; (width * height) as usize];
         data[0] = first;
         ClippingMap {
+            levels: Levels::DEFAULT,
             cell: 2,
             width,
             height,
@@ -6091,6 +6454,7 @@ mod tests {
                 generation,
                 key,
                 session,
+                ..
             }) => (generation, key, session),
             other => panic!("expected a clipping task, got {other:?}"),
         }
@@ -6100,7 +6464,15 @@ mod tests {
     fn show_with_statistics(s: &mut State<u32>, pos: usize) {
         open_and_show(s, pos);
         let (generation, key, session) = lend_for_statistics(s);
-        s.finish_statistics(generation, key, session, Some(statistics(0.5)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
     }
 
     /// Goes to image `pos`, shows it, and makes its clipping map `map(first)` as the workers do.
@@ -6110,7 +6482,14 @@ mod tests {
         show_with_statistics(s, pos);
         let (generation, key, session) = lend_for_clipping(s);
         assert_eq!(key, k(pos));
-        s.finish_clipping(generation, key, session, Some(map(first)), 1.0);
+        s.finish_clipping(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(map(first)),
+            1.0,
+        );
         assert_eq!(ready_map(&s.frame(VIEW)), Some(Arc::new(map(first))));
     }
 
@@ -6170,7 +6549,15 @@ mod tests {
         assert_eq!(s.clipping_job(), None);
         assert!(!is_clipping(&s.pick(true)));
         assert!(!is_clipping(&s.pick(false)));
-        s.finish_statistics(generation, key, session, Some(statistics(0.5)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
 
         // then the map, of the current image, with its session lent as for the statistics
         assert_eq!(s.clipping_job(), Some(Job::Clipping(k(10))));
@@ -6185,7 +6572,7 @@ mod tests {
         assert!(!is_clipping(&s.pick(false)));
         assert_eq!(s.frame(VIEW).clipping, ClippingState::Reading);
 
-        s.finish_clipping(generation, key, session, Some(map(1)), 2.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(1)), 2.0);
         assert_eq!(ready_map(&s.frame(VIEW)), Some(Arc::new(map(1))));
         // the session is back, and the map is not asked again for this image
         assert!(matches!(s.sessions.get(&k(10)), Some(Some(10))));
@@ -6225,7 +6612,7 @@ mod tests {
         s.clipping_wanted = true;
         assert_eq!(s.frame(VIEW).clipping, ClippingState::Reading);
         let (generation, key, session) = lend_for_clipping(&mut s);
-        s.finish_clipping(generation, key, session, Some(map(3)), 1.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(3)), 1.0);
         assert_eq!(ready_map(&s.frame(VIEW)), Some(Arc::new(map(3))));
         // turned off: not given; turned on again: the kept map, not asked again
         s.clipping_wanted = false;
@@ -6252,9 +6639,10 @@ mod tests {
                     generation,
                     key,
                     session,
+                    ..
                 }) => {
                     asked.push(key);
-                    s.finish_clipping(generation, key, session, Some(map(1)), 1.0);
+                    s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(1)), 1.0);
                 }
                 Some(_) => {}
                 None => {}
@@ -6271,7 +6659,7 @@ mod tests {
         show_with_statistics(&mut s, 10);
         let (generation, key, session) = lend_for_clipping(&mut s);
         // no map for this file, or making it failed
-        s.finish_clipping(generation, key, session, None, 1.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, None, 1.0);
         assert_eq!(s.frame(VIEW).clipping, ClippingState::Unavailable);
         assert!(matches!(s.sessions.get(&k(10)), Some(Some(10))));
         assert_eq!(s.clipping_job(), None);
@@ -6340,7 +6728,7 @@ mod tests {
         assert_eq!(s.frame(VIEW).clipping, ClippingState::Reading);
         assert_eq!(s.clipping_job(), Some(Job::Clipping(k(10))));
         let (generation, key, session) = lend_for_clipping(&mut s);
-        s.finish_clipping(generation, key, session, Some(map(6)), 1.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(6)), 1.0);
         assert_eq!(ready_map(&s.frame(VIEW)), Some(Arc::new(map(6))));
         assert_eq!(kept(&s), vec![k(13), k(14), k(11), k(10)]);
         assert_eq!(s.stats.clipping_maps, 6);
@@ -6399,7 +6787,7 @@ mod tests {
         let (generation, key, session) = lend_for_clipping(&mut s);
         assert_eq!(s.session_bytes, 24 << 20);
         s.set_files(without(20, &[3]), 9);
-        s.finish_clipping(generation, key, session, Some(map(1)), 1.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(1)), 1.0);
         // neither the old key nor the image's new one got it, and the session is gone
         assert!(s.clipping_maps.is_empty() && s.clipping_none.is_empty());
         assert_eq!(s.session_bytes, 0);
@@ -6418,7 +6806,7 @@ mod tests {
         assert!(!s.sessions.contains_key(&k(10)));
         assert_eq!(s.session_bytes, 24 << 20);
         assert_eq!(s.release(&path(10)), (false, false));
-        s.finish_clipping(generation, key, session, Some(map(1)), 1.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(1)), 1.0);
         assert_eq!(s.session_bytes, 0);
         assert!(!s.sessions.contains_key(&k(10)));
         assert!(s.released.is_empty() && s.lent.is_empty() && s.lent_paths.is_empty());
@@ -6442,6 +6830,7 @@ mod tests {
         let half = s.accept(&out(&s, 10, Want::Fit), 100);
         assert!(half.is_some());
         let map = Arc::new(ClippingMap {
+            levels: Levels::DEFAULT,
             cell: 2,
             width: 2001,
             height: 1501,
@@ -6562,6 +6951,7 @@ mod tests {
         let mut data = vec![0; (width * height) as usize];
         data[0] = first;
         FocusMap {
+            threshold: FocusMap::FOCUS_THRESHOLD,
             cell: 2,
             width,
             height,
@@ -6580,6 +6970,7 @@ mod tests {
                 generation,
                 key,
                 session,
+                ..
             }) => (generation, key, session),
             other => panic!("expected a focus task, got {other:?}"),
         }
@@ -6592,7 +6983,14 @@ mod tests {
         show_with_statistics(s, pos);
         let (generation, key, session) = lend_for_focus(s);
         assert_eq!(key, k(pos));
-        s.finish_focus(generation, key, session, Some(edges(first)), 1.0);
+        s.finish_focus(
+            generation,
+            key,
+            FocusMap::FOCUS_THRESHOLD,
+            session,
+            Some(edges(first)),
+            1.0,
+        );
         assert_eq!(ready_focus(&s.frame(VIEW)), Some(Arc::new(edges(first))));
     }
 
@@ -6630,9 +7028,10 @@ mod tests {
                 generation,
                 key,
                 session,
+                ..
             }) = task
             {
-                s.finish_clipping(generation, key, session, Some(map(1)), 1.0);
+                s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(1)), 1.0);
             }
             assert!(!is_focus(&s.pick(false)));
         }
@@ -6665,7 +7064,15 @@ mod tests {
         assert_eq!(s.focus_job(), None);
         assert!(!is_focus(&s.pick(true)));
         assert!(!is_focus(&s.pick(false)));
-        s.finish_statistics(generation, key, session, Some(statistics(0.5)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.5)),
+            true,
+            1.0,
+        );
 
         // then the clipping map, before the focus map
         assert_eq!(s.focus_job(), Some(Job::Focus(k(10))));
@@ -6674,7 +7081,7 @@ mod tests {
         assert_eq!(s.focus_job(), None);
         assert!(!is_focus(&s.pick(true)));
         assert!(!is_focus(&s.pick(false)));
-        s.finish_clipping(generation, key, session, Some(map(1)), 1.0);
+        s.finish_clipping(generation, key, Levels::DEFAULT, session, Some(map(1)), 1.0);
 
         // then the focus map, of the current image, with its session lent as for the statistics
         assert_eq!(s.focus_job(), Some(Job::Focus(k(10))));
@@ -6689,7 +7096,14 @@ mod tests {
         assert!(!is_focus(&s.pick(false)));
         assert_eq!(s.frame(VIEW).focus, FocusState::Reading);
 
-        s.finish_focus(generation, key, session, Some(edges(1)), 2.0);
+        s.finish_focus(
+            generation,
+            key,
+            FocusMap::FOCUS_THRESHOLD,
+            session,
+            Some(edges(1)),
+            2.0,
+        );
         assert_eq!(ready_focus(&s.frame(VIEW)), Some(Arc::new(edges(1))));
         // the session is back, and the map is not asked again for this image
         assert!(matches!(s.sessions.get(&k(10)), Some(Some(10))));
@@ -6729,10 +7143,18 @@ mod tests {
                 generation,
                 key,
                 session,
+                ..
             }) = s.pick(turn % 2 == 1)
             {
                 asked.push(key);
-                s.finish_focus(generation, key, session, Some(edges(1)), 1.0);
+                s.finish_focus(
+                    generation,
+                    key,
+                    FocusMap::FOCUS_THRESHOLD,
+                    session,
+                    Some(edges(1)),
+                    1.0,
+                );
             }
         }
         assert_eq!(asked, vec![k(10)]);
@@ -6746,7 +7168,14 @@ mod tests {
         show_with_statistics(&mut s, 10);
         let (generation, key, session) = lend_for_focus(&mut s);
         // its half-size render failed, or gave no map
-        s.finish_focus(generation, key, session, None, 1.0);
+        s.finish_focus(
+            generation,
+            key,
+            FocusMap::FOCUS_THRESHOLD,
+            session,
+            None,
+            1.0,
+        );
         assert_eq!(s.frame(VIEW).focus, FocusState::Unavailable);
         assert!(matches!(s.sessions.get(&k(10)), Some(Some(10))));
         assert_eq!(s.focus_job(), None);
@@ -6806,7 +7235,14 @@ mod tests {
         assert_eq!(s.frame(VIEW).focus, FocusState::Reading);
         assert_eq!(s.focus_job(), Some(Job::Focus(k(10))));
         let (generation, key, session) = lend_for_focus(&mut s);
-        s.finish_focus(generation, key, session, Some(edges(6)), 1.0);
+        s.finish_focus(
+            generation,
+            key,
+            FocusMap::FOCUS_THRESHOLD,
+            session,
+            Some(edges(6)),
+            1.0,
+        );
         assert_eq!(ready_focus(&s.frame(VIEW)), Some(Arc::new(edges(6))));
         assert_eq!(kept_focus(&s), vec![k(13), k(14), k(11), k(10)]);
         assert_eq!(s.stats.focus_maps, 6);
@@ -6865,7 +7301,14 @@ mod tests {
         let (generation, key, session) = lend_for_focus(&mut s);
         assert_eq!(s.session_bytes, 24 << 20);
         s.set_files(without(20, &[3]), 9);
-        s.finish_focus(generation, key, session, Some(edges(1)), 1.0);
+        s.finish_focus(
+            generation,
+            key,
+            FocusMap::FOCUS_THRESHOLD,
+            session,
+            Some(edges(1)),
+            1.0,
+        );
         // neither the old key nor the image's new one got it, and the session is gone
         assert!(s.focus_maps.is_empty() && s.focus_none.is_empty());
         assert_eq!(s.session_bytes, 0);
@@ -6889,6 +7332,7 @@ mod tests {
         let half = s.accept(&out(&s, 10, Want::Fit), 100);
         assert!(half.is_some());
         let map = Arc::new(FocusMap {
+            threshold: FocusMap::FOCUS_THRESHOLD,
             cell: 2,
             width: 2001,
             height: 1501,
@@ -9165,7 +9609,15 @@ mod tests {
         for bins in &mut stats.histogram {
             bins[160] = 20;
         }
-        s.finish_statistics(g, key, session, Some(stats.clone()), true, 1.0);
+        s.finish_statistics(
+            g,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(stats.clone()),
+            true,
+            1.0,
+        );
         let jobs = renders_of(&s, 10);
         assert!(!jobs.is_empty() && jobs.iter().all(|v| v.exposure.milli() == 1000));
         with_session(&mut s, 11);
@@ -9201,7 +9653,15 @@ mod tests {
         let path = path(10);
         s.begin_release(&path);
         assert_eq!(s.release(&path), (true, false));
-        s.finish_statistics(generation, key, session, Some(statistics(0.01)), true, 1.0);
+        s.finish_statistics(
+            generation,
+            key,
+            Levels::DEFAULT,
+            session,
+            Some(statistics(0.01)),
+            true,
+            1.0,
+        );
         assert!(!s.sessions.contains_key(&key));
         assert!(s.pick(true).is_none());
         let frame = s.frame(VIEW);
@@ -9223,7 +9683,7 @@ mod tests {
             with_session(&mut s, 10);
             s.set_exposure_mode(ExposureMode::Auto);
             let (g, key, session) = lend_for_statistics(&mut s);
-            s.finish_statistics(g, key, session, result, true, 1.0);
+            s.finish_statistics(g, key, Levels::DEFAULT, session, result, true, 1.0);
             let f = s.frame(VIEW);
             assert_eq!((f.exposure.base, f.exposure.total), (base, Ev::ZERO));
             assert!(!renders_of(&s, 10).is_empty());
@@ -9905,7 +10365,7 @@ mod tests {
         s.set_white_balance(WbMode::Auto);
         assert_eq!(s.plan(), vec![Job::Statistics(k(10))]);
         let (generation, key, session) = lend_for_statistics(&mut s);
-        s.finish_statistics(generation, key, session, None, true, 1.0);
+        s.finish_statistics(generation, key, Levels::DEFAULT, session, None, true, 1.0);
         assert_eq!(s.plan(), vec![Job::Balance(key)]);
         let (_, _, session) = lend_for_balance(&mut s);
         s.finish_balance(generation, key, session, None, false, 1.0);

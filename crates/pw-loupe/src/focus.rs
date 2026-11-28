@@ -131,6 +131,7 @@ mod tests {
 
     fn map(width: u32, height: u32, data: Vec<u8>) -> FocusMap {
         FocusMap {
+            threshold: FocusMap::FOCUS_THRESHOLD,
             cell: FocusMap::HALF_CELL,
             width,
             height,

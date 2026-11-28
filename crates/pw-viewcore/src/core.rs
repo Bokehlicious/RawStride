@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::backend::{Backend, DecodeError, FocusMap, Rgb, Source, Stop};
+use crate::backend::{Backend, DecodeError, FocusMap, Levels, Rgb, Source, Stop};
 use crate::channel::{self, Channel};
 use crate::scale;
 use crate::shadows;
@@ -101,13 +101,14 @@ impl<B: Backend> Shared<B> {
                 Task::Statistics {
                     generation,
                     key,
+                    levels,
                     mut session,
                 } => {
-                    let result = self.backend.statistics(&mut session);
+                    let result = self.backend.statistics(&mut session, levels);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let usable = result.is_some() || self.backend.session_usable(&session);
                     let mut s = self.state();
-                    s.finish_statistics(generation, key, session, result, usable, ms);
+                    s.finish_statistics(generation, key, levels, session, result, usable, ms);
                 }
                 Task::Balance {
                     generation,
@@ -135,16 +136,18 @@ impl<B: Backend> Shared<B> {
                 Task::Clipping {
                     generation,
                     key,
+                    levels,
                     mut session,
                 } => {
-                    let result = self.backend.clipping_map(&mut session);
+                    let result = self.backend.clipping_map(&mut session, levels);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let mut s = self.state();
-                    s.finish_clipping(generation, key, session, result, ms);
+                    s.finish_clipping(generation, key, levels, session, result, ms);
                 }
                 Task::Focus {
                     generation,
                     key,
+                    threshold,
                     mut session,
                 } => {
                     // from the image's own half-size render, the pixels the view draws at fit
@@ -154,10 +157,12 @@ impl<B: Backend> Shared<B> {
                         .render_half(&mut session)
                         .ok()
                         .filter(Rgb::is_consistent)
-                        .and_then(|img| FocusMap::of_rgb8(img.width, img.height, &img.data));
+                        .and_then(|img| {
+                            FocusMap::of_rgb8(img.width, img.height, &img.data, threshold)
+                        });
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let mut s = self.state();
-                    s.finish_focus(generation, key, session, result, ms);
+                    s.finish_focus(generation, key, threshold, session, result, ms);
                 }
             }
             self.cv.notify_all();
@@ -429,6 +434,24 @@ impl<B: Backend> ViewCore<B> {
         }
         self.shared.cv.notify_all();
         self.shared.wake_ui();
+    }
+
+    /// Sets the clipping and deep-shadow levels, clamped to the supported ranges.
+    /// Refreshes the current image's statistics and any wanted clipping map (ADR 0027 W7).
+    pub fn set_levels(&self, levels: Levels) {
+        if self.shared.state().set_levels(levels) {
+            self.shared.cv.notify_all();
+            self.shared.wake_ui();
+        }
+    }
+
+    /// Sets the focus threshold, clamped to its supported range, and refreshes any wanted
+    /// focus map (ADR 0027 W7).
+    pub fn set_focus_threshold(&self, threshold: u16) {
+        if self.shared.state().set_focus_threshold(threshold) {
+            self.shared.cv.notify_all();
+            self.shared.wake_ui();
+        }
     }
 
     /// Whether fine details is on (ADR 0027 §3.1, W2): the shell holds it for the session (it is
@@ -938,8 +961,9 @@ mod tests {
             Ok(rgb(r.w, r.h))
         }
 
-        fn clipping_map(&self, _session: &mut u32) -> Option<ClippingMap> {
+        fn clipping_map(&self, _session: &mut u32, levels: Levels) -> Option<ClippingMap> {
             Some(ClippingMap {
+                levels,
                 cell: 2,
                 width: 200,
                 height: 150,
@@ -1029,7 +1053,13 @@ mod tests {
         let half = rgb(200, 150);
         assert_eq!(
             Some(map.as_ref()),
-            FocusMap::of_rgb8(half.width, half.height, &half.data).as_ref()
+            FocusMap::of_rgb8(
+                half.width,
+                half.height,
+                &half.data,
+                FocusMap::FOCUS_THRESHOLD
+            )
+            .as_ref()
         );
         // the whole image is drawn, and the map covers it
         assert_eq!(uv, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
@@ -1177,7 +1207,13 @@ mod tests {
         let half = flat(2000, 1500);
         assert_eq!(
             Some(map.as_ref()),
-            FocusMap::of_rgb8(half.width, half.height, &half.data).as_ref()
+            FocusMap::of_rgb8(
+                half.width,
+                half.height,
+                &half.data,
+                FocusMap::FOCUS_THRESHOLD
+            )
+            .as_ref()
         );
 
         // a free level between 50 % and 100 %: a view reduced on the worker (near a corner, where

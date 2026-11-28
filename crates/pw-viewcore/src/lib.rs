@@ -37,7 +37,7 @@ mod state;
 pub mod wb;
 
 pub use crate::backend::{
-    Backend, ClippingMap, DecodeError, FocusMap, ImageStatistics, Rgb, Source, Statistics,
+    Backend, ClippingMap, DecodeError, FocusMap, ImageStatistics, Levels, Rgb, Source, Statistics,
     StatisticsOrigin, Stop,
 };
 pub use crate::channel::Channel;

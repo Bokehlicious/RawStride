@@ -187,6 +187,8 @@ mod tests {
             origin: StatisticsOrigin::RawData,
             histogram,
             clipped: [0.0; 3],
+            marked: [0.0; 3],
+            levels: crate::Levels::DEFAULT,
             deep_shadows: 0.0,
         }
     }

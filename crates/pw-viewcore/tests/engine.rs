@@ -560,7 +560,7 @@ fn the_fit_view_made_with_sharpening_on_is_sharpened() {
 
 // ---------- statistics (ADR 0017 §2.6, U7-Q6, T142) ----------
 
-use pw_viewcore::{ImageStatistics, Statistics, StatisticsOrigin};
+use pw_viewcore::{ImageStatistics, Levels, Statistics, StatisticsOrigin};
 
 /// A decoder that records the order of its calls and has statistics for every file whose name
 /// does not start with "none". A session is the file's name and display mode.
@@ -605,6 +605,8 @@ fn recorded_statistics(session: &str) -> Statistics {
         },
         histogram,
         clipped: [0.5, 0.25, 0.0],
+        marked: [0.5, 0.25, 0.0],
+        levels: Levels::DEFAULT,
         deep_shadows: 0.125,
     }
 }
@@ -648,9 +650,12 @@ impl Backend for Recorder {
         session != "none-spent Raw" || self.count("open none-spent Raw") > 1
     }
 
-    fn statistics(&self, session: &mut String) -> Option<Statistics> {
+    fn statistics(&self, session: &mut String, levels: Levels) -> Option<Statistics> {
         self.record(format!("statistics {session}"));
-        (!session.starts_with("none")).then(|| recorded_statistics(session))
+        (!session.starts_with("none")).then(|| Statistics {
+            levels,
+            ..recorded_statistics(session)
+        })
     }
 }
 
@@ -669,6 +674,33 @@ fn available(session: &str) -> Option<ImageStatistics> {
     Some(ImageStatistics::Available(Arc::new(recorded_statistics(
         session,
     ))))
+}
+
+#[test]
+fn a_levels_change_replaces_statistics_without_an_empty_frame() {
+    let recorder = Recorder::default();
+    let core = start_recorder(&recorder);
+    core.open_folder(files(&["a"]));
+    let mut screen = Screen::new(&core);
+    assert_eq!(
+        screen.until(WAIT, has_statistics).statistics,
+        available("a Raw")
+    );
+
+    let levels = Levels {
+        clip_percent: 95,
+        shadow_ev: 6,
+    };
+    core.set_levels(levels);
+    let has_new_levels = |frame: &Frame| {
+        let Some(ImageStatistics::Available(stats)) = &frame.statistics else {
+            panic!("statistics disappeared during refresh");
+        };
+        assert!(stats.levels == Levels::DEFAULT || stats.levels == levels);
+        stats.levels == levels
+    };
+    assert!(has_new_levels(&screen.until(WAIT, has_new_levels)));
+    assert_eq!(recorder.count("statistics a Raw"), 2);
 }
 
 #[test]
