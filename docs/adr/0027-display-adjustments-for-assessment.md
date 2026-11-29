@@ -308,6 +308,9 @@ A prerequisite: `Session::render_region_with` fails on every RAF file tried (bac
     frame;
   - the focus point and the focus marking can be on together (as U9-Q4); the point has a colour of
     its own (§3.7).
+  - **The survey (2026-11-29)** and W9's answers are in §4.8: Sony first (W9a), then one step per
+    maker with files, Olympus/OM System, Canon and Ricoh included, since the owner's test-data
+    folder now has files from them.
 
 ## 4. Questions (answered by the owner, 2026-11-18)
 
@@ -925,6 +928,56 @@ the compare, and the EV scale in the preview and the inspector were checked. Rai
 check, not a fault of W7: the Settings window is getting hard to read as pages and sections are
 added; a clearer layout is proposed in ADR 0017 before W8.
 
+### 4.8 W9's questions (answered by the owner, 2026-11-29, all as proposed except W9-Q9)
+
+The focus point (§3.9). W9 changes no render and writes nothing: it reads values from the file and
+draws a frame. Batch, import and a failed write do not apply; a value the user typed does not
+exist. Each proposal below also answers the edge cases of `docs/tasks/README.md` ("Edge cases
+before the tasks") where they apply.
+
+What the files and the code say today (reviewer, 2026-11-29, ExifTool 13.64 on the owner's
+test-data folder and a code read):
+
+- **Sony ILCE-1 (26 ARW files):** every file has the maker note's `FocusLocation` (0x2027): the
+  image's width and height (8640 5760) and the point's x and y, origin top left. It matches the
+  camera's `FlexibleSpotPosition` (a 640 × 480 grid) where that is set, for example 350 200 →
+  4725 2400. `FocusFrameSize` (0x2037, width, height and a flag; ExifTool: "centered on
+  FocusLocation") is valid (flag 257) in the 19 files taken in the modes Wide, Tracking and
+  Animal Eye Tracking, with frames from 135 × 132 to 648 × 648; in the 7 files taken with
+  Flexible Spot the flag is 0 (no valid size). ExifTool's notes on `FocusLocation`: "If the focus
+  location information cannot be obtained, the centre of the image will be used", so a point at
+  the exact centre is not certain on its own. One file (mode Multi) also has 6
+  `FocalPlaneAFPointLocation` values in a 640 × 428 area.
+- **Sony ILCE-7RM4A (5 ARW files, all turned 270°):** `FocusLocation` (9504 6336 5197 3168,
+  matching `FlexibleSpotPosition` 350 240), no `FocusFrameSize` at all (Expanded Flexible Spot).
+- **The other makers** also write a focus position, in tags of their own: Panasonic DMC-GM1
+  (`AFPointPosition`, relative), Fujifilm X-T30 (`FocusPixel`, `AFAreaPointSize`), Olympus
+  E-M1 Mark II and OM System OM-1 (`AFFocusArea`, `AFFrameSize`, `AFPointSelected`), Canon EOS-1D
+  X Mark II (`AFAreaXPositions`, `AFAreaWidths`, `AFPointsInFocus`) and Ricoh GR III (Pentax
+  maker note, `AFAreas`, `AFFrameSize`, `AFAreaSize`). Each is surveyed in its own step.
+- **LibRaw 0.22** gives Sony's `FocusLocation`, `FlexibleSpotPosition`, `AFAreaModeSetting` and
+  `AFTracking` (`imgdata.makernotes.sony`), but not `FocusFrameSize`.
+- **The code:** the focus marking (E, `FocusMarking`) and the clipping marks are drawn in
+  `draw_image_area` (`main.rs`) over the image's quad with the map's texture coordinates; the
+  clipping map is in the visible RAW image's coordinates, sensor orientation, no flip
+  (`pwlr.cpp`). Shift+E is free in the key map (`keymap.rs`). The colours are the eight named
+  colours of W7-Q5.
+
+| # | Question | Answer |
+|---|---|---|
+| W9-Q1 | The steps | **W9a Sony** (ARW, every model that writes the tags) now; W9a also makes what every maker shares (the read, the drawing, the key, the setting and the colour). Then one step per maker, each with its own survey first: **W9b Panasonic, W9c Fujifilm, W9d Olympus/OM System, W9e Canon, W9f Ricoh**; Nikon only with files. W9b–W9f are placed at the end of the step plan, after W8, until the owner moves them. |
+| W9-Q2 | Where the values come from | **ExifTool**, on the metadata worker, only while the focus point is on, once per image. ExifTool reads every maker the same way, and LibRaw lacks Sony's frame size; RawStride decodes no maker note itself (ADR 0023 §6). |
+| W9-Q3 | A frame with a known size | A **rectangle** of the camera's size centred on the point, drawn as a thin line (about 2 screen pixels, the same at every zoom), over the focus marking and the clipping marks. |
+| W9-Q4 | A point without a size (Flexible Spot, the ILCE-7RM4A) | A **small cross** of a fixed size on the screen, not an invented frame: it shows a point and claims no area. |
+| W9-Q5 | The centre | A point at the exact centre without a valid frame is shown only when the camera's chosen point is also the centre (`FlexibleSpotPosition` 320 240 with Flexible Spot); otherwise nothing is drawn and the image area says "No focus point in this file". The same for manual focus and for `FocusLocation` 0 0 0 0 (panoramas). |
+| W9-Q6 | The image's size and crop modes | The point is placed relative to the image's width and height. If the width-to-height ratio of `FocusLocation` differs from the shown image's by more than 1 % (for example an APS-C crop mode), no point is drawn. Orientation and borders follow the same mapping as the clipping marks; that `FocusLocation` is in sensor orientation is checked with the owner's turned ILCE-7RM4A files [T]. |
+| W9-Q7 | Where it is shown | In the preview and in the compare (each side its own image's point), in RAW and JPEG mode (Sony's embedded JPEG covers the same area [T]). Not in the contact sheet, and not on the camera's own JPEG files. |
+| W9-Q8 | Key and menu | **Shift+E**, "Show Focus Point", next to the focus marking's E (as J and Shift+J), in the View menu; kept between sessions as the focus marking is; can be on together with the focus marking (A-Q16). |
+| W9-Q9 | The colour | A fourth colour in the section Marks of the page Preview, from the same eight colours (W7-Q5); **changed: default Red** (owner, 2026-11-29: the colour of the owner's camera; the same colour as the clipped highlights is allowed, W7-Q5). Restore Defaults restores it. |
+| W9-Q10 | When it goes wrong | Without ExifTool, for a file that is not an ARW, and for a file without usable values, the image area shows a short text, for example "No focus point in this file". Nothing crashes and nothing is written to the file. |
+| W9-Q11 | Sony's phase-detect points (`FocalPlaneAFPointLocation`) | **Not drawn in W9a**: their 640 × 428 area does not certainly match the image's 3:2 [T]. An item in `backlog.md`. |
+| W9-Q12 | Speed | No prefetch for the neighbours; the values of the last images read are kept. `latency.ps1` with the focus point off and on. |
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,
@@ -941,7 +994,7 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **W6** | White balance: auto (worked out once per image and passed as `user_mul`, the same in every view), click on grey, the file's presets and "Daylight (LibRaw)" (§3.5) |
 | **W7** | Thresholds, colours and the EV histogram (§3.7) |
 | **W8** | The camera's crop frame (§3.8), after a survey of the owner's files |
-| **W9** | The focus point (§3.9), after a survey of the owner's files; one step per maker |
+| **W9** | The focus point (§3.9), after a survey of the owner's files; one step per maker (W9-Q1): **W9a** Sony, with the shared read, drawing, key, setting and colour; **W9b** Panasonic, **W9c** Fujifilm, **W9d** Olympus/OM System, **W9e** Canon, **W9f** Ricoh, each after its own survey |
 
 Order: W0, W1, W2, W3, W5, W4, W6, W7, W8, W9.
 
@@ -961,6 +1014,10 @@ ADR 0025 X2 uses it.
 **Moved by the owner on 2026-11-29:** W8 to the end of the step plan, order 12c, after ADR 0025
 and before ADR 0031 RL8, since no file of the owner's has a crop frame (§3.8). The order of the
 steps is therefore W0–W7, W9, then W8.
+
+**Decided by the owner on 2026-11-29 (W9-Q1):** W9a (Sony) stays in order 2d; W9b–W9f go to
+the end of the step plan, order 12d, after W8 and before ADR 0031 RL8. The order is therefore
+W0–W7, W9a, W8, then W9b–W9f.
 
 ## 6. Not included
 

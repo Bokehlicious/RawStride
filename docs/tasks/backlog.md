@@ -28,6 +28,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   shown; sidecar against embedded XMP when both exist; the mapping to the shown image
   (orientation, borders, half size, as the clipping overlay); the key and the mark; a file
   without a crop; a value that cannot be read.
+- **Sony's phase-detect points on the image** (owner, 2026-11-29, ADR 0027 W9-Q11): some Sony
+  files hold `FocalPlaneAFPointsUsed` and up to 15 `FocalPlaneAFPointLocation` values in a
+  640 × 428 area (one ILCE-1 file of the owner's, mode Multi, has 6). W9a draws only
+  `FocusLocation`. Open before any task: how the 640 × 428 area maps onto a 3:2 image, and
+  whether the points add anything to the frame; test files with more such points.
 - **Exposure and Channel in the preview's right-click menu** (owner, 2026-11-28, at T351; ADR
   0027 §4.6 "Where the menu is reached"): the preview has no menu bar (ADR 0017 U3-Q1), so the
   View menu's submenus Exposure and Channel cannot be reached where they act; every item has a
