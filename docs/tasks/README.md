@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T363](T363-favorites-recent-menu-right-bands.md) | ADR 0017 U17-Q8–U17-Q10: Favorites, Recent's menu and the bands on the right | Open | Sonnet |
 | [T364](T364-metadata-window-bands.md) | ADR 0017 U17-Q10: the metadata window's section bands | Blocked | Sonnet |
 
 ## Writing a task (owner and reviewer)

@@ -1,4 +1,4 @@
-# T363. ADR 0017 U17-Q8–U17-Q10: Favorites, Recent's menu and the bands on the right — Open
+# T363. ADR 0017 U17-Q8–U17-Q10: Favorites, Recent's menu and the bands on the right — Done
 
 - **Why:** ADR 0017 §6.7, U17-Q8–U17-Q10 (decided by the owner 2026-11-29 at T361's hand check).
   The section is spelt "Favourites", against the glossary's G5 (American spelling in every program
@@ -101,3 +101,5 @@
 |---|---|---|
 | 2026-11-29 | Blocked | Added after U17-Q8–U17-Q10 (owner, 2026-11-29, at T361's hand check); waits for its cold read |
 | 2026-11-29 | Open | Cold read: line numbers right; no other file needed. Decided by the reviewer: the parameter `favourite_list`, the focus flag passed directly in `draw_columns` and with `|=` before the early return in the preview column, a band's toggle still gives up the keyboard there, the disabled band without hover strip or focus outline, `add_space(2.0)` after every closed band, `item_spacing` unchanged, no hover text on the greyed item, the seven asserts added to `library_band_menus_follow_the_section`, `can_add_recent_to_favourites` keeps the British spelling of the code |
+| 2026-11-29 | Ready for review | Updated the Favorites labels and Recent menu, reused the section bands in the inspector and preview, and added test coverage. The menus and appearance await the owner's hand check. |
+| 2026-11-29 | Done | Reviewed: points 1–4 and the tests as written; the disabled band also gives no `toggled` (harmless, a disabled `ui` gives no click). Reviewer: the glossary rows 144 and 145 keep "; added by T135" (the agent had changed it to a comma, not asked). `.\tools\check.ps1` all OK, 3010 passed, 0 failed, 116 ignored; no clippy warnings (only the incremental cache's hard-link warnings). `docs/test-inventory.md` updated by the agent (+1). CHANGELOG line under Changed. No leftovers. Awaits the owner's hand check (the menus and the look of the right columns' bands) |

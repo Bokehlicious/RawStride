@@ -141,12 +141,12 @@ Every other property already uses IPTC's English name in both languages.
 | Läge: RAW / JPEG | Mode: RAW / JPEG | |
 | Storlek | Size | thumbnail size |
 | mapp | folder | |
-| – | Folders, Favourites, Recent | the Library's sections in the left column (ADR 0017 U4-Q7); added by T135. Each section has a band with "+" to expand or "−" to collapse it. Folders and Recent have a "…" menu (U17-Q1, U17-Q2, T361). |
-| – | Add to Favourites / Remove from Favourites / Clear Recent Folders | the right-click menus of a folder in the tree, a folder tab, a favourite and the Recent section, and the File menu item (U4-Q3, U4-Q4); added by T135. Clear Recent Folders is also on the Recent band's "…" menu (U17-Q2, T361). |
+| – | Folders, Favorites, Recent | the Library's sections in the left column (ADR 0017 U4-Q7); added by T135. Each section has a band with "+" to expand or "−" to collapse it. Folders and Recent have a "…" menu (U17-Q1, U17-Q2, T361). The inspector and preview column use the same band without the "…" menu (U17-Q10, T363). |
+| – | Add to Favorites / Remove from Favorites / Clear Recent Folders | the right-click menus of a folder in the tree, a folder tab, a favorite and the Recent section, and the File menu item (U4-Q3, U4-Q4); added by T135. Clear Recent Folders is also on the Recent band's "…" menu (U17-Q2, T361). A recent folder's right-click menu includes Add to Favorites (U17-Q9, T363). |
 | – | Refresh | the Folders band's "…" menu item that reads the drives again (U17-Q2, T361). F5 over the left column also reads the drives again. F5 elsewhere is Reload Folder (U4-Q1, T135). |
 | – | Reload Folder | the File menu item and F5 elsewhere than over the left column: the active tab's folder listed and read again (ADR 0026 F1); added by T241 |
 | – | {letter}: (no disk) | an empty card reader or DVD drive in the folder tree (U4-Q1); added by T135 |
-| – | Folder not found | the hover text of a favourite or recent folder that no longer exists, and an expand that fails because the folder is gone; added by T135 |
+| – | Folder not found | the hover text of a favorite or recent folder that no longer exists, and an expand that fails because the folder is gone; added by T135 |
 | – | No tasks, Stop, ×, Errors ({n}), Clear | the Tasks area under the Library (ADR 0017 U5-Q1–U5-Q5): the line with nothing to show (the text is still "No tasks in progress."), the running import's button, the finished import's button (hover "Remove this line"), the error list's heading and its button; added by T140 |
 | – | {source} → {destination}; Importing {i} of {n}: {file}; Import done: {n} files, {f} failed / Import cancelled: {n} files, {f} failed | the import's row in the Tasks area (U5-Q2; hover "Show the import window"); without failures "Import done: {n} files" as before; added by T140 |
 | – | Writing ratings: {n}; Writing rotations: {n}; Saving metadata: {i} of {n}; Saving metadata | the pending writes in the Tasks area: rating writes, rotation writes, "Apply to All Marked" and the metadata window's own write (U5-Q4); added by T140; changed by T239 |

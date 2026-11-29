@@ -369,3 +369,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T360](T360-settings-window-layout.md) | ADR 0017 U16: the Settings window in cards, two columns and a page menu |
 | [T362](T362-inter-font.md) | ADR 0017 U16: the font Inter for normal text |
 | [T361](T361-library-bands-and-rows.md) | ADR 0017 U17: the library's section bands and tree rows |
+| [T363](T363-favorites-recent-menu-right-bands.md) | ADR 0017 U17-Q8–U17-Q10: Favorites, Recent's menu and the bands on the right |

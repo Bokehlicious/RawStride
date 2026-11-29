@@ -1871,7 +1871,8 @@ struct Loupe {
     /// Whether the left column took F5 for the library's "Refresh" this frame (U4-Q1, T242), so
     /// the key loop does not reload the tab too; reset at the start of every frame.
     library_took_f5: bool,
-    /// Whether a library band, row or control is using Enter and Space this frame (T361).
+    /// Set by the left column or the right columns' bands when they use Enter and Space this frame
+    /// (T361, T363).
     library_has_focus: bool,
     /// When a button on a thumbnail was last clicked (`InputState::time`; ADR 0017 §2.8, T245):
     /// egui counts a double click per pointer, so a cell's double click soon after it is a plain
@@ -7549,6 +7550,8 @@ impl Loupe {
         ];
         let mut actions = Vec::new();
         let mut toggled = [false; 4];
+        let mut band_focus = false;
+        let colours = palette(shell.theme);
         let shown = egui::Panel::right("preview-column")
             .resizable(true)
             .default_size(clamp_column_width(
@@ -7584,16 +7587,52 @@ impl Loupe {
                                 egui::Label::new(egui::RichText::new(file_name).strong()).wrap(),
                             );
                             ui.add_space(PANEL_ROW_SPACING);
-                            let info =
-                                egui::CollapsingHeader::new(inspector_text(&InspectorText::Info))
-                                    .id_salt("preview-info")
-                                    .open(Some(shell.preview_info == ColumnState::Open))
-                                    .show(ui, |ui| draw_exif_rows(ui, &exif.shown(path)));
-                            let zoom_section =
-                                egui::CollapsingHeader::new(preview_text(PreviewText::ZoomSection))
-                                    .id_salt("preview-zoom")
-                                    .open(Some(shell.preview_zoom == ColumnState::Open))
-                                    .show(ui, |ui| {
+                            let info_title = inspector_text(&InspectorText::Info);
+                            let sections = [
+                                (
+                                    BandSection::PreviewInfo,
+                                    shell.preview_info,
+                                    info_title.as_str(),
+                                ),
+                                (
+                                    BandSection::PreviewZoom,
+                                    shell.preview_zoom,
+                                    preview_text(PreviewText::ZoomSection),
+                                ),
+                                (
+                                    BandSection::PreviewHistogram,
+                                    shell.preview_histogram,
+                                    histogram_text(HistogramText::Section),
+                                ),
+                                (
+                                    BandSection::PreviewClipping,
+                                    shell.preview_clipping,
+                                    clipping_text(ClippingText::Section),
+                                ),
+                            ];
+                            for ((section, state, title), toggled) in
+                                sections.into_iter().zip(&mut toggled)
+                            {
+                                *toggled = draw_library_band(
+                                    ui,
+                                    section,
+                                    state,
+                                    title,
+                                    "",
+                                    &colours,
+                                    &mut band_focus,
+                                )
+                                .toggled;
+                                if state == ColumnState::Collapsed {
+                                    ui.add_space(2.0);
+                                    continue;
+                                }
+                                ui.add_space(PANEL_ROW_SPACING);
+                                match section {
+                                    BandSection::PreviewInfo => {
+                                        draw_exif_rows(ui, &exif.shown(path))
+                                    }
+                                    BandSection::PreviewZoom => {
                                         if let Some((zoom, scale)) = zoom {
                                             ui.add(
                                                 egui::Label::new(zoom_value_text(zoom, scale))
@@ -7616,17 +7655,9 @@ impl Loupe {
                                         {
                                             actions.push(Action::ToggleAnchor);
                                         }
-                                    });
-                            let histogram_section =
-                                egui::CollapsingHeader::new(histogram_text(HistogramText::Section))
-                                    .id_salt("preview-histogram")
-                                    .open(Some(shell.preview_histogram == ColumnState::Open))
-                                    .show(ui, |ui| draw_histogram(ui, &histogram));
-                            let clipping_section =
-                                egui::CollapsingHeader::new(clipping_text(ClippingText::Section))
-                                    .id_salt("preview-clipping")
-                                    .open(Some(shell.preview_clipping == ColumnState::Open))
-                                    .show(ui, |ui| {
+                                    }
+                                    BandSection::PreviewHistogram => draw_histogram(ui, &histogram),
+                                    BandSection::PreviewClipping => {
                                         for ((on, clicked), text) in clip
                                             .iter_mut()
                                             .zip(clip_clicked.iter_mut())
@@ -7637,13 +7668,11 @@ impl Loupe {
                                         if let Some(text) = clipping_state {
                                             ui.add(egui::Label::new(text).wrap());
                                         }
-                                    });
-                            toggled = [
-                                info.header_response.clicked(),
-                                zoom_section.header_response.clicked(),
-                                histogram_section.header_response.clicked(),
-                                clipping_section.header_response.clicked(),
-                            ];
+                                    }
+                                    _ => {}
+                                }
+                                ui.add_space(PANEL_ROW_SPACING);
+                            }
                         });
                     collapse
                 })
@@ -7651,6 +7680,7 @@ impl Loupe {
             });
         self.settings.shell.preview_column_width =
             shown.response.rect.width().round().max(0.0) as u32;
+        self.library_has_focus |= band_focus;
         if blocked {
             return;
         }
@@ -10214,6 +10244,7 @@ impl Loupe {
                                     exif,
                                     metadata,
                                     &histogram,
+                                    &mut self.library_has_focus,
                                 );
                             });
                         collapse
@@ -14054,6 +14085,13 @@ enum BandSection {
     Favourites,
     Recent,
     Tasks,
+    InspectorInfo,
+    InspectorMetadata,
+    InspectorHistogram,
+    PreviewInfo,
+    PreviewZoom,
+    PreviewHistogram,
+    PreviewClipping,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14066,7 +14104,15 @@ fn band_menu(section: BandSection) -> &'static [BandItem] {
     match section {
         BandSection::Folders => &[BandItem::Refresh],
         BandSection::Recent => &[BandItem::ClearRecent],
-        BandSection::Favourites | BandSection::Tasks => &[],
+        BandSection::Favourites
+        | BandSection::Tasks
+        | BandSection::InspectorInfo
+        | BandSection::InspectorMetadata
+        | BandSection::InspectorHistogram
+        | BandSection::PreviewInfo
+        | BandSection::PreviewZoom
+        | BandSection::PreviewHistogram
+        | BandSection::PreviewClipping => &[],
     }
 }
 
@@ -14113,6 +14159,7 @@ struct BandResponse {
     item: Option<BandItem>,
 }
 
+/// Draws a section band in the library, Tasks, inspector or preview column.
 fn draw_library_band(
     ui: &mut egui::Ui,
     section: BandSection,
@@ -14127,9 +14174,10 @@ fn draw_library_band(
     ui.spacing_mut().item_spacing.y = 0.0;
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     ui.spacing_mut().item_spacing.y = spacing;
+    let enabled = ui.is_enabled();
     let id = ui.make_persistent_id(section);
     let band = ui.interact(rect, id, egui::Sense::click());
-    band.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+    band.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
 
     let symbol_pos = rect.right_center() - egui::vec2(height / 2.0, 0.0);
     let items = band_menu(section);
@@ -14142,8 +14190,13 @@ fn draw_library_band(
     });
     let font = egui::TextStyle::Small.resolve(ui.style());
     let painter = ui.painter();
+    let text_colour = if enabled {
+        colours.text
+    } else {
+        colours.weak_text
+    };
     painter.rect_filled(rect, 0.0, colours.extreme);
-    if band.hovered() || more.as_ref().is_some_and(egui::Response::hovered) {
+    if enabled && (band.hovered() || more.as_ref().is_some_and(egui::Response::hovered)) {
         let strip = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, height));
         painter.rect_filled(strip, 0.0, colours.accent);
     }
@@ -14152,16 +14205,16 @@ fn draw_library_band(
         egui::Align2::LEFT_CENTER,
         band_title(title),
         font.clone(),
-        colours.text,
+        text_colour,
     );
     painter.text(
         symbol_pos,
         egui::Align2::CENTER_CENTER,
         library_text(band_symbol(state)),
         font.clone(),
-        colours.text,
+        text_colour,
     );
-    *has_focus |= library_focus_outline(ui, &band, colours, false);
+    *has_focus |= enabled && library_focus_outline(ui, &band, colours, false);
 
     let mut item = None;
     if let Some(more) = more {
@@ -14171,10 +14224,10 @@ fn draw_library_band(
             egui::Align2::CENTER_CENTER,
             text,
             font,
-            colours.text,
+            text_colour,
         );
-        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
-        *has_focus |= library_focus_outline(ui, &more, colours, false);
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+        *has_focus |= enabled && library_focus_outline(ui, &more, colours, false);
 
         let mut draw_items = |ui: &mut egui::Ui| {
             for &entry in items {
@@ -14194,7 +14247,7 @@ fn draw_library_band(
         egui::Popup::menu(&more).show(draw_items);
     }
     BandResponse {
-        toggled: band.clicked(),
+        toggled: enabled && band.clicked(),
         item,
     }
 }
@@ -14278,6 +14331,7 @@ fn draw_library(
                 draw_folder_list(
                     ui,
                     list,
+                    &library.favourites,
                     section,
                     height * LIST_HEIGHT_SHARE,
                     &colours,
@@ -14576,12 +14630,17 @@ fn draw_tree(
     has_focus
 }
 
+fn can_add_recent_to_favourites(exists: bool, is_favourite: bool) -> bool {
+    exists && !is_favourite
+}
+
 /// The favourites or the recent folders (U4-Q3, U4-Q4): each by its name with the full path as
 /// hover text; one that no longer exists is greyed with "Folder not found" and cannot be opened.
-/// The right-click menu removes a favourite, or clears the recent folders.
+/// The right-click menu removes a favourite or offers to add a recent folder and clear the list.
 fn draw_folder_list(
     ui: &mut egui::Ui,
     list: &FolderList,
+    favourite_list: &FolderList,
     section: LibrarySection,
     max_height: f32,
     colours: &Palette,
@@ -14660,6 +14719,20 @@ fn draw_folder_list(
                     actions.push(LibraryAction::Open(entry.path.clone()));
                 }
                 item.context_menu(|ui| {
+                    if !favourites
+                        && ui
+                            .add_enabled(
+                                can_add_recent_to_favourites(
+                                    entry.exists,
+                                    favourite_list.contains(&entry.path),
+                                ),
+                                egui::Button::new(library_text(LibraryText::AddToFavourites)),
+                            )
+                            .clicked()
+                    {
+                        actions.push(LibraryAction::AddFavourite(entry.path.clone()));
+                        ui.close();
+                    }
                     let (text, action) = if favourites {
                         (
                             LibraryText::RemoveFromFavourites,
@@ -14692,6 +14765,7 @@ fn draw_inspector(
     exif: &ExifInspector,
     metadata: &MetadataCache,
     histogram: &HistogramPanel,
+    has_focus: &mut bool,
 ) -> [bool; 3] {
     let Some(path) = image else {
         column_note(ui, &inspector_text(&InspectorText::NoImage));
@@ -14703,23 +14777,42 @@ fn draw_inspector(
     );
     ui.add(egui::Label::new(egui::RichText::new(file_name).strong()).wrap());
     ui.add_space(PANEL_ROW_SPACING);
-    let info = egui::CollapsingHeader::new(inspector_text(&InspectorText::Info))
-        .id_salt("inspector-info")
-        .open(Some(shell.inspector_info == ColumnState::Open))
-        .show(ui, |ui| draw_exif_rows(ui, &exif.shown(path)));
-    let values = egui::CollapsingHeader::new(inspector_text(&InspectorText::Metadata))
-        .id_salt("inspector-metadata")
-        .open(Some(shell.inspector_metadata == ColumnState::Open))
-        .show(ui, |ui| draw_inspector_metadata(ui, path, metadata));
-    let histogram_section = egui::CollapsingHeader::new(histogram_text(HistogramText::Section))
-        .id_salt("inspector-histogram")
-        .open(Some(shell.inspector_histogram == ColumnState::Open))
-        .show(ui, |ui| draw_histogram(ui, histogram));
+    let colours = palette(shell.theme);
+    let info_title = inspector_text(&InspectorText::Info);
+    let metadata_title = inspector_text(&InspectorText::Metadata);
     [
-        info.header_response.clicked(),
-        values.header_response.clicked(),
-        histogram_section.header_response.clicked(),
+        (
+            BandSection::InspectorInfo,
+            shell.inspector_info,
+            info_title.as_str(),
+        ),
+        (
+            BandSection::InspectorMetadata,
+            shell.inspector_metadata,
+            metadata_title.as_str(),
+        ),
+        (
+            BandSection::InspectorHistogram,
+            shell.inspector_histogram,
+            histogram_text(HistogramText::Section),
+        ),
     ]
+    .map(|(section, state, title)| {
+        let band = draw_library_band(ui, section, state, title, "", &colours, has_focus);
+        if state == ColumnState::Collapsed {
+            ui.add_space(2.0);
+        } else {
+            ui.add_space(PANEL_ROW_SPACING);
+            match section {
+                BandSection::InspectorInfo => draw_exif_rows(ui, &exif.shown(path)),
+                BandSection::InspectorMetadata => draw_inspector_metadata(ui, path, metadata),
+                BandSection::InspectorHistogram => draw_histogram(ui, histogram),
+                _ => {}
+            }
+            ui.add_space(PANEL_ROW_SPACING);
+        }
+        band.toggled
+    })
 }
 
 /// The height of the histogram in points.
@@ -15625,6 +15718,23 @@ mod tests {
         assert_eq!(band_menu(BandSection::Recent), &[BandItem::ClearRecent]);
         assert!(band_menu(BandSection::Favourites).is_empty());
         assert!(band_menu(BandSection::Tasks).is_empty());
+        assert!(band_menu(BandSection::InspectorInfo).is_empty());
+        assert!(band_menu(BandSection::InspectorMetadata).is_empty());
+        assert!(band_menu(BandSection::InspectorHistogram).is_empty());
+        assert!(band_menu(BandSection::PreviewInfo).is_empty());
+        assert!(band_menu(BandSection::PreviewZoom).is_empty());
+        assert!(band_menu(BandSection::PreviewHistogram).is_empty());
+        assert!(band_menu(BandSection::PreviewClipping).is_empty());
+    }
+
+    #[test]
+    fn recent_folders_can_be_added_only_if_they_exist_and_are_not_favourites() {
+        use super::can_add_recent_to_favourites;
+
+        assert!(can_add_recent_to_favourites(true, false));
+        assert!(!can_add_recent_to_favourites(true, true));
+        assert!(!can_add_recent_to_favourites(false, false));
+        assert!(!can_add_recent_to_favourites(false, true));
     }
 
     #[test]
@@ -15641,7 +15751,7 @@ mod tests {
 
         for (name, expected) in [
             (library_text(LibraryText::Folders), "FOLDERS"),
-            (library_text(LibraryText::Favourites), "FAVOURITES"),
+            (library_text(LibraryText::Favourites), "FAVORITES"),
             (library_text(LibraryText::Recent), "RECENT"),
             (tasks_text(TasksText::Tasks), "TASKS"),
         ] {
