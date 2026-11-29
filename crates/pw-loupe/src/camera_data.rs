@@ -14,23 +14,38 @@ use crate::metadata::submit_error;
 
 const KEPT_ANSWERS: usize = 64;
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The search and collapsed groups for one All Camera Data section during this session.
+#[derive(Debug, Default)]
+pub(crate) struct CameraDataView {
+    pub search: String,
+    collapsed: Vec<String>,
+}
+
+impl CameraDataView {
+    pub(crate) fn is_collapsed(&self, group: &str) -> bool {
+        self.collapsed.iter().any(|name| name == group)
+    }
+
+    pub(crate) fn toggle(&mut self, group: &str) {
+        if let Some(index) = self.collapsed.iter().position(|name| name == group) {
+            self.collapsed.remove(index);
+        } else {
+            self.collapsed.push(group.to_owned());
+        }
+    }
+}
+
 pub(crate) struct ShownRow {
     pub name: String,
     pub value: String,
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ShownGroup {
     pub name: String,
     pub heading: String,
     pub rows: Vec<ShownRow>,
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn shown_groups(data: &CameraData, search: &str) -> Vec<ShownGroup> {
     let search = search.trim().to_lowercase();
     data.groups
@@ -59,8 +74,6 @@ pub(crate) fn shown_groups(data: &CameraData, search: &str) -> Vec<ShownGroup> {
         .collect()
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn copy_text(groups: &[ShownGroup]) -> String {
     groups
         .iter()
@@ -110,8 +123,6 @@ pub(crate) struct CameraDataCache {
 }
 
 impl CameraDataCache {
-    // Used by T371.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn answer(&self, path: &Path) -> Option<&CameraAnswer> {
         self.answers
             .iter()
@@ -119,8 +130,6 @@ impl CameraDataCache {
             .map(|entry| &entry.answer)
     }
 
-    // Used by T371.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn request(
         &mut self,
         paths: &[&Path],
@@ -339,6 +348,43 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn camera_data_views_keep_search_and_collapsed_group_names_independently() {
+        let mut inspector = CameraDataView::default();
+        let mut preview = CameraDataView::default();
+        let data = example_data();
+        assert!(inspector.search.is_empty());
+        assert!(preview.search.is_empty());
+        for group in &data.groups {
+            assert!(!inspector.is_collapsed(&group.name));
+            assert!(!preview.is_collapsed(&group.name));
+        }
+
+        inspector.search = "focus".into();
+        inspector.toggle("Sony");
+        assert!(inspector.is_collapsed("Sony"));
+        assert!(!inspector.is_collapsed("Exif"));
+        assert!(preview.search.is_empty());
+        assert!(!preview.is_collapsed("Sony"));
+
+        let next = CameraData {
+            groups: vec![CameraGroup {
+                name: "Sony".into(),
+                tags: vec![tag("FocusMode", "manual")],
+            }],
+        };
+        let groups = shown_groups(&next, &inspector.search);
+        assert_eq!(groups.len(), 1);
+        assert!(inspector.is_collapsed(&groups[0].name));
+        assert_eq!(inspector.search, "focus");
+
+        preview.toggle("Exif");
+        inspector.toggle("Sony");
+        assert!(!inspector.is_collapsed("Sony"));
+        assert!(!inspector.is_collapsed("Exif"));
+        assert!(preview.is_collapsed("Exif"));
     }
 
     #[test]

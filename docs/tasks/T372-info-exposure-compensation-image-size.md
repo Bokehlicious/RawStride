@@ -1,4 +1,4 @@
-# T372. ADR 0023 A3: Exposure Compensation and Image Size in Info — Blocked: waits for T371
+# T372. ADR 0023 A3: Exposure Compensation and Image Size in Info — Open
 
 - **Why:** ADR 0023 §2.5 and A-Q10, A3-Q1–A3-Q3 (answered by the owner, ADR 0023 §3, §3.1;
   amends ADR 0017 U2-Q2). Info (the inspector's and the preview's) gets two rows from
@@ -79,3 +79,4 @@
 | 2026-11-29 | Blocked | Added (ADR 0023 A3, A-Q10, A3-Q1–A3-Q3); waits for T371. |
 | 2026-11-29 | Blocked | Cold read: the task can be done with the named files; no other user of `ExifLabel`/`ExifValue` needs changing (`main.rs` only calls `exif_label`). Worked in: `info()` and `every_row_in_order` named as the tests that change; the sign taken from the rounded value and the `-0.0` trap of `one_decimal` named, -0.0 added to the tests; `ExifLabel`'s doc and "EV" in the glossary added. Model Sonnet confirmed. |
 | 2026-11-29 | Blocked | Chain review (T369–T372): no overlap with T371's files; a hand check added. |
+| 2026-11-29 | Open | T371 Done; cold read and chain review already in the log. |

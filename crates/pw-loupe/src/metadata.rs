@@ -35,8 +35,6 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
     fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
 
     /// Every tag of one image (ADR 0023 A1).
-    // Used by T371.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn read_camera_data(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
 
     /// The filter's IPTC values of some images, in one request (ADR 0022 S2, T336).
@@ -1084,15 +1082,11 @@ impl MetadataCache {
     }
 
     /// The camera data answer for a path whose All Camera Data section is shown (ADR 0023 A2).
-    // Used by T371.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn camera_data(&self, path: &Path) -> Option<&CameraAnswer> {
         self.camera_data.answer(path)
     }
 
     /// Ask for the shown sections' camera data and return when to repaint (ADR 0023 A-Q2).
-    // Used by T371.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn camera_data_request(
         &mut self,
         paths: &[&Path],

@@ -2,8 +2,6 @@
 
 use pw_metadata::CameraValue;
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum CameraDataText {
     /// The section's title.
     Section,
@@ -19,8 +17,6 @@ pub(crate) enum CameraDataText {
     Copy,
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn camera_data_text(text: &CameraDataText) -> String {
     match text {
         CameraDataText::Section => "All Camera Data".into(),
@@ -32,8 +28,6 @@ pub(crate) fn camera_data_text(text: &CameraDataText) -> String {
     }
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn camera_value_text(value: &CameraValue) -> String {
     match value {
         CameraValue::Text(text) => text.clone(),
@@ -42,14 +36,10 @@ pub(crate) fn camera_value_text(value: &CameraValue) -> String {
     }
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn camera_group_heading(name: &str, rows: usize) -> String {
     format!("{name} ({rows})")
 }
 
-// Used by T371.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn camera_copy_line(group: &str, name: &str, value: &str) -> String {
     let value = value.replace("\r\n", " ").replace(['\n', '\r'], " ");
     format!("{group} {name}: {value}")

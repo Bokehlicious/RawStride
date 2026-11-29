@@ -14,6 +14,8 @@ use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant, SystemTime};
 
+use camera_data::{CameraAnswer, CameraDataView, copy_text, shown_groups};
+use camera_data_text::{CameraDataText, camera_data_text};
 use eframe::egui;
 use inspector::{ExifInspector, ExifReader, ExifShown, exif_state_text};
 use inspector_text::{InspectorText, exif_label, inspector_text};
@@ -1781,6 +1783,8 @@ struct Loupe {
     /// New options not yet taken by the metadata worker (its queue was full).
     pending_options: Option<EditOptions>,
     metadata: MetadataCache,
+    inspector_camera_view: CameraDataView,
+    preview_camera_view: CameraDataView,
     import_worker: ImportWorker,
     import_dialog: Option<ImportDialog>,
     last_form: ImportForm,
@@ -7043,10 +7047,21 @@ impl Loupe {
             now,
             &mut self.histogram_reader,
         );
+        let camera_data_shown = if in_preview {
+            preview_parts(&shell).column == Some(ColumnState::Open)
+                && shell.preview_camera_data == ColumnState::Open
+        } else {
+            column_open && shell.inspector_camera_data == ColumnState::Open
+        };
+        let camera_image = image.as_deref().filter(|_| camera_data_shown);
+        let camera_wait = self
+            .metadata
+            .camera_data_request(camera_image.as_slice(), &mut self.metadata_worker);
         if let Some(wait) = exif_wait
             .into_iter()
             .chain(metadata_wait)
             .chain(histogram_wait)
+            .chain(camera_wait)
             .min()
         {
             ctx.request_repaint_after(wait);
@@ -7510,8 +7525,8 @@ impl Loupe {
     /// same reader), Zoom (the zoom as a text, and buttons and a check box that call the same
     /// function as their keys), Histogram (the shown image's histogram and exposure
     /// statistics, §2.6, U7-Q7, T142) and Clipping (the two overlays' check boxes, which call the
-    /// same functions as their keys, and the state of the clipping map, U7b-Q9, T148). After a
-    /// click no widget keeps the keyboard.
+    /// same functions as their keys, and the state of the clipping map, U7b-Q9, T148), and
+    /// All Camera Data (ADR 0023 A2). Its search box keeps focus when clicked.
     fn draw_preview_column(&mut self, ui: &mut egui::Ui, blocked: bool) {
         let shell = self.settings.shell.clone();
         let window_width = ui.ctx().content_rect().width();
@@ -7570,8 +7585,9 @@ impl Loupe {
             clipping_text_with_key(ClippingText::Shadows, map.first_key(KeyAction::DeepShadows)),
         ];
         let mut actions = Vec::new();
-        let mut toggled = [false; 4];
+        let mut toggled = [false; 5];
         let mut band_focus = false;
+        let mut camera_data_clicked = false;
         let colours = palette(shell.theme);
         let shown = egui::Panel::right("preview-column")
             .resizable(true)
@@ -7609,6 +7625,7 @@ impl Loupe {
                             );
                             ui.add_space(PANEL_ROW_SPACING);
                             let info_title = inspector_text(&InspectorText::Info);
+                            let camera_title = camera_data_text(&CameraDataText::Section);
                             let sections = [
                                 (
                                     BandSection::PreviewInfo,
@@ -7629,6 +7646,11 @@ impl Loupe {
                                     BandSection::PreviewClipping,
                                     shell.preview_clipping,
                                     clipping_text(ClippingText::Section),
+                                ),
+                                (
+                                    BandSection::PreviewCameraData,
+                                    shell.preview_camera_data,
+                                    camera_title.as_str(),
                                 ),
                             ];
                             for ((section, state, title), toggled) in
@@ -7690,6 +7712,15 @@ impl Loupe {
                                             ui.add(egui::Label::new(text).wrap());
                                         }
                                     }
+                                    BandSection::PreviewCameraData => {
+                                        camera_data_clicked = draw_camera_data(
+                                            ui,
+                                            self.metadata.camera_data(path),
+                                            &mut self.preview_camera_view,
+                                            "camera-data-search-preview",
+                                            &mut self.search_took_key,
+                                        );
+                                    }
                                     _ => {}
                                 }
                                 ui.add_space(PANEL_ROW_SPACING);
@@ -7708,21 +7739,27 @@ impl Loupe {
         let clicked = shown.inner
             || toggled.contains(&true)
             || !actions.is_empty()
-            || clip_clicked.contains(&true);
+            || clip_clicked.contains(&true)
+            || camera_data_clicked;
         if shown.inner {
             self.settings.shell.preview_column = ColumnState::Collapsed;
         }
-        if toggled[0] {
+        let [info, zoom, histogram, clipping, camera_data] = toggled;
+        if info {
             self.settings.shell.preview_info = self.settings.shell.preview_info.toggled();
         }
-        if toggled[1] {
+        if zoom {
             self.settings.shell.preview_zoom = self.settings.shell.preview_zoom.toggled();
         }
-        if toggled[2] {
+        if histogram {
             self.settings.shell.preview_histogram = self.settings.shell.preview_histogram.toggled();
         }
-        if toggled[3] {
+        if clipping {
             self.settings.shell.preview_clipping = self.settings.shell.preview_clipping.toggled();
+        }
+        if camera_data {
+            self.settings.shell.preview_camera_data =
+                self.settings.shell.preview_camera_data.toggled();
         }
         // The check boxes call the same functions as J and Shift+J.
         if clip_clicked[0] {
@@ -10233,7 +10270,7 @@ impl Loupe {
         match shell.right_column {
             ColumnState::Open => {
                 // The inspector (ADR 0017 §2.1, T110): the current image's file name, then Info,
-                // Metadata and Histogram (T142), the whole column in one scroll area.
+                // Metadata, All Camera Data (T371) and Histogram (T142) in one scroll area.
                 let cwd = std::env::current_dir().ok();
                 let image = inspector_subject(self.tabs.active(), cwd.as_deref());
                 // The inspector's own statistics, the preview's included (U7c-Q1, T144).
@@ -10245,7 +10282,7 @@ impl Loupe {
                     )
                 });
                 let (exif, metadata) = (&self.exif, &self.metadata);
-                let mut toggled = [false; 3];
+                let mut toggled = [false; 4];
                 let shown = egui::Panel::right("right-column")
                     .resizable(true)
                     .default_size(clamp_column_width(
@@ -10267,6 +10304,8 @@ impl Loupe {
                                     exif,
                                     metadata,
                                     &histogram,
+                                    &mut self.inspector_camera_view,
+                                    &mut self.search_took_key,
                                     &mut self.library_has_focus,
                                 );
                             });
@@ -10278,13 +10317,17 @@ impl Loupe {
                     self.settings.shell.right_column = ColumnState::Collapsed;
                 }
                 let sections = &mut self.settings.shell;
-                if toggled[0] {
+                let [info, metadata, camera_data, histogram] = toggled;
+                if info {
                     sections.inspector_info = sections.inspector_info.toggled();
                 }
-                if toggled[1] {
+                if metadata {
                     sections.inspector_metadata = sections.inspector_metadata.toggled();
                 }
-                if toggled[2] {
+                if camera_data {
+                    sections.inspector_camera_data = sections.inspector_camera_data.toggled();
+                }
+                if histogram {
                     sections.inspector_histogram = sections.inspector_histogram.toggled();
                 }
             }
@@ -14201,11 +14244,13 @@ enum BandSection {
     Tasks,
     InspectorInfo,
     InspectorMetadata,
+    InspectorCameraData,
     InspectorHistogram,
     PreviewInfo,
     PreviewZoom,
     PreviewHistogram,
     PreviewClipping,
+    PreviewCameraData,
     Editor(EditorSection),
 }
 
@@ -14223,11 +14268,13 @@ fn band_menu(section: BandSection) -> &'static [BandItem] {
         | BandSection::Tasks
         | BandSection::InspectorInfo
         | BandSection::InspectorMetadata
+        | BandSection::InspectorCameraData
         | BandSection::InspectorHistogram
         | BandSection::PreviewInfo
         | BandSection::PreviewZoom
         | BandSection::PreviewHistogram
         | BandSection::PreviewClipping
+        | BandSection::PreviewCameraData
         | BandSection::Editor(_) => &[],
     }
 }
@@ -14869,11 +14916,12 @@ fn draw_folder_list(
 }
 
 /// The inspector's contents (ADR 0017 §2.1, T110): the file name of the current image (wrapped,
-/// never cut), then the sections Info, Metadata and Histogram (§2.6, U7-Q7, T142), open or
+/// never cut), then the sections Info, Metadata, All Camera Data (ADR 0023 A2, T371) and
+/// Histogram (§2.6, U7-Q7, T142), open or
 /// collapsed as `shell` says. Every text comes from `inspector_text.rs`, `info_panel.rs`
-/// (`panel_text`, `info_panel`), `preview_text.rs` (`histogram_text`) or `UNSUPPORTED_TEXT`, or
-/// is data; labels and values wrap at the column's width. Returns which section headers were
-/// clicked (Info, Metadata, Histogram).
+/// (`panel_text`, `info_panel`), `camera_data_text.rs`, `preview_text.rs` (`histogram_text`) or
+/// `UNSUPPORTED_TEXT`, or is data. Returns which section headers were clicked.
+#[allow(clippy::too_many_arguments)] // shared data and the inspector's interaction state
 fn draw_inspector(
     ui: &mut egui::Ui,
     image: Option<&Path>,
@@ -14881,11 +14929,13 @@ fn draw_inspector(
     exif: &ExifInspector,
     metadata: &MetadataCache,
     histogram: &HistogramPanel,
+    camera_view: &mut CameraDataView,
+    search_took_key: &mut bool,
     has_focus: &mut bool,
-) -> [bool; 3] {
+) -> [bool; 4] {
     let Some(path) = image else {
         column_note(ui, &inspector_text(&InspectorText::NoImage));
-        return [false; 3];
+        return [false; 4];
     };
     let file_name = path.file_name().map_or_else(
         || path.display().to_string(),
@@ -14896,6 +14946,7 @@ fn draw_inspector(
     let colours = palette(shell.theme);
     let info_title = inspector_text(&InspectorText::Info);
     let metadata_title = inspector_text(&InspectorText::Metadata);
+    let camera_title = camera_data_text(&CameraDataText::Section);
     [
         (
             BandSection::InspectorInfo,
@@ -14906,6 +14957,11 @@ fn draw_inspector(
             BandSection::InspectorMetadata,
             shell.inspector_metadata,
             metadata_title.as_str(),
+        ),
+        (
+            BandSection::InspectorCameraData,
+            shell.inspector_camera_data,
+            camera_title.as_str(),
         ),
         (
             BandSection::InspectorHistogram,
@@ -14922,6 +14978,15 @@ fn draw_inspector(
             match section {
                 BandSection::InspectorInfo => draw_exif_rows(ui, &exif.shown(path)),
                 BandSection::InspectorMetadata => draw_inspector_metadata(ui, path, metadata),
+                BandSection::InspectorCameraData => {
+                    draw_camera_data(
+                        ui,
+                        metadata.camera_data(path),
+                        camera_view,
+                        "camera-data-search-inspector",
+                        search_took_key,
+                    );
+                }
                 BandSection::InspectorHistogram => draw_histogram(ui, histogram),
                 _ => {}
             }
@@ -14929,6 +14994,111 @@ fn draw_inspector(
         }
         band.toggled
     })
+}
+
+/// Draw the current image's camera data and report Copy or a group heading being clicked.
+fn draw_camera_data(
+    ui: &mut egui::Ui,
+    answer: Option<&CameraAnswer>,
+    view: &mut CameraDataView,
+    search_id: &str,
+    search_took_key: &mut bool,
+) -> bool {
+    let data = match answer {
+        None => {
+            column_note(ui, &camera_data_text(&CameraDataText::Reading));
+            return false;
+        }
+        Some(CameraAnswer::Failed(reason)) => {
+            let text = CameraDataText::ReadError(reason.clone());
+            ui.add(egui::Label::new(camera_data_text(&text)).wrap());
+            return false;
+        }
+        Some(CameraAnswer::Read(data)) => data,
+    };
+
+    let (groups, mut clicked) = ui
+        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let copy_label = camera_data_text(&CameraDataText::Copy);
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let label_width = ui
+                .painter()
+                .layout_no_wrap(copy_label.clone(), font, ui.visuals().text_color())
+                .size()
+                .x;
+            let copy_width = (label_width + 2.0 * ui.spacing().button_padding.x)
+                .max(ui.spacing().interact_size.x);
+            // Draw the search first so this frame's text also determines whether Copy is enabled.
+            let mut search_rect = ui.available_rect_before_wrap();
+            search_rect.max.x = (search_rect.max.x - copy_width - ui.spacing().item_spacing.x)
+                .max(search_rect.min.x);
+            let mut search_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(search_id)
+                    .max_rect(search_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let search = search_ui.add(
+                egui::TextEdit::singleline(&mut view.search)
+                    .id_salt(search_id)
+                    .hint_text(camera_data_text(&CameraDataText::SearchHint))
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.is_enabled() && (search.has_focus() || search.lost_focus()) {
+                // Escape can clear focus before drawing, and Enter can clear it in TextEdit.
+                let (enter, escape) = ui.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::Enter),
+                        input.key_pressed(egui::Key::Escape),
+                    )
+                });
+                *search_took_key |= enter || escape;
+                if escape {
+                    search.surrender_focus();
+                }
+            }
+            let groups = shown_groups(data, &view.search);
+            let copy = ui
+                .add_enabled(!groups.is_empty(), egui::Button::new(copy_label))
+                .clicked();
+            ui.advance_cursor_after_rect(search.rect);
+            if copy {
+                ui.ctx().copy_text(copy_text(&groups));
+            }
+            (groups, copy)
+        })
+        .inner;
+    if groups.is_empty() && !data.groups.is_empty() {
+        column_note(ui, &camera_data_text(&CameraDataText::NoMatch));
+    }
+    for group in groups {
+        let heading = egui::CollapsingHeader::new(group.heading)
+            .id_salt((search_id, &group.name))
+            .open(Some(!view.is_collapsed(&group.name)))
+            .show(ui, |ui| {
+                let width = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
+                let name_width = width * 0.4;
+                let value_width = width - name_width;
+                for row in group.rows {
+                    ui.horizontal_top(|ui| {
+                        let column = egui::Layout::top_down(egui::Align::Min);
+                        ui.allocate_ui_with_layout(egui::vec2(name_width, 0.0), column, |ui| {
+                            ui.set_min_width(name_width);
+                            ui.add(egui::Label::new(egui::RichText::new(row.name).weak()).wrap());
+                        });
+                        ui.allocate_ui_with_layout(egui::vec2(value_width, 0.0), column, |ui| {
+                            ui.add(egui::Label::new(row.value).wrap().selectable(true));
+                        });
+                    });
+                }
+            });
+        if heading.header_response.clicked() {
+            view.toggle(&group.name);
+            ui.ctx().request_repaint();
+            clicked = true;
+        }
+    }
+    clicked
 }
 
 /// The height of the histogram in points.
@@ -15689,6 +15859,8 @@ fn run(options: Options) -> Result<(), String> {
                 about_window: false,
                 pending_options: None,
                 metadata: MetadataCache::default(),
+                inspector_camera_view: CameraDataView::default(),
+                preview_camera_view: CameraDataView::default(),
                 import_worker,
                 import_dialog: None,
                 tasks: Tasks::new(),

@@ -69,6 +69,8 @@ const INSPECTOR_HISTOGRAM: &str = "inspector_histogram";
 const CLIP_HIGHLIGHTS: &str = "clip_highlights";
 const CLIP_SHADOWS: &str = "clip_shadows";
 const PREVIEW_CLIPPING: &str = "preview_clipping";
+const INSPECTOR_CAMERA_DATA: &str = "inspector_camera_data";
+const PREVIEW_CAMERA_DATA: &str = "preview_camera_data";
 /// The key of the preview's focus marking, on or off (ADR 0017 §2.6, U9-Q1, T168).
 const FOCUS_MARKING: &str = "focus_marking";
 const FOCUS_POINT: &str = "focus_point";
@@ -261,6 +263,10 @@ pub struct ShellSettings {
     pub focus_point: bool,
     /// The Clipping section of the preview's column (T148, U7b-Q9).
     pub preview_clipping: ColumnState,
+    /// The All Camera Data section of the inspector (ADR 0023 A-Q1, T371).
+    pub inspector_camera_data: ColumnState,
+    /// The All Camera Data section of the preview's column (ADR 0023 A-Q1, T371).
+    pub preview_camera_data: ColumnState,
     /// The compare's two images above and below each other (`V`) instead of side by side (T151,
     /// U6-Q7), and its zoom and position locked together (`L`, U6-Q8). The compare itself is not
     /// remembered (U6-Q11).
@@ -353,6 +359,8 @@ impl Default for ShellSettings {
             focus_marking: false,
             focus_point: false,
             preview_clipping: ColumnState::Open,
+            inspector_camera_data: ColumnState::Collapsed,
+            preview_camera_data: ColumnState::Collapsed,
             // The compare side by side (U6-Q7) and locked (U6-Q8).
             compare_above_below: false,
             compare_locked: true,
@@ -588,6 +596,14 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             },
             PREVIEW_CLIPPING => match parse_column(value) {
                 Some(state) => shell.preview_clipping = state,
+                None => problems.push(bad("open or collapsed")),
+            },
+            INSPECTOR_CAMERA_DATA => match parse_column(value) {
+                Some(state) => shell.inspector_camera_data = state,
+                None => problems.push(bad("open or collapsed")),
+            },
+            PREVIEW_CAMERA_DATA => match parse_column(value) {
+                Some(state) => shell.preview_camera_data = state,
                 None => problems.push(bad("open or collapsed")),
             },
             // A line without a valid entry gives the default; it is not reported (T171).
@@ -915,12 +931,14 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.inspector_histogram)
     ));
     text.push_str(&format!(
-        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{PREVIEW_CLIPPING} = {}\n",
+        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{PREVIEW_CLIPPING} = {}\n{INSPECTOR_CAMERA_DATA} = {}\n{PREVIEW_CAMERA_DATA} = {}\n",
         shell.clip_highlights,
         shell.clip_shadows,
         shell.focus_marking,
         shell.focus_point,
-        column_value(shell.preview_clipping)
+        column_value(shell.preview_clipping),
+        column_value(shell.inspector_camera_data),
+        column_value(shell.preview_camera_data)
     ));
     text.push_str(&format!(
         "{COMPARE_ABOVE_BELOW} = {}\n{COMPARE_LOCKED} = {}\n",
@@ -1459,6 +1477,7 @@ mod tests {
              sort_descending = false\npreview_histogram = open\ninspector_histogram = open\n\
              clip_highlights = false\nclip_shadows = false\nfocus_marking = false\nfocus_point = false\n\
              preview_clipping = open\n\
+             inspector_camera_data = collapsed\npreview_camera_data = collapsed\n\
              compare_above_below = false\ncompare_locked = true\n\
              import_incremental = true\n\
              move_to_subfolders = false\ncompanion_suffixes = dop, pp3, on1\n\
@@ -1660,6 +1679,8 @@ mod tests {
             focus_marking: true,
             focus_point: true,
             preview_clipping: ColumnState::Collapsed,
+            inspector_camera_data: ColumnState::Open,
+            preview_camera_data: ColumnState::Open,
             compare_above_below: true,
             compare_locked: false,
             import_incremental: false,
@@ -2587,6 +2608,68 @@ mod tests {
             assert!(problems[0].contains(key), "{problems:?}");
             assert_eq!(settings.shell, ShellSettings::default(), "{key} = {value}");
             assert!(settings.create_iim, "{key} = {value}");
+        }
+    }
+
+    #[test]
+    fn camera_data_sections_default_to_collapsed_when_missing_from_the_file() {
+        let (_dir, path) = TempDir::with_file("# RawStride\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(settings.shell.inspector_camera_data, ColumnState::Collapsed);
+        assert_eq!(settings.shell.preview_camera_data, ColumnState::Collapsed);
+    }
+
+    #[test]
+    fn camera_data_sections_round_trip_independently() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for (inspector, inspector_text, preview, preview_text) in [
+            (
+                ColumnState::Open,
+                "open",
+                ColumnState::Collapsed,
+                "collapsed",
+            ),
+            (
+                ColumnState::Collapsed,
+                "collapsed",
+                ColumnState::Open,
+                "open",
+            ),
+        ] {
+            let settings = Settings {
+                shell: ShellSettings {
+                    inspector_camera_data: inspector,
+                    preview_camera_data: preview,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!(
+                    "\npreview_clipping = open\ninspector_camera_data = {inspector_text}\npreview_camera_data = {preview_text}\n"
+                )),
+                "{text}"
+            );
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded, settings);
+        }
+    }
+
+    #[test]
+    fn bad_camera_data_section_values_keep_the_default_and_name_the_line() {
+        for key in ["inspector_camera_data", "preview_camera_data"] {
+            let (_dir, path) = TempDir::with_file(&format!("# RawStride\n{key} = hidden\n"));
+            let (settings, problems) = load_settings(&path);
+            assert_one_problem_on_line(&problems, 2);
+            assert!(problems[0].contains(key), "{problems:?}");
+            assert!(problems[0].contains("open or collapsed"), "{problems:?}");
+            assert_eq!(settings.shell.inspector_camera_data, ColumnState::Collapsed);
+            assert_eq!(settings.shell.preview_camera_data, ColumnState::Collapsed);
         }
     }
 

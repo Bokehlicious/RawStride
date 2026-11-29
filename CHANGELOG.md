@@ -31,6 +31,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   or a small square of a fixed size for a point without a size. Its colour is chosen in Settings →
   Marks and Histogram → Marks (red by default), and a short line says when a file has no focus
   point or it could not be read.
+- A section All Camera Data in the inspector and in the preview's right column lists every tag
+  the file holds, by group, with a search box and Copy, which puts the shown rows on the
+  clipboard. It is collapsed at first and needs ExifTool.
 
 ### Changed
 
