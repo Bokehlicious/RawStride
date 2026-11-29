@@ -13,6 +13,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
+- **The library tree's top level and icons** (owner, 2026-11-29, after T364's hand check; ADR
+  0017 §6.7 U17-Q4–U17-Q7): Desktop, Pictures, Documents, Downloads, the user's folder and This
+  PC above the drives; icons drawn by RawStride's own code (grey, or a muted yellow for folders);
+  two more `windows-sys` features in `crates/pw-loupe/Cargo.toml`. Proposed in the ADR, postponed
+  by the owner after U17's other changes; the owner's decision before any task.
 - **Exposure and Channel in the preview's right-click menu** (owner, 2026-11-28, at T351; ADR
   0027 §4.6 "Where the menu is reached"): the preview has no menu bar (ADR 0017 U3-Q1), so the
   View menu's submenus Exposure and Channel cannot be reached where they act; every item has a

@@ -63,8 +63,8 @@
 - **Steps U16 and U17 added by the owner (2026-11-28, at ADR 0027 W7's hand check):** a clearer
   Settings window (cards, two columns, a page menu on the left, the page Preview split) and the
   font Inter for normal text, which changes §2.5 (§6.6, U16-Q1–U16-Q6, all approved); and the
-  library's section bands and tree rows (§6.7, U17-Q1–U17-Q3 approved; U17-Q4–U17-Q7 wait for
-  that hand check). Both before ADR 0027 W8.
+  library's section bands and tree rows (§6.7, U17-Q1–U17-Q3 approved; U17-Q8–U17-Q10 decided
+  2026-11-29; U17-Q4–U17-Q7 postponed by the owner 2026-11-29). Both before ADR 0027 W8.
 - Date: 2026-11-12; amended 2026-11-13
 - Related:
   - [GUI_REQUIREMENTS.md](../GUI_REQUIREMENTS.md) (GR1–GR13), in particular GR6 (keyboard first),
@@ -798,7 +798,7 @@ today; nothing new can go wrong for the user.
 | U16-Q5 | Order and tasks | Step **U16** in §7, one task in `pw-loupe` (`shell.rs`, `main.rs`, `shell_text.rs`), done **before ADR 0027 W8**. The page list, the page each control belongs to and Restore Defaults per page are tested without a window; the look is the owner's hand check. No `latency.ps1` (no image is drawn differently) |
 | U16-Q6 | The fonts (asked by the owner) | **Proposal: Inter (Regular) for all normal text**, in place of `Ubuntu-Light`, whose light strokes read faintly at small sizes. Camera values and file names stay in the same font as the rest; a **monospace font only where figures must line up in columns** (for example exposure values in a table), and for that the bundled `Hack` is kept rather than a third font. JetBrains Mono (or IBM Plex Mono) is a choice for the owner if `Hack` is not liked there. Each font is a bundled file under the SIL Open Font License 1.1, checked against `GPL-3.0-or-later` with the owner (ADR 0002; GR10), and adds about 0.3 MB to the program. `Hack` stays last for the arrows if the new font lacks one. Changes §2.5's "no new font" (owner, 2026-11-16). **A task of its own after U16**, since every text in the program changes width and needs its own hand check |
 
-### 6.7 Questions of step U17 (U17-Q1–U17-Q3 approved by the owner, 2026-11-28; U17-Q4–U17-Q7 wait; U17-Q8–U17-Q10 decided 2026-11-29)
+### 6.7 Questions of step U17 (U17-Q1–U17-Q3 approved by the owner, 2026-11-28; U17-Q8–U17-Q10 decided 2026-11-29; U17-Q4–U17-Q7 postponed 2026-11-29)
 
 Asked by the owner on 2026-11-28, with U16: the library in the left column (U4) looks open and
 loose. Each section (Folders, Favourites, Recent, and Tasks below them) is egui's plain collapsing
@@ -820,6 +820,11 @@ are one task (T363); the metadata window's sections of U17-Q10 a task after it (
 label in the grey (weak) text colour and the value in the normal one, as the Info section does;
 the labels were in bold text and ran together with the values. The conflicts keep the warning
 colour.
+
+**The owner, 2026-11-29, after T364's hand check:** U17-Q4–U17-Q7 (the tree's top level, the
+icons, the Windows features, their tasks) are postponed; step U17 ends with T361, T363 and T364.
+The proposals below stay as written and are taken up later (`docs/tasks/backlog.md`). Until
+then a row has no icon and the tree starts at the drives (U4-Q2).
 
 Edge cases (`docs/tasks/README.md`): batch and import do not apply. A folder of U17-Q4 that does
 not exist or cannot be read is left out, without a message, as an empty drive is shown today. A
@@ -863,7 +868,7 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **U14** | Sort order in the command bar and the contact sheet |
 | **U15** | *Addition, accepted by the owner 2026-11-21; two tasks (U15-Q8): U15a the steps between the marked, U15b the buttons:* the four buttons on a thumbnail (§2.8): where they are and which one is under the pointer worked out in plain Rust and tested without a window; drawing, clicks, hover texts and the View setting in the binary; texts in the glossary; the metadata window's steps between the marked (U15-Q9) in plain Rust with tests. Hand check: each button on a marked and an image not marked, Preview on a marked image shows only the marked, the metadata window steps only between the marked, a double click on a rotation button, a file without metadata support, the setting off and after a restart, the smallest and largest thumbnail size |
 | **U16** | *Accepted by the owner 2026-11-28 (§6.6):* the Settings window: sections in cards, two columns, a page menu on the left, the page Preview split (Marks and Histogram). Then the fonts (U16-Q6) as a task of their own |
-| **U17** | *U17-Q1–U17-Q3 accepted by the owner 2026-11-28 (§6.7):* the library's section bands, their "…" menus and the tree's rows, without icons. U17-Q4–U17-Q7 (the tree's top level, the icons, the Windows features) after that hand check. *U17-Q8–U17-Q10 decided by the owner 2026-11-29:* Favorites spelt the American way, Add to Favorites on a recent folder, the bands in the right columns and the metadata window |
+| **U17** | *U17-Q1–U17-Q3 accepted by the owner 2026-11-28 (§6.7):* the library's section bands, their "…" menus and the tree's rows, without icons. U17-Q4–U17-Q7 (the tree's top level, the icons, the Windows features) postponed by the owner 2026-11-29. *U17-Q8–U17-Q10 decided by the owner 2026-11-29:* Favorites spelt the American way, Add to Favorites on a recent folder, the bands in the right columns and the metadata window |
 
 ### 7.1 Order: a usable version first (owner, 2026-11-12)
 
