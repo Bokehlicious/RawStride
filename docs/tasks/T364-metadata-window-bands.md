@@ -1,4 +1,4 @@
-# T364. ADR 0017 U17-Q10: the metadata window's section bands — Blocked
+# T364. ADR 0017 U17-Q10: the metadata window's section bands — Open
 
 - **Why:** ADR 0017 §6.7, U17-Q10 (decided by the owner 2026-11-29 at T361's hand check). After
   T363 the library and both right columns draw their sections under T361's band; the metadata
@@ -65,3 +65,4 @@
 |---|---|---|
 | 2026-11-29 | Blocked | Added after U17-Q10 (owner, 2026-11-29, at T361's hand check); waits for its cold read and for T363 |
 | 2026-11-29 | Blocked | Cold read: line numbers right; nesting, heights and palette work as written. Decided by the reviewer: `has_focus` a local bool not used further (the central loop takes only Escape while the window is open); a band's toggle closes an open "▼" value list, which takes a plain Enter wherever the focus is; titles in capitals; 2 points after every closed band; the doc comments, also `EditorSection`'s in `editor.rs` (added to the files); glossary rows 223 and 224; the asserts in the existing band-menu test. Waits for T363 |
+| 2026-11-29 | Open | T363 Done and hand-checked by the owner 2026-11-29; cold read done above |

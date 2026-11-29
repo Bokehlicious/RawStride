@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T364](T364-metadata-window-bands.md) | ADR 0017 U17-Q10: the metadata window's section bands | Blocked | Sonnet |
+| [T364](T364-metadata-window-bands.md) | ADR 0017 U17-Q10: the metadata window's section bands | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
