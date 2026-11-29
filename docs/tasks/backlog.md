@@ -18,6 +18,16 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   PC above the drives; icons drawn by RawStride's own code (grey, or a muted yellow for folders);
   two more `windows-sys` features in `crates/pw-loupe/Cargo.toml`. Proposed in the ADR, postponed
   by the owner after U17's other changes; the owner's decision before any task.
+- **An image editor's crop shown on the image** (owner, 2026-11-29, at W8's survey; not ADR
+  0027 W8, which is the camera's own aspect ratio from the maker note): a crop the user has made
+  in an image editor and saved in the XMP sidecar or the file's XMP is shown as a frame, the rest
+  dimmed. Reading such a crop is new (ADR 0027 §6 leaves out development settings, and RawStride
+  reads none today); none of the owner's XMP sidecars in the test-data folder held a crop on
+  2026-11-29, so test files with crops are needed. Open questions for an ADR (or an ADR 0027
+  amendment) before any task: which XMP properties are read and how a rotated or angled crop is
+  shown; sidecar against embedded XMP when both exist; the mapping to the shown image
+  (orientation, borders, half size, as the clipping overlay); the key and the mark; a file
+  without a crop; a value that cannot be read.
 - **Exposure and Channel in the preview's right-click menu** (owner, 2026-11-28, at T351; ADR
   0027 §4.6 "Where the menu is reached"): the preview has no menu bar (ADR 0017 U3-Q1), so the
   View menu's submenus Exposure and Channel cannot be reached where they act; every item has a
