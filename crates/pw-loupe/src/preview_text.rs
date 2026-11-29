@@ -14,6 +14,16 @@ use pw_viewcore::{
 use crate::shell::KeyChord;
 use crate::shell_text::key_text;
 
+/// The image has no usable camera focus point.
+pub fn focus_point_none_text() -> &'static str {
+    "No focus point in this file"
+}
+
+/// Reading the camera focus point failed.
+pub fn focus_point_failed_text() -> &'static str {
+    "The focus point could not be read"
+}
+
 /// The instruction or measurement status shown in an image area.
 pub fn pick_line(picking: bool, pick: PickState) -> Option<String> {
     Some(
@@ -783,6 +793,15 @@ fn channel_mark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_point_texts() {
+        assert_eq!(focus_point_none_text(), "No focus point in this file");
+        assert_eq!(
+            focus_point_failed_text(),
+            "The focus point could not be read"
+        );
+    }
 
     const EXPOSURE_OFF: ExposureState = ExposureState {
         mode: ExposureMode::Off,

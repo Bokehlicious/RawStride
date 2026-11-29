@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T368](T368-focus-point-drawing.md) | ADR 0027 W9a: the focus point drawn | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

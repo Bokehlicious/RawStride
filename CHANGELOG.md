@@ -26,6 +26,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A section Histogram in Settings → Marks and Histogram chooses the histogram's scale: Standard, as
   before, or EV, which shows the stops below the white level down to the deep-shadow level, with
   a line at each whole stop.
+- Show Focus Point (Shift+E, in the View menu) draws the camera's focus point on the image in the
+  preview and on both sides of the compare, for Sony ARW files: the camera's own frame, or a cross
+  for a point without a size. Its colour is chosen in Settings → Marks and Histogram → Marks
+  (red by default), and a short line says when a file has no focus point or it could not be read.
 
 ### Changed
 

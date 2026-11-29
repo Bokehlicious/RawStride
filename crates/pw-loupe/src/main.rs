@@ -107,8 +107,9 @@ use pw_loupe::{
 use pw_loupe::{
     FILMSTRIP_CELL_WIDTH, FILMSTRIP_IMAGE_HEIGHT, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_MARGIN,
     FILMSTRIP_SPACING, PreviewText, Restore, ThumbGate, WindowBefore, clamp_offset,
-    filmstrip_range, hit_test, pick_line, preview_info_shown, preview_parts, preview_text,
-    scroll_target, thumbnail_gate, toggle_preview_column, toggle_preview_hidden, zoom_value_text,
+    filmstrip_range, focus_point_failed_text, focus_point_none_text, hit_test, pick_line,
+    preview_info_shown, preview_parts, preview_text, scroll_target, thumbnail_gate,
+    toggle_preview_column, toggle_preview_hidden, zoom_value_text,
 };
 use pw_loupe::{
     FieldValues, ValueChoice, ValueList, field_values_path, load_field_values, save_field_values,
@@ -168,9 +169,12 @@ use pw_viewcore::{
     WhiteBalanceState, Zoom, shadows,
 };
 
+mod focus_point;
 mod inspector;
 mod inspector_text;
 mod metadata;
+
+use focus_point::{FocusAnswer, FocusShape, focus_shape};
 
 /// The contact sheet's and the loupe's background: the same neutral dark grey in both themes
 /// (ADR 0017 §2.5, U1-Q4).
@@ -219,6 +223,8 @@ const EJECT_WATCH_WAIT: Duration = Duration::from_secs(2);
 /// The space around the line at the top of a side of the compare, and the plate behind it (T153).
 const SIDE_TEXT_MARGIN: f32 = 6.0;
 const SIDE_TEXT_PLATE: egui::Color32 = egui::Color32::from_black_alpha(170);
+const FOCUS_POINT_STROKE_PX: f32 = 2.0;
+const FOCUS_CROSS_ARM: f32 = 10.0;
 /// The dashed frame of the held image's cell in the filmstrip (U6-Q10, T153): how far inside the
 /// cell it is drawn (inside the current cell's frame), and its dashes and gaps.
 const HELD_FRAME_INSET: f32 = 4.0;
@@ -10716,6 +10722,7 @@ impl Loupe {
                 shadows: self.settings.shell.clip_shadows,
             },
             focus: self.settings.shell.focus_marking,
+            focus_point: self.settings.shell.focus_point,
             mark_colours: self.settings.shell.mark_colours,
             metadata: &self.metadata,
             indicator_after: self.indicator_after,
@@ -10846,6 +10853,21 @@ impl Loupe {
                 self.second_textures.sync(&ctx, &self.second_core, max_side);
                 self.second_clip_overlay.release();
                 self.second_focus_overlay.release();
+            }
+        }
+        if self.settings.shell.focus_point {
+            let current = frame.path.as_deref();
+            let held = self
+                .compare
+                .as_ref()
+                .and_then(|open| open.last_held_path.as_deref())
+                .filter(|path| Some(*path) != current);
+            let paths = [current, held].into_iter().flatten().collect::<Vec<_>>();
+            if let Some(wait) = self
+                .metadata
+                .focus_point_request(&paths, &mut self.metadata_worker)
+            {
+                ctx.request_repaint_after(wait);
             }
         }
         self.last_frame_status = frame.status.clone();
@@ -10986,9 +11008,11 @@ struct ImageAreaShown<'a> {
     choice: ClipChoice,
     /// The focus marking is on (T168).
     focus: bool,
+    /// Show the camera's focus point (ADR 0027 W9a).
+    focus_point: bool,
     /// The saved colours shared by the preview and both sides of Compare.
     mark_colours: MarkColours,
-    /// The shown ratings, for the rating badge.
+    /// The shown ratings and focus points.
     metadata: &'a MetadataCache,
     /// The loading indicator appears after this long (V2).
     indicator_after: Duration,
@@ -11145,6 +11169,50 @@ fn draw_image_area(
         }
         _ => clip_overlay.release(),
     }
+    let mut focus_text = None;
+    if shown.focus_point
+        && image_shown
+        && let (Some(draw), Some(path), Some(size), Some(image_uv)) = (
+            frame.draw,
+            frame.path.as_deref(),
+            frame.size,
+            frame.image_uv,
+        )
+    {
+        match shown.metadata.focus_point(path) {
+            Some(FocusAnswer::Point(point)) => {
+                let [x0, y0, x1, y1] = draw.dest.map(|value| value / ppp);
+                let dest = egui::Rect::from_min_max(
+                    rect.min + egui::vec2(x0, y0),
+                    rect.min + egui::vec2(x1, y1),
+                );
+                if let Some(shape) = focus_shape(&point, size, image_uv, dest) {
+                    let focus_painter = ui.painter_at(rect.intersect(dest));
+                    let [r, g, b, a] = shown.mark_colours.focus_point.rgba();
+                    let stroke = egui::Stroke::new(
+                        FOCUS_POINT_STROKE_PX / ppp,
+                        egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+                    );
+                    match shape {
+                        FocusShape::Frame(frame) => {
+                            focus_painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
+                        }
+                        FocusShape::Cross(centre) => {
+                            let across = egui::vec2(FOCUS_CROSS_ARM, 0.0);
+                            let down = egui::vec2(0.0, FOCUS_CROSS_ARM);
+                            focus_painter.line_segment([centre - across, centre + across], stroke);
+                            focus_painter.line_segment([centre - down, centre + down], stroke);
+                        }
+                    }
+                } else {
+                    focus_text = Some(focus_point_none_text());
+                }
+            }
+            Some(FocusAnswer::NoPoint) => focus_text = Some(focus_point_none_text()),
+            Some(FocusAnswer::Failed) => focus_text = Some(focus_point_failed_text()),
+            None => {}
+        }
+    }
     // The row of adjustment marks at the bottom right (ADR 0027 §2.1, W2-Q5, T314; W3-Q6,
     // T318), from this frame's state, only while an image is drawn; the rating badge is at the
     // bottom left.
@@ -11173,6 +11241,9 @@ fn draw_image_area(
         && (rating.stars.is_some() || rating.label.is_some())
     {
         line_bottom = line_bottom.min(paint_rating_badge(&painter, rect, rating));
+    }
+    if let Some(text) = focus_text {
+        line_bottom = paint_bottom_line(&painter, rect, line_bottom, text);
     }
     let centre_text = |text: &str| {
         painter.text(
@@ -11314,9 +11385,13 @@ fn paint_pick_line(ui: &egui::Ui, rect: egui::Rect, bottom: f32, picking: bool, 
     let Some(text) = pick_line(picking, pick) else {
         return;
     };
-    let painter = ui.painter_at(rect);
+    paint_bottom_line(&ui.painter_at(rect), rect, bottom, &text);
+}
+
+/// A centred text plate above `bottom`, returning the plate's top.
+fn paint_bottom_line(painter: &egui::Painter, rect: egui::Rect, bottom: f32, text: &str) -> f32 {
     let galley = painter.layout(
-        text,
+        text.to_owned(),
         egui::FontId::proportional(STATUS_TEXT_SIZE),
         image_area::TEXT,
         (rect.width() - 4.0 * SIDE_TEXT_MARGIN).max(0.0),
@@ -11335,6 +11410,7 @@ fn paint_pick_line(ui: &egui::Ui, rect: egui::Rect, bottom: f32, picking: bool, 
         galley,
         image_area::TEXT,
     );
+    plate.min.y
 }
 
 /// The range from the smallest to the largest file index (+1), for the thumbnail worker's

@@ -21,6 +21,7 @@ use pw_metadata::{
     WorkerEvent, WriteError, supports_rating,
 };
 
+use crate::focus_point::{FocusAnswer, FocusPoints};
 use crate::inspector::{INSPECTOR_POLL_INTERVAL, INSPECTOR_READ_DELAY};
 
 pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
@@ -28,6 +29,9 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
 
     /// All metadata of one image, for the metadata window (T98, T107).
     fn read_metadata(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
+
+    /// The camera's focus point of one image (ADR 0027 W9a).
+    fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
 
     /// The filter's IPTC values of some images, in one request (ADR 0022 S2, T336).
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError>;
@@ -82,6 +86,10 @@ impl MetadataSubmit for MetadataWorker {
 
     fn read_metadata(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
         MetadataWorker::read_metadata(self, image)
+    }
+
+    fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+        MetadataWorker::read_focus_point(self, image)
     }
 
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {
@@ -391,6 +399,7 @@ pub(crate) struct MetadataCache {
     last_failure: Option<FailedWrite>,
     window: WindowRead,
     inspector: InspectorRead,
+    focus_points: FocusPoints,
     editor: EditorSave,
     /// The answers of RawStride's metadata writes since the inspector's Histogram last asked, in
     /// the order they came (U7c-Q7, T145).
@@ -801,6 +810,7 @@ impl MetadataCache {
                         self.inspector.needs_read = false;
                         self.inspector.arrived = true;
                     }
+                    self.focus_points.fail_in_flight();
                     // Nor can the editor's write or the read after it.
                     if let Some((_, path)) = self.editor.writing.take() {
                         let message = save_failed_text(&path, message.clone());
@@ -1042,6 +1052,21 @@ impl MetadataCache {
                 self.window.needs_read = false;
             }
         }
+    }
+
+    /// The focus point answer for a path shown in the preview.
+    pub fn focus_point(&self, path: &Path) -> Option<FocusAnswer> {
+        self.focus_points.answer(path)
+    }
+
+    /// Ask for the shown images' focus points and return when to repaint.
+    pub fn focus_point_request(
+        &mut self,
+        paths: &[&Path],
+        worker: &mut impl MetadataSubmit,
+    ) -> Option<Duration> {
+        self.focus_points
+            .request(paths, Instant::now(), |path| worker.read_focus_point(path))
     }
 
     /// Called every frame with the inspector's image (absolute path), whether its Metadata section
@@ -1642,8 +1667,10 @@ impl MetadataCache {
                     }
                 }
             }
-            // The focus point's reads (ADR 0027 W9): taken by T368; none is sent before it.
-            WorkerEvent::FocusPointRead { .. } => {}
+            // The focus point's reads are keyed by the path sent with the request (ADR 0027 W9).
+            WorkerEvent::FocusPointRead { id, result, .. } => {
+                self.focus_points.answered(id, result)
+            }
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.
             WorkerEvent::EditsWritten { id, path, result } => {
@@ -1923,6 +1950,8 @@ mod tests {
         write_result: Option<Result<(), String>>,
         /// The images of every `read_metadata` call, with the id each was given.
         metadata_reads: Vec<(RequestId, PathBuf)>,
+        focus_reads: Vec<PathBuf>,
+        focus_responses: VecDeque<Result<RequestId, SubmitError>>,
         filter_reads: Vec<(RequestId, Vec<PathBuf>)>,
         next_metadata_id: RequestId,
         /// The image and edits of every `write_edits` call, with the id each was given.
@@ -2004,6 +2033,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn focus_point_request_and_answer_use_the_requested_path() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let image = Path::new("image.ARW");
+        let id = 42;
+        worker.focus_responses.push_back(Ok(id));
+        // Start the wait in the past so the public request can submit without sleeping.
+        cache
+            .focus_points
+            .request(&[image], Instant::now() - INSPECTOR_READ_DELAY, |_| {
+                unreachable!("the delay just began")
+            });
+        assert_eq!(
+            cache.focus_point_request(&[image], &mut worker),
+            Some(INSPECTOR_POLL_INTERVAL)
+        );
+        assert_eq!(worker.focus_reads, [image]);
+
+        let mut failures = Vec::new();
+        let event_path = PathBuf::from("another.ARW");
+        cache.apply(
+            WorkerEvent::FocusPointRead {
+                id,
+                path: event_path.clone(),
+                result: Ok(None),
+            },
+            &mut failures,
+        );
+        assert_eq!(cache.focus_point(image), Some(FocusAnswer::NoPoint));
+        assert_eq!(cache.focus_point(&event_path), None);
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn disconnected_worker_fails_the_focus_point_read_in_flight() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let image = Path::new("image.arw");
+        cache
+            .focus_points
+            .request(&[image], Instant::now() - INSPECTOR_READ_DELAY, |_| {
+                unreachable!("the delay just began")
+            });
+        cache.focus_point_request(&[image], &mut worker);
+        assert_eq!(worker.focus_reads, [image]);
+        assert_eq!(cache.focus_point(image), None);
+
+        let mut failures = Vec::new();
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
+        assert_eq!(cache.focus_point(image), Some(FocusAnswer::Failed));
+    }
+
     impl FakeSubmit {
         fn new(read_responses: impl IntoIterator<Item = Result<RequestId, SubmitError>>) -> Self {
             Self {
@@ -2016,6 +2098,8 @@ mod tests {
                 next_write_id: 100,
                 write_result: None,
                 metadata_reads: Vec::new(),
+                focus_reads: Vec::new(),
+                focus_responses: VecDeque::new(),
                 filter_reads: Vec::new(),
                 next_metadata_id: 500,
                 edits_writes: Vec::new(),
@@ -2111,6 +2195,15 @@ mod tests {
             self.next_metadata_id += 1;
             self.metadata_reads.push((id, image));
             Ok(id)
+        }
+
+        fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+            self.focus_reads.push(image);
+            self.focus_responses.pop_front().unwrap_or_else(|| {
+                let id = self.next_metadata_id;
+                self.next_metadata_id += 1;
+                Ok(id)
+            })
         }
 
         fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {

@@ -157,8 +157,8 @@ pub use preview::{
 pub use preview_text::{
     AdjustmentMark, ClippingText, ExposureKeys, HistogramText, PreviewText, adjustment_marks,
     clipped_text, clipping_state_text, clipping_text, clipping_text_with_key, deep_shadows_text,
-    histogram_text, pick_line, preview_text, preview_text_with_key, sharpening_values_text,
-    zoom_value_text,
+    focus_point_failed_text, focus_point_none_text, histogram_text, pick_line, preview_text,
+    preview_text_with_key, sharpening_values_text, zoom_value_text,
 };
 pub use rating_text::{
     ROTATION_UNSUPPORTED_TEXT, UNSUPPORTED_TEXT, label_choice_text, label_filter_text, label_name,
