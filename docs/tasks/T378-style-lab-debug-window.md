@@ -104,7 +104,7 @@
      **Reset** (`set(None)`, visuals and styles set again as at start). Closing the window keeps
      the values until the program ends; nothing goes to `settings.txt` or any file.
   8. **Texts:** the window is never in a release build, so its labels are not user texts under
-     rule 13 (ADR 0017 §6.8): the struct's field names and the section and button names above,
+     rule 13 (approved by the owner 2026-11-29, ADR 0017 §6.8): the struct's field names and the section and button names above,
      in English, as literals in the window's own function in `main.rs`, and nothing else. No
      entry in `docs/glossary.md`.
 - **Tests to add** (`style_lab.rs`, `#[cfg(test)]`, on the pure functions, never on the static):

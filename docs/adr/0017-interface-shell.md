@@ -877,6 +877,10 @@ for those the reviewer shows sketches before U19's questions are decided.
 Edge cases (`docs/tasks/README.md`): the lab touches no image, file, batch or import; a debug
 build only, so a user never sees it.
 
+**Approved by the owner, 2026-11-29:** the lab's labels (field, section and button names) are
+literals in its own window function, not texts under `docs/tasks/README.md` rule 13, since the
+window is never in a release build.
+
 ## 7. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown, `latency.ps1`.
