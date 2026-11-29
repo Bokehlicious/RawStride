@@ -28,8 +28,9 @@ Folder and crate names (`pw-*`) keep the old name for now.
   file name templates, and can write a metadata template into the copies and eject the card.
 - **Culling:** a contact sheet and a loupe built for speed: RAW files are shown from their embedded
   preview or rendered with LibRaw, and the next image is prepared ahead.
-- **Assessment:** temporary exposure, shadow lifting and a channel view in the preview; nothing is
-  written to the file.
+- **Assessment:** temporary exposure, shadow lifting, white balance, sharpening and a channel view
+  in the preview, clipping and focus marks with their own levels and colours, an EV histogram, and
+  the camera's focus point for Sony; nothing is written to the file.
 - **Ratings and labels:** stars, reject and colour labels in XMP (`xmp:Rating`, `xmp:Label`), read
   and written the way other photo programs do.
 - **Metadata:** IPTC Core and Extension in XMP, and the older IIM, following the IPTC standards. A
@@ -59,8 +60,6 @@ Panasonic (RW2), Fujifilm (RAF) and DNG files.
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **More display adjustments for assessment:** white balance, sharpening, clipping thresholds, the
-  camera's focus point. Nothing is written to the file.
 - **Correcting the capture time:** shift the capture time for one camera or several, for example
   when a camera's clock was wrong.
 - **Editor profiles:** see which images have been edited in another program, and step between an
@@ -72,6 +71,8 @@ are no dates.
 - **Rename, copy and move** selected images, with their sidecars.
 - **Export:** JPEG and TIFF at a chosen size, with colour conversion and metadata.
 - **The camera's crop frame:** the aspect ratio chosen in the camera shown on the image.
+- **The camera's focus point for more cameras:** Panasonic, Fujifilm, Olympus/OM System, Canon
+  and Ricoh.
 - **Signed releases.**
 
 Ideas and wishes are welcome as [issues](https://github.com/Bokehlicious/RawStride/issues/new/choose).
