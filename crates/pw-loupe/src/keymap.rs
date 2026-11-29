@@ -99,6 +99,8 @@ pub enum KeyAction {
     ClippedHighlights,
     DeepShadows,
     FocusMarking,
+    /// `Shift+E`: the camera's focus point drawn on the image, on ↔ off (ADR 0027 §3.9, W9-Q8, T367).
+    FocusPoint,
     FineDetails,
     Sharpening,
     Shadows,
@@ -173,7 +175,7 @@ const fn with_alt(key: Key) -> Option<KeyChord> {
 
 impl KeyAction {
     /// Every action, in the order the Settings page lists them (T281) and `keys.txt` writes them.
-    pub const ALL: [KeyAction; 59] = [
+    pub const ALL: [KeyAction; 60] = [
         Self::OpenFolder,
         Self::ReloadFolder,
         Self::Import,
@@ -211,6 +213,7 @@ impl KeyAction {
         Self::ClippedHighlights,
         Self::DeepShadows,
         Self::FocusMarking,
+        Self::FocusPoint,
         Self::FineDetails,
         Self::Sharpening,
         Self::Shadows,
@@ -280,6 +283,7 @@ impl KeyAction {
             Self::ClippedHighlights => "clipped_highlights",
             Self::DeepShadows => "deep_shadows",
             Self::FocusMarking => "focus_marking",
+            Self::FocusPoint => "focus_point",
             Self::FineDetails => "fine_details",
             Self::Sharpening => "sharpening",
             Self::Shadows => "shadows",
@@ -347,6 +351,7 @@ impl KeyAction {
             | Self::ClippedHighlights
             | Self::DeepShadows
             | Self::FocusMarking
+            | Self::FocusPoint
             | Self::FineDetails
             | Self::Sharpening
             | Self::Shadows
@@ -386,6 +391,7 @@ impl KeyAction {
             | Self::ClippedHighlights
             | Self::DeepShadows
             | Self::FocusMarking
+            | Self::FocusPoint
             | Self::FineDetails
             | Self::Sharpening
             | Self::Shadows
@@ -450,6 +456,7 @@ impl KeyAction {
             Self::ClippedHighlights => [plain(Key::J), None],
             Self::DeepShadows => [with_shift(Key::J), None],
             Self::FocusMarking => [plain(Key::E), None],
+            Self::FocusPoint => [with_shift(Key::E), None],
             Self::FineDetails => [plain(Key::D), None],
             Self::Sharpening => [plain(Key::U), None],
             Self::Shadows => [plain(Key::O), None],
@@ -518,6 +525,7 @@ impl KeyAction {
             Command::ClipHighlights => Self::ClippedHighlights,
             Command::ClipShadows => Self::DeepShadows,
             Command::FocusMarking => Self::FocusMarking,
+            Command::FocusPoint => Self::FocusPoint,
             Command::FineDetails => Self::FineDetails,
             Command::Sharpening => Self::Sharpening,
             Command::Shadows => Self::Shadows,
@@ -583,6 +591,7 @@ impl KeyAction {
             Self::ClippedHighlights => Command::ClipHighlights,
             Self::DeepShadows => Command::ClipShadows,
             Self::FocusMarking => Command::FocusMarking,
+            Self::FocusPoint => Command::FocusPoint,
             Self::FineDetails => Command::FineDetails,
             Self::Sharpening => Command::Sharpening,
             Self::Shadows => Command::Shadows,
@@ -1251,6 +1260,7 @@ mod tests {
                 PreviewKey::ClipHighlights => Action(A::ClippedHighlights),
                 PreviewKey::ClipShadows => Action(A::DeepShadows),
                 PreviewKey::FocusMarking => Action(A::FocusMarking),
+                PreviewKey::FocusPoint => Action(A::FocusPoint),
                 PreviewKey::FineDetails => Action(A::FineDetails),
                 PreviewKey::Sharpening => Action(A::Sharpening),
                 PreviewKey::Shadows => Action(A::Shadows),
@@ -1933,8 +1943,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn focus_point_is_shift_e_in_the_view_group_after_focus_marking() {
+        let action = KeyAction::FocusPoint;
+        assert_eq!(action.name(), "focus_point");
+        assert_eq!(KeyAction::from_name(action.name()), Some(action));
+        assert_eq!(action.group(), KeyGroup::View);
+        assert_eq!(action.acts_in(), KeyView::Preview);
+        let shift_e = KeyChord {
+            shift: true,
+            ..key(Key::E)
+        };
+        assert_eq!(action.default_keys(), [Some(shift_e), None]);
+        let map = KeyMap::default();
+        assert_eq!(map.action_of(shift_e, KeyView::Preview), Some(action));
+        assert_eq!(
+            map.action_of(key(Key::E), KeyView::Preview),
+            Some(KeyAction::FocusMarking)
+        );
+        let named_focus_point: Vec<_> = KeyAction::ALL
+            .into_iter()
+            .filter(|other| other.name() == "focus_point")
+            .collect();
+        assert_eq!(named_focus_point, vec![action]);
+        let on_shift_e: Vec<_> = KeyAction::ALL
+            .into_iter()
+            .filter(|other| other.default_keys().contains(&Some(shift_e)))
+            .collect();
+        assert_eq!(on_shift_e, vec![action]);
+        assert!(
+            KeyAction::ALL
+                .windows(2)
+                .any(|pair| pair == [KeyAction::FocusMarking, action])
+        );
+        assert_eq!(action.command(), Some(Command::FocusPoint));
+        assert_eq!(KeyAction::of_command(Command::FocusPoint), Some(action));
+    }
+
     /// D is fine details' key (T314): View group, acting in the preview, right after Show Focus
-    /// Marking, and the only action on D.
+    /// Marking and Show Focus Point, and the only action on D.
     #[test]
     fn fine_details_is_d_in_the_view_group_after_focus_marking() {
         let action = KeyAction::FineDetails;
@@ -1957,7 +2004,8 @@ mod tests {
             .iter()
             .position(|other| *other == KeyAction::FocusMarking)
             .unwrap();
-        assert_eq!(KeyAction::ALL[place + 1], KeyAction::FineDetails);
+        assert_eq!(KeyAction::ALL[place + 1], KeyAction::FocusPoint);
+        assert_eq!(KeyAction::ALL[place + 2], KeyAction::FineDetails);
         assert_eq!(action.command(), Some(Command::FineDetails));
         assert_eq!(
             KeyAction::of_command(Command::FineDetails),

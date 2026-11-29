@@ -510,6 +510,8 @@ pub enum PreviewKey {
     /// `E`: the focus marking (the edges of high local contrast marked on the image), on ↔ off
     /// (ADR 0017 §2.6, U9-Q1, T168).
     FocusMarking,
+    /// `Shift+E`: the camera's focus point drawn on the image, on ↔ off (ADR 0027 §3.9, W9-Q8, T367).
+    FocusPoint,
     /// `D`: fine details (below 50 %, the RAW view made from the full-resolution rendering), on
     /// ↔ off (ADR 0027 §3.1, W2-Q4, T314).
     FineDetails,
@@ -568,10 +570,12 @@ pub fn preview_key_action(
         (K::S, false, false, false) => Some(PreviewKey::OnlyMarked),
         (key, false, false, false) if key == HIDE_KEY => Some(PreviewKey::HideParts),
         (K::I, false, false, false) => Some(PreviewKey::ToggleColumn),
-        // J and Shift+J are told apart here: the loupe's `key_action` does not look at Shift.
+        // J and Shift+J, and E and Shift+E, are told apart here: the loupe's `key_action`
+        // does not look at Shift.
         (K::J, false, false, false) => Some(PreviewKey::ClipHighlights),
         (K::J, false, true, false) => Some(PreviewKey::ClipShadows),
         (K::E, false, false, false) => Some(PreviewKey::FocusMarking),
+        (K::E, false, true, false) => Some(PreviewKey::FocusPoint),
         (K::D, false, false, false) => Some(PreviewKey::FineDetails),
         (K::U, false, false, false) => Some(PreviewKey::Sharpening),
         (K::O, false, false, false) => Some(PreviewKey::Shadows),
@@ -1255,6 +1259,7 @@ mod tests {
                     Some(PreviewKey::ClipHighlights) => return Some(Command::ClipHighlights),
                     Some(PreviewKey::ClipShadows) => return Some(Command::ClipShadows),
                     Some(PreviewKey::FocusMarking) => return Some(Command::FocusMarking),
+                    Some(PreviewKey::FocusPoint) => return Some(Command::FocusPoint),
                     Some(PreviewKey::FineDetails) => return Some(Command::FineDetails),
                     Some(PreviewKey::Sharpening) => return Some(Command::Sharpening),
                     Some(PreviewKey::Shadows) => return Some(Command::Shadows),
@@ -1815,10 +1820,9 @@ mod tests {
                 .iter()
                 .any(|item| item.command == Command::FocusMarking && item.key == Some(chord))
         );
-        // With any modifier, E is no key of the preview.
+        // Shift+E is Show Focus Point. The other modifier combinations have no preview action.
         for (ctrl, shift, alt) in [
             (true, false, false),
-            (false, true, false),
             (false, false, true),
             (true, true, false),
             (false, true, true),
@@ -1842,6 +1846,39 @@ mod tests {
                 assert_eq!(tab_action(K::E, ctrl, shift, false), None);
             }
         }
+    }
+
+    #[test]
+    fn shift_e_is_the_focus_point_key_of_the_preview() {
+        let chord = KeyChord {
+            key: egui::Key::E,
+            ctrl: false,
+            shift: true,
+            alt: false,
+        };
+        assert_eq!(
+            preview_key_action(chord.key, chord.ctrl, chord.shift, chord.alt),
+            Some(PreviewKey::FocusPoint)
+        );
+        assert_eq!(
+            command_of_key(chord, ViewMode::Loupe),
+            Some(Command::FocusPoint)
+        );
+        assert_eq!(command_of_key(chord, ViewMode::Grid), None);
+        for modified in [
+            KeyChord {
+                ctrl: true,
+                ..chord
+            },
+            KeyChord { alt: true, ..chord },
+        ] {
+            assert_eq!(command_of_key(modified, ViewMode::Loupe), None);
+        }
+        assert!(
+            shell::menu_items()
+                .iter()
+                .any(|item| item.command == Command::FocusPoint && item.key == Some(chord))
+        );
     }
 
     /// D is the preview's fine details key (ADR 0027 W2-Q4, T314): only with no modifier, the

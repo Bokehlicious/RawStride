@@ -71,6 +71,7 @@ const CLIP_SHADOWS: &str = "clip_shadows";
 const PREVIEW_CLIPPING: &str = "preview_clipping";
 /// The key of the preview's focus marking, on or off (ADR 0017 §2.6, U9-Q1, T168).
 const FOCUS_MARKING: &str = "focus_marking";
+const FOCUS_POINT: &str = "focus_point";
 /// The keys of the compare's layout (above and below instead of side by side) and of its lock of
 /// zoom and position (ADR 0017 §2.2, U6-Q7, U6-Q8, T151).
 const COMPARE_ABOVE_BELOW: &str = "compare_above_below";
@@ -103,6 +104,7 @@ const FOCUS_THRESHOLD: &str = "focus_threshold";
 const HIGHLIGHT_COLOUR: &str = "highlight_colour";
 const SHADOW_COLOUR: &str = "shadow_colour";
 const FOCUS_COLOUR: &str = "focus_colour";
+const FOCUS_POINT_COLOUR: &str = "focus_point_colour";
 const HISTOGRAM_SCALE: &str = "histogram_scale";
 /// The companion suffixes by default (U9-Q10).
 const DEFAULT_COMPANION_SUFFIXES: [&str; 3] = ["dop", "pp3", "on1"];
@@ -255,6 +257,8 @@ pub struct ShellSettings {
     /// The preview's focus marking (`E`): the edges of high local contrast marked in green on the
     /// image (T168, U9-Q1); it stays as it is from image to image.
     pub focus_marking: bool,
+    /// Whether the preview shows the camera's focus point (ADR 0027 W9-Q8).
+    pub focus_point: bool,
     /// The Clipping section of the preview's column (T148, U7b-Q9).
     pub preview_clipping: ColumnState,
     /// The compare's two images above and below each other (`V`) instead of side by side (T151,
@@ -347,6 +351,7 @@ impl Default for ShellSettings {
             clip_shadows: false,
             // The focus marking off (T168).
             focus_marking: false,
+            focus_point: false,
             preview_clipping: ColumnState::Open,
             // The compare side by side (U6-Q7) and locked (U6-Q8).
             compare_above_below: false,
@@ -507,6 +512,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             | CLIP_HIGHLIGHTS
             | CLIP_SHADOWS
             | FOCUS_MARKING
+            | FOCUS_POINT
             | COMPARE_ABOVE_BELOW
             | COMPARE_LOCKED
             | IMPORT_INCREMENTAL
@@ -521,6 +527,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     CLIP_HIGHLIGHTS => shell.clip_highlights = on,
                     CLIP_SHADOWS => shell.clip_shadows = on,
                     FOCUS_MARKING => shell.focus_marking = on,
+                    FOCUS_POINT => shell.focus_point = on,
                     COMPARE_ABOVE_BELOW => shell.compare_above_below = on,
                     COMPARE_LOCKED => shell.compare_locked = on,
                     IMPORT_INCREMENTAL => shell.import_incremental = on,
@@ -672,7 +679,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     FocusMap::THRESHOLD_RANGE.end()
                 ))),
             },
-            HIGHLIGHT_COLOUR | SHADOW_COLOUR | FOCUS_COLOUR => {
+            HIGHLIGHT_COLOUR | SHADOW_COLOUR | FOCUS_COLOUR | FOCUS_POINT_COLOUR => {
                 let (colour, default) = match key {
                     HIGHLIGHT_COLOUR => (
                         &mut shell.mark_colours.highlights,
@@ -682,7 +689,12 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                         &mut shell.mark_colours.shadows,
                         MarkColours::DEFAULT.shadows,
                     ),
-                    _ => (&mut shell.mark_colours.focus, MarkColours::DEFAULT.focus),
+                    FOCUS_COLOUR => (&mut shell.mark_colours.focus, MarkColours::DEFAULT.focus),
+                    FOCUS_POINT_COLOUR => (
+                        &mut shell.mark_colours.focus_point,
+                        MarkColours::DEFAULT.focus_point,
+                    ),
+                    _ => continue,
                 };
                 *colour = match parse_mark_colour(value) {
                     Some(parsed) => parsed,
@@ -903,10 +915,11 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.inspector_histogram)
     ));
     text.push_str(&format!(
-        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{PREVIEW_CLIPPING} = {}\n",
+        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{PREVIEW_CLIPPING} = {}\n",
         shell.clip_highlights,
         shell.clip_shadows,
         shell.focus_marking,
+        shell.focus_point,
         column_value(shell.preview_clipping)
     ));
     text.push_str(&format!(
@@ -953,10 +966,11 @@ fn shell_lines(shell: &ShellSettings) -> String {
         shell.levels.clip_percent, shell.levels.shadow_ev, shell.focus_threshold
     ));
     text.push_str(&format!(
-        "{HIGHLIGHT_COLOUR} = {}\n{SHADOW_COLOUR} = {}\n{FOCUS_COLOUR} = {}\n",
+        "{HIGHLIGHT_COLOUR} = {}\n{SHADOW_COLOUR} = {}\n{FOCUS_COLOUR} = {}\n{FOCUS_POINT_COLOUR} = {}\n",
         mark_colour_value(shell.mark_colours.highlights),
         mark_colour_value(shell.mark_colours.shadows),
-        mark_colour_value(shell.mark_colours.focus)
+        mark_colour_value(shell.mark_colours.focus),
+        mark_colour_value(shell.mark_colours.focus_point)
     ));
     let scale = match shell.histogram_scale {
         HistogramScale::Standard => "standard",
@@ -1443,7 +1457,7 @@ mod tests {
              library_favourites = open\nlibrary_recent = open\nlibrary_tasks = open\n\
              sort = name\n\
              sort_descending = false\npreview_histogram = open\ninspector_histogram = open\n\
-             clip_highlights = false\nclip_shadows = false\nfocus_marking = false\n\
+             clip_highlights = false\nclip_shadows = false\nfocus_marking = false\nfocus_point = false\n\
              preview_clipping = open\n\
              compare_above_below = false\ncompare_locked = true\n\
              import_incremental = true\n\
@@ -1451,7 +1465,8 @@ mod tests {
              thumbnail_buttons = true\n\
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\nshadows_amount = 50\n\
              auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
+             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+             histogram_scale = standard\n"
         );
     }
 
@@ -1643,6 +1658,7 @@ mod tests {
             clip_highlights: true,
             clip_shadows: true,
             focus_marking: true,
+            focus_point: true,
             preview_clipping: ColumnState::Collapsed,
             compare_above_below: true,
             compare_locked: false,
@@ -1667,6 +1683,7 @@ mod tests {
                 highlights: MarkColour::Orange,
                 shadows: MarkColour::Cyan,
                 focus: MarkColour::Magenta,
+                focus_point: MarkColour::Yellow,
             },
             histogram_scale: HistogramScale::Ev,
         }
@@ -2581,6 +2598,61 @@ mod tests {
     }
 
     #[test]
+    fn the_focus_point_defaults_to_off_with_red_colour() {
+        let defaults = ShellSettings::default();
+        assert!(!defaults.focus_point);
+        assert_eq!(defaults.mark_colours.focus_point, MarkColour::Red);
+    }
+
+    #[test]
+    fn the_focus_point_is_written_after_focus_marking_and_read_back() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for focus_point in [false, true] {
+            let settings = Settings {
+                shell: ShellSettings {
+                    focus_marking: true,
+                    focus_point,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!(
+                    "\nfocus_marking = true\nfocus_point = {focus_point}\n"
+                )),
+                "{text}"
+            );
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded.shell, settings.shell);
+        }
+    }
+
+    #[test]
+    fn a_file_without_the_focus_point_keeps_its_defaults_without_problems() {
+        let (_dir, path) =
+            TempDir::with_file("# RawStride\nfocus_marking = true\nfocus_colour = blue\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(!settings.shell.focus_point);
+        assert_eq!(settings.shell.mark_colours.focus_point, MarkColour::Red);
+    }
+
+    #[test]
+    fn a_bad_value_of_the_focus_point_keeps_off_and_names_the_line() {
+        let (_dir, path) =
+            TempDir::with_file("# RawStride\nfocus_marking = true\nfocus_point = on\n");
+        let (settings, problems) = load_settings(&path);
+        assert_one_problem_on_line(&problems, 3);
+        assert!(problems[0].contains("focus_point"), "{problems:?}");
+        assert!(!settings.shell.focus_point);
+        assert!(settings.shell.focus_marking);
+    }
+
+    #[test]
     fn the_focus_marking_is_written_and_read() {
         let dir = TempDir::new();
         let path = dir.0.join("settings.txt");
@@ -2665,7 +2737,8 @@ mod tests {
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
                      clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+                     histogram_scale = standard\n"
                 )),
                 "{text}"
             );
@@ -2833,7 +2906,8 @@ mod tests {
                 text.ends_with(&format!(
                     "\nsharpen_threshold = 2\nshadows_amount = {shadows_amount}\n\
                      auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+                     histogram_scale = standard\n"
                 )),
                 "{text}"
             );
@@ -2885,7 +2959,8 @@ mod tests {
             assert!(text.ends_with(&format!(
                 "\nshadows_amount = 50\nauto_exposure_at_start = {auto_exposure_at_start}\n\
                  clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
+                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+                 histogram_scale = standard\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2937,7 +3012,8 @@ mod tests {
             assert!(text.ends_with(&format!(
                 "\nauto_exposure_at_start = true\nclip_level = {clip_percent}\n\
                  deep_shadow_ev = {shadow_ev}\nfocus_threshold = {focus_threshold}\n\
-                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
+                 highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+                 histogram_scale = standard\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -2988,6 +3064,7 @@ mod tests {
                 highlights: colour,
                 shadows: colour,
                 focus: colour,
+                focus_point: colour,
             };
             let settings = Settings {
                 shell: ShellSettings {
@@ -3000,7 +3077,8 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.ends_with(&format!(
                 "focus_threshold = 160\nhighlight_colour = {value}\n\
-                 shadow_colour = {value}\nfocus_colour = {value}\nhistogram_scale = standard\n"
+                 shadow_colour = {value}\nfocus_colour = {value}\nfocus_point_colour = {value}\n\
+                 histogram_scale = standard\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -3010,7 +3088,12 @@ mod tests {
 
     #[test]
     fn each_invalid_mark_colour_gives_one_problem_and_keeps_its_default() {
-        for key in ["highlight_colour", "shadow_colour", "focus_colour"] {
+        for key in [
+            "highlight_colour",
+            "shadow_colour",
+            "focus_colour",
+            "focus_point_colour",
+        ] {
             let (_dir, path) = TempDir::with_file(&format!("# RawStride\n{key} = purple\n"));
             let (loaded, problems) = load_settings(&path);
             assert_one_problem_on_line(&problems, 2);
@@ -3031,7 +3114,7 @@ mod tests {
     }
 
     #[test]
-    fn each_histogram_scale_is_written_after_the_focus_colour_and_read_back() {
+    fn each_histogram_scale_is_written_after_the_focus_point_colour_and_read_back() {
         let dir = TempDir::new();
         let path = dir.0.join("settings.txt");
         for (histogram_scale, value) in [
@@ -3048,7 +3131,7 @@ mod tests {
             save_settings(&path, &settings).unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.ends_with(&format!(
-                "\nfocus_colour = green\nhistogram_scale = {value}\n"
+                "\nfocus_colour = green\nfocus_point_colour = red\nhistogram_scale = {value}\n"
             )));
             let (loaded, problems) = load_settings(&path);
             assert!(problems.is_empty(), "{problems:?}");
@@ -3331,7 +3414,8 @@ mod tests {
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
                      clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n"
+                     highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+                     histogram_scale = standard\n"
                 )),
                 "{text}"
             );
@@ -3478,7 +3562,8 @@ mod tests {
              shadows_amount = 50\n\
              auto_exposure_at_start = true\n\
              clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
-             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nhistogram_scale = standard\n\
+             highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
+             histogram_scale = standard\n\
              external_program = Capture One | C:\\Program Files\\Capture One\\CaptureOne.exe\n\
              favourite = {}\n",
             full("Favourite").display()

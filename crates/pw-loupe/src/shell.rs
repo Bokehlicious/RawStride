@@ -842,6 +842,8 @@ pub enum Command {
     /// The preview's focus marking, the edges of high local contrast marked in green on the
     /// image, on ↔ off (View ▸ Show Focus Marking, E; ADR 0017 §2.6, U9-Q1, T168).
     FocusMarking,
+    /// The camera's focus point drawn on the image, on ↔ off (ADR 0027 §3.9, W9-Q8, T367).
+    FocusPoint,
     /// Fine details on ↔ off: below 50 %, the RAW view is made from the full-resolution
     /// rendering (View ▸ Show Fine Details, D; ADR 0027 §3.1, W2-Q4, T314). Not a setting: it
     /// lasts for the session.
@@ -949,6 +951,7 @@ impl Command {
             | Self::ClipHighlights
             | Self::ClipShadows
             | Self::FocusMarking
+            | Self::FocusPoint
             | Self::FineDetails
             | Self::Sharpening
             | Self::Shadows
@@ -1246,6 +1249,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::ClipHighlights, plain(Key::J)),
             item(Command::ClipShadows, shift(Key::J)),
             item(Command::FocusMarking, plain(Key::E)),
+            item(Command::FocusPoint, shift(Key::E)),
             item(Command::FineDetails, plain(Key::D)),
             item(Command::Sharpening, plain(Key::U)),
             item(Command::Shadows, plain(Key::O)),
@@ -1412,9 +1416,9 @@ mod tests {
             shift: false,
             alt: false,
         };
-        let shift_e = KeyChord {
+        let ctrl_shift_e = KeyChord {
             key: Key::E,
-            ctrl: false,
+            ctrl: true,
             shift: true,
             alt: false,
         };
@@ -1423,7 +1427,7 @@ mod tests {
         map.set(KeyAction::Fit, 0, q).unwrap();
         map.clear(KeyAction::Reject, 0);
         map.clear(KeyAction::OpenIn, 0);
-        map.set(KeyAction::OpenIn, 0, shift_e).unwrap();
+        map.set(KeyAction::OpenIn, 0, ctrl_shift_e).unwrap();
         assert_eq!(menu_key(find(Command::Fit), &map), Some(q));
         assert_eq!(menu_key(find(Command::Reject), &map), None);
         // A fixed key no map changes.
@@ -1434,7 +1438,7 @@ mod tests {
         assert_eq!(menu_key(find(Command::NextTab), &map), ctrl(Key::Tab));
         for command in [Command::OpenInAnother, Command::OpenIn(0)] {
             let item = MenuItem { command, key: None };
-            assert_eq!(menu_key(item, &map), Some(shift_e), "{command:?}");
+            assert_eq!(menu_key(item, &map), Some(ctrl_shift_e), "{command:?}");
         }
         // The second program's item has no key.
         let second = MenuItem {
@@ -1661,6 +1665,7 @@ mod tests {
                 highlights: MarkColour::Yellow,
                 shadows: MarkColour::Cyan,
                 focus: MarkColour::Magenta,
+                focus_point: MarkColour::Yellow,
             },
             histogram_scale: HistogramScale::Ev,
             ..ShellSettings::default()
@@ -2486,12 +2491,13 @@ mod tests {
             panic!("the View menu has Zoom at Pointer");
         };
         assert_eq!(
-            view.entries.get(anchor + 1..anchor + 17),
+            view.entries.get(anchor + 1..anchor + 18),
             Some(
                 &[
                     item(Command::ClipHighlights, Some(j)),
                     item(Command::ClipShadows, Some(shift_j)),
                     item(Command::FocusMarking, Some(KeyChord { key: Key::E, ..j })),
+                    item(Command::FocusPoint, shift(Key::E)),
                     item(Command::FineDetails, Some(KeyChord { key: Key::D, ..j })),
                     item(Command::Sharpening, Some(KeyChord { key: Key::U, ..j })),
                     item(Command::Shadows, plain(Key::O)),
@@ -2517,7 +2523,7 @@ mod tests {
     }
 
     /// View ▸ Show Focus Marking (E) comes right after Show Deep Shadows, acts in the preview, and
-    /// no other item has the key E (ADR 0017 §2.6, U9-Q1, T168).
+    /// no other item has the chord E (ADR 0017 §2.6, U9-Q1, T168).
     #[test]
     fn the_focus_marking_command_has_e_right_after_show_deep_shadows() {
         let e = KeyChord {
@@ -2529,7 +2535,7 @@ mod tests {
         assert_eq!(plain(Key::E), Some(e));
         let items = menu_items();
         for item in &items {
-            if item.key.is_some_and(|chord| chord.key == Key::E) {
+            if item.key == Some(e) {
                 assert_eq!(
                     item.command,
                     Command::FocusMarking,
@@ -2560,10 +2566,36 @@ mod tests {
         );
     }
 
-    /// View ▸ Show Fine Details (D) comes right after Show Focus Marking, acts in the preview, and
+    #[test]
+    fn the_focus_point_command_has_shift_e_right_after_show_focus_marking() {
+        let shift_e = shift(Key::E);
+        let on_shift_e: Vec<_> = menu_items()
+            .into_iter()
+            .filter(|item| item.key == shift_e)
+            .map(|item| item.command)
+            .collect();
+        assert_eq!(on_shift_e, vec![Command::FocusPoint]);
+        assert_eq!(Command::FocusPoint.acts_in(), Where::Loupe);
+
+        let view = MENUS
+            .iter()
+            .find(|menu| menu.kind == MenuKind::View)
+            .unwrap();
+        let focus = view
+            .entries
+            .iter()
+            .position(|entry| *entry == item(Command::FocusMarking, plain(Key::E)))
+            .unwrap();
+        assert_eq!(
+            view.entries.get(focus + 1),
+            Some(&item(Command::FocusPoint, shift_e))
+        );
+    }
+
+    /// View ▸ Show Fine Details (D) comes right after Show Focus Point, acts in the preview, and
     /// no other item has the key D (ADR 0027 W2-Q4, T314).
     #[test]
-    fn the_fine_details_command_has_d_right_after_show_focus_marking() {
+    fn the_fine_details_command_has_d_right_after_show_focus_point() {
         let d = KeyChord {
             key: Key::D,
             ctrl: false,
@@ -2595,6 +2627,10 @@ mod tests {
         };
         assert_eq!(
             view.entries.get(focus + 1),
+            Some(&item(Command::FocusPoint, shift(Key::E)))
+        );
+        assert_eq!(
+            view.entries.get(focus + 2),
             Some(&item(Command::FineDetails, Some(d)))
         );
     }

@@ -1,4 +1,4 @@
-# T367. ADR 0027 W9a: the focus point's key, menu item, setting and colour — Open
+# T367. ADR 0027 W9a: the focus point's key, menu item, setting and colour — Done
 
 - **Why:** ADR 0027 §3.9 and W9-Q8, W9-Q9 (answered by the owner 2026-11-29, ADR 0027 §4.8). The
   user turns the focus point on and off with **Shift+E**, "Show Focus Point", next to the focus
@@ -200,3 +200,5 @@
 | 2026-11-29 | Blocked | Cold read: three more tests named (`the_focus_marking_command_has_e_right_after_show_deep_shadows`'s key loop, `menu_key_follows_the_map`'s Shift+E, `nondefault_preview_and_marks()`'s `MarkColours`), and the settings colour tests made exact; `restore_marks_defaults`, not `restore_preview_defaults`; the section Marks is on the page Marks and Histogram; `with_shift` in `keymap.rs`; both places of the boolean parse and the colour parse's explicit arms; a user's `keys.txt` with Shift+E accepted; no Shift+E clash found; the Model reason |
 | 2026-11-29 | Blocked | Chain review (T365–T368): the glossary row names where the colour is chosen; at Done, no CHANGELOG line (it comes with T368, when something is drawn) |
 | 2026-11-29 | Open | T366 Done; cold read and chain review already done; set to Open by the reviewer |
+| 2026-11-29 | Ready for review | Added Shift+E, the View menu item, the saved focus point toggle and the fourth Marks colour. All checks passed outside the sandbox (3035 passed, 117 ignored by default). Owner hand check with T368. |
+| 2026-11-29 | Done | Reviewed by the reviewer: every point under What and every test under Tests to add is there; `.\tools\check.ps1` all OK (3035 passed, 0 failed, 117 ignored; no clippy warnings, only the incremental cache's hard-link warnings). Independent review (one agent): no bugs; four nits (three doc comments over 100 characters or shorter than their neighbours, the glossary row says "drawn" before T368), accepted, not changed. Leftovers: none. No CHANGELOG line (it comes with T368). The owner's hand check with T368. T368 set to Open |

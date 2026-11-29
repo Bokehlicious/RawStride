@@ -1617,6 +1617,7 @@ fn pick_ends(picking: bool, event: PickEvent) -> bool {
                     | Command::ClipHighlights
                     | Command::ClipShadows
                     | Command::FocusMarking
+                    | Command::FocusPoint
                     | Command::Compare
                     | Command::HoldImage
                     | Command::SwapImages
@@ -6812,6 +6813,7 @@ impl Loupe {
             | A::ClippedHighlights
             | A::DeepShadows
             | A::FocusMarking
+            | A::FocusPoint
             | A::FineDetails
             | A::Sharpening
             | A::Shadows
@@ -6838,6 +6840,7 @@ impl Loupe {
                         A::ClippedHighlights => self.toggle_clip_highlights(),
                         A::DeepShadows => self.toggle_clip_shadows(),
                         A::FocusMarking => self.toggle_focus_marking(),
+                        A::FocusPoint => self.toggle_focus_point(),
                         A::FineDetails => self.toggle_fine_details(),
                         A::Sharpening => self.toggle_sharpening(),
                         A::Shadows => self.exposure.toggle_shadows(repeat),
@@ -7131,6 +7134,14 @@ impl Loupe {
     fn toggle_focus_marking(&mut self) {
         let shell = &mut self.settings.shell;
         shell.focus_marking = !shell.focus_marking;
+    }
+
+    /// `Shift+E` and View ▸ Show Focus Point: the camera's focus point drawn on the image,
+    /// on ↔ off (ADR 0027 §3.9, W9-Q8, T367). Kept between sessions; it can be on together with the
+    /// focus marking.
+    fn toggle_focus_point(&mut self) {
+        let shell = &mut self.settings.shell;
+        shell.focus_point = !shell.focus_point;
     }
 
     /// `D` and View ▸ Show Fine Details: below 50 %, the RAW view made from the full-resolution
@@ -9243,6 +9254,7 @@ impl Loupe {
             Command::ClipHighlights => Some(shell.clip_highlights),
             Command::ClipShadows => Some(shell.clip_shadows),
             Command::FocusMarking => Some(shell.focus_marking),
+            Command::FocusPoint => Some(shell.focus_point),
             Command::FineDetails => Some(self.fine_details),
             Command::Sharpening => Some(self.sharpening),
             Command::Shadows => Some(self.exposure.shadows),
@@ -9332,6 +9344,7 @@ impl Loupe {
             Command::ClipHighlights => self.toggle_clip_highlights(),
             Command::ClipShadows => self.toggle_clip_shadows(),
             Command::FocusMarking => self.toggle_focus_marking(),
+            Command::FocusPoint => self.toggle_focus_point(),
             Command::FineDetails => self.toggle_fine_details(),
             Command::Sharpening => self.toggle_sharpening(),
             Command::Shadows => self.exposure.toggle_shadows(false),
@@ -11579,6 +11592,11 @@ fn draw_marks_section(
         );
         draw_mark_colour(ui, SettingsText::ShadowColour, &mut mark_colours.shadows);
         draw_mark_colour(ui, SettingsText::FocusColour, &mut mark_colours.focus);
+        draw_mark_colour(
+            ui,
+            SettingsText::FocusPointColour,
+            &mut mark_colours.focus_point,
+        );
     });
     draw_settings_note(ui, SettingsText::FocusThresholdNote);
 }
@@ -16229,6 +16247,7 @@ mod tests {
                 Command::ClipHighlights,
                 Command::ClipShadows,
                 Command::FocusMarking,
+                Command::FocusPoint,
                 Command::Compare,
                 Command::HoldImage,
                 Command::SwapImages,

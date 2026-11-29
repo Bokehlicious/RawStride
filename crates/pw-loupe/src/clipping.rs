@@ -46,12 +46,14 @@ impl MarkColour {
     }
 }
 
-/// The chosen colours for the clipping overlays and focus marking.
+/// The chosen colours for the clipping overlays, focus marking and focus point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkColours {
     pub highlights: MarkColour,
     pub shadows: MarkColour,
     pub focus: MarkColour,
+    /// The camera's focus point (ADR 0027 W9-Q9).
+    pub focus_point: MarkColour,
 }
 
 impl MarkColours {
@@ -59,6 +61,7 @@ impl MarkColours {
         highlights: MarkColour::Red,
         shadows: MarkColour::Blue,
         focus: MarkColour::Green,
+        focus_point: MarkColour::Red,
     };
 }
 
@@ -291,6 +294,11 @@ mod tests {
     /// The overlay's pixels, one `[u8; 4]` per cell.
     fn pixels(overlay: &Overlay) -> Vec<[u8; 4]> {
         overlay.rgba.as_chunks::<4>().0.to_vec()
+    }
+
+    #[test]
+    fn focus_point_colour_defaults_to_red() {
+        assert_eq!(MarkColours::DEFAULT.focus_point, MarkColour::Red);
     }
 
     #[test]

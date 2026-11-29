@@ -362,6 +362,7 @@ pub enum SettingsText {
     HighlightColour,
     ShadowColour,
     FocusColour,
+    FocusPointColour,
     HistogramHeading,
     HistogramScale,
     HistogramStandard,
@@ -436,6 +437,7 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::HighlightColour => "Clipped highlights colour",
         SettingsText::ShadowColour => "Deep shadows colour",
         SettingsText::FocusColour => "Focus marking colour",
+        SettingsText::FocusPointColour => "Focus point colour",
         SettingsText::HistogramHeading => "Histogram",
         SettingsText::HistogramScale => "Scale",
         SettingsText::HistogramStandard => "Standard",
@@ -686,6 +688,7 @@ pub fn command_text(command: Command) -> String {
         Command::ClipHighlights => "Show Clipped Highlights".to_owned(),
         Command::ClipShadows => "Show Deep Shadows".to_owned(),
         Command::FocusMarking => "Show Focus Marking".to_owned(),
+        Command::FocusPoint => "Show Focus Point".to_owned(),
         Command::FineDetails => "Show Fine Details".to_owned(),
         Command::Sharpening => "Show Sharpening".to_owned(),
         Command::Shadows => "Show Shadows".to_owned(),
@@ -796,6 +799,10 @@ mod tests {
         assert_eq!(
             settings_text(SettingsText::FocusColour),
             "Focus marking colour"
+        );
+        assert_eq!(
+            settings_text(SettingsText::FocusPointColour),
+            "Focus point colour"
         );
         assert_eq!(
             MarkColour::ALL.map(mark_colour_name),
@@ -925,6 +932,7 @@ mod tests {
                 "Show Clipped Highlights",
                 "Show Deep Shadows",
                 "Show Focus Marking",
+                "Show Focus Point",
                 "Show Fine Details",
                 "Show Sharpening",
                 "Show Shadows",
@@ -1013,6 +1021,7 @@ mod tests {
             Some("J"),
             Some("Shift+J"),
             Some("E"),
+            Some("Shift+E"),
             Some("D"),
             Some("U"),
             Some("O"),
@@ -1165,6 +1174,15 @@ mod tests {
             .and_then(|item| item.key)
             .map(key_text);
         assert_eq!(key.as_deref(), Some("E"));
+    }
+
+    #[test]
+    fn the_focus_point_menu_item_and_colour_setting() {
+        assert_eq!(command_text(Command::FocusPoint), "Show Focus Point");
+        assert_eq!(
+            settings_text(SettingsText::FocusPointColour),
+            "Focus point colour"
+        );
     }
 
     /// Fine details' menu item (ADR 0027 W2-Q4, T314).

@@ -1,4 +1,4 @@
-# T368. ADR 0027 W9a: the focus point drawn — the read asked for, the frame and the cross, the texts — Blocked
+# T368. ADR 0027 W9a: the focus point drawn — the read asked for, the frame and the cross, the texts — Open
 
 - **Why:** ADR 0027 §3.9 and W9-Q3–W9-Q7, W9-Q10, W9-Q12 (answered by the owner 2026-11-29, ADR
   0027 §4.8). T365 made the read (`MetadataWorker::read_focus_point`, `Event::FocusPointRead`),
@@ -250,3 +250,4 @@
 | 2026-11-29 | Blocked | Added; waits for T365, T366, T367, the cold read, the chain review and the owner's approval |
 | 2026-11-29 | Blocked | Cold read: the stopped worker no longer asks for a frame each time (`arrived` only with reads in flight); `request` takes a closure (`FakeSubmit` is private to `metadata.rs`'s tests) and `FakeSubmit` gets fields of its own; the `Disconnected` test called through `drain`; the request sent after the compare's `match` with the held path from `last_held_path`; the answer keyed by the asked path; derives (`Default`, `Debug`, `PartialEq`); `point.size`; `dest` from `ppp`; flip 0 and concrete 0.9 %/1.1 % cases; the JPEG-mode ratio named for the hand check; the Model reason |
 | 2026-11-29 | Blocked | Chain review (T365–T368): browsing quickly queues nothing (the inspector's 200 ms delay, at most two reads in flight), an answer stored by `request` counts as arrived, a `Failed` from an `Err` is read again once its image is shown again, a shown image's answer is never dropped, the path is used as the frame gives it, the stroke is 2 screen pixels (`/ ppp`) |
+| 2026-11-29 | Open | T367 Done; cold read and chain review already done; set to Open by the reviewer |
