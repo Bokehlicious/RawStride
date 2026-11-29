@@ -798,7 +798,7 @@ today; nothing new can go wrong for the user.
 | U16-Q5 | Order and tasks | Step **U16** in §7, one task in `pw-loupe` (`shell.rs`, `main.rs`, `shell_text.rs`), done **before ADR 0027 W8**. The page list, the page each control belongs to and Restore Defaults per page are tested without a window; the look is the owner's hand check. No `latency.ps1` (no image is drawn differently) |
 | U16-Q6 | The fonts (asked by the owner) | **Proposal: Inter (Regular) for all normal text**, in place of `Ubuntu-Light`, whose light strokes read faintly at small sizes. Camera values and file names stay in the same font as the rest; a **monospace font only where figures must line up in columns** (for example exposure values in a table), and for that the bundled `Hack` is kept rather than a third font. JetBrains Mono (or IBM Plex Mono) is a choice for the owner if `Hack` is not liked there. Each font is a bundled file under the SIL Open Font License 1.1, checked against `GPL-3.0-or-later` with the owner (ADR 0002; GR10), and adds about 0.3 MB to the program. `Hack` stays last for the arrows if the new font lacks one. Changes §2.5's "no new font" (owner, 2026-11-16). **A task of its own after U16**, since every text in the program changes width and needs its own hand check |
 
-### 6.7 Questions of step U17 (U17-Q1–U17-Q3 approved by the owner, 2026-11-28; U17-Q4–U17-Q7 wait)
+### 6.7 Questions of step U17 (U17-Q1–U17-Q3 approved by the owner, 2026-11-28; U17-Q4–U17-Q7 wait; U17-Q8–U17-Q10 decided 2026-11-29)
 
 Asked by the owner on 2026-11-28, with U16: the library in the left column (U4) looks open and
 loose. Each section (Folders, Favourites, Recent, and Tasks below them) is egui's plain collapsing
@@ -811,6 +811,10 @@ another program or from Windows.
 **The owner, 2026-11-28:** U17-Q1–U17-Q3 are approved as proposed and done first, as one task
 after U16, to see how the column looks; U17-Q4–U17-Q7 are taken up after that hand check. Until
 then a row has no icon (U17-Q3), and the tree starts at the drives as today (U4-Q2).
+
+**The owner, 2026-11-29, at T361's hand check (approved):** three changes beside T361, U17-Q8–U17-Q10
+in the table below, decided as written there. U17-Q8 and U17-Q9 and the right columns of U17-Q10
+are one task (T363); the metadata window's sections of U17-Q10 a task after it (T364).
 
 Edge cases (`docs/tasks/README.md`): batch and import do not apply. A folder of U17-Q4 that does
 not exist or cannot be read is left out, without a message, as an empty drive is shown today. A
@@ -827,6 +831,9 @@ of `settings.txt` stay as they are; the sections' open or closed state is kept a
 | U17-Q5 | The icons | **Drawn by RawStride's own code** (shapes in egui's painter), no icon set and no file: a folder, a fixed drive, a removable drive or card, a network drive, an optical drive, a computer (This PC) and the Desktop. One colour, the text's grey (dimmed with the row), so the column stays colour-neutral beside the images (§2.5); **the owner may choose a muted yellow for folders instead**. Each icon is tested to draw inside its square at 100 % and 200 % scale |
 | U17-Q6 | The Windows features | U17-Q4 needs two more features of the existing `windows-sys` crate (`Win32_UI_Shell` for `SHGetKnownFolderPath`, `Win32_System_Com` for `CoTaskMemFree`). No new crate and no new licence; a change to `crates/pw-loupe/Cargo.toml` that the owner approves here (AGENTS.md §3). The call sits beside `read_drives`, and the rest of the tree takes its result as data, so it is tested without the real folders |
 | U17-Q7 | Order and tasks | Step **U17** in §7, after U16 and before ADR 0027 W8, in two tasks: **U17a** the tree's top level (U17-Q4, U17-Q6) in `library.rs` as plain Rust, tested with folders given as data; **U17b** the look (U17-Q1–U17-Q3, U17-Q5) in `main.rs`, `shell.rs` and the text modules. The owner's hand check after U17b; no `latency.ps1` (no image is drawn differently) |
+| U17-Q8 | Favorites | *Decided by the owner, 2026-11-29.* The section and its menu items are spelt the American way, as every program text (glossary G5): **Favorites**, **Add to Favorites**, **Remove from Favorites**. Only the texts the user sees change; the keys of `settings.txt` (`library_favourites`, `favourite`) stay, so saved favorites are kept, and so do the names in the code |
+| U17-Q9 | Recent's right-click menu | *Decided by the owner, 2026-11-29.* A recent folder's right-click menu gets **Add to Favorites** first, then **Clear Recent Folders** as today. The item is greyed when the folder is already a favorite or no longer exists (Folder not found) |
+| U17-Q10 | The bands on the right | *Decided by the owner, 2026-11-29.* The inspector's sections (**Info, Metadata, Histogram**) and the preview's right column's (**Info, Zoom, Histogram, Clipping**) get U17-Q1's band in place of egui's collapsing heading, without a "…" menu; their open or closed state is kept as today. Then (a task of its own) the metadata window's sections get the same band. The small groups inside a list entry of the metadata window (**Address**, **More**) keep their heading |
 
 ## 7. Steps
 
@@ -851,7 +858,7 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **U14** | Sort order in the command bar and the contact sheet |
 | **U15** | *Addition, accepted by the owner 2026-11-21; two tasks (U15-Q8): U15a the steps between the marked, U15b the buttons:* the four buttons on a thumbnail (§2.8): where they are and which one is under the pointer worked out in plain Rust and tested without a window; drawing, clicks, hover texts and the View setting in the binary; texts in the glossary; the metadata window's steps between the marked (U15-Q9) in plain Rust with tests. Hand check: each button on a marked and an image not marked, Preview on a marked image shows only the marked, the metadata window steps only between the marked, a double click on a rotation button, a file without metadata support, the setting off and after a restart, the smallest and largest thumbnail size |
 | **U16** | *Accepted by the owner 2026-11-28 (§6.6):* the Settings window: sections in cards, two columns, a page menu on the left, the page Preview split (Marks and Histogram). Then the fonts (U16-Q6) as a task of their own |
-| **U17** | *U17-Q1–U17-Q3 accepted by the owner 2026-11-28 (§6.7):* the library's section bands, their "…" menus and the tree's rows, without icons. U17-Q4–U17-Q7 (the tree's top level, the icons, the Windows features) after that hand check |
+| **U17** | *U17-Q1–U17-Q3 accepted by the owner 2026-11-28 (§6.7):* the library's section bands, their "…" menus and the tree's rows, without icons. U17-Q4–U17-Q7 (the tree's top level, the icons, the Windows features) after that hand check. *U17-Q8–U17-Q10 decided by the owner 2026-11-29:* Favorites spelt the American way, Add to Favorites on a recent folder, the bands in the right columns and the metadata window |
 
 ### 7.1 Order: a usable version first (owner, 2026-11-12)
 
