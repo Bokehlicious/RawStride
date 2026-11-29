@@ -14,12 +14,14 @@
 //!   0007 §9): a verified temporary copy replaces the original, so everything else in the file is
 //!   preserved. The in-place write of the first milestone was removed (T211, ADR 0007 D7).
 //! - `properties`: the IPTC property table generated from the TechReference (ADR 0007 §3).
+//! - [`focus_point`]: the camera's focus point read through ExifTool (ADR 0027 W9a).
 
 pub mod date;
 pub mod edit;
 mod exiftool;
 mod fileops;
 pub mod filter_values;
+pub mod focus_point;
 pub mod iim;
 pub mod iim_read;
 mod iptc_table;
@@ -49,6 +51,7 @@ use std::path::{Path, PathBuf};
 
 pub use exiftool::{ExifTool, MIN_EXIFTOOL_VERSION, ToolVersion, exiftool_program};
 pub use filter_values::FilterValues;
+pub use focus_point::{FocusPoint, reads_focus_point};
 pub use recycle::{DeleteError, DeleteRefusal};
 pub use relocate::{MoveError, Moved};
 pub use worker::{

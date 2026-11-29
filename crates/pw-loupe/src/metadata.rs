@@ -1642,6 +1642,8 @@ impl MetadataCache {
                     }
                 }
             }
+            // The focus point's reads (ADR 0027 W9): taken by T368; none is sent before it.
+            WorkerEvent::FocusPointRead { .. } => {}
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.
             WorkerEvent::EditsWritten { id, path, result } => {

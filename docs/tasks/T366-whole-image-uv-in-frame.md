@@ -1,4 +1,4 @@
-# T366. ADR 0027 W9a: the whole image's texture coordinates in the view core's frame — Blocked
+# T366. ADR 0027 W9a: the whole image's texture coordinates in the view core's frame — Open
 
 - **Why:** ADR 0027 W9-Q3, W9-Q6, W9-Q7 (answered by the owner 2026-11-29, ADR 0027 §4.8). The
   focus point (T365) is given in the image's own pixels, in the sensor's orientation. To draw it
@@ -88,3 +88,4 @@
 | 2026-11-29 | Blocked | Added; waits for T365, the cold read, the chain review and the owner's approval |
 | 2026-11-29 | Blocked | Cold read: the file list holds (no other `Frame` literal in the workspace) and the corner values hold; "flip 1" became flip 0 (the test `SIZE`), the next image's value given (the zoom is kept by `go`), the Error case tested, the tests named and placed, how `focus_state` gets its `Reading` written in |
 | 2026-11-29 | Blocked | Chain review (T365–T368): `focus_state`'s `focus_none` check stays first |
+| 2026-11-29 | Open | T365 Done; cold read and chain review already done; set to Open by the reviewer |

@@ -25,6 +25,7 @@
 //! - [`MetadataWorker::read_metadata`] reads and reconciles all metadata of one image
 //!   ([`ExifTool::read_metadata`]) and answers with [`Event::MetadataRead`].
 //! - [`MetadataWorker::read_filter_values`] reads the reconciled filter values for many images.
+//! - [`MetadataWorker::read_focus_point`] reads the camera's focus point (ADR 0027 W9a).
 //! - [`MetadataWorker::write_edits`] writes the editor's edits through
 //!   [`ExifTool::write_edits_safely`] and answers with [`Event::EditsWritten`]. It fails as a
 //!   rating write does: [`WriteError::NoJournal`] without a setup, [`WriteError::ExifToolTooOld`]
@@ -90,7 +91,7 @@ use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_tool, write_key,
 };
-use crate::{ExifTool, FilterValues, Rating, Result, WriteError};
+use crate::{ExifTool, FilterValues, FocusPoint, Rating, Result, WriteError};
 
 const REQUEST_CAPACITY: usize = 8;
 
@@ -192,6 +193,13 @@ pub enum Event {
         path: PathBuf,
         result: std::result::Result<MetadataRead, String>,
     },
+    /// The answer to [`MetadataWorker::read_focus_point`] (ADR 0027 W9, T365): the point, `None`
+    /// when the file has none, or the error as text.
+    FocusPointRead {
+        id: RequestId,
+        path: PathBuf,
+        result: std::result::Result<Option<FocusPoint>, String>,
+    },
     /// The answer to [`MetadataWorker::write_edits`] (T98).
     EditsWritten {
         id: RequestId,
@@ -254,6 +262,10 @@ enum Request {
         orientation: u16,
     },
     ReadMetadata {
+        id: RequestId,
+        path: PathBuf,
+    },
+    ReadFocusPoint {
         id: RequestId,
         path: PathBuf,
     },
@@ -415,6 +427,17 @@ impl MetadataWorker {
     pub fn read_metadata(&mut self, path: PathBuf) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::ReadMetadata { id, path })?;
+        Ok(id)
+    }
+
+    /// Queues a focus point read without blocking (ADR 0027 W9-Q2). The worker's own process
+    /// runs it after every earlier write and answers with [`Event::FocusPointRead`].
+    pub fn read_focus_point(
+        &mut self,
+        path: PathBuf,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::ReadFocusPoint { id, path })?;
         Ok(id)
     }
 
@@ -1061,6 +1084,16 @@ fn handle(
             };
             Event::MetadataRead { id, path, result }
         }
+        Request::ReadFocusPoint { id, path } => {
+            let result = match running {
+                Some(running) => running
+                    .tool
+                    .read_focus_point(&path)
+                    .map_err(|e| e.to_string()),
+                None => Err(unavailable()),
+            };
+            Event::FocusPointRead { id, path, result }
+        }
         Request::WriteEdits { id, path, edits } => handle_write(
             running,
             unavailable,
@@ -1566,6 +1599,7 @@ mod tests {
                 Ok(Event::RatingWritten { .. }) => panic!("unexpected write result"),
                 Ok(
                     other @ (Event::MetadataRead { .. }
+                    | Event::FocusPointRead { .. }
                     | Event::FilterValuesRead { .. }
                     | Event::OrientationWritten { .. }
                     | Event::EditsWritten { .. }
@@ -2617,6 +2651,7 @@ mod tests {
                 | Event::RatingWritten { id, .. }
                 | Event::OrientationWritten { id, .. }
                 | Event::MetadataRead { id, .. }
+                | Event::FocusPointRead { id, .. }
                 | Event::EditsWritten { id, .. }
                 | Event::Moved { id, .. }
                 | Event::MovedBack { id, .. }
@@ -3129,6 +3164,62 @@ mod tests {
             let mut worker = start(Arc::new(NoImageCheck), journal.path());
 
             let result = metadata_result(&mut worker, &folder.path().join("saknas.jpg"));
+
+            assert!(result.is_err(), "{result:?}");
+        }
+
+        fn focus_point_result(
+            worker: &mut MetadataWorker,
+            path: &Path,
+        ) -> std::result::Result<Option<FocusPoint>, String> {
+            let id = worker
+                .read_focus_point(path.to_path_buf())
+                .expect("request should be accepted");
+            match next_event(worker) {
+                Event::FocusPointRead {
+                    id: event_id,
+                    path: event_path,
+                    result,
+                } => {
+                    assert_eq!(event_id, id);
+                    assert_eq!(event_path, path);
+                    result
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+
+        #[test]
+        fn read_focus_point_skips_jpeg_paths() {
+            let folder = TempDir::new("focus-point-jpeg");
+            let journal = TempDir::new("focus-point-jpeg-journal");
+            let image = jpeg(folder.path());
+            let mut worker = start(Arc::new(NoImageCheck), journal.path());
+
+            assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
+            // ExifTool would return an error for a missing file if the read reached it.
+            std::fs::remove_file(&image).expect("remove the JPEG");
+            assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
+        }
+
+        #[test]
+        fn read_focus_point_of_arw_without_sony_tags_has_no_point() {
+            let folder = TempDir::new("focus-point-no-tags");
+            let journal = TempDir::new("focus-point-no-tags-journal");
+            let image = folder.path().join("bild.arw");
+            std::fs::write(&image, jpeg_fixture::SMALL).expect("write the JPEG as an ARW");
+            let mut worker = start(Arc::new(NoImageCheck), journal.path());
+
+            assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
+        }
+
+        #[test]
+        fn read_focus_point_of_a_missing_arw_is_an_error() {
+            let folder = TempDir::new("focus-point-missing");
+            let journal = TempDir::new("focus-point-missing-journal");
+            let mut worker = start(Arc::new(NoImageCheck), journal.path());
+
+            let result = focus_point_result(&mut worker, &folder.path().join("saknas.arw"));
 
             assert!(result.is_err(), "{result:?}");
         }

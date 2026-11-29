@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T365](T365-sony-focus-point-read.md) | ADR 0027 W9a: the Sony focus point read on the metadata worker | Open | Opus |
-| [T366](T366-whole-image-uv-in-frame.md) | ADR 0027 W9a: the whole image's texture coordinates in the view core's frame | Blocked | Opus |
+| [T366](T366-whole-image-uv-in-frame.md) | ADR 0027 W9a: the whole image's texture coordinates in the view core's frame | Open | Opus |
 | [T367](T367-focus-point-key-menu-setting-colour.md) | ADR 0027 W9a: the focus point's key, menu item, setting and colour | Blocked | Opus |
 | [T368](T368-focus-point-drawing.md) | ADR 0027 W9a: the focus point drawn | Blocked | Opus |
 
