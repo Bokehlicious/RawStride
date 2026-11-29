@@ -87,10 +87,14 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T365](T365-sony-focus-point-read.md) | ADR 0027 W9a: the Sony focus point read on the metadata worker | Open | Opus |
+| [T366](T366-whole-image-uv-in-frame.md) | ADR 0027 W9a: the whole image's texture coordinates in the view core's frame | Blocked | Opus |
+| [T367](T367-focus-point-key-menu-setting-colour.md) | ADR 0027 W9a: the focus point's key, menu item, setting and colour | Blocked | Opus |
+| [T368](T368-focus-point-drawing.md) | ADR 0027 W9a: the focus point drawn | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T365 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T369 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
