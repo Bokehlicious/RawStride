@@ -94,14 +94,18 @@ folder and a code read):
 
 - **The number of tags** with `-j -a -G1`: Sony ILCE-1 ARW 303 (110 of them in the group Sony),
   Panasonic RW2 237, Fujifilm RAF 184, a phone DNG 101, a Sony JPEG 232, a TIFF saved by an image
-  editor 307 (with its XMP, IPTC and ICC profile). One read takes about 40 ms per ARW in a running
+  editor 307 (with its XMP, IPTC and ICC profile). **Corrected by the reviewer while writing T369
+  (2026-11-29):** without the copy number (group family 4) ExifTool's JSON gives a tag repeated
+  within one group only once; with `-j -a -G0:1:4` the ILCE-1 ARW has 316 tags (keys such as
+  `EXIF:IFD0:Copy1:SubfileType`) and the Sony JPEG 245, so A1-Q3's "none is lost" needs `:4`. One read takes about 40 ms per ARW in a running
   ExifTool (24 ARW files in 1.3 s, 0.36 s of it the program's start).
 - **The groups** (group 1): the maker note's groups have makers' own names (Sony with SR2,
   SR2SubIFD and SR2DataIFD1–9; Panasonic; FujiFilm and RAF), which only group 0 (`MakerNotes`)
   marks as maker notes: `-G0:1` gives keys such as `MakerNotes:Sony:FocusMode`. File's tags are
   in two group-1 groups, `System` (file name, folder, size, dates, permissions; the access date
   changes at every read) and `File` (type, MIME type, image size of a JPEG). The group `ExifTool`
-  holds only ExifTool's version.
+  holds ExifTool's version and, for a file it cannot read, its `Error` (a file of random bytes:
+  "File format error"; then only the `System` tags besides).
 - **The values:** strings, numbers, and **lists** as JSON arrays (the TIFF's
   `XMP-xmpMM:HistoryAction`); values up to about 400 characters (Fujifilm's lens correction
   parameters, an ICC profile's copyright). Binary data is given as `(Binary data 578292 bytes,
@@ -114,7 +118,7 @@ folder and a code read):
 
 | # | Question | Answer (as proposed) |
 |---|---|---|
-| A1-Q1 | What is read | Every tag ExifTool knows in the image file: `-j -a -G0:1`, print conversion (no `-n`), no unknown tags (`-u`), no binary data extracted (`-b`). `SourceFile` and the group `ExifTool` (its version) are dropped; `System` is kept as part of File. |
+| A1-Q1 | What is read | Every tag ExifTool knows in the image file: `-j -a -G0:1`, print conversion (no `-n`), no unknown tags (`-u`), no binary data extracted (`-b`). `SourceFile` and the group `ExifTool` (its version) are dropped; `System` is kept as part of File. **Changed by the owner, 2026-11-29 (after the reviewer's check while writing T369):** `-G0:1:4`, so a repeated tag is not lost (A1-Q3); of the group `ExifTool` only `ExifToolVersion` is dropped, so its `Error` and `Warning` about the file are shown as rows. |
 | A1-Q2 | Which files | Every file the folder shows (ARW, RW2, RAF, DNG, JPEG, TIFF, …); no filter on the extension, unlike the focus point. |
 | A1-Q3 | The values | A list is one row, its parts joined with ", "; a long value wraps; binary data is shown as `(binary data, {n} bytes)` with the number as ExifTool gives it; a tag repeated within one group is a row of its own (none is lost). |
 | A1-Q4 | When it goes wrong | A missing or damaged file gives the error as text; a file ExifTool does not know gives only the File groups. |
@@ -125,7 +129,7 @@ folder and a code read):
 | A2-Q5 | Cache | One cache shared by the inspector and the preview, the last 64 lists (A-Q11); another folder empties it; a file whose modified time or size has changed is read again; when RawStride itself writes to the shown image (for example a rating in a JPEG or a TIFF), it is read again while the section is open. |
 | A2-Q6 | Look | Two columns, name and value; the names in the label colour of the Metadata section; a value can be selected and copied with Ctrl+C. |
 | A3-Q1 | Image Size | `pw-raw`'s width and height as they are, the same as ExifTool's Image Size in the list (the sensor image with its borders, for example 8672 × 5784), not turned by the orientation; written `8672 × 5784`. Exif's own pixel size is not used. No change in `pw-raw`. |
-| A3-Q2 | Exposure Compensation | One decimal with a decimal comma: `+0,7 EV`, `-1,3 EV`, `0 EV`. A value 0 is shown; only a missing value gives no row (U2-Q2). |
+| A3-Q2 | Exposure Compensation | One decimal with a decimal comma: `+0,7 EV`, `-1,3 EV`, `0 EV`. A value 0 is shown; only a missing value gives no row (U2-Q2). **Changed by the owner, 2026-11-29:** a **decimal point**, as Info's other numbers have had since T116/T117 (`24.5 mm`, `f/2.8`): `+0.7 EV`, `-1.3 EV`, `0 EV`; the sign is that of the rounded value. |
 | A3-Q3 | The order in Info | Exposure Compensation after ISO; Image Size last, after Taken. |
 
 ## 4. Steps
