@@ -56,7 +56,7 @@ const X_DEFAULT: &str = "x-default";
 const CONTACT_INFO: &str = "Iptc4xmpCore:CreatorContactInfo";
 
 /// A section of the metadata window's form (ADR 0017 §2.3.1, U10-Q1, U10-Q6), in the order of the
-/// form; each is a collapsible heading.
+/// form; each has a band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EditorSection {
     Content,

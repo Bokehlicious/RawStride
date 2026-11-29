@@ -220,9 +220,9 @@ Every other property already uses IPTC's English name in both languages.
 | Olösta konflikter / Konflikter / olöst | Unresolved Conflicts / Conflicts / unresolved | |
 | Varningar, Meddelanden | Warnings, Notices | |
 | Övrig metadata | Other Metadata | |
-| – | Content, Creator and Rights, Time and Place, Assignment | the metadata window's section headings (ADR 0017 U10-Q1); added by T123 |
-| – | Rating and Label | the sixth section heading of the metadata window (ADR 0017 U10-Q1, U10c); added by T124. Its buttons use the terms of §2 (No stars, 1 star / {n} stars, Reject, the label names, No label) |
-| – | Licence (PLUS) | the section heading of the PLUS release fields, Data Mining and Digital Source Type, between Assignment and Rating and Label (ADR 0017 U10-Q1, U10d-Q6); added by T128. Its field names are IPTC's (§1, `property_label`) |
+| – | Content, Creator and Rights, Time and Place, Assignment | the metadata window's sections (ADR 0017 U10-Q1); added by T123. Each section has a band with "+" / "−" and no "…" menu (U17-Q10, T364) |
+| – | Rating and Label | the sixth section of the metadata window (ADR 0017 U10-Q1, U10c); added by T124. Its band has "+" / "−" and no "…" menu (U17-Q10, T364). Its buttons use the terms of §2 (No stars, 1 star / {n} stars, Reject, the label names, No label) |
+| – | Licence (PLUS) | the section of the PLUS release fields, Data Mining and Digital Source Type, between Assignment and Rating and Label (ADR 0017 U10-Q1, U10d-Q6); added by T128. Its band has "+" / "−" and no "…" menu (U17-Q10, T364). Its field names are IPTC's (§1, `property_label`) |
 | – | Unknown value: {value} | the extra entry of a choice list for a value of the file outside its vocabulary (U10d-Q4); added by T128 |
 | – | {field} {value} is not in the PLUS list | the warning of a PLUS choice-list value outside its vocabulary (ADR 0007 §11); added by T128 |
 | – | None, Not Applicable, Unlimited Model Releases, Limited or Incomplete Model Releases | the choices of Model Release Status (`MR-NON`, `MR-NAP`, `MR-UMR`, `MR-LMR`), the PLUS vocabulary's own labels (U10d-Q3); added by T128 |

@@ -38,7 +38,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   "−" to open or close them; Refresh and Clear Recent Folders are on the "…" menu of their band.
   The folder tree and the folder lists use rows of the column's whole width, which can also be
   reached and opened from the keyboard.
-- The inspector's and the preview column's sections have the same bands as the left column.
+- The inspector's and the preview column's sections, and the metadata window's, have the same
+  bands as the left column.
   "Favourites" is now spelt "Favorites", and a recent folder's right-click menu also has Add
   to Favorites.
 

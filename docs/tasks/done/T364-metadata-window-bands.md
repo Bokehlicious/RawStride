@@ -1,4 +1,4 @@
-# T364. ADR 0017 U17-Q10: the metadata window's section bands — Open
+# T364. ADR 0017 U17-Q10: the metadata window's section bands — Done
 
 - **Why:** ADR 0017 §6.7, U17-Q10 (decided by the owner 2026-11-29 at T361's hand check). After
   T363 the library and both right columns draw their sections under T361's band; the metadata
@@ -66,3 +66,5 @@
 | 2026-11-29 | Blocked | Added after U17-Q10 (owner, 2026-11-29, at T361's hand check); waits for its cold read and for T363 |
 | 2026-11-29 | Blocked | Cold read: line numbers right; nesting, heights and palette work as written. Decided by the reviewer: `has_focus` a local bool not used further (the central loop takes only Escape while the window is open); a band's toggle closes an open "▼" value list, which takes a plain Enter wherever the focus is; titles in capitals; 2 points after every closed band; the doc comments, also `EditorSection`'s in `editor.rs` (added to the files); glossary rows 223 and 224; the asserts in the existing band-menu test. Waits for T363 |
 | 2026-11-29 | Open | T363 Done and hand-checked by the owner 2026-11-29; cold read done above |
+| 2026-11-29 | Ready for review | Reused the section band in the metadata window, closed open value lists on band toggles, and extended the menu test to every editor section. The owner's hand check covers one and two columns, disabled Rating and Label, and the light theme. |
+| 2026-11-29 | Done | Reviewed: points 1–5 and the test as written. Reviewer: the glossary's row Licence (PLUS) also says its band has "+" / "−" and no "…" (a section the task text left out). `.\tools\check.ps1` all OK, 3010 passed, 0 failed, 116 ignored; no clippy warnings (only the incremental cache's hard-link warnings). `docs/test-inventory.md` updated by the agent (no new test). CHANGELOG line extended. No leftovers. Awaits the owner's hand check (one column and two, a disabled Rating and Label, the light theme) |

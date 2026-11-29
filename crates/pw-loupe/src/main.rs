@@ -12008,7 +12008,7 @@ fn draw_window_form(
             rating_enabled,
             values,
         );
-        // Kept: its height for the next frame's split, its header's click, its rating button.
+        // Kept: its height for the next frame's split, its band's toggle, its rating button.
         heights.insert(section, response.height);
         if response.clicked {
             toggled.push(section);
@@ -12133,18 +12133,17 @@ fn draw_window_form(
 
 /// What one section of the metadata window's form reports after it was drawn (T304).
 struct SectionResponse {
-    /// Its height in points, header and body.
+    /// Its height in points, band and body.
     height: f32,
-    /// Its header was clicked.
+    /// Its band was clicked.
     clicked: bool,
     /// The rating or label button pressed (Rating and Label only, T124).
     rating: Option<RatingKey>,
 }
 
-/// One section of the metadata window's form (T107, T124, T128; U10b, T278, T304): a collapsible
-/// heading, open or collapsed as `shell` has it, and in it the items `layout` shows, in its order
-/// (`draw_window_form`). Drawn inside `push_id(section)`, so its widgets keep their ids in either
-/// of two columns.
+/// One section of the metadata window's form (T107, T124, T128; U10b, T278, T304, T364): a band
+/// with the open or collapsed state from `shell` and, when open, the items `layout` shows in its
+/// order (`draw_window_form`). The section's id scope keeps its widgets' ids in either column.
 #[allow(clippy::too_many_arguments)] // one section of the window's form, its state and two flags
 fn draw_window_section(
     ui: &mut egui::Ui,
@@ -12166,34 +12165,50 @@ fn draw_window_section(
     let mut rating_choice = None;
     let drawn = ui.push_id(("metadata-window-section", section), |ui| {
         ui.add_enabled_ui(section_enabled, |ui| {
-            egui::CollapsingHeader::new(editor_text(&EditorText::SectionHeading(section)))
-                .id_salt(("metadata-window-section", section))
-                .open(Some(shell.editor_section(section) == ColumnState::Open))
-                .show(ui, |ui| {
-                    if section == EditorSection::RatingLabel {
-                        rating_choice = draw_rating_buttons(ui, rating);
-                    }
-                    for item in layout.shown_items(section) {
-                        match item {
-                            EditorItem::Field(_) | EditorItem::ContactInfo => {
-                                // `draw_window_field` draws "Creator's Contact Info" once,
-                                // before the first contact field.
-                                for field in item.fields() {
-                                    draw_window_field(ui, &mut state.form, field, errors, values);
-                                }
-                            }
-                            EditorItem::List(list) => {
-                                draw_structure_list(ui, &mut state.form, list);
+            let section_state = shell.editor_section(section);
+            let mut has_focus = false;
+            let band = draw_library_band(
+                ui,
+                BandSection::Editor(section),
+                section_state,
+                &editor_text(&EditorText::SectionHeading(section)),
+                "",
+                &palette(shell.theme),
+                &mut has_focus,
+            );
+            if band.toggled {
+                *values.list = None;
+            }
+            if section_state == ColumnState::Collapsed {
+                ui.add_space(2.0);
+            } else {
+                ui.add_space(PANEL_ROW_SPACING);
+                if section == EditorSection::RatingLabel {
+                    rating_choice = draw_rating_buttons(ui, rating);
+                }
+                for item in layout.shown_items(section) {
+                    match item {
+                        EditorItem::Field(_) | EditorItem::ContactInfo => {
+                            // `draw_window_field` draws "Creator's Contact Info" once,
+                            // before the first contact field.
+                            for field in item.fields() {
+                                draw_window_field(ui, &mut state.form, field, errors, values);
                             }
                         }
+                        EditorItem::List(list) => {
+                            draw_structure_list(ui, &mut state.form, list);
+                        }
                     }
-                })
+                }
+                ui.add_space(PANEL_ROW_SPACING);
+            }
+            band.toggled
         })
         .inner
     });
     SectionResponse {
         height: drawn.response.rect.height(),
-        clicked: drawn.inner.header_response.clicked(),
+        clicked: drawn.inner,
         rating: rating_choice,
     }
 }
@@ -14092,6 +14107,7 @@ enum BandSection {
     PreviewZoom,
     PreviewHistogram,
     PreviewClipping,
+    Editor(EditorSection),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14112,7 +14128,8 @@ fn band_menu(section: BandSection) -> &'static [BandItem] {
         | BandSection::PreviewInfo
         | BandSection::PreviewZoom
         | BandSection::PreviewHistogram
-        | BandSection::PreviewClipping => &[],
+        | BandSection::PreviewClipping
+        | BandSection::Editor(_) => &[],
     }
 }
 
@@ -14159,7 +14176,7 @@ struct BandResponse {
     item: Option<BandItem>,
 }
 
-/// Draws a section band in the library, Tasks, inspector or preview column.
+/// Draws a section band in the library, Tasks, inspector, preview column or metadata window.
 fn draw_library_band(
     ui: &mut egui::Ui,
     section: BandSection,
@@ -15713,7 +15730,7 @@ fn main() -> ExitCode {
 mod tests {
     #[test]
     fn library_band_menus_follow_the_section() {
-        use super::{BandItem, BandSection, band_menu};
+        use super::{BandItem, BandSection, EditorSection, band_menu};
 
         assert_eq!(band_menu(BandSection::Folders), &[BandItem::Refresh]);
         assert_eq!(band_menu(BandSection::Recent), &[BandItem::ClearRecent]);
@@ -15726,6 +15743,9 @@ mod tests {
         assert!(band_menu(BandSection::PreviewZoom).is_empty());
         assert!(band_menu(BandSection::PreviewHistogram).is_empty());
         assert!(band_menu(BandSection::PreviewClipping).is_empty());
+        for section in EditorSection::ALL {
+            assert!(band_menu(BandSection::Editor(section)).is_empty());
+        }
     }
 
     #[test]
