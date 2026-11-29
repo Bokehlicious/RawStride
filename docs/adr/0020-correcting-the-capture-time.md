@@ -137,6 +137,28 @@ model already tell them apart.
 | C1-Q4 | The filter's Camera | A body with a serial number is the camera text followed by the number in parentheses, `Canon EOS-1D X Mark II (043011000327)`, made by a text function (rule 13); "contains X-T30" still finds every X-T30 body. A serial number without make and model gives no Camera value. A body that writes the number in one file type and not in another (for example RAW and not JPEG) is two values in the list: a known limit, taken up again by C4's grouping by camera |
 | C1-Q5 | Tasks | A chain of two layers: `pw-raw` (the field and its tests, also on the test files), then `pw-loupe` (the Info row, the filter's Camera, the texts and the glossary); the owner's short hand check of Info and the filter after the second |
 
+### 3.2 C2's questions (answered by the owner, 2026-11-29: every proposal approved)
+
+**The survey (2026-11-29, a code read):** nothing in RawStride reads XMP `exif:DateTimeOriginal`
+yet. Info's Taken row and the sort by capture time take the embedded value from `pw_raw::inspect`
+(the sort's capture reader, which also gives the filter's Capture Date, ADR 0022); the date
+variables (ADR 0017 U13b) and the Date Created suggestion (ADR 0007 §7) take it from `pw-metadata`'s
+ExifTool read (`read.rs`). The folder's batch read (`read_folder_values`), which reads the ratings
+and `XMP-tiff:Orientation` in one ExifTool call (ADR 0024 O1), is where the XMP value is added.
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| C2-Q1 | Where the XMP time is read | In the folder's batch read, in the same ExifTool call as the ratings and the orientation: `XMP-exif:DateTimeOriginal` from the sidecar (RAW) or from the file's embedded XMP (JPEG, TIFF, DNG). Read again when the folder is opened again and on Reload Folder (F5). Without ExifTool the embedded time is used, as before |
+| C2-Q2 | The value's form | `YYYY-MM-DDThh:mm[:ss[.fraction]][zone]` is taken; missing seconds are 00. A date alone, a malformed value or one of only zeros is ignored: the embedded time is used, with no notice |
+| C2-Q3 | When it is "corrected" | The XMP time is used whenever it is there, also when it equals the embedded one. It is shown as corrected only when its date and local time, to the second, differ from the embedded DateTimeOriginal; sub-seconds and zone do not count (DxO PhotoLab, §2.6). The same rule for every file type, and no conflict notice. After C3 a JPEG's, TIFF's or DNG's Exif and XMP times are equal, so a correction RawStride made in the file shows no "corrected" (the original is overwritten, C-Q9) |
+| C2-Q4 | An XMP time and no embedded one | The XMP time is used, shown without "corrected" (there is no original to show) |
+| C2-Q5 | Info | The Taken row shows the time in use; a corrected one as `2026-10-30 15:03:12 (corrected)` with the tooltip `Camera time: 2026-10-30 14:03:12`. The texts by functions in `inspector_text.rs` (rule 13), the terms in the glossary. Until the folder read has come back the embedded time is shown, and it changes when the read arrives (as the orientation in ADR 0024 O1) |
+| C2-Q6 | Sorting and the filter | The sort by capture time and the filter's Capture Date (ADR 0022) use the time in use; both wait for the folder read, as the sort by rating does (U14-Q4). Times are compared as local time without the zone, as before |
+| C2-Q7 | The date variables and the Date Created suggestion | `read.rs` takes the XMP time before the Exif one; sub-seconds and zone from the XMP value when it has them, otherwise SubSecTimeOriginal and OffsetTimeOriginal as before |
+| C2-Q8 | The import | The folder and file name templates (`pw-ingest`) keep reading the embedded time from the source (a memory card has no sidecars; a shift at import is §5, C-Q11): a known limit. The import's metadata template with `{date}` follows C2-Q7 |
+| C2-Q9 | Changes while the folder is open | A sidecar another program changes is read on Reload Folder (F5). Updating the kept value after RawStride's own write is C5's (in its step's row) |
+| C2-Q10 | Tasks | A chain: `pw-metadata` (the batch read, the value's parsing, the "corrected" rule, `read.rs`), then `pw-loupe` (the kept times, the sort and the filter), then `pw-loupe` (the Info row, the texts and the glossary); all Opus; a cold read each and a chain review; the owner's short hand check after the last, on a copy with a changed sidecar the reviewer prepares; no `latency.ps1` (the view is not changed) |
+
 ## 4. Steps
 
 Each step ends with `.\tools\check.ps1`; the owner's hand check comes after C5.
