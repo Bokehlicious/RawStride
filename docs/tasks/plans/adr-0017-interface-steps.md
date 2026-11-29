@@ -10,6 +10,10 @@ test with (ADR 0017 §7, §7.2). The rows of U10b, U8 and U13 below are kept up 
 and U17 (the library's bands and rows, T361), ADR 0017 §6.6 and §6.7; their rows are in
 [`adr-0018-0025-steps.md`](adr-0018-0025-steps.md), order 2d, before ADR 0027 W8.
 
+**Added by the owner on 2026-11-29:** U18 (the Style Lab in the debug build, T378) and U19 (a
+fresher look chosen with it), ADR 0017 §6.8; their rows are in
+[`adr-0018-0025-steps.md`](adr-0018-0025-steps.md), order 6, after ADR 0020 C2.
+
 ADR 0017 was accepted by the owner on 2026-11-12 and amended on 2026-11-13. Its steps are U0–U14
 (§7); stage A, the usable version, is U1, U2 and U3 plus previous/next in today's `M` window (the
 first part of U12, §7.1). Each step becomes one or more tasks here, written when the step before

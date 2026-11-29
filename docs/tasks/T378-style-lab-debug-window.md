@@ -1,0 +1,136 @@
+# T378. ADR 0017 U18: the Style Lab, a window in the debug build only — Blocked: waits for T377
+
+- **Why:** ADR 0017 §6.8 (U18, the owner, 2026-11-29). The owner finds the interface dull and
+  wants to try colours, borders, corners and spacing by looking, not by reading proposals. The
+  Style Lab is a window that exists only in a debug build (`cargo run`, `debug_assertions`). Its
+  controls change the program's look while it runs, nothing is saved, and a button copies the
+  chosen values as text. Those values become the questions of step U19 (the new look), which is
+  written after this task's hand check. A release build (the installed program, the MSI) looks and
+  behaves as today: it has no window, no key, no override and no static of the lab; only the plain
+  value types and the two `…_from` functions below are compiled into it, with `None` for the lab.
+- **What the reviewer checked (2026-11-29, a code read and a cold read):**
+  - `crates/pw-loupe/src/shell.rs`: `pub struct Palette` (about line 370, 14 `Color32` fields:
+    `panel`, `card`, `extreme`, `inactive`, `hovered`, `active`, `text`, `weak_text`, `border`,
+    `accent`, `selection`, `selection_text`, `warning`, `error`); `const fn grey` (line 398);
+    `pub fn palette(theme: Theme) -> Palette` (about line 403); `pub fn settings_card(palette:
+    &Palette)` (about line 441, corner radius 4, a 1.0 stroke); `pub mod image_area` (about line
+    450) with the consts `BACKGROUND` (0x20), `CELL` (0x40), `TEXT`, `WEAK_TEXT`, `MARKED` and the
+    thumbnail buttons' colours; `pub fn visuals(theme: Theme) -> egui::Visuals` (about line 546)
+    builds egui's visuals from `palette(theme)`. Tests: `visuals_use_the_palette` (about line
+    1553), the contrast tests and `non_text_pairs` (about lines 663–675) read `palette` and the
+    consts. `lib.rs` re-exports shell's names at about lines 174–185.
+  - `crates/pw-loupe/src/main.rs`: `const BACKGROUND = image_area::BACKGROUND` (line 185),
+    `const MARKED_BLUE = image_area::MARKED` (line 192), `const MARKED_FILL` (line 193). Their
+    uses: `BACKGROUND` at about lines 4809, 7898, 10691, 10754; `MARKED_FILL` at about line 13963;
+    `image_area::CELL` at about line 13965, both in `paint_cell` (about line 13947, already
+    `#[allow(clippy::too_many_arguments)]`, called at about lines 4973 and 7918). `MARKED_BLUE`
+    as `Stroke::new(2.0, MARKED_BLUE)` at about lines 14030 and 14038 (a marked cell's frame) and
+    at about lines 7942 (the compare's dashed held frame) and 10891 (the compare's current frame).
+    `palette(…)` is called per frame at about lines 2631 and 9937 (`self.settings.shell.theme`)
+    and 7591, 12318, 14433, 14540, 14946 (`shell.theme`); the library's bands use
+    `colours.extreme` and `colours.accent` (about line 14361). The visuals are set once, in
+    `eframe::run_native`'s closure (about line 15816): `set_visuals_of` for both themes, then
+    `all_styles_mut(apply_text_sizes)`. `App::ui` (about line 15295) draws the one viewport, so a
+    window drawn there shows over the contact sheet and the preview alike. The `use pw_loupe::{…}`
+    list is at about lines 72–80.
+  - egui 0.37: `Context::set_visuals_of` (replaces the whole `style.visuals`), `all_styles_mut`,
+    `copy_text(String)`, `Ui::color_edit_button_srgba(&mut Color32)`, `WidgetVisuals`'s
+    `corner_radius` and `bg_stroke`; egui's dark widgets have `corner_radius` 6 for `inactive`,
+    `hovered`, `active` and `open` and 4 for `noninteractive`; `Spacing::default()` has
+    `item_spacing` `vec2(8.0, 3.0)` and `button_padding` `vec2(8.0, 2.0)`. No new dependency.
+  - `Ctrl+Shift+F12` is not in `keymap.rs` and not used anywhere in `pw-loupe`.
+- **Crates:** `pw-loupe`. **Files:** `crates/pw-loupe/src/style_lab.rs` (new),
+  `crates/pw-loupe/src/lib.rs`, `crates/pw-loupe/src/shell.rs`, `crates/pw-loupe/src/main.rs`,
+  `docs/test-inventory.md` (rule 12), and this task's own file (status and log).
+- **Model:** Opus — a design across the whole shell's look (a process-wide override read by the
+  palette and the image area), code gated so a release build has neither it nor a warning, and
+  `main.rs` is about 19,800 lines.
+- **What:**
+  1. **The image area's colours** (`shell.rs`, `image_area`): `pub struct ImageAreaColours {
+     background, cell, marked, marked_fill }` (`Color32`, `Clone`, `Copy`, `PartialEq`, `Debug`)
+     with `pub const fn today() -> Self` giving `BACKGROUND`, `CELL`, `MARKED` and today's
+     `MARKED_FILL`, which moves from `main.rs` into `image_area` with its value. The consts stay
+     for the tests that name them.
+  2. **The values** (`style_lab.rs`, new, plain Rust): `pub struct LabValues` with `dark: Palette`,
+     `light: Palette`, `image: ImageAreaColours`, `corner_radius: u8`, `border_width: f32`,
+     `marked_width: f32`, `item_spacing: egui::Vec2`, `button_padding: egui::Vec2`.
+     `impl Default for LabValues` gives exactly today's values: the palettes from
+     `shell::palette_today` (point 4), `ImageAreaColours::today()`, `corner_radius: 6`,
+     `border_width: 1.0`, `marked_width: 2.0`, `item_spacing: vec2(8.0, 3.0)`, `button_padding:
+     vec2(8.0, 2.0)`. So the program looks the same until a control is moved.
+  3. **The pure functions** (`style_lab.rs`):
+     - `pub fn palette_from(theme: Theme, lab: Option<&LabValues>) -> Palette`: the lab's palette
+       of that theme, or `palette_today(theme)`;
+     - `pub fn image_area_from(lab: Option<&LabValues>) -> ImageAreaColours`;
+     - `pub fn apply_shapes(style: &mut egui::Style, lab: &LabValues)`: on the widget states
+       `inactive`, `hovered`, `active` and `open`, `corner_radius` and the `bg_stroke` width; on
+       `noninteractive`, the `bg_stroke` width only (the separators); `spacing.item_spacing` and
+       `spacing.button_padding`. Nothing else: not `fg_stroke`, `window_stroke`, the selection,
+       `noninteractive`'s radius or `settings_card`. This is the only place the lab's shapes and
+       spacing are applied; `visuals()` reads the lab only through `palette`;
+     - `pub fn values_text(lab: &LabValues) -> String`: every value on its own line as Rust, in
+       the order of the struct, with the struct's path as the name: `dark.panel: grey(0x26)`,
+       `dark.accent: Color32::from_rgb(0x4c, 0x8d, 0xff)`, `image.marked_fill:
+       Color32::from_rgba_premultiplied(…)`, `corner_radius: 6`, `item_spacing: vec2(8.0, 3.0)`.
+       A grey colour (r = g = b, opaque) is written `grey(0x..)`.
+  4. **Today's palette** (`shell.rs`): today's body of `palette` becomes `pub(crate) fn
+     palette_today(theme: Theme) -> Palette` (and `grey` `pub(crate)` if `style_lab` uses it);
+     `pub fn palette(theme)` returns `style_lab::palette_from(theme, style_lab::current().as_ref())`.
+     Nothing is written twice.
+  5. **The override** (`style_lab.rs`): `pub fn current() -> Option<LabValues>`. In a debug build
+     it reads `#[cfg(debug_assertions)] static LAB: RwLock<Option<LabValues>>` (a poisoned lock
+     is read as `None`, no `unwrap`, rule 4); a `#[cfg(not(debug_assertions))]` body returns `None`.
+     `#[cfg(debug_assertions)] pub fn set(values: Option<LabValues>)`. `apply_shapes`,
+     `values_text`, `set`, the `RwLock` import and their re-exports in `lib.rs` and imports in
+     `main.rs` carry `#[cfg(debug_assertions)]`, so a release build has no unused item or import.
+     No test calls `set` (the shell's tests read `palette` and run in parallel).
+  6. **Read through the override** (`main.rs`): the four `BACKGROUND` uses read
+     `image_area_from(current().as_ref()).background`; `paint_cell` gets one more parameter,
+     `image: &ImageAreaColours`, read once per frame by its two callers, for `marked_fill`,
+     `cell` and the marked frame. The marked cell's frame (about lines 14030 and 14038) takes
+     `marked` and `marked_width` (pass `marked_width` beside `image`, or put both in one small
+     struct, the agent's choice). The compare's frames (about lines 7942 and 10891) stay
+     `Stroke::new(2.0, MARKED_BLUE)`.
+  7. **The window** (`main.rs`, `#[cfg(debug_assertions)]`, drawn from `App::ui`):
+     `Ctrl+Shift+F12` opens and closes a window "Style Lab" (an `egui::Window`, resizable,
+     scrolling). Sections: **Dark**, **Light** (a colour button per `Palette` field, labelled with
+     the field's name), **Image area** (the four colours), **Shapes** (sliders: corner radius 0–12,
+     border width 0.0–2.0, marked frame width 1.0–6.0), **Spacing** (sliders: item spacing x and y
+     0–16, button padding x and y 0–16). The first change makes the lab's values current
+     (`set(Some(…))`); after each change both themes' visuals are set again
+     (`set_visuals_of(theme, visuals(theme))`), then `all_styles_mut` runs `apply_text_sizes` and
+     `apply_shapes` (after `set_visuals_of`, which replaces the visuals), and the program
+     repaints. Buttons at the bottom: **Copy Values** (`ctx.copy_text(values_text(…))`) and
+     **Reset** (`set(None)`, visuals and styles set again as at start). Closing the window keeps
+     the values until the program ends; nothing goes to `settings.txt` or any file.
+  8. **Texts:** the window is never in a release build, so its labels are not user texts under
+     rule 13 (ADR 0017 §6.8): the struct's field names and the section and button names above,
+     in English, as literals in the window's own function in `main.rs`, and nothing else. No
+     entry in `docs/glossary.md`.
+- **Tests to add** (`style_lab.rs`, `#[cfg(test)]`, on the pure functions, never on the static):
+  1. `LabValues::default()`'s `dark` and `light` equal `palette_today(Theme::Dark)` and
+     `palette_today(Theme::Light)`, and its `image` equals `ImageAreaColours::today()`.
+  2. `palette_from(theme, None)` is `palette_today(theme)`; `palette_from(Theme::Dark, Some(&lab))`
+     with a changed `dark.panel` gives that panel, and `Theme::Light` gives `lab.light`.
+  3. `apply_shapes` with `corner_radius: 9`, `border_width: 0.0`, `item_spacing: vec2(12.0,
+     6.0)` sets them on `inactive`, `hovered`, `active` and `open` and on `spacing`;
+     `noninteractive`'s `bg_stroke` width is 0.0 and its `corner_radius` is unchanged.
+  4. `values_text(&LabValues::default())` has 37 lines (14 × 2 + 4 + 5) and contains
+     `dark.panel: grey(0x26)`, `light.accent: Color32::from_rgb(0x1f, 0x5f, 0xc8)` and
+     `image.cell: grey(0x40)`.
+  5. The existing `visuals_use_the_palette` and contrast tests pass unchanged.
+- **Not in this task:** any new look (that is U19, after the owner's choices); new drawing such as a
+  cell shown only under the pointer, a glow, icons, bold fonts or the inspector's layout
+  (ADR 0017 §6.8 says why); saving the lab's values; the lab in a release build; egui's own
+  settings window (`Context::style_ui`).
+- **Rules:** rules 1–13 of `docs/tasks/README.md`; no `Cargo.toml` change.
+- **Done when:** `.\tools\check.ps1` is all OK; `cargo build --workspace --release` builds without
+  a warning (`check.ps1` builds only the debug profile, where the lab exists); `git diff --stat`
+  shows only the files above; and the report says how the window was tried in `cargo run`
+  (opened, a colour changed and seen, Reset, Copy Values pasted).
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-11-29 | Blocked | Added by the reviewer at the owner's request (ADR 0017 U18); placed after ADR 0020 C2, since T375–T377 change `pw-loupe` too and one agent works at a time. Cold read (a fresh agent): doable with the named files; fixed the test's name (`visuals_use_the_palette`), `palette_today` `pub(crate)`, `ImageAreaColours` placed in `shell::image_area`, the corner radius and border width limited to the four widget states (and `noninteractive`'s border), applied only in `apply_shapes`, `paint_cell`'s new parameter and callers, the compare's frames left at 2.0, the `cfg` gates on re-exports and imports and a release `current()`, `image.` in the copied names, no test calls `set`, and the release build's check |

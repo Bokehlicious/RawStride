@@ -65,6 +65,9 @@
   font Inter for normal text, which changes §2.5 (§6.6, U16-Q1–U16-Q6, all approved); and the
   library's section bands and tree rows (§6.7, U17-Q1–U17-Q3 approved; U17-Q8–U17-Q10 decided
   2026-11-29; U17-Q4–U17-Q7 postponed by the owner 2026-11-29). Both before ADR 0027 W8.
+- **Steps U18 and U19 added by the owner (2026-11-29):** a Style Lab in the debug build only, to
+  try the look by eye (U18, T378), then a fresher look chosen with it (U19, its questions written
+  after U18's hand check) (§6.8). After ADR 0020 C2.
 - Date: 2026-11-12; amended 2026-11-13
 - Related:
   - [GUI_REQUIREMENTS.md](../GUI_REQUIREMENTS.md) (GR1–GR13), in particular GR6 (keyboard first),
@@ -845,6 +848,35 @@ of `settings.txt` stay as they are; the sections' open or closed state is kept a
 | U17-Q9 | Recent's right-click menu | *Decided by the owner, 2026-11-29.* A recent folder's right-click menu gets **Add to Favorites** first, then **Clear Recent Folders** as today. The item is greyed when the folder is already a favorite or no longer exists (Folder not found) |
 | U17-Q10 | The bands on the right | *Decided by the owner, 2026-11-29.* The inspector's sections (**Info, Metadata, Histogram**) and the preview's right column's (**Info, Zoom, Histogram, Clipping**) get U17-Q1's band in place of egui's collapsing heading, without a "…" menu; their open or closed state is kept as today. Then (a task of its own) the metadata window's sections get the same band. The small groups inside a list entry of the metadata window (**Address**, **More**) keep their heading |
 
+### 6.8 Steps U18 and U19: a fresher look, tried in a Style Lab first (the owner, 2026-11-29)
+
+The owner finds the interface dull after U16 and U17. A look at the program on 2026-11-29 found
+three causes. Everything is a pure grey close to one tone (the panels 0x26, the image area 0x20,
+the cards 0x2e), so the window has no depth. Every button and list has a 1-point border in 0x78,
+so the bars read as a form. And the contact sheet puts a light grey square (`CELL`, 0x40) behind
+each thumbnail. The reviewer proposed six changes: (1) the contact sheet's cells, marks and stars,
+(2) depth between the image area and the panels, (3) buttons without borders at rest in the
+command bar, (4) a heavier font weight on the bands, and the icons of U17-Q5, (5) the inspector's
+label and value on one row, (6) the preview's top row treated as (3).
+
+**The owner, 2026-11-29:** first a **Style Lab** (U18), so that the look is chosen by eye: a
+window in the debug build only, where colours, borders, corners and spacing change while the
+program runs, nothing is saved, and the chosen values are copied as text. The installed program
+is unchanged. The lab is kept afterwards, for later changes to the look. Then **U19**: the
+reviewer writes the questions of the new look (the six changes above) with the lab's values as
+the proposals, after U18's hand check; the owner expects to take the reviewer's proposals. U19's
+proposed split is one task each for (a) the palette, depth, borders of both bars and the bands'
+weight, (b) the contact sheet's cells, (c) the inspector's layout, (d) the icons, after the
+owner's choice of where they come from (drawn by RawStride, U17-Q5, or a font, which needs
+ADR 0002's licence check).
+
+The lab changes only values the program already has. New drawing (a cell shown only under the
+pointer, a glow round a marked cell, icons, a bold font, another layout) cannot be tried in it;
+for those the reviewer shows sketches before U19's questions are decided.
+
+Edge cases (`docs/tasks/README.md`): the lab touches no image, file, batch or import; a debug
+build only, so a user never sees it.
+
 ## 7. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown, `latency.ps1`.
@@ -869,6 +901,8 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **U15** | *Addition, accepted by the owner 2026-11-21; two tasks (U15-Q8): U15a the steps between the marked, U15b the buttons:* the four buttons on a thumbnail (§2.8): where they are and which one is under the pointer worked out in plain Rust and tested without a window; drawing, clicks, hover texts and the View setting in the binary; texts in the glossary; the metadata window's steps between the marked (U15-Q9) in plain Rust with tests. Hand check: each button on a marked and an image not marked, Preview on a marked image shows only the marked, the metadata window steps only between the marked, a double click on a rotation button, a file without metadata support, the setting off and after a restart, the smallest and largest thumbnail size |
 | **U16** | *Accepted by the owner 2026-11-28 (§6.6):* the Settings window: sections in cards, two columns, a page menu on the left, the page Preview split (Marks and Histogram). Then the fonts (U16-Q6) as a task of their own |
 | **U17** | *U17-Q1–U17-Q3 accepted by the owner 2026-11-28 (§6.7):* the library's section bands, their "…" menus and the tree's rows, without icons. U17-Q4–U17-Q7 (the tree's top level, the icons, the Windows features) postponed by the owner 2026-11-29. *U17-Q8–U17-Q10 decided by the owner 2026-11-29:* Favorites spelt the American way, Add to Favorites on a recent folder, the bands in the right columns and the metadata window |
+| **U18** | *Added by the owner 2026-11-29 (§6.8):* the Style Lab, a window in the debug build only (T378); the owner's hand check |
+| **U19** | *Added by the owner 2026-11-29 (§6.8):* a fresher look chosen with the Style Lab; its questions written after U18's hand check |
 
 ### 7.1 Order: a usable version first (owner, 2026-11-12)
 
