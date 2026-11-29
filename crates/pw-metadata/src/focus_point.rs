@@ -1,4 +1,5 @@
-//! Reading the camera's focus point from Sony ARW files through ExifTool (ADR 0027 W9a).
+//! Reading the camera's focus point from Sony ARW and JPEG files through ExifTool (ADR 0027
+//! W9a).
 
 use std::path::Path;
 
@@ -15,14 +16,19 @@ pub struct FocusPoint {
     /// The point, x and y from the image's top left, in the same pixels.
     pub at: [u32; 2],
     /// The camera's frame, width and height, centred on `at`, when the file gives a valid
-    /// one; `None` for a point without a size (W9-Q4: a cross is drawn).
+    /// one; `None` for a point without a size (W9-Q4: a small square of a fixed size is drawn).
     pub size: Option<[u32; 2]>,
 }
 
-/// Whether the file extension supports a focus point read (ADR 0027 W9a).
+/// Whether the file extension supports a focus point read (ADR 0027 W9a): ARW, and the
+/// camera's own JPEG files (W9-Q7, changed at W9a's hand check, 2026-11-29); a JPEG from
+/// another maker is read too and gives no point.
 pub fn reads_focus_point(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("arw"))
+    path.extension().is_some_and(|extension| {
+        ["arw", "jpg", "jpeg"]
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported))
+    })
 }
 
 impl ExifTool {
@@ -284,11 +290,13 @@ mod tests {
     }
 
     #[test]
-    fn only_arw_extensions_support_focus_point_reads() {
-        for path in ["a.ARW", "a.arw", "a.ArW"] {
+    fn only_arw_and_jpeg_extensions_support_focus_point_reads() {
+        for path in [
+            "a.ARW", "a.arw", "a.ArW", "a.jpg", "a.JPG", "a.jpeg", "a.JPEG",
+        ] {
             assert!(reads_focus_point(Path::new(path)), "{path}");
         }
-        for path in ["a.jpg", "a.RW2", "a.arw.xmp", "a"] {
+        for path in ["a.RW2", "a.arw.xmp", "a.jpg.xmp", "a.png", "a"] {
             assert!(!reads_focus_point(Path::new(path)), "{path}");
         }
     }

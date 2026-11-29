@@ -224,7 +224,9 @@ const EJECT_WATCH_WAIT: Duration = Duration::from_secs(2);
 const SIDE_TEXT_MARGIN: f32 = 6.0;
 const SIDE_TEXT_PLATE: egui::Color32 = egui::Color32::from_black_alpha(170);
 const FOCUS_POINT_STROKE_PX: f32 = 2.0;
-const FOCUS_CROSS_ARM: f32 = 10.0;
+/// The side of the square drawn for a focus point without a size, in screen points (ADR 0027
+/// W9-Q4, changed at W9a's hand check, 2026-11-29).
+const FOCUS_SPOT_SIDE: f32 = 24.0;
 /// The dashed frame of the held image's cell in the filmstrip (U6-Q10, T153): how far inside the
 /// cell it is drawn (inside the current cell's frame), and its dashes and gaps.
 const HELD_FRAME_INSET: f32 = 4.0;
@@ -11197,11 +11199,12 @@ fn draw_image_area(
                         FocusShape::Frame(frame) => {
                             focus_painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
                         }
-                        FocusShape::Cross(centre) => {
-                            let across = egui::vec2(FOCUS_CROSS_ARM, 0.0);
-                            let down = egui::vec2(0.0, FOCUS_CROSS_ARM);
-                            focus_painter.line_segment([centre - across, centre + across], stroke);
-                            focus_painter.line_segment([centre - down, centre + down], stroke);
+                        FocusShape::Spot(centre) => {
+                            let spot = egui::Rect::from_center_size(
+                                centre,
+                                egui::Vec2::splat(FOCUS_SPOT_SIDE),
+                            );
+                            focus_painter.rect_stroke(spot, 0.0, stroke, egui::StrokeKind::Middle);
                         }
                     }
                 } else {

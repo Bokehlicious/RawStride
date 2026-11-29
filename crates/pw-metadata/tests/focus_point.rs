@@ -32,7 +32,11 @@ fn reads_focus_points_from_real_sony_arw_files() {
     let mut images = Vec::new();
     for entry in std::fs::read_dir(&folder).expect("read PW_TESTDATA") {
         let path = entry.expect("read an entry in PW_TESTDATA").path();
-        if reads_focus_point(&path) && path.is_file() {
+        // Only ARW: a JPEG is read too, but one from another maker has no point.
+        let arw = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("arw"));
+        if arw && reads_focus_point(&path) && path.is_file() {
             images.push(path);
         }
     }

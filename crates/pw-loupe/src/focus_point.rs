@@ -165,8 +165,9 @@ fn earlier(wait: Option<Duration>, next: Duration) -> Option<Duration> {
 pub(crate) enum FocusShape {
     /// The camera's frame, in screen points.
     Frame(egui::Rect),
-    /// A point without a size, in screen points.
-    Cross(egui::Pos2),
+    /// The centre of a point without a size, in screen points; a square of a fixed size on
+    /// the screen is drawn there (W9-Q4, changed 2026-11-29).
+    Spot(egui::Pos2),
 }
 
 pub(crate) fn focus_shape(
@@ -210,7 +211,7 @@ pub(crate) fn focus_shape(
                 screen(u + du, v + dv),
             ))
         }
-        None => FocusShape::Cross(screen(u, v)),
+        None => FocusShape::Spot(screen(u, v)),
     })
 }
 
@@ -246,17 +247,17 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_has_no_point_without_a_read() {
+    fn an_unsupported_file_has_no_point_without_a_read() {
         let mut cache = FocusPoints::default();
         let mut reads = Reads::default();
         let now = Instant::now();
-        let jpeg = Path::new("image.jpg");
+        let raw = Path::new("image.RW2");
         assert_eq!(
-            cache.request(&[jpeg], now, |p| reads.send(p)),
+            cache.request(&[raw], now, |p| reads.send(p)),
             Some(Duration::ZERO)
         );
-        assert_eq!(cache.answer(jpeg), Some(FocusAnswer::NoPoint));
-        assert_eq!(cache.request(&[jpeg], now, |p| reads.send(p)), None);
+        assert_eq!(cache.answer(raw), Some(FocusAnswer::NoPoint));
+        assert_eq!(cache.request(&[raw], now, |p| reads.send(p)), None);
         assert!(reads.paths.is_empty());
     }
 
@@ -428,16 +429,16 @@ mod tests {
         let mut cache = FocusPoints::default();
         let t0 = Instant::now();
         let images: Vec<_> = (0..=KEPT)
-            .map(|i| PathBuf::from(format!("{i}.jpg")))
+            .map(|i| PathBuf::from(format!("{i}.RW2")))
             .collect();
         for image in &images[..KEPT] {
-            cache.request(&[image], t0, |_| unreachable!("JPEG needs no read"));
+            cache.request(&[image], t0, |_| unreachable!("RW2 needs no read"));
         }
         for image in &images[..KEPT] {
             assert_eq!(cache.answer(image), Some(FocusAnswer::NoPoint));
         }
         cache.request(&[&images[0], &images[KEPT]], t0, |_| {
-            unreachable!("JPEG needs no read")
+            unreachable!("RW2 needs no read")
         });
         assert_eq!(cache.answer(&images[0]), Some(FocusAnswer::NoPoint));
         assert_eq!(cache.answer(&images[1]), None);
@@ -454,7 +455,7 @@ mod tests {
             ..Reads::default()
         };
         let t0 = Instant::now();
-        let answered = Path::new("answered.jpg");
+        let answered = Path::new("answered.RW2");
         let in_flight = Path::new("in-flight.arw");
         let waiting = Path::new("waiting.arw");
         cache.request(&[answered, in_flight], t0, |p| reads.send(p));
@@ -500,14 +501,14 @@ mod tests {
     }
 
     #[test]
-    fn focus_point_without_a_size_is_a_cross_at_the_same_centre() {
+    fn focus_point_without_a_size_is_a_spot_at_the_same_centre() {
         let point = FocusPoint {
             size: None,
             ..POINT
         };
-        let Some(FocusShape::Cross(centre)) = focus_shape(&point, SIZE, WHOLE, dest(600.0, 400.0))
+        let Some(FocusShape::Spot(centre)) = focus_shape(&point, SIZE, WHOLE, dest(600.0, 400.0))
         else {
-            panic!("expected a focus cross");
+            panic!("expected a focus spot");
         };
         // 4698 / 8640 × 600 = 326.25, 2460 / 5760 × 400 ≈ 170.83.
         close(centre.x, 326.25);
@@ -515,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_cross_follows_a_turned_image() {
+    fn focus_spot_follows_a_turned_image() {
         let point = FocusPoint {
             image: [9504, 6336],
             at: [5197, 3168],
@@ -527,9 +528,9 @@ mod tests {
             flip: 6,
         };
         let uv = [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
-        let Some(FocusShape::Cross(centre)) = focus_shape(&point, size, uv, dest(400.0, 600.0))
+        let Some(FocusShape::Spot(centre)) = focus_shape(&point, size, uv, dest(400.0, 600.0))
         else {
-            panic!("expected a focus cross");
+            panic!("expected a focus spot");
         };
         // s = 1 − 3168 / 6336 = 0.5, t = 5197 / 9504; hence (200.00, 328.09).
         close(centre.x, 200.0);
@@ -537,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_cross_can_map_outside_the_zoomed_destination() {
+    fn focus_spot_can_map_outside_the_zoomed_destination() {
         let point = FocusPoint {
             at: [864, 2880],
             size: None,
@@ -545,8 +546,8 @@ mod tests {
         };
         let uv = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]];
         let area = dest(600.0, 400.0).translate(egui::vec2(20.0, 30.0));
-        let Some(FocusShape::Cross(centre)) = focus_shape(&point, SIZE, uv, area) else {
-            panic!("expected a focus cross");
+        let Some(FocusShape::Spot(centre)) = focus_shape(&point, SIZE, uv, area) else {
+            panic!("expected a focus spot");
         };
         // s = (0.1 − 0.25) / 0.5 = −0.3 and t = (0.5 − 0.25) / 0.5 = 0.5.
         // With this destination's origin, x = 20 − 180 and y = 30 + 200.

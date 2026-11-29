@@ -3190,15 +3190,26 @@ mod tests {
         }
 
         #[test]
-        fn read_focus_point_skips_jpeg_paths() {
+        fn read_focus_point_skips_unsupported_paths() {
+            let folder = TempDir::new("focus-point-png");
+            let journal = TempDir::new("focus-point-png-journal");
+            let image = folder.path().join("bild.png");
+            std::fs::write(&image, jpeg_fixture::SMALL).expect("write the JPEG as a PNG");
+            let mut worker = start(Arc::new(NoImageCheck), journal.path());
+
+            assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
+            // ExifTool would return an error for a missing file if the read reached it.
+            std::fs::remove_file(&image).expect("remove the PNG");
+            assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
+        }
+
+        #[test]
+        fn read_focus_point_of_jpeg_without_sony_tags_has_no_point() {
             let folder = TempDir::new("focus-point-jpeg");
             let journal = TempDir::new("focus-point-jpeg-journal");
             let image = jpeg(folder.path());
             let mut worker = start(Arc::new(NoImageCheck), journal.path());
 
-            assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
-            // ExifTool would return an error for a missing file if the read reached it.
-            std::fs::remove_file(&image).expect("remove the JPEG");
             assert_eq!(focus_point_result(&mut worker, &image), Ok(None));
         }
 
