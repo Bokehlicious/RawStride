@@ -716,6 +716,10 @@ only if it is seen in use.)
   files asked for stay unknown, "Reading metadata {i} of {n} …" never ends and the sort by
   capture time waits. Older than S4. A task only if it is seen in use.
 
+## All Camera Data (ADR 0023 A2)
+
+- *A file changed by another program while it is shown* (T370, accepted in the chain review 2026-11-29): its All Camera Data rows stay as they were read until the image is shown anew or the folder is reloaded, as the histogram (U7c-Q3). RawStride's own writes are read again at once.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

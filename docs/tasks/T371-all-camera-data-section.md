@@ -1,4 +1,4 @@
-# T371. ADR 0023 A2b: the All Camera Data section in the inspector and the preview — Blocked: waits for T370
+# T371. ADR 0023 A2b: the All Camera Data section in the inspector and the preview — Open
 
 - **Why:** ADR 0023 §2.1–§2.4 and A-Q1, A-Q7, A-Q8, A2-Q1–A2-Q6 (answered by the owner, ADR 0023
   §3, §3.1). T369 reads every tag of a file; T370 asks for the reads by T103's rules, keeps them,
@@ -155,3 +155,4 @@
 | 2026-11-29 | Blocked | Added (ADR 0023 A2, A-Q1, A-Q7, A-Q8, A2-Q1–A2-Q6); waits for T370. |
 | 2026-11-29 | Blocked | Cold read: doable with the named files; no other file must change. Worked in: Escape would leak from the box to Close Preview / Clear Marking (the columns are drawn before the key loop), so the box sets `search_took_key` as the command bar's search does, OR-ed in, and keeps its text; which clicks hand the preview column's focus back; `draw_inspector` gets a `&mut CameraDataView`; a plain `egui::Grid` does not wrap, so the row layout is named (40 % / 60 %, both wrapping); `CollapsingHeader` with `.open(Some(…))` and the header's click toggling the set; the preview column's "open" is `preview_parts`, not `preview_info_shown`; settings: only `changed_shell` lists every field, a bad value adds a problem line, the keys' place in the file; the session state as `CameraDataView` in `camera_data.rs` with a test; the search run every frame without a delay. |
 | 2026-11-29 | Blocked | Chain review (T369–T372): the hand check gets Copy of a collapsed group, the error texts (a renamed file, a damaged file's `ExifTool` group at the top), another folder and Reload Folder, the preview column's own reads, and a read behind a long template batch. The groups' collapsed state kept apart for the inspector and the preview (as the search box, A2-Q2): the reviewer's reading of A2-Q1, recorded in ADR 0023 §3.1. |
+| 2026-11-29 | Open | T370 Done; cold read and chain review already in the log. |

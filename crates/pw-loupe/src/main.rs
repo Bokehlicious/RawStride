@@ -169,6 +169,8 @@ use pw_viewcore::{
     WhiteBalanceState, Zoom, shadows,
 };
 
+mod camera_data;
+mod camera_data_text;
 mod focus_point;
 mod inspector;
 mod inspector_text;

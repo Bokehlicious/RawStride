@@ -21,6 +21,7 @@ use pw_metadata::{
     WorkerEvent, WriteError, supports_rating,
 };
 
+use crate::camera_data::{CameraAnswer, CameraDataCache};
 use crate::focus_point::{FocusAnswer, FocusPoints};
 use crate::inspector::{INSPECTOR_POLL_INTERVAL, INSPECTOR_READ_DELAY};
 
@@ -32,6 +33,11 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
 
     /// The camera's focus point of one image (ADR 0027 W9a).
     fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
+
+    /// Every tag of one image (ADR 0023 A1).
+    // Used by T371.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn read_camera_data(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
 
     /// The filter's IPTC values of some images, in one request (ADR 0022 S2, T336).
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError>;
@@ -90,6 +96,10 @@ impl MetadataSubmit for MetadataWorker {
 
     fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
         MetadataWorker::read_focus_point(self, image)
+    }
+
+    fn read_camera_data(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+        MetadataWorker::read_camera_data(self, image)
     }
 
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {
@@ -400,6 +410,7 @@ pub(crate) struct MetadataCache {
     window: WindowRead,
     inspector: InspectorRead,
     focus_points: FocusPoints,
+    camera_data: CameraDataCache,
     editor: EditorSave,
     /// The answers of RawStride's metadata writes since the inspector's Histogram last asked, in
     /// the order they came (U7c-Q7, T145).
@@ -538,6 +549,7 @@ impl MetadataCache {
         if reload || !files.iter().any(|path| self.inspector.is_image(path)) {
             self.inspector.clear();
         }
+        self.camera_data.folder_loaded(&files, reload);
         let supported: Vec<PathBuf> = files
             .iter()
             .filter(|path| supports_rating(path))
@@ -710,6 +722,7 @@ impl MetadataCache {
     /// waiting to be sent (T250; `forget_deleted` goes through here).
     pub fn prune(&mut self, keep: impl Fn(&Path) -> bool) {
         self.pending_added.retain(|path| keep(path));
+        self.camera_data.forget(&keep);
         if self
             .inspector
             .image
@@ -811,6 +824,7 @@ impl MetadataCache {
                         self.inspector.arrived = true;
                     }
                     self.focus_points.fail_in_flight();
+                    self.camera_data.fail_in_flight(&message);
                     // Nor can the editor's write or the read after it.
                     if let Some((_, path)) = self.editor.writing.take() {
                         let message = save_failed_text(&path, message.clone());
@@ -1067,6 +1081,25 @@ impl MetadataCache {
     ) -> Option<Duration> {
         self.focus_points
             .request(paths, Instant::now(), |path| worker.read_focus_point(path))
+    }
+
+    /// The camera data answer for a path whose All Camera Data section is shown (ADR 0023 A2).
+    // Used by T371.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn camera_data(&self, path: &Path) -> Option<&CameraAnswer> {
+        self.camera_data.answer(path)
+    }
+
+    /// Ask for the shown sections' camera data and return when to repaint (ADR 0023 A-Q2).
+    // Used by T371.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn camera_data_request(
+        &mut self,
+        paths: &[&Path],
+        worker: &mut impl MetadataSubmit,
+    ) -> Option<Duration> {
+        self.camera_data
+            .request(paths, Instant::now(), |path| worker.read_camera_data(path))
     }
 
     /// Called every frame with the inspector's image (absolute path), whether its Metadata section
@@ -1598,6 +1631,7 @@ impl MetadataCache {
             } => {
                 self.window_written(&path);
                 self.inspector_written(&path);
+                self.camera_data.written(&path);
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
@@ -1616,6 +1650,7 @@ impl MetadataCache {
             } => {
                 self.window_written(&path);
                 self.inspector_written(&path);
+                self.camera_data.written(&path);
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
@@ -1671,13 +1706,13 @@ impl MetadataCache {
             WorkerEvent::FocusPointRead { id, result, .. } => {
                 self.focus_points.answered(id, result)
             }
-            // The All Camera Data reads (ADR 0023 A2): taken by T370; none is sent before it.
-            WorkerEvent::CameraDataRead { .. } => {}
+            WorkerEvent::CameraDataRead { id, result, .. } => self.camera_data.answered(id, result),
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.
             WorkerEvent::EditsWritten { id, path, result } => {
                 self.window_written(&path);
                 self.inspector_written(&path);
+                self.camera_data.written(&path);
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
@@ -1896,7 +1931,7 @@ fn absolute_files(files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
-fn submit_error(error: SubmitError) -> String {
+pub(crate) fn submit_error(error: SubmitError) -> String {
     match error {
         SubmitError::QueueFull => write_reason_text(&WriteReason::QueueFull),
         SubmitError::Stopped => write_reason_text(&WriteReason::WorkerStopped),
@@ -1954,6 +1989,8 @@ mod tests {
         metadata_reads: Vec<(RequestId, PathBuf)>,
         focus_reads: Vec<PathBuf>,
         focus_responses: VecDeque<Result<RequestId, SubmitError>>,
+        camera_reads: Vec<PathBuf>,
+        camera_responses: VecDeque<Result<RequestId, SubmitError>>,
         filter_reads: Vec<(RequestId, Vec<PathBuf>)>,
         next_metadata_id: RequestId,
         /// The image and edits of every `write_edits` call, with the id each was given.
@@ -2088,6 +2125,151 @@ mod tests {
         assert_eq!(cache.focus_point(image), Some(FocusAnswer::Failed));
     }
 
+    fn send_camera_read(
+        cache: &mut MetadataCache,
+        worker: &mut FakeSubmit,
+        image: &Path,
+        id: RequestId,
+    ) {
+        worker.camera_responses.push_back(Ok(id));
+        assert_eq!(
+            cache.camera_data.request(
+                &[image],
+                Instant::now() - INSPECTOR_READ_DELAY,
+                |_| unreachable!("the delay just began"),
+            ),
+            Some(INSPECTOR_READ_DELAY)
+        );
+        assert_eq!(
+            cache.camera_data_request(&[image], worker),
+            Some(INSPECTOR_POLL_INTERVAL)
+        );
+        assert_eq!(
+            worker.camera_reads.last().map(PathBuf::as_path),
+            Some(image)
+        );
+    }
+
+    fn answer_camera_read(cache: &mut MetadataCache, image: &Path, id: RequestId) {
+        let mut failures = Vec::new();
+        cache.apply(
+            WorkerEvent::CameraDataRead {
+                id,
+                path: image.to_path_buf(),
+                result: Ok(pw_metadata::CameraData::default()),
+            },
+            &mut failures,
+        );
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn camera_data_request_and_answer_use_the_requested_path() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let image = Path::new("camera.jpg");
+        send_camera_read(&mut cache, &mut worker, image, 42);
+        assert_eq!(worker.camera_reads, [image]);
+        assert!(cache.camera_data(image).is_none());
+        let other = Path::new("another.jpg");
+        answer_camera_read(&mut cache, other, 42);
+        assert_eq!(
+            cache.camera_data(image),
+            Some(&CameraAnswer::Read(Arc::default()))
+        );
+        assert!(cache.camera_data(other).is_none());
+    }
+
+    #[test]
+    fn each_metadata_write_answer_refreshes_camera_data() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let image = Path::new("camera.jpg");
+        send_camera_read(&mut cache, &mut worker, image, 42);
+        answer_camera_read(&mut cache, image, 42);
+        for (index, write) in [
+            WorkerEvent::RatingWritten {
+                id: 1,
+                path: image.into(),
+                rating: Rating::default(),
+                result: Ok(()),
+            },
+            WorkerEvent::OrientationWritten {
+                id: 2,
+                path: image.into(),
+                orientation: 8,
+                result: Ok(()),
+            },
+            edits_written(3, image, Err(WriteError::Locked)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                cache.camera_data_request(&[image], &mut worker),
+                Some(Duration::ZERO)
+            );
+            assert_eq!(cache.camera_data_request(&[image], &mut worker), None);
+            cache.apply(write, &mut Vec::new());
+            assert!(matches!(
+                cache.camera_data(image),
+                Some(CameraAnswer::Read(_))
+            ));
+            let id = 43 + index as RequestId;
+            send_camera_read(&mut cache, &mut worker, image, id);
+            answer_camera_read(&mut cache, image, id);
+        }
+        assert_eq!(worker.camera_reads, [image; 4]);
+    }
+
+    #[test]
+    fn camera_data_is_cleared_on_folder_change_or_reload() {
+        for reload in [false, true] {
+            let mut cache = MetadataCache::default();
+            let mut worker = FakeSubmit::new([]);
+            let image = image_path("camera-data.jpg");
+            let other = image_path("other-camera-data.jpg");
+            cache.begin_load(vec![image.clone()], &mut worker).unwrap();
+            send_camera_read(&mut cache, &mut worker, &image, 42);
+            answer_camera_read(&mut cache, &image, 42);
+            cache.begin_load(vec![image.clone()], &mut worker).unwrap();
+            assert!(cache.camera_data(&image).is_some());
+            if reload {
+                cache
+                    .begin_reload(vec![image.clone()], &mut worker)
+                    .unwrap();
+            } else {
+                cache.begin_load(vec![other], &mut worker).unwrap();
+            }
+            assert!(cache.camera_data(&image).is_none());
+        }
+    }
+
+    #[test]
+    fn forget_deleted_removes_camera_data() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let image = image_path("deleted-camera-data.jpg");
+        cache.begin_load(vec![image.clone()], &mut worker).unwrap();
+        send_camera_read(&mut cache, &mut worker, &image, 42);
+        answer_camera_read(&mut cache, &image, 42);
+        cache.forget_deleted(std::slice::from_ref(&image));
+        assert!(cache.camera_data(&image).is_none());
+    }
+
+    #[test]
+    fn disconnected_worker_fails_the_camera_data_read_in_flight() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let image = Path::new("camera.jpg");
+        send_camera_read(&mut cache, &mut worker, image, 42);
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut Vec::new());
+        assert_eq!(
+            cache.camera_data(image),
+            Some(&CameraAnswer::Failed(submit_error(SubmitError::Stopped))),
+        );
+    }
+
     impl FakeSubmit {
         fn new(read_responses: impl IntoIterator<Item = Result<RequestId, SubmitError>>) -> Self {
             Self {
@@ -2102,6 +2284,8 @@ mod tests {
                 metadata_reads: Vec::new(),
                 focus_reads: Vec::new(),
                 focus_responses: VecDeque::new(),
+                camera_reads: Vec::new(),
+                camera_responses: VecDeque::new(),
                 filter_reads: Vec::new(),
                 next_metadata_id: 500,
                 edits_writes: Vec::new(),
@@ -2202,6 +2386,15 @@ mod tests {
         fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
             self.focus_reads.push(image);
             self.focus_responses.pop_front().unwrap_or_else(|| {
+                let id = self.next_metadata_id;
+                self.next_metadata_id += 1;
+                Ok(id)
+            })
+        }
+
+        fn read_camera_data(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+            self.camera_reads.push(image);
+            self.camera_responses.pop_front().unwrap_or_else(|| {
                 let id = self.next_metadata_id;
                 self.next_metadata_id += 1;
                 Ok(id)
