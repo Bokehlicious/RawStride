@@ -285,6 +285,15 @@ A prerequisite: `Session::render_region_with` fails on every RAF file tried (bac
     without building anything;
   - **only frames inside a whole sensor image** are shown; a crop mode that makes the RAW itself
     smaller (for example a smaller-sensor mode on a full-frame camera) has no frame to show.
+  - **The survey (2026-11-29):** 226 RAW files from nine cameras in the owner's test-data folder,
+    read with ExifTool 13.64. Every file is in the camera's own aspect ratio (3:2 on the Sony
+    ILCE-7RM4A, the Fujifilm X-T30, the Canon EOS-1D X Mark II and the Ricoh GR III; 4:3 on the
+    Olympus E-M1 Mark II and OM-1), and no file has a crop or a smaller-sensor mode. The Sony
+    ILCE-1 and the Panasonic DMC-GM1 write no aspect-ratio tag that ExifTool shows in these files,
+    so which tag they use for another ratio is not known [T]. **Not closed (owner, 2026-11-29):**
+    W8 is kept and moved to the end of the step plan (§5), to be taken up if it proves useful,
+    with new test files in 16:9 and 1:1 first. A crop made in an image editor (from XMP) is a
+    separate idea, in `backlog.md`.
 
 ### 3.9 The focus point
 
@@ -948,6 +957,10 @@ region render on RAF, a fault today) is moved forward the same day: order 1b, be
 (a change from the metadata work; renaming, copying, moving and export are not in use for now).
 W1 therefore makes the shared filter crate (A-Q7, ADR 0025 §2.9: "whichever comes first"), and
 ADR 0025 X2 uses it.
+
+**Moved by the owner on 2026-11-29:** W8 to the end of the step plan, order 12c, after ADR 0025
+and before ADR 0031 RL8, since no file of the owner's has a crop frame (§3.8). The order of the
+steps is therefore W0–W7, W9, then W8.
 
 ## 6. Not included
 

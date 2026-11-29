@@ -57,7 +57,7 @@ Not in RawStride yet, roughly in the order they are planned. The order can chang
 are no dates.
 
 - **More display adjustments for assessment:** white balance, sharpening, clipping thresholds, the
-  camera's crop frame and focus point. Nothing is written to the file.
+  camera's focus point. Nothing is written to the file.
 - **All camera data:** every Exif and maker tag in the inspector.
 - **Correcting the capture time:** shift the capture time for one camera or several, for example
   when a camera's clock was wrong.
@@ -69,6 +69,7 @@ are no dates.
   capture times.
 - **Rename, copy and move** selected images, with their sidecars.
 - **Export:** JPEG and TIFF at a chosen size, with colour conversion and metadata.
+- **The camera's crop frame:** the aspect ratio chosen in the camera shown on the image.
 - **Signed releases.**
 
 Ideas and wishes are welcome as [issues](https://github.com/Bokehlicious/RawStride/issues/new/choose).
