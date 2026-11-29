@@ -816,6 +816,11 @@ then a row has no icon (U17-Q3), and the tree starts at the drives as today (U4-
 in the table below, decided as written there. U17-Q8 and U17-Q9 and the right columns of U17-Q10
 are one task (T363); the metadata window's sections of U17-Q10 a task after it (T364).
 
+**The owner, 2026-11-29, at T363's hand check:** the inspector's Metadata section shows each value's
+label in the grey (weak) text colour and the value in the normal one, as the Info section does;
+the labels were in bold text and ran together with the values. The conflicts keep the warning
+colour.
+
 Edge cases (`docs/tasks/README.md`): batch and import do not apply. A folder of U17-Q4 that does
 not exist or cannot be read is left out, without a message, as an empty drive is shown today. A
 folder reached twice (Pictures under the user's folder and under its drive) is two rows, and both

@@ -14922,7 +14922,8 @@ fn draw_inspector_metadata(ui: &mut egui::Ui, path: &Path, metadata: &MetadataCa
         egui::RichText::new(panel_text(&PanelText::Values)).strong(),
     );
     for row in &panel.values {
-        wrapped(ui, egui::RichText::new(&row.label).strong());
+        // Grey label, normal value, as the Info section's rows (owner, 2026-11-29, T363's hand check).
+        wrapped(ui, egui::RichText::new(&row.label).weak());
         wrapped(ui, egui::RichText::new(&row.value));
         ui.add_space(PANEL_ROW_SPACING);
     }
