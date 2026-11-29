@@ -434,6 +434,14 @@ pub struct Frame {
     pub source: Source,
     /// Size of the pixel grid (sensor orientation for RAW; the JPEG's own grid), once known.
     pub size: Option<ImageSize>,
+    /// The whole image's texture coordinates at the corners of the drawn image
+    /// ([`Draw::dest`]): top left, top right, bottom right, bottom left, as [`Draw::uv`], in the
+    /// pixel grid of [`Frame::size`] (sensor orientation for RAW, the JPEG's own grid), 0 to 1
+    /// from the grid's top left to its bottom right; orientation, zoom and position are in
+    /// these (ADR 0027 W9, T366). `Some` exactly when `draw` is a view of the current image, by
+    /// the rule of the clipping and focus maps; `None` while an earlier image's view is kept on
+    /// the screen (V2), and when nothing is drawn.
+    pub image_uv: Option<[[f32; 2]; 4]>,
     pub zoom: Zoom,
     /// The effective scale (fit resolved), once the size is known.
     pub scale: Option<f64>,
@@ -3575,6 +3583,7 @@ impl<S> State<S> {
             mode: self.mode,
             source: key.map_or(self.mode, |k| k.1),
             size: key.and_then(|k| self.sizes.get(&k).copied()),
+            image_uv: None,
             zoom: self.zoom,
             scale: key.and_then(|k| self.scale_of(k)),
             centre: self.centre,
@@ -3679,6 +3688,7 @@ impl<S> State<S> {
                 };
             }
         }
+        frame.image_uv = self.image_uv(key, frame.draw);
         if self.clipping_wanted {
             frame.clipping = self.clipping_state(key, frame.draw);
         }
@@ -3955,6 +3965,18 @@ impl<S> State<S> {
         ClippingState::Ready { map, uv }
     }
 
+    fn image_uv(&self, key: Key, draw: Option<Draw>) -> Option<[[f32; 2]; 4]> {
+        let of_current = |d: &Draw| {
+            self.resident.iter().any(|r| {
+                r.id == d.id && r.generation == self.generation && (r.pos, r.source) == key
+            })
+        };
+        draw.filter(of_current)?;
+        let vis = self.last_vis?;
+        let size = *self.sizes.get(&key)?;
+        Some(geometry::corner_uvs(size, geometry::whole(size), vis))
+    }
+
     /// The focus state of the current image `key` while a map is wanted and the image can be
     /// shown, for a frame that draws `draw`, by the rules of [`State::clipping_state`]. The map
     /// covers the whole image, as the half-size view it is made from does, whatever that
@@ -3963,20 +3985,12 @@ impl<S> State<S> {
         if self.focus_none.contains(&key) {
             return FocusState::Unavailable;
         }
-        let of_current = |d: &Draw| {
-            self.resident.iter().any(|r| {
-                r.id == d.id && r.generation == self.generation && (r.pos, r.source) == key
-            })
-        };
-        let placed = draw
-            .filter(of_current)
-            .and(self.last_vis)
-            .zip(self.sizes.get(&key).copied())
-            .zip(self.focus_map(key).cloned());
-        let Some(((vis, size), map)) = placed else {
+        let Some(uv) = self.image_uv(key, draw) else {
             return FocusState::Reading;
         };
-        let uv = geometry::corner_uvs(size, Rect::new(0, 0, size.w, size.h), vis);
+        let Some(map) = self.focus_map(key).cloned() else {
+            return FocusState::Reading;
+        };
         // shown now: the last of the kept maps to be dropped
         self.keep_focus_map(key, map.clone());
         FocusState::Ready { map, uv }
@@ -7357,6 +7371,7 @@ mod tests {
         assert_eq!(*uv, draw.uv);
         // the orientation is in them, and they span the whole image: 0 to 1 on both axes
         assert_eq!(*uv, [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]);
+        assert_eq!(f.image_uv, Some(*uv));
 
         // a new zoom level is being prepared: the fit view stays on the screen (V2), and the
         // map stays with it, placed as that view is
@@ -7371,6 +7386,7 @@ mod tests {
                 uv: fit_uv
             }
         );
+        assert_eq!(f.image_uv, Some(fit_uv));
         // the sharp view arrives: the map is placed on the zoomed view
         let scaled = s.accept(&out(&s, 10, Want::Shown), 100);
         let f = s.frame(VIEW);
@@ -7386,6 +7402,7 @@ mod tests {
                 uv: zoomed_uv
             }
         );
+        assert_eq!(f.image_uv, Some(zoomed_uv));
         // turned off: not given; on again: the kept map
         s.focus_wanted = false;
         assert_eq!(s.frame(VIEW).focus, FocusState::NotWanted);
@@ -7411,6 +7428,85 @@ mod tests {
         let f = s.frame(VIEW);
         assert!(matches!(f.status, Status::Error(_)));
         assert_eq!(f.focus, FocusState::Unavailable);
+    }
+
+    #[test]
+    fn the_frame_gives_the_whole_image_uv_of_the_current_image_without_a_map() {
+        let mut s = state(1024);
+        s.focus_wanted = false;
+        s.clipping_wanted = false;
+        let size = ImageSize {
+            w: 4001,
+            h: 3001,
+            flip: 6,
+        };
+        s.sizes.insert(k(10), size);
+        let fit = s.accept(&out(&s, 10, Want::Fit), 100).unwrap();
+        let fit_uv = [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        let f = s.frame(VIEW);
+        assert_eq!(f.status, Status::Ready);
+        let draw = f.draw.unwrap();
+        assert_eq!(draw.id, fit);
+        assert_eq!(f.image_uv, Some(fit_uv));
+        assert_eq!(f.image_uv, Some(draw.uv));
+
+        s.zoom = Zoom::Scale(0.7);
+        let f = s.frame(VIEW);
+        assert!(matches!(f.status, Status::Preparing { .. }));
+        assert_eq!(f.draw, Some(draw));
+        assert_eq!(f.image_uv, Some(fit_uv));
+
+        let zoomed = s.accept(&out(&s, 10, Want::Shown), 100).unwrap();
+        let f = s.frame(VIEW);
+        assert_eq!(f.status, Status::Ready);
+        assert_eq!(f.draw.map(|d| d.id), Some(zoomed));
+        assert_eq!(
+            f.image_uv,
+            Some(geometry::corner_uvs(
+                size,
+                geometry::whole(size),
+                geometry::visible(size, VIEW, 0.7, s.centre),
+            ))
+        );
+
+        s.go(11);
+        s.sizes.insert(k(11), SIZE);
+        let f = s.frame(VIEW);
+        assert!(matches!(f.status, Status::Preparing { .. }));
+        assert_eq!(f.draw.map(|d| d.id), Some(zoomed));
+        assert_eq!(f.image_uv, None);
+
+        let next = s.accept(&out(&s, 11, Want::Shown), 100).unwrap();
+        let f = s.frame(VIEW);
+        assert_eq!(f.status, Status::Ready);
+        assert_eq!(f.draw.map(|d| d.id), Some(next));
+        assert_eq!(
+            f.image_uv,
+            Some(geometry::corner_uvs(
+                SIZE,
+                geometry::whole(SIZE),
+                geometry::visible(SIZE, VIEW, 0.7, s.centre),
+            ))
+        );
+
+        s.failed.insert(k(11), DecodeError::new("damaged"));
+        let f = s.frame(VIEW);
+        assert!(matches!(f.status, Status::Error(_)));
+        assert_eq!(f.image_uv, None);
+    }
+
+    #[test]
+    fn the_whole_image_uv_of_an_upright_image_at_fit() {
+        let mut s = state(1024);
+        known(&mut s, 10);
+        let fit = s.accept(&out(&s, 10, Want::Fit), 100).unwrap();
+        let f = s.frame(VIEW);
+        assert_eq!(f.status, Status::Ready);
+        assert_eq!(f.draw.map(|d| d.id), Some(fit));
+        assert_eq!(
+            f.image_uv,
+            Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        );
     }
 
     // ---------- a view set from outside (ADR 0017 U6, T150) ----------

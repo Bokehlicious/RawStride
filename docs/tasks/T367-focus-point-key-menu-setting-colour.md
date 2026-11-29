@@ -1,4 +1,4 @@
-# T367. ADR 0027 W9a: the focus point's key, menu item, setting and colour — Blocked
+# T367. ADR 0027 W9a: the focus point's key, menu item, setting and colour — Open
 
 - **Why:** ADR 0027 §3.9 and W9-Q8, W9-Q9 (answered by the owner 2026-11-29, ADR 0027 §4.8). The
   user turns the focus point on and off with **Shift+E**, "Show Focus Point", next to the focus
@@ -199,3 +199,4 @@
 | 2026-11-29 | Blocked | Added; waits for T366, the cold read, the chain review and the owner's approval |
 | 2026-11-29 | Blocked | Cold read: three more tests named (`the_focus_marking_command_has_e_right_after_show_deep_shadows`'s key loop, `menu_key_follows_the_map`'s Shift+E, `nondefault_preview_and_marks()`'s `MarkColours`), and the settings colour tests made exact; `restore_marks_defaults`, not `restore_preview_defaults`; the section Marks is on the page Marks and Histogram; `with_shift` in `keymap.rs`; both places of the boolean parse and the colour parse's explicit arms; a user's `keys.txt` with Shift+E accepted; no Shift+E clash found; the Model reason |
 | 2026-11-29 | Blocked | Chain review (T365–T368): the glossary row names where the colour is chosen; at Done, no CHANGELOG line (it comes with T368, when something is drawn) |
+| 2026-11-29 | Open | T366 Done; cold read and chain review already done; set to Open by the reviewer |

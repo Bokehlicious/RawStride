@@ -372,3 +372,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T363](T363-favorites-recent-menu-right-bands.md) | ADR 0017 U17-Q8–U17-Q10: Favorites, Recent's menu and the bands on the right |
 | [T364](T364-metadata-window-bands.md) | ADR 0017 U17-Q10: the metadata window's section bands |
 | [T365](T365-sony-focus-point-read.md) | ADR 0027 W9a: the Sony focus point read on the metadata worker |
+| [T366](T366-whole-image-uv-in-frame.md) | ADR 0027 W9a: the whole image's texture coordinates in the view core's frame |

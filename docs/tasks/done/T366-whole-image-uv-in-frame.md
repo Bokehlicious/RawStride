@@ -1,4 +1,4 @@
-# T366. ADR 0027 W9a: the whole image's texture coordinates in the view core's frame — Open
+# T366. ADR 0027 W9a: the whole image's texture coordinates in the view core's frame — Done
 
 - **Why:** ADR 0027 W9-Q3, W9-Q6, W9-Q7 (answered by the owner 2026-11-29, ADR 0027 §4.8). The
   focus point (T365) is given in the image's own pixels, in the sensor's orientation. To draw it
@@ -89,3 +89,5 @@
 | 2026-11-29 | Blocked | Cold read: the file list holds (no other `Frame` literal in the workspace) and the corner values hold; "flip 1" became flip 0 (the test `SIZE`), the next image's value given (the zoom is kept by `go`), the Error case tested, the tests named and placed, how `focus_state` gets its `Reading` written in |
 | 2026-11-29 | Blocked | Chain review (T365–T368): `focus_state`'s `focus_none` check stays first |
 | 2026-11-29 | Open | T365 Done; cold read and chain review already done; set to Open by the reviewer |
+| 2026-11-29 | Ready for review | Added whole-image UVs to the frame, shared their calculation with the focus map, and verified both new tests with the workspace check. |
+| 2026-11-29 | Done | Review: the code follows the task. The reviewer's first `check.ps1` failed in the T316 engine test `the_fit_view_made_with_sharpening_on_is_sharpened` (fit views 1440 × 1080 against 1000 × 750, a timing race in the test, not this change); the second, with no change, all OK (3026 passed, 0 failed, 117 ignored; no clippy warnings, only the incremental hard-link warnings). Independent review (one fresh agent): no bugs; one wording nit (`image_uv` is also `None` with an unknown size, which cannot happen while a view is drawn), not changed. The reviewer updated `docs/test-inventory.md` (the `pw-viewcore` row 361 → 363, the total). Leftovers: the failed engine test in `known-limits.md`, Sharpening. No CHANGELOG line (nothing a user sees yet). T367 set to Open |
