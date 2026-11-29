@@ -1,4 +1,4 @@
-# T378. ADR 0017 U18: the Style Lab, a window in the debug build only — Blocked: waits for T377
+# T378. ADR 0017 U18: the Style Lab, a window in the debug build only — Blocked: waits for ADR 0020 C5
 
 - **Why:** ADR 0017 §6.8 (U18, the owner, 2026-11-29). The owner finds the interface dull and
   wants to try colours, borders, corners and spacing by looking, not by reading proposals. The
@@ -134,3 +134,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-11-29 | Blocked | Added by the reviewer at the owner's request (ADR 0017 U18); placed after ADR 0020 C2, since T375–T377 change `pw-loupe` too and one agent works at a time. Cold read (a fresh agent): doable with the named files; fixed the test's name (`visuals_use_the_palette`), `palette_today` `pub(crate)`, `ImageAreaColours` placed in `shell::image_area`, the corner radius and border width limited to the four widget states (and `noninteractive`'s border), applied only in `apply_shapes`, `paint_cell`'s new parameter and callers, the compare's frames left at 2.0, the `cfg` gates on re-exports and imports and a release `current()`, `image.` in the copied names, no test calls `set`, and the release build's check |
+| 2026-11-29 | Blocked | Moved by the owner after ADR 0020 C5 (order 6a): ADR 0020 is finished first. Before Open, check the line numbers above against `main.rs` and `shell.rs` as C2–C5 left them |

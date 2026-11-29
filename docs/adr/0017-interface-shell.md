@@ -67,7 +67,7 @@
   2026-11-29; U17-Q4–U17-Q7 postponed by the owner 2026-11-29). Both before ADR 0027 W8.
 - **Steps U18 and U19 added by the owner (2026-11-29):** a Style Lab in the debug build only, to
   try the look by eye (U18, T378), then a fresher look chosen with it (U19, its questions written
-  after U18's hand check) (§6.8). After ADR 0020 C2.
+  after U18's hand check) (§6.8). After ADR 0020 C5.
 - Date: 2026-11-12; amended 2026-11-13
 - Related:
   - [GUI_REQUIREMENTS.md](../GUI_REQUIREMENTS.md) (GR1–GR13), in particular GR6 (keyboard first),
