@@ -134,6 +134,11 @@ pub fn value_count_text(value: &str, count: usize) -> String {
     format!("{value} ({count})")
 }
 
+/// The filter's Camera value for a body with a serial number (ADR 0020 C1-Q4).
+pub fn camera_with_serial_text(camera: &str, serial: &str) -> String {
+    format!("{camera} ({serial})")
+}
+
 /// A fixed text in the filter window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterText {
@@ -267,6 +272,14 @@ mod tests {
         assert_eq!(filter_button_text(1), "Filter: 1 condition");
         assert_eq!(filter_button_text(2), "Filter: 2 conditions");
         assert_eq!(value_count_text("Canon", 3), "Canon (3)");
+    }
+
+    #[test]
+    fn camera_value_shows_the_serial_number_in_parentheses() {
+        assert_eq!(
+            camera_with_serial_text("Canon EOS-1D X Mark II", "043011000327"),
+            "Canon EOS-1D X Mark II (043011000327)",
+        );
     }
 
     #[test]

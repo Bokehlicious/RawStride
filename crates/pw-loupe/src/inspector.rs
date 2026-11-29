@@ -3,7 +3,7 @@
 //! T103: a read is asked for only while the section is shown and after the image has been the
 //! current one for 200 ms; at most one read is in flight; the newest image is asked for when it
 //! comes back; a result for another image is dropped. The rows are made by pure functions from
-//! `pw_raw::ImageInfo` (U2-Q2, ADR 0023 A3).
+//! `pw_raw::ImageInfo` (U2-Q2, ADR 0023 A3, ADR 0020 C1).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -26,8 +26,8 @@ pub(crate) struct ExifRow {
     pub value: String,
 }
 
-/// The rows of the Exif summary of `info`, in the order of U2-Q2 and ADR 0023 A3, each only when
-/// the file has the value. Empty when it has none of them (`InspectorText::NoExif`).
+/// The rows of the Exif summary of `info` in display order (U2-Q2, ADR 0023 A3, ADR 0020 C1),
+/// each only when the file has the value. Empty when it has none of them (`InspectorText::NoExif`).
 pub(crate) fn exif_rows(info: &ImageInfo) -> Vec<ExifRow> {
     let mut rows = Vec::new();
     let mut push = |label, value: Option<String>| {
@@ -38,6 +38,10 @@ pub(crate) fn exif_rows(info: &ImageInfo) -> Vec<ExifRow> {
     push(
         ExifLabel::Camera,
         camera_text(info.make.as_deref(), info.model.as_deref()),
+    );
+    push(
+        ExifLabel::SerialNumber,
+        text_value(info.serial_number.as_deref()),
     );
     push(ExifLabel::Lens, text_value(info.lens.as_deref()));
     push(
@@ -408,6 +412,7 @@ mod tests {
         ImageInfo {
             make: Some("SONY".to_owned()),
             model: Some("ILCE-7RM5".to_owned()),
+            serial_number: Some("1234567".to_owned()),
             lens: Some("FE 24-70mm F2.8 GM II".to_owned()),
             focal_length: Some(35.0),
             f_number: Some(2.8),
@@ -441,6 +446,7 @@ mod tests {
             exif_rows(&info()),
             [
                 row(ExifLabel::Camera, "SONY ILCE-7RM5"),
+                row(ExifLabel::SerialNumber, "1234567"),
                 row(ExifLabel::Lens, "FE 24-70mm F2.8 GM II"),
                 row(ExifLabel::FocalLength, "35 mm"),
                 row(ExifLabel::Aperture, "f/2.8"),
@@ -451,6 +457,15 @@ mod tests {
                 row(ExifLabel::ImageSize, "8672 × 5784"),
             ]
         );
+    }
+
+    #[test]
+    fn missing_serial_number_has_no_row() {
+        let image = ImageInfo {
+            serial_number: None,
+            ..info()
+        };
+        assert_eq!(value_of(&image, ExifLabel::SerialNumber), None);
     }
 
     #[test]

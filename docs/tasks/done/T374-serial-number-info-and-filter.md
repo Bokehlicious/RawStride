@@ -1,4 +1,4 @@
-# T374. ADR 0020 C1b: Serial Number in Info and in the filter's Camera — Open
+# T374. ADR 0020 C1b: Serial Number in Info and in the filter's Camera — Done
 
 - **Why:** ADR 0020 C1-Q3 and C1-Q4 (answered by the owner, ADR 0020 §3.1), ADR 0023 A-Q10 and
   ADR 0022 S-Q4: Info gets a **Serial Number** row right after Camera, and in the filter a body
@@ -89,3 +89,5 @@
 | 2026-11-29 | Blocked | Added (ADR 0020 C1, C1-Q3, C1-Q4); waits for T373. |
 | 2026-11-29 | Blocked | Cold read: doable with the named files; no `ExifSummary` literal or other `ExifLabel` match breaks, no existing test changes result; the hand-check texts match the code. Worked in: `value_counts`' place corrected (`filter_values.rs`, not `tabs.rs`); "is"/"is not" comparing the whole value and the quick search not seeing Camera named. Model Sonnet confirmed. |
 | 2026-11-29 | Open | T373 Done; cold read already done, so set Open. |
+| 2026-11-29 | Ready for review | Added the Serial Number row in Info and included the body serial in the filter's Camera value. Updated the glossary and test inventory. All `check.ps1` steps passed outside the sandbox with the C locale (3099 passed, 118 ignored by default). Owner hand check pending. |
+| 2026-11-29 | Done | Reviewed: matches points 1–5 and every test asked for; the text is made in `filter_text.rs` (rule 13), no panic path. `check.ps1` all OK in the reviewer's own run (3,099 passed, 0 failed, 118 ignored; the 53 "generated 1 warning" lines are only the incremental cache's hard-link notice). Nothing left over. CHANGELOG line added; C1 in `plans/` awaiting the owner's hand check. |

@@ -380,3 +380,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T371](T371-all-camera-data-section.md) | ADR 0023 A2b: the All Camera Data section in the inspector and the preview |
 | [T372](T372-info-exposure-compensation-image-size.md) | ADR 0023 A3: Exposure Compensation and Image Size in Info |
 | [T373](T373-pw-raw-body-serial-number.md) | ADR 0020 C1a: `pw-raw` reads the body serial number |
+| [T374](T374-serial-number-info-and-filter.md) | ADR 0020 C1b: Serial Number in Info and in the filter's Camera |

@@ -37,10 +37,11 @@ pub(crate) fn inspector_text(text: &InspectorText) -> String {
     }
 }
 
-/// A row of the Exif summary, in the order they are shown (U2-Q2, ADR 0023 A3).
+/// A row of the Exif summary, in the order they are shown (U2-Q2, ADR 0023 A3, ADR 0020 C1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExifLabel {
     Camera,
+    SerialNumber,
     Lens,
     FocalLength,
     Aperture,
@@ -55,6 +56,7 @@ pub(crate) enum ExifLabel {
 pub(crate) fn exif_label(label: ExifLabel) -> &'static str {
     match label {
         ExifLabel::Camera => "Camera",
+        ExifLabel::SerialNumber => "Serial Number",
         ExifLabel::Lens => "Lens",
         ExifLabel::FocalLength => "Focal Length",
         ExifLabel::Aperture => "Aperture",
@@ -140,6 +142,7 @@ mod tests {
     fn every_exif_label() {
         let labels = [
             (ExifLabel::Camera, "Camera"),
+            (ExifLabel::SerialNumber, "Serial Number"),
             (ExifLabel::Lens, "Lens"),
             (ExifLabel::FocalLength, "Focal Length"),
             (ExifLabel::Aperture, "Aperture"),

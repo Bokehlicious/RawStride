@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::slice;
 
+use crate::filter_text::camera_with_serial_text;
 use crate::meta_filter::{Field, Filter, Group, ImageValues, Value, normalized};
 use crate::sort::CaptureTime;
 use pw_metadata::FilterValues;
@@ -16,6 +17,7 @@ pub const FILTER_READ_CHUNK: usize = 10;
 pub struct ExifSummary {
     pub make: Option<String>,
     pub model: Option<String>,
+    pub serial_number: Option<String>,
     pub lens: Option<String>,
     pub date_time_original: Option<String>,
     pub exposure_time: Option<(u32, u32)>,
@@ -29,6 +31,7 @@ pub fn exif_summary(info: &pw_raw::ImageInfo) -> ExifSummary {
     ExifSummary {
         make: info.make.clone(),
         model: info.model.clone(),
+        serial_number: info.serial_number.clone(),
         lens: info.lens.clone(),
         date_time_original: info.date_time_original.clone(),
         exposure_time: info.exposure_time.as_ref().map(|t| (t.num, t.den)),
@@ -135,6 +138,12 @@ pub fn exif_values(path: &Path, summary: Option<&ExifSummary>) -> Vec<(Field, Va
         format!("{make} {model}")
     };
     if !camera.is_empty() {
+        let serial = s.serial_number.as_deref().unwrap_or_default().trim();
+        let camera = if serial.is_empty() {
+            camera
+        } else {
+            camera_with_serial_text(&camera, serial)
+        };
         values.push((Field::Camera, Value::Text(camera)));
     }
     if let Some(lens) = s.lens.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
@@ -596,6 +605,54 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn camera_includes_a_nonblank_serial_number_when_named() {
+        for (make, model, serial, expected) in [
+            (
+                Some("FUJIFILM"),
+                Some("X-T30"),
+                "9BQ04387",
+                Some("FUJIFILM X-T30 (9BQ04387)"),
+            ),
+            (
+                Some("Canon"),
+                Some("Canon EOS R5"),
+                " 123 ",
+                Some("Canon EOS R5 (123)"),
+            ),
+            (
+                Some("Canon"),
+                Some("Canon EOS R5"),
+                "  ",
+                Some("Canon EOS R5"),
+            ),
+            (None, None, "123", None),
+        ] {
+            let summary = ExifSummary {
+                make: make.map(String::from),
+                model: model.map(String::from),
+                serial_number: Some(serial.to_owned()),
+                ..Default::default()
+            };
+            assert_eq!(
+                exif_values(Path::new("a"), Some(&summary)),
+                expected
+                    .map(|value| (Field::Camera, Value::Text(value.into())))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+
+    #[test]
+    fn exif_summary_keeps_the_serial_number() {
+        let info = pw_raw::ImageInfo {
+            serial_number: Some("9BQ04387".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(exif_summary(&info).serial_number, info.serial_number);
     }
 
     #[test]
