@@ -663,6 +663,16 @@ only if it is seen in use.)
 - *The same image read twice after a change* (T357, accepted in W7's chain review; **accepted for good, 2026-11-28**, W7's backlog sort): while the preview reads the shown image again at the new levels, the inspector may read it too, since the preview's stale result does not count as fresh for it.
 - *The EV histogram's left edge for R and B* (T359, accepted in W7's chain review; **accepted for good, 2026-11-28**, W7's backlog sort): the axis's 0 EV is the white level after the white balance, so for the red and blue channels its left edge (−E EV) differs from the counted deep-shadow level by the channel's white balance multiplier. Green, and the texts under the histogram, are exact.
 
+## Correcting the capture time (ADR 0020)
+
+- *Two bodies of the same model without an Exif serial number* (ADR 0020 C1-Q1, owner
+  2026-11-29): `pw-raw` reads only Exif BodySerialNumber and DNG CameraSerialNumber, not the
+  maker notes, so two Sony, Panasonic, Olympus/OM or Ricoh bodies of the same model are one
+  camera in Info, the filter and C4's grouping. A task only if it is seen in use.
+- *One body as two cameras* (ADR 0020 C1-Q4, owner 2026-11-29): a body that writes its serial
+  number in one file type and not in another (for example RAW and not JPEG) is two values in
+  the filter's Camera list. Taken up again by C4's grouping by camera.
+
 ## Filter on text and metadata (ADR 0022)
 
 - *A sidecar changed by another program* (**accepted for good, 2026-11-26**; ADR 0022 S2-Q6, owner 2026-11-25): the filter's values

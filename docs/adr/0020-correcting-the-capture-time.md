@@ -119,6 +119,24 @@
 | C-Q14 | Steps | C1–C5 as §4 |
 | C-Q15 | Not included | As §5 |
 
+### 3.1 C1's questions (answered by the owner, 2026-11-29: every proposal approved)
+
+**The survey (2026-11-29, ExifTool 13.64 on the owner's test files):** of nine cameras, only the
+Canon EOS-1D X Mark II (CR2) and the Fujifilm X-T30 (RAF) write Exif BodySerialNumber (0xA431,
+ExifTool's `ExifIFD:SerialNumber`). Olympus E-M1 Mark II, OM-1 and Ricoh GR III (DNG) write a
+serial number only in their maker notes; Sony ILCE-1 and ILCE-7RM4A and Panasonic DMC-GM1 write
+only an internal number there, not the body's serial number; the Xiaomi files have none. No DNG
+has CameraSerialNumber (0xC62F). The owner's two Sony bodies are different models, so make and
+model already tell them apart.
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| C1-Q1 | Where the number is read | `pw-raw` reads Exif BodySerialNumber (0xA431) in the Exif IFD and, when it is missing, DNG CameraSerialNumber (0xC62F) in IFD0; no maker note is read. A camera without either is make and model (C-Q3). Two bodies of the same model without the Exif number are not told apart: a known limit, a task only if seen in use |
+| C1-Q2 | The value | As stored, without surrounding spaces or NUL padding; an empty value or one of only zeros counts as no serial number |
+| C1-Q3 | Info | A row **Serial Number** right after Camera, only when the file has the number (amends U2-Q2 with ADR 0023 A-Q10); the term in the glossary |
+| C1-Q4 | The filter's Camera | A body with a serial number is the camera text followed by the number in parentheses, `Canon EOS-1D X Mark II (043011000327)`, made by a text function (rule 13); "contains X-T30" still finds every X-T30 body. A serial number without make and model gives no Camera value. A body that writes the number in one file type and not in another (for example RAW and not JPEG) is two values in the list: a known limit, taken up again by C4's grouping by camera |
+| C1-Q5 | Tasks | A chain of two layers: `pw-raw` (the field and its tests, also on the test files), then `pw-loupe` (the Info row, the filter's Camera, the texts and the glossary); the owner's short hand check of Info and the filter after the second |
+
 ## 4. Steps
 
 Each step ends with `.\tools\check.ps1`; the owner's hand check comes after C5.
