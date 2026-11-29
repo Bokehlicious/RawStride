@@ -35,6 +35,9 @@ Folder and crate names (`pw-*`) keep the old name for now.
 - **Metadata:** IPTC Core and Extension in XMP, and the older IIM, following the IPTC standards. A
   proprietary RAW file is never modified: its metadata goes into an XMP sidecar. DNG, JPEG and TIFF
   get the metadata inside the file, written safely (a backup and a check after every write).
+- **All camera data:** every Exif and maker tag of the current image, by group, in the inspector
+  and the preview, with a search box and Copy; Info also shows exposure compensation and the
+  image size.
 - **Search and filter:** a search box (Ctrl+F) over the file name and the IPTC text fields, and a
   "Filter…" window with conditions on camera, lens, exposure, capture date, file type and IPTC
   fields, together with the star and label filter.
@@ -58,7 +61,6 @@ are no dates.
 
 - **More display adjustments for assessment:** white balance, sharpening, clipping thresholds, the
   camera's focus point. Nothing is written to the file.
-- **All camera data:** every Exif and maker tag in the inspector.
 - **Correcting the capture time:** shift the capture time for one camera or several, for example
   when a camera's clock was wrong.
 - **Editor profiles:** see which images have been edited in another program, and step between an

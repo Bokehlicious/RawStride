@@ -3,7 +3,8 @@
 - Status: **accepted by the owner (2026-11-17):** every question answered, all proposals approved
   (§3). Nothing is built, installed or added as a dependency by this ADR. Each step in §4 becomes
   its own task, with its own approval and commit. The steps' questions A1-Q1–A3-Q3 were answered
-  by the owner on 2026-11-29, all as proposed (§3.1).
+  by the owner on 2026-11-29, all as proposed (§3.1). **Done (2026-11-29):** A1–A3 built
+  (T369–T372) and hand-checked by the owner; Serial Number in Info comes with ADR 0020 C1.
 - Date: 2026-11-17
 - Related:
   - ADR 0017 §2.1 and U2 (the inspector's Info and Metadata sections), U2-Q2 (Info's seven

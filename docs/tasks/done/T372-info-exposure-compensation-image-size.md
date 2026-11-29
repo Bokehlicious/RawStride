@@ -82,3 +82,4 @@
 | 2026-11-29 | Open | T371 Done; cold read and chain review already in the log. |
 | 2026-11-29 | Ready for review | Added both Info rows and tests for row order, signed EV rounding, omitted values, and dimensions independent of orientation. `check.ps1` all OK outside the sandbox (3089 passed, 118 ignored). Owner hand check pending. |
 | 2026-11-29 | Done | Reviewed: matches points 1–4 and every test listed (also ±infinity, 0.04, ±0.25 and orientation 8 tested); the sign comes from the rounded magnitude, so -0.04 and -0.0 give `0 EV`. `check.ps1` all OK (3089 passed, 0 failed, 118 ignored; no clippy warnings). One crate, five files, no extra review. No leftovers. Awaits the owner's hand check of A3. |
+| 2026-11-29 | Done | Owner's hand check of A3: approved with no change (an ILCE-1 ARW `0 EV` and `8672 × 5784`, a portrait ILCE-7RM4A ARW `9600 × 6376` as Composite ImageSize, a JPEG its own size). ADR 0023 done. |
