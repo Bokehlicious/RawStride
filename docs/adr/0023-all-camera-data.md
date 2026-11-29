@@ -132,6 +132,25 @@ folder and a code read):
 | A3-Q2 | Exposure Compensation | One decimal with a decimal comma: `+0,7 EV`, `-1,3 EV`, `0 EV`. A value 0 is shown; only a missing value gives no row (U2-Q2). **Changed by the owner, 2026-11-29:** a **decimal point**, as Info's other numbers have had since T116/T117 (`24.5 mm`, `f/2.8`): `+0.7 EV`, `-1.3 EV`, `0 EV`; the sign is that of the rounded value. |
 | A3-Q3 | The order in Info | Exposure Compensation after ISO; Image Size last, after Taken. |
 
+**Readings made while T369–T372 were written (reviewer, cold reads and chain review,
+2026-11-29; approved by the owner with the tasks):**
+
+- A1-Q1 and A2-Q1: `System` is a group of its own, first, then `File`. The group `ExifTool`
+  (once its version is dropped, only ExifTool's `Error` or `Warning` about the file) comes before
+  them, so a damaged file says so at the top.
+- A-Q9 and A2-Q4: without ExifTool the section shows the same reason as the Metadata section, in
+  its own sentence, "The camera data could not be read: {reason}". The waiting text is written
+  "Reading camera data …", as "Reading metadata …".
+- A2-Q1: a group's collapsed state is kept apart for the inspector and the preview, as the search
+  box is (A2-Q2).
+- A2-Q5: a file changed outside RawStride is read again when it is shown anew; until its new rows
+  come the section says "Reading camera data …" (the old file's rows are never shown for another
+  file under the same name; also after a delete). After RawStride's own write the old rows stay
+  until the new ones come. A file changed by another program **while it stays shown** keeps its
+  rows until it is shown anew or the folder is reloaded, as the histogram (U7c-Q3): a known
+  limit.
+- A-Q7: in Copy a line break inside a value becomes a space, so each tag is one line.
+
 ## 4. Steps
 
 Each step ends with `.\tools\check.ps1`; the owner's hand check comes after A2.
