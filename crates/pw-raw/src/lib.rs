@@ -128,6 +128,9 @@ pub struct ImageInfo {
     pub format: Option<Format>,
     pub make: Option<String>,
     pub model: Option<String>,
+    /// Body serial number from Exif BodySerialNumber (0xA431), falling back to DNG
+    /// CameraSerialNumber (0xC62F) in IFD0. `None` when neither has a value (ADR 0020 C1-Q1).
+    pub serial_number: Option<String>,
     pub lens: Option<String>,
     /// EXIF DateTimeOriginal as stored ("YYYY:MM:DD HH:MM:SS").
     pub date_time_original: Option<String>,
@@ -496,14 +499,18 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn exif_colour_space_of_a_jpeg_file_from_app1() {
-        let tiff = exif_colour_tiff(Some(1), Interop::None);
+    fn jpeg_with_exif_tiff(tiff: &[u8]) -> Vec<u8> {
         let mut j = vec![0xFF, 0xD8, 0xFF, 0xE1];
         j.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
         j.extend_from_slice(b"Exif\0\0");
-        j.extend_from_slice(&tiff);
+        j.extend_from_slice(tiff);
         j.extend_from_slice(&tiny_jpeg(64, 48, None)[2..]);
+        j
+    }
+
+    #[test]
+    fn exif_colour_space_of_a_jpeg_file_from_app1() {
+        let j = jpeg_with_exif_tiff(&exif_colour_tiff(Some(1), Interop::None));
         let info = inspect_source(&mut SliceSource(&j)).unwrap();
         assert_eq!(info.format, Some(Format::Jpeg));
         assert_eq!(info.colour_space, ExifColourSpace::Srgb);
@@ -512,6 +519,108 @@ pub(crate) mod tests {
             colour_space_of(&tiny_jpeg(64, 48, None)),
             ExifColourSpace::Unknown
         );
+    }
+
+    /// Builds an ASCII entry with a terminating NUL, appending the data when it does not fit inline.
+    fn ascii_entry(f: &mut Vec<u8>, tag: u16, text: &str) -> (u16, u16, u32, u32) {
+        let count = text.len() + 1;
+        let value = if count <= 4 {
+            let mut inline = [0; 4];
+            inline[..text.len()].copy_from_slice(text.as_bytes());
+            u32::from_le_bytes(inline)
+        } else {
+            let offset = f.len() as u32;
+            f.extend_from_slice(text.as_bytes());
+            f.push(0);
+            offset
+        };
+        (tag, 2, count as u32, value)
+    }
+
+    /// A little-endian TIFF with IFD0 dimensions and optional IFD0 and Exif serial tags.
+    fn exif_serial_tiff(body: Option<&str>, camera: Option<&str>) -> Vec<u8> {
+        let exif_at = 100;
+        let mut f = vec![0u8; 144];
+        f[0..4].copy_from_slice(b"II*\0");
+        f[4..8].copy_from_slice(&8u32.to_le_bytes());
+        let mut ifd0 = vec![
+            (0x0100, 4, 1, 4),
+            (0x0101, 4, 1, 4),
+            (0x8769, 4, 1, exif_at),
+        ];
+        if let Some(text) = camera {
+            ifd0.push(ascii_entry(&mut f, 0xC62F, text));
+        }
+        put_ifd(&mut f, 8, &ifd0);
+        let mut exif = vec![(0x8827, 3, 1, 100)];
+        if let Some(text) = body {
+            exif.push(ascii_entry(&mut f, 0xA431, text));
+        }
+        put_ifd(&mut f, exif_at as usize, &exif);
+        f
+    }
+
+    fn serial_number_of(data: &[u8]) -> Option<String> {
+        inspect_source(&mut SliceSource(data))
+            .unwrap()
+            .serial_number
+    }
+
+    #[test]
+    fn exif_body_serial_number_text() {
+        for (text, expected) in [
+            ("ABC123", Some("ABC123")),
+            ("  ABC123 ", Some("ABC123")),
+            ("0000000", None),
+            ("", None),
+            ("   ", None),
+            ("043011000327", Some("043011000327")),
+            ("aB 01", Some("aB 01")),
+        ] {
+            let tiff = exif_serial_tiff(Some(text), None);
+            assert_eq!(serial_number_of(&tiff).as_deref(), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn ifd0_camera_serial_number_is_a_fallback() {
+        for body in [None, Some("0000000")] {
+            let tiff = exif_serial_tiff(body, Some("DNG42"));
+            assert_eq!(serial_number_of(&tiff).as_deref(), Some("DNG42"));
+        }
+        let tiff = exif_serial_tiff(None, Some("0000000"));
+        assert_eq!(serial_number_of(&tiff), None);
+    }
+
+    #[test]
+    fn exif_body_serial_number_wins_over_ifd0() {
+        let tiff = exif_serial_tiff(Some("ABC123"), Some("DNG42"));
+        assert_eq!(serial_number_of(&tiff).as_deref(), Some("ABC123"));
+    }
+
+    #[test]
+    fn embedded_jpeg_body_serial_number_wins_over_ifd0() {
+        let jpeg = jpeg_with_exif_tiff(&exif_serial_tiff(Some("ABC123"), None));
+        let mut rw2 = b"IIU\0\x08\0\0\0".to_vec();
+        rw2.resize(64, 0);
+        let camera = ascii_entry(&mut rw2, 0xC62F, "DNG42");
+        let preview = (0x002E, 7, jpeg.len() as u32, rw2.len() as u32);
+        put_ifd(&mut rw2, 8, &[preview, camera]);
+        rw2.extend_from_slice(&jpeg);
+        assert_eq!(serial_number_of(&rw2).as_deref(), Some("ABC123"));
+    }
+
+    #[test]
+    fn serial_number_is_missing_without_either_tag() {
+        assert_eq!(serial_number_of(&tiny_tiff()), None);
+    }
+
+    #[test]
+    fn jpeg_serial_number_comes_from_its_exif_ifd() {
+        let jpeg = jpeg_with_exif_tiff(&exif_serial_tiff(Some("ABC123"), Some("DNG42")));
+        assert_eq!(serial_number_of(&jpeg).as_deref(), Some("ABC123"));
+        let jpeg = jpeg_with_exif_tiff(&exif_serial_tiff(None, Some("DNG42")));
+        assert_eq!(serial_number_of(&jpeg), None);
     }
 
     /// Prints the Exif colour space of every file in `PW_TESTDATA` that `pw-raw` lists; asserts

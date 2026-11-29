@@ -29,6 +29,8 @@ const ISO: u16 = 0x8827;
 const DATE_TIME_ORIGINAL: u16 = 0x9003;
 const EXPOSURE_BIAS: u16 = 0x9204;
 const FOCAL_LENGTH: u16 = 0x920A;
+const BODY_SERIAL_NUMBER: u16 = 0xA431;
+const CAMERA_SERIAL_NUMBER: u16 = 0xC62F;
 const LENS_MODEL: u16 = 0xA434;
 const COLOR_SPACE: u16 = 0xA001;
 const INTEROP_IFD: u16 = 0xA005;
@@ -205,6 +207,11 @@ fn ratio(n: u32, d: u32) -> Option<f64> {
     (d != 0).then(|| f64::from(n) / f64::from(d))
 }
 
+/// Discards a missing or all-zero serial number after ASCII decoding.
+fn serial_text(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.chars().all(|c| c == '0'))
+}
+
 /// Whether the Interoperability IFD at `off` has InteroperabilityIndex "R03" (DCF: Adobe RGB).
 /// An IFD that cannot be read counts as no.
 fn interop_is_r03<S: Source>(p: &mut Parser<'_, S>, off: u32) -> bool {
@@ -244,6 +251,9 @@ fn read_exif_ifd<S: Source>(p: &mut Parser<'_, S>, off: u32, info: &mut ImageInf
             }
             FOCAL_LENGTH if info.focal_length.is_none() => {
                 info.focal_length = p.rational(e).and_then(|(n, d)| ratio(n, d));
+            }
+            BODY_SERIAL_NUMBER if info.serial_number.is_none() => {
+                info.serial_number = serial_text(p.ascii(e));
             }
             LENS_MODEL if info.lens.is_none() => info.lens = p.ascii(e),
             COLOR_SPACE if e.typ == TYPE_SHORT => colour_space = p.uint(e, 0),
@@ -348,6 +358,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
     let mut candidates: Vec<(u64, u64, String)> = Vec::new();
     let mut raw_dims: Option<(u32, u32)> = None;
     let mut exif_offsets = Vec::new();
+    let mut camera_serial_number = None;
     let mut pana = [None::<u32>; 8];
     // Size of IFD0's image; for plain TIFF files this is the image itself.
     let mut ifd0_dims: Option<(u32, u32)> = None;
@@ -397,6 +408,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
                 }
                 MAKE if is_ifd0 => info.make = p.ascii(e),
                 MODEL if is_ifd0 => info.model = p.ascii(e),
+                CAMERA_SERIAL_NUMBER if is_ifd0 => camera_serial_number = p.ascii(e),
                 ORIENTATION if is_ifd0 => {
                     if let Some(o) = p.uint(e, 0) {
                         info.orientation = o as u16;
@@ -503,6 +515,10 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
                 break;
             }
         }
+    }
+
+    if info.serial_number.is_none() {
+        info.serial_number = serial_text(camera_serial_number);
     }
 
     // Plain TIFF (no RAW data): the image size is IFD0's size.

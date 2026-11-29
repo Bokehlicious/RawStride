@@ -1,4 +1,4 @@
-# T374. ADR 0020 C1b: Serial Number in Info and in the filter's Camera — Blocked: waits for T373
+# T374. ADR 0020 C1b: Serial Number in Info and in the filter's Camera — Open
 
 - **Why:** ADR 0020 C1-Q3 and C1-Q4 (answered by the owner, ADR 0020 §3.1), ADR 0023 A-Q10 and
   ADR 0022 S-Q4: Info gets a **Serial Number** row right after Camera, and in the filter a body
@@ -88,3 +88,4 @@
 |---|---|---|
 | 2026-11-29 | Blocked | Added (ADR 0020 C1, C1-Q3, C1-Q4); waits for T373. |
 | 2026-11-29 | Blocked | Cold read: doable with the named files; no `ExifSummary` literal or other `ExifLabel` match breaks, no existing test changes result; the hand-check texts match the code. Worked in: `value_counts`' place corrected (`filter_values.rs`, not `tabs.rs`); "is"/"is not" comparing the whole value and the quick search not seeing Camera named. Model Sonnet confirmed. |
+| 2026-11-29 | Open | T373 Done; cold read already done, so set Open. |

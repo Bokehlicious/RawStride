@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T373](T373-pw-raw-body-serial-number.md) | ADR 0020 C1a: `pw-raw` reads the body serial number | Open | Sonnet |
-| [T374](T374-serial-number-info-and-filter.md) | ADR 0020 C1b: Serial Number in Info and in the filter's Camera | Blocked | Sonnet |
+| [T374](T374-serial-number-info-and-filter.md) | ADR 0020 C1b: Serial Number in Info and in the filter's Camera | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

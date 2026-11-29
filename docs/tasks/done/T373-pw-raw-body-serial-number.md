@@ -1,4 +1,4 @@
-# T373. ADR 0020 C1a: `pw-raw` reads the body serial number — Open
+# T373. ADR 0020 C1a: `pw-raw` reads the body serial number — Done
 
 - **Why:** ADR 0020 §2.2, C-Q3 and C1-Q1–C1-Q2 (answered by the owner, ADR 0020 §3.1). A camera
   is its make, model and body serial number; the Info row and the filter's Camera (T374) and the
@@ -77,3 +77,5 @@
 |---|---|---|
 | 2026-11-29 | Open | Added (ADR 0020 C1, C1-Q1–C1-Q5). |
 | 2026-11-29 | Open | Cold read: doable with the named files; no `ImageInfo` literal breaks. Worked in: the IFD0 CameraSerialNumber kept in a local and applied after the embedded-JPEG fallback (not after `exif_offsets`), so an Exif value from an RW2's embedded JPEG still wins; JPEG and RAF read only 0xA431; a new synthetic helper named, with IFD0 width and height (else "no image data found"). Model Sonnet confirmed. No chain review: the two tasks only read a value, no concurrency or writes (README's chain-review cases). |
+| 2026-11-29 | Ready for review | Added Exif BodySerialNumber and the IFD0 CameraSerialNumber fallback, with six synthetic tests. `check.ps1` was all OK (3,095 passed, 118 ignored). All six `pw-raw` real-file tests passed with `PW_TESTDATA` using the workspace-built test binary. |
+| 2026-11-29 | Done | Reviewed: matches points 1–3 and every test asked for (plus `aB 01` and the JPEG without 0xA431 giving `None`); the IFD0 value is applied after the embedded-JPEG fallback, as asked. `check.ps1` all OK (3,095 passed, 0 failed, 118 ignored; the 48 "generated 1 warning" lines are only the incremental cache's hard-link notice, no clippy warning); the six ignored `real_files.rs` tests pass with `PW_TESTDATA`. Nothing left over; no CHANGELOG line (nothing a user sees until T374). T374 set Open. |

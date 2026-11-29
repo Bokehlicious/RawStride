@@ -40,6 +40,7 @@ fn sony_a1() {
     let p = test_file("TN005956.ARW");
     let i = pw_raw::inspect(&p).unwrap();
     assert_eq!(i.model.as_deref(), Some("ILCE-1"));
+    assert_eq!(i.serial_number, None);
     assert_eq!((i.width, i.height), (Some(8672), Some(5784)));
     assert_eq!(widths(&i), vec![160, 1616, 8640]);
     let big = i.pick(pw_raw::PreviewSize::Large).unwrap();
@@ -73,6 +74,7 @@ fn panasonic_rw2() {
     let i = pw_raw::inspect(&p).unwrap();
     assert_eq!(i.format, Some(pw_raw::Format::Panasonic));
     assert_eq!(i.model.as_deref(), Some("DMC-GM1"));
+    assert_eq!(i.serial_number, None);
     assert_eq!((i.width, i.height), (Some(4592), Some(3448)));
     assert_eq!(widths(&i), vec![1920]);
     assert!(
@@ -102,6 +104,7 @@ fn fujifilm_raf() {
     assert_eq!(i.format, Some(pw_raw::Format::Raf));
     assert_eq!(i.make.as_deref(), Some("FUJIFILM"));
     assert_eq!(i.model.as_deref(), Some("X-T30"));
+    assert_eq!(i.serial_number.as_deref(), Some("9BQ04387"));
     assert_eq!(i.date_time_original.as_deref(), Some("2020:05:30 20:57:18"));
     assert_eq!(i.exposure_time.unwrap().to_string(), "1/350 s");
     assert!((i.f_number.unwrap() - 7.1).abs() < 0.01);
@@ -120,6 +123,7 @@ fn fujifilm_raf_second_file() {
     let p = test_file("_DSF4271.RAF");
     let i = pw_raw::inspect(&p).unwrap();
     assert_eq!(i.format, Some(pw_raw::Format::Raf));
+    assert_eq!(i.serial_number.as_deref(), Some("9BQ04387"));
     assert_eq!(i.date_time_original.as_deref(), Some("2020:05:31 06:16:09"));
     assert_eq!(i.exposure_time.unwrap().to_string(), "1/75 s");
     assert!((i.f_number.unwrap() - 6.4).abs() < 0.01);
