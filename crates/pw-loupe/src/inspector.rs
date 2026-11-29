@@ -3,7 +3,7 @@
 //! T103: a read is asked for only while the section is shown and after the image has been the
 //! current one for 200 ms; at most one read is in flight; the newest image is asked for when it
 //! comes back; a result for another image is dropped. The rows are made by pure functions from
-//! `pw_raw::ImageInfo` (U2-Q2).
+//! `pw_raw::ImageInfo` (U2-Q2, ADR 0023 A3).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -26,8 +26,8 @@ pub(crate) struct ExifRow {
     pub value: String,
 }
 
-/// The rows of the Exif summary of `info`, in the order of U2-Q2, each only when the file has the
-/// value. Empty when it has none of them (`InspectorText::NoExif`).
+/// The rows of the Exif summary of `info`, in the order of U2-Q2 and ADR 0023 A3, each only when
+/// the file has the value. Empty when it has none of them (`InspectorText::NoExif`).
 pub(crate) fn exif_rows(info: &ImageInfo) -> Vec<ExifRow> {
     let mut rows = Vec::new();
     let mut push = |label, value: Option<String>| {
@@ -64,8 +64,21 @@ pub(crate) fn exif_rows(info: &ImageInfo) -> Vec<ExifRow> {
             .map(|iso| exif_value_text(&ExifValue::Iso(iso))),
     );
     push(
+        ExifLabel::ExposureCompensation,
+        info.exposure_bias
+            .filter(|bias| bias.is_finite())
+            .map(exposure_compensation_text),
+    );
+    push(
         ExifLabel::Taken,
         info.date_time_original.as_deref().and_then(taken_text),
+    );
+    push(
+        ExifLabel::ImageSize,
+        info.width
+            .zip(info.height)
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .map(|(width, height)| exif_value_text(&ExifValue::ImageSize { width, height })),
     );
     rows
 }
@@ -102,6 +115,15 @@ fn positive(value: Option<f64>) -> Option<f64> {
 fn one_decimal(value: f64) -> String {
     let text = format!("{value:.1}");
     text.strip_suffix(".0").unwrap_or(&text).to_owned()
+}
+
+/// Exposure compensation in EV, with a sign only when the rounded magnitude is nonzero.
+fn exposure_compensation_text(bias: f64) -> String {
+    let mut value = one_decimal(bias.abs());
+    if value != "0" {
+        value.insert(0, if bias.is_sign_negative() { '-' } else { '+' });
+    }
+    exif_value_text(&ExifValue::ExposureCompensation(value))
 }
 
 /// DateTimeOriginal as `2026-10-30 14:03:12`; a value that is not `YYYY:MM:DD HH:MM:SS` is shown
@@ -391,7 +413,10 @@ mod tests {
             f_number: Some(2.8),
             exposure_time: Some(ExposureTime { num: 1, den: 250 }),
             iso: Some(400),
+            exposure_bias: Some(0.0),
             date_time_original: Some("2026:10:30 14:03:12".to_owned()),
+            width: Some(8672),
+            height: Some(5784),
             ..ImageInfo::default()
         }
     }
@@ -421,9 +446,72 @@ mod tests {
                 row(ExifLabel::Aperture, "f/2.8"),
                 row(ExifLabel::ExposureTime, "1/250 s"),
                 row(ExifLabel::Iso, "ISO 400"),
+                row(ExifLabel::ExposureCompensation, "0 EV"),
                 row(ExifLabel::Taken, "2026-10-30 14:03:12"),
+                row(ExifLabel::ImageSize, "8672 × 5784"),
             ]
         );
+    }
+
+    #[test]
+    fn exposure_compensation_sign_follows_the_rounded_value() {
+        for (bias, expected) in [
+            (0.7, "+0.7 EV"),
+            (-1.3, "-1.3 EV"),
+            (0.0, "0 EV"),
+            (-0.0, "0 EV"),
+            (1.0 / 3.0, "+0.3 EV"),
+            (-0.04, "0 EV"),
+            (0.04, "0 EV"),
+            (2.0, "+2 EV"),
+            (0.25, "+0.2 EV"),
+            (-0.25, "-0.2 EV"),
+        ] {
+            let image = ImageInfo {
+                exposure_bias: Some(bias),
+                ..info()
+            };
+            assert_eq!(
+                value_of(&image, ExifLabel::ExposureCompensation).as_deref(),
+                Some(expected),
+                "{bias:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_non_finite_exposure_compensation_has_no_row() {
+        for exposure_bias in [
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            let image = ImageInfo {
+                exposure_bias,
+                ..info()
+            };
+            assert_eq!(value_of(&image, ExifLabel::ExposureCompensation), None);
+        }
+    }
+
+    #[test]
+    fn image_size_requires_both_dimensions_and_ignores_orientation() {
+        for (width, height, expected) in [
+            (Some(9600), Some(6376), Some("9600 × 6376")),
+            (None, Some(6376), None),
+            (Some(9600), None, None),
+            (Some(0), Some(6376), None),
+            (Some(9600), Some(0), None),
+        ] {
+            let image = ImageInfo {
+                width,
+                height,
+                orientation: 8,
+                ..info()
+            };
+            assert_eq!(value_of(&image, ExifLabel::ImageSize).as_deref(), expected);
+        }
     }
 
     #[test]

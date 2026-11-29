@@ -37,7 +37,7 @@ pub(crate) fn inspector_text(text: &InspectorText) -> String {
     }
 }
 
-/// A row of the Exif summary, in the order they are shown (U2-Q2).
+/// A row of the Exif summary, in the order they are shown (U2-Q2, ADR 0023 A3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExifLabel {
     Camera,
@@ -46,7 +46,9 @@ pub(crate) enum ExifLabel {
     Aperture,
     ExposureTime,
     Iso,
+    ExposureCompensation,
     Taken,
+    ImageSize,
 }
 
 /// The label of an Exif row.
@@ -58,7 +60,9 @@ pub(crate) fn exif_label(label: ExifLabel) -> &'static str {
         ExifLabel::Aperture => "Aperture",
         ExifLabel::ExposureTime => "Exposure Time",
         ExifLabel::Iso => "ISO",
+        ExifLabel::ExposureCompensation => "Exposure Compensation",
         ExifLabel::Taken => "Taken",
+        ExifLabel::ImageSize => "Image Size",
     }
 }
 
@@ -75,12 +79,19 @@ pub(crate) enum ExifValue {
     /// The f-number ("2.8").
     Aperture(String),
     Iso(u32),
+    /// Exposure compensation rounded and signed ("+0.7").
+    ExposureCompensation(String),
     /// DateTimeOriginal's parts ("2026", "10", "30", "14:03:12").
     Taken {
         year: String,
         month: String,
         day: String,
         time: String,
+    },
+    /// The file's dimensions as stored.
+    ImageSize {
+        width: u32,
+        height: u32,
     },
 }
 
@@ -91,12 +102,14 @@ pub(crate) fn exif_value_text(value: &ExifValue) -> String {
         ExifValue::FocalLength(mm) => format!("{mm} mm"),
         ExifValue::Aperture(number) => format!("f/{number}"),
         ExifValue::Iso(iso) => format!("ISO {iso}"),
+        ExifValue::ExposureCompensation(value) => format!("{value} EV"),
         ExifValue::Taken {
             year,
             month,
             day,
             time,
         } => format!("{year}-{month}-{day} {time}"),
+        ExifValue::ImageSize { width, height } => format!("{width} × {height}"),
     }
 }
 
@@ -132,7 +145,9 @@ mod tests {
             (ExifLabel::Aperture, "Aperture"),
             (ExifLabel::ExposureTime, "Exposure Time"),
             (ExifLabel::Iso, "ISO"),
+            (ExifLabel::ExposureCompensation, "Exposure Compensation"),
             (ExifLabel::Taken, "Taken"),
+            (ExifLabel::ImageSize, "Image Size"),
         ];
         for (label, expected) in labels {
             assert_eq!(exif_label(label), expected, "{label:?}");
@@ -153,6 +168,10 @@ mod tests {
             (ExifValue::Aperture("2,8".to_owned()), "f/2,8"),
             (ExifValue::Iso(400), "ISO 400"),
             (
+                ExifValue::ExposureCompensation("+0.7".to_owned()),
+                "+0.7 EV",
+            ),
+            (
                 ExifValue::Taken {
                     year: "2026".to_owned(),
                     month: "10".to_owned(),
@@ -160,6 +179,13 @@ mod tests {
                     time: "14:03:12".to_owned(),
                 },
                 "2026-10-30 14:03:12",
+            ),
+            (
+                ExifValue::ImageSize {
+                    width: 8672,
+                    height: 5784,
+                },
+                "8672 × 5784",
             ),
         ];
         for (value, expected) in values {

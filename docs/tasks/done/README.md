@@ -378,3 +378,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T369](T369-all-camera-data-read.md) | ADR 0023 A1: every tag of one file read on the metadata worker |
 | [T370](T370-camera-data-cache-and-texts.md) | ADR 0023 A2a: the All Camera Data reads, their cache and texts |
 | [T371](T371-all-camera-data-section.md) | ADR 0023 A2b: the All Camera Data section in the inspector and the preview |
+| [T372](T372-info-exposure-compensation-image-size.md) | ADR 0023 A3: Exposure Compensation and Image Size in Info |

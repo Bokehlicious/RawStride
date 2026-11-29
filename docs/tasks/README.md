@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T372](T372-info-exposure-compensation-image-size.md) | ADR 0023 A3: Exposure Compensation and Image Size in Info | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

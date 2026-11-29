@@ -34,6 +34,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A section All Camera Data in the inspector and in the preview's right column lists every tag
   the file holds, by group, with a search box and Copy, which puts the shown rows on the
   clipboard. It is collapsed at first and needs ExifTool.
+- Info, in the inspector and the preview, shows Exposure Compensation (in EV, after ISO) and
+  Image Size (last, the size stored in the file).
 
 ### Changed
 

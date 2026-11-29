@@ -1,4 +1,4 @@
-# T372. ADR 0023 A3: Exposure Compensation and Image Size in Info — Open
+# T372. ADR 0023 A3: Exposure Compensation and Image Size in Info — Done
 
 - **Why:** ADR 0023 §2.5 and A-Q10, A3-Q1–A3-Q3 (answered by the owner, ADR 0023 §3, §3.1;
   amends ADR 0017 U2-Q2). Info (the inspector's and the preview's) gets two rows from
@@ -80,3 +80,5 @@
 | 2026-11-29 | Blocked | Cold read: the task can be done with the named files; no other user of `ExifLabel`/`ExifValue` needs changing (`main.rs` only calls `exif_label`). Worked in: `info()` and `every_row_in_order` named as the tests that change; the sign taken from the rounded value and the `-0.0` trap of `one_decimal` named, -0.0 added to the tests; `ExifLabel`'s doc and "EV" in the glossary added. Model Sonnet confirmed. |
 | 2026-11-29 | Blocked | Chain review (T369–T372): no overlap with T371's files; a hand check added. |
 | 2026-11-29 | Open | T371 Done; cold read and chain review already in the log. |
+| 2026-11-29 | Ready for review | Added both Info rows and tests for row order, signed EV rounding, omitted values, and dimensions independent of orientation. `check.ps1` all OK outside the sandbox (3089 passed, 118 ignored). Owner hand check pending. |
+| 2026-11-29 | Done | Reviewed: matches points 1–4 and every test listed (also ±infinity, 0.04, ±0.25 and orientation 8 tested); the sign comes from the rounded magnitude, so -0.04 and -0.0 give `0 EV`. `check.ps1` all OK (3089 passed, 0 failed, 118 ignored; no clippy warnings). One crate, five files, no extra review. No leftovers. Awaits the owner's hand check of A3. |
