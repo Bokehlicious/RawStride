@@ -15017,56 +15017,62 @@ fn draw_camera_data(
         Some(CameraAnswer::Read(data)) => data,
     };
 
+    // One row's height: a right-to-left layout centred vertically would fill the height left.
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let (groups, mut clicked) = ui
-        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let copy_label = camera_data_text(&CameraDataText::Copy);
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let label_width = ui
-                .painter()
-                .layout_no_wrap(copy_label.clone(), font, ui.visuals().text_color())
-                .size()
-                .x;
-            let copy_width = (label_width + 2.0 * ui.spacing().button_padding.x)
-                .max(ui.spacing().interact_size.x);
-            // Draw the search first so this frame's text also determines whether Copy is enabled.
-            let mut search_rect = ui.available_rect_before_wrap();
-            search_rect.max.x = (search_rect.max.x - copy_width - ui.spacing().item_spacing.x)
-                .max(search_rect.min.x);
-            let mut search_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(search_id)
-                    .max_rect(search_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            let search = search_ui.add(
-                egui::TextEdit::singleline(&mut view.search)
-                    .id_salt(search_id)
-                    .hint_text(camera_data_text(&CameraDataText::SearchHint))
-                    .desired_width(f32::INFINITY),
-            );
-            if ui.is_enabled() && (search.has_focus() || search.lost_focus()) {
-                // Escape can clear focus before drawing, and Enter can clear it in TextEdit.
-                let (enter, escape) = ui.input(|input| {
-                    (
-                        input.key_pressed(egui::Key::Enter),
-                        input.key_pressed(egui::Key::Escape),
-                    )
-                });
-                *search_took_key |= enter || escape;
-                if escape {
-                    search.surrender_focus();
+        .allocate_ui_with_layout(
+            row,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let copy_label = camera_data_text(&CameraDataText::Copy);
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let label_width = ui
+                    .painter()
+                    .layout_no_wrap(copy_label.clone(), font, ui.visuals().text_color())
+                    .size()
+                    .x;
+                let copy_width = (label_width + 2.0 * ui.spacing().button_padding.x)
+                    .max(ui.spacing().interact_size.x);
+                // Draw the search first so this frame's text also determines whether Copy is enabled.
+                let mut search_rect = ui.available_rect_before_wrap();
+                search_rect.max.x = (search_rect.max.x - copy_width - ui.spacing().item_spacing.x)
+                    .max(search_rect.min.x);
+                let mut search_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(search_id)
+                        .max_rect(search_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                let search = search_ui.add(
+                    egui::TextEdit::singleline(&mut view.search)
+                        .id_salt(search_id)
+                        .hint_text(camera_data_text(&CameraDataText::SearchHint))
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.is_enabled() && (search.has_focus() || search.lost_focus()) {
+                    // Escape can clear focus before drawing, and Enter can clear it in TextEdit.
+                    let (enter, escape) = ui.input(|input| {
+                        (
+                            input.key_pressed(egui::Key::Enter),
+                            input.key_pressed(egui::Key::Escape),
+                        )
+                    });
+                    *search_took_key |= enter || escape;
+                    if escape {
+                        search.surrender_focus();
+                    }
                 }
-            }
-            let groups = shown_groups(data, &view.search);
-            let copy = ui
-                .add_enabled(!groups.is_empty(), egui::Button::new(copy_label))
-                .clicked();
-            ui.advance_cursor_after_rect(search.rect);
-            if copy {
-                ui.ctx().copy_text(copy_text(&groups));
-            }
-            (groups, copy)
-        })
+                let groups = shown_groups(data, &view.search);
+                let copy = ui
+                    .add_enabled(!groups.is_empty(), egui::Button::new(copy_label))
+                    .clicked();
+                ui.advance_cursor_after_rect(search.rect);
+                if copy {
+                    ui.ctx().copy_text(copy_text(&groups));
+                }
+                (groups, copy)
+            },
+        )
         .inner;
     if groups.is_empty() && !data.groups.is_empty() {
         column_note(ui, &camera_data_text(&CameraDataText::NoMatch));
