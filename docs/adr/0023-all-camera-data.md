@@ -2,7 +2,8 @@
 
 - Status: **accepted by the owner (2026-11-17):** every question answered, all proposals approved
   (§3). Nothing is built, installed or added as a dependency by this ADR. Each step in §4 becomes
-  its own task, with its own approval and commit.
+  its own task, with its own approval and commit. The steps' questions A1-Q1–A3-Q3 were answered
+  by the owner on 2026-11-29, all as proposed (§3.1).
 - Date: 2026-11-17
 - Related:
   - ADR 0017 §2.1 and U2 (the inspector's Info and Metadata sections), U2-Q2 (Info's seven
@@ -61,7 +62,7 @@
 
 - Info adds **Exposure Compensation** and **Image Size**, from `pw-raw`, which reads both already;
   and the camera's **Serial Number** when ADR 0020 C1 is built. Everything else is in the full list
-  (A-Q10).
+  (A-Q10). Image Size is `pw-raw`'s sensor size, as ExifTool's Image Size (A3-Q1, §3.1).
 
 ## 3. Questions (answered by the owner, 2026-11-17: every proposal approved)
 
@@ -80,6 +81,52 @@
 | A-Q11 | Cache | The last 64 lists, by U7c-Q3's rules |
 | A-Q12 | Steps | A1–A3 as §4 |
 | A-Q13 | Not included | As §5 |
+
+### 3.1 A1–A3's questions (answered by the owner, 2026-11-29, all as proposed)
+
+The details of the steps, with the edge cases of `docs/tasks/README.md` ("Edge cases before the
+tasks") where they apply. The section only reads: nothing is written, so a write that fails, a
+batch and a value the user typed do not apply; with several images marked, the section and Info
+show the current image, as Info does today.
+
+What the files and the code say (reviewer, 2026-11-29, ExifTool 13.64 on the owner's test-data
+folder and a code read):
+
+- **The number of tags** with `-j -a -G1`: Sony ILCE-1 ARW 303 (110 of them in the group Sony),
+  Panasonic RW2 237, Fujifilm RAF 184, a phone DNG 101, a Sony JPEG 232, a TIFF saved by an image
+  editor 307 (with its XMP, IPTC and ICC profile). One read takes about 40 ms per ARW in a running
+  ExifTool (24 ARW files in 1.3 s, 0.36 s of it the program's start).
+- **The groups** (group 1): the maker note's groups have makers' own names (Sony with SR2,
+  SR2SubIFD and SR2DataIFD1–9; Panasonic; FujiFilm and RAF), which only group 0 (`MakerNotes`)
+  marks as maker notes: `-G0:1` gives keys such as `MakerNotes:Sony:FocusMode`. File's tags are
+  in two group-1 groups, `System` (file name, folder, size, dates, permissions; the access date
+  changes at every read) and `File` (type, MIME type, image size of a JPEG). The group `ExifTool`
+  holds only ExifTool's version.
+- **The values:** strings, numbers, and **lists** as JSON arrays (the TIFF's
+  `XMP-xmpMM:HistoryAction`); values up to about 400 characters (Fujifilm's lens correction
+  parameters, an ICC profile's copyright). Binary data is given as `(Binary data 578292 bytes,
+  use -b option to extract)`. No tag was repeated within one group in these files.
+- **The sizes for Info:** `pw-raw`'s width and height are the sensor image's, with its borders
+  (ILCE-1 8672 × 5784, the same as ExifTool's Composite `ImageSize`), in the sensor's orientation.
+  Exif's own `ExifImageWidth`/`Height` give the embedded JPEG's size in RW2 (1920 × 1440) and RAF
+  (4416 × 2944) and are missing in DNG. Exposure compensation is 0 in every one of the owner's ARW
+  and RW2 files.
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| A1-Q1 | What is read | Every tag ExifTool knows in the image file: `-j -a -G0:1`, print conversion (no `-n`), no unknown tags (`-u`), no binary data extracted (`-b`). `SourceFile` and the group `ExifTool` (its version) are dropped; `System` is kept as part of File. |
+| A1-Q2 | Which files | Every file the folder shows (ARW, RW2, RAF, DNG, JPEG, TIFF, …); no filter on the extension, unlike the focus point. |
+| A1-Q3 | The values | A list is one row, its parts joined with ", "; a long value wraps; binary data is shown as `(binary data, {n} bytes)` with the number as ExifTool gives it; a tag repeated within one group is a row of its own (none is lost). |
+| A1-Q4 | When it goes wrong | A missing or damaged file gives the error as text; a file ExifTool does not know gives only the File groups. |
+| A2-Q1 | Groups | In this order: System and File, IFD0, ExifIFD, the maker note's groups (group 0 `MakerNotes`) in the file's order, Composite, then every other group in the file's order. The heading has the number of rows, for example "Sony (110)". Every group is open at first; a group collapsed stays collapsed for the session (by its name, also for the next image), not saved. |
+| A2-Q2 | Search | On name and value, without regard to case; a group without a match is hidden; when nothing matches, "No tags match the search." The search text stays when the image changes and is not saved; the inspector and the preview each have their own box. |
+| A2-Q3 | Copy | Copies every row that matches the search, the rows of collapsed groups included, as `{group} {name}: {value}`, one per line. Greyed out when no row matches. |
+| A2-Q4 | What the user sees | While a read waits or runs: "Reading camera data…"; when it fails: "The camera data could not be read: {reason}"; without ExifTool the Metadata section's text (A-Q9). |
+| A2-Q5 | Cache | One cache shared by the inspector and the preview, the last 64 lists (A-Q11); another folder empties it; a file whose modified time or size has changed is read again; when RawStride itself writes to the shown image (for example a rating in a JPEG or a TIFF), it is read again while the section is open. |
+| A2-Q6 | Look | Two columns, name and value; the names in the label colour of the Metadata section; a value can be selected and copied with Ctrl+C. |
+| A3-Q1 | Image Size | `pw-raw`'s width and height as they are, the same as ExifTool's Image Size in the list (the sensor image with its borders, for example 8672 × 5784), not turned by the orientation; written `8672 × 5784`. Exif's own pixel size is not used. No change in `pw-raw`. |
+| A3-Q2 | Exposure Compensation | One decimal with a decimal comma: `+0,7 EV`, `-1,3 EV`, `0 EV`. A value 0 is shown; only a missing value gives no row (U2-Q2). |
+| A3-Q3 | The order in Info | Exposure Compensation after ISO; Image Size last, after Taken. |
 
 ## 4. Steps
 
