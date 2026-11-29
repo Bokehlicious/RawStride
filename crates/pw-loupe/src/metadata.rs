@@ -1671,6 +1671,8 @@ impl MetadataCache {
             WorkerEvent::FocusPointRead { id, result, .. } => {
                 self.focus_points.answered(id, result)
             }
+            // The All Camera Data reads (ADR 0023 A2): taken by T370; none is sent before it.
+            WorkerEvent::CameraDataRead { .. } => {}
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.
             WorkerEvent::EditsWritten { id, path, result } => {

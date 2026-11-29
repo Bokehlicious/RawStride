@@ -375,3 +375,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T366](T366-whole-image-uv-in-frame.md) | ADR 0027 W9a: the whole image's texture coordinates in the view core's frame |
 | [T367](T367-focus-point-key-menu-setting-colour.md) | ADR 0027 W9a: the focus point's key, menu item, setting and colour |
 | [T368](T368-focus-point-drawing.md) | ADR 0027 W9a: the focus point drawn |
+| [T369](T369-all-camera-data-read.md) | ADR 0023 A1: every tag of one file read on the metadata worker |

@@ -1,4 +1,4 @@
-# T370. ADR 0023 A2a: the All Camera Data reads, their cache and texts — Blocked: waits for T369
+# T370. ADR 0023 A2a: the All Camera Data reads, their cache and texts — Open
 
 - **Why:** ADR 0023 §2.2–§2.4 and A-Q2, A-Q7, A-Q11, A1-Q3, A2-Q2–A2-Q5 (answered by the owner,
   ADR 0023 §3, §3.1). T369 reads every tag of a file on the metadata worker
@@ -253,3 +253,4 @@
 | 2026-11-29 | Blocked | Added (ADR 0023 A2, A-Q2, A-Q7, A-Q11, A1-Q3, A2-Q2–A2-Q5); waits for T369. |
 | 2026-11-29 | Blocked | Cold read: doable with the named files; names and lines checked. Worked in: the folder hook is in the private `begin` (not `begin_load`), the stop message's place, `submit_error` made `pub(crate)`, `pw_metadata`'s `RequestId`/`SubmitError`, `FakeSubmit`'s new fields; only a read error's `Failed` is read again (as `FocusPoints`), not a stopped worker's; `written` during a read in flight reads once more after it; `written`'s delay starts at the next call; `folder_loaded` also forgets the last paths and drops the answer of the read in flight; eviction (replaced = newest, `Failed` counted), `Duration::ZERO` for any kept answer, a path twice counted once, `QueueFull` stops the call; tests for these and a changed file's length; "Copy" and "Search" as new glossary rows; the search covers names and values only (A-Q7). |
 | 2026-11-29 | Blocked | Chain review (T369–T372): worked in here: a changed file's kept answer is dropped when it is shown again (only RawStride's own write keeps the old one shown), and a `forget` hook from `prune` and `forget_deleted`, so an old file's rows are never shown for another file under the same name; `read_camera_data` among the dead-code marks; tests of the wiring (loads, reload, the three writes, the worker's stop, deletes); a line break in a value made a space in Copy; the glossary's place and the existing "Search" row. Known limit: a file changed by another program while it stays shown keeps its rows until shown anew (as the histogram). |
+| 2026-11-29 | Open | T369 Done; cold read and chain review already in the log. |

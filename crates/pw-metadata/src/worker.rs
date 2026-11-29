@@ -26,6 +26,7 @@
 //!   ([`ExifTool::read_metadata`]) and answers with [`Event::MetadataRead`].
 //! - [`MetadataWorker::read_filter_values`] reads the reconciled filter values for many images.
 //! - [`MetadataWorker::read_focus_point`] reads the camera's focus point (ADR 0027 W9a).
+//! - [`MetadataWorker::read_camera_data`] reads the grouped tags of one image file (ADR 0023 A1).
 //! - [`MetadataWorker::write_edits`] writes the editor's edits through
 //!   [`ExifTool::write_edits_safely`] and answers with [`Event::EditsWritten`]. It fails as a
 //!   rating write does: [`WriteError::NoJournal`] without a setup, [`WriteError::ExifToolTooOld`]
@@ -91,7 +92,7 @@ use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_tool, write_key,
 };
-use crate::{ExifTool, FilterValues, FocusPoint, Rating, Result, WriteError};
+use crate::{CameraData, ExifTool, FilterValues, FocusPoint, Rating, Result, WriteError};
 
 const REQUEST_CAPACITY: usize = 8;
 
@@ -200,6 +201,13 @@ pub enum Event {
         path: PathBuf,
         result: std::result::Result<Option<FocusPoint>, String>,
     },
+    /// The answer to [`MetadataWorker::read_camera_data`] (ADR 0023 A1, T369): every tag of the
+    /// file, or the error as text.
+    CameraDataRead {
+        id: RequestId,
+        path: PathBuf,
+        result: std::result::Result<CameraData, String>,
+    },
     /// The answer to [`MetadataWorker::write_edits`] (T98).
     EditsWritten {
         id: RequestId,
@@ -266,6 +274,10 @@ enum Request {
         path: PathBuf,
     },
     ReadFocusPoint {
+        id: RequestId,
+        path: PathBuf,
+    },
+    ReadCameraData {
         id: RequestId,
         path: PathBuf,
     },
@@ -438,6 +450,17 @@ impl MetadataWorker {
     ) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::ReadFocusPoint { id, path })?;
+        Ok(id)
+    }
+
+    /// Queues a camera data read without blocking (ADR 0023 A-Q2). The worker's own process
+    /// runs it after every earlier write and answers with [`Event::CameraDataRead`].
+    pub fn read_camera_data(
+        &mut self,
+        path: PathBuf,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::ReadCameraData { id, path })?;
         Ok(id)
     }
 
@@ -1094,6 +1117,16 @@ fn handle(
             };
             Event::FocusPointRead { id, path, result }
         }
+        Request::ReadCameraData { id, path } => {
+            let result = match running {
+                Some(running) => running
+                    .tool
+                    .read_camera_data(&path)
+                    .map_err(|e| e.to_string()),
+                None => Err(unavailable()),
+            };
+            Event::CameraDataRead { id, path, result }
+        }
         Request::WriteEdits { id, path, edits } => handle_write(
             running,
             unavailable,
@@ -1600,6 +1633,7 @@ mod tests {
                 Ok(
                     other @ (Event::MetadataRead { .. }
                     | Event::FocusPointRead { .. }
+                    | Event::CameraDataRead { .. }
                     | Event::FilterValuesRead { .. }
                     | Event::OrientationWritten { .. }
                     | Event::EditsWritten { .. }
@@ -2652,6 +2686,7 @@ mod tests {
                 | Event::OrientationWritten { id, .. }
                 | Event::MetadataRead { id, .. }
                 | Event::FocusPointRead { id, .. }
+                | Event::CameraDataRead { id, .. }
                 | Event::EditsWritten { id, .. }
                 | Event::Moved { id, .. }
                 | Event::MovedBack { id, .. }
@@ -3231,6 +3266,54 @@ mod tests {
             let mut worker = start(Arc::new(NoImageCheck), journal.path());
 
             let result = focus_point_result(&mut worker, &folder.path().join("saknas.arw"));
+
+            assert!(result.is_err(), "{result:?}");
+        }
+
+        fn camera_data_result(
+            worker: &mut MetadataWorker,
+            path: &Path,
+        ) -> std::result::Result<CameraData, String> {
+            let id = worker
+                .read_camera_data(path.to_path_buf())
+                .expect("request should be accepted");
+            match next_event(worker) {
+                Event::CameraDataRead {
+                    id: event_id,
+                    path: event_path,
+                    result,
+                } => {
+                    assert_eq!(event_id, id);
+                    assert_eq!(event_path, path);
+                    result
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+
+        #[test]
+        fn reads_camera_data_of_a_jpeg() {
+            let folder = TempDir::new("camera-data-jpeg");
+            let journal = TempDir::new("camera-data-jpeg-journal");
+            let image = jpeg(folder.path());
+            let mut worker = start(Arc::new(NoImageCheck), journal.path());
+
+            let data = camera_data_result(&mut worker, &image).expect("read JPEG camera data");
+
+            assert_eq!(
+                data.groups.first().map(|group| group.name.as_str()),
+                Some("System")
+            );
+            assert!(data.groups.iter().any(|group| group.name == "File"));
+        }
+
+        #[test]
+        fn read_camera_data_of_a_missing_jpeg_is_an_error() {
+            let folder = TempDir::new("camera-data-missing");
+            let journal = TempDir::new("camera-data-missing-journal");
+            let mut worker = start(Arc::new(NoImageCheck), journal.path());
+
+            let result = camera_data_result(&mut worker, &folder.path().join("saknas.jpg"));
 
             assert!(result.is_err(), "{result:?}");
         }

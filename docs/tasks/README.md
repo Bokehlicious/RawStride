@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T369](T369-all-camera-data-read.md) | ADR 0023 A1: every tag of one file read on the metadata worker | Open | Opus |
-| [T370](T370-camera-data-cache-and-texts.md) | ADR 0023 A2a: the All Camera Data reads, their cache and texts | Blocked | Opus |
+| [T370](T370-camera-data-cache-and-texts.md) | ADR 0023 A2a: the All Camera Data reads, their cache and texts | Open | Opus |
 | [T371](T371-all-camera-data-section.md) | ADR 0023 A2b: the All Camera Data section in the inspector and the preview | Blocked | Opus |
 | [T372](T372-info-exposure-compensation-image-size.md) | ADR 0023 A3: Exposure Compensation and Image Size in Info | Blocked | Sonnet |
 
