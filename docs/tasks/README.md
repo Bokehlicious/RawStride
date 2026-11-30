@@ -39,7 +39,9 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 8. **Do not commit.** Leave the changes uncommitted so they can be reviewed with `git diff`.
    Do not create checkpoint commits or refs in this repository.
 9. **Report:** list every file changed, what changed and why, and paste the exact output of the
-   summary of `test-output.txt` from step 6. Then mark the task "Ready for review" in its file.
+   summary of `test-output.txt` from step 6. The log row also holds the `Mode`, `PW_TESTDATA` and
+   `Tested state` lines of that run, and of the ignored run when the task needs one
+   (`docs/TESTING.md` §5.1). Then mark the task "Ready for review" in its file.
 10. **Do the whole task as written in its file.** Read your task's file under `docs/tasks/` as it is
     in your working tree when you start, and do every numbered point under **What** and every test
     under **Tests to add**. If a point seems wrong, unclear or impossible, stop and ask; do not leave
@@ -90,7 +92,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T381](T381-pw-metadata-writes-the-capture-time.md) | ADR 0020 C3c: `pw-metadata` writes the corrected capture time | Open | Opus |
 | [T382](T382-worker-writes-the-capture-time.md) | ADR 0020 C3d: the metadata worker writes the capture time | Blocked: waits for T381 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
-| [T383](T383-check-records-the-tested-state.md) | `check.ps1` records which code the tests ran on | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
@@ -147,6 +148,17 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
   reviewer's own review, an independent review of the diff (`/code-review` or a fresh review
   agent) before the owner is asked to approve. Its findings and what was done with them go in
   the log's review row.
+- **The ignored tests are not run twice on the same code (owner, 2026-11-30, T383):** the reviewer
+  compares the log row's `Tested state` lines for the ignored run with `.\tools\test-state.ps1`
+  before changing anything. The code is the same when `files` is equal and `HEAD` is equal; if
+  `HEAD` differs, only when `files` is equal and
+  `git diff <the log's HEAD> HEAD -- . ':(exclude)docs' ':(exclude)*.md'` is empty. If the code is
+  the same and the run was `Mode: ignored`, `PW_TESTDATA: set`, all OK and
+  `unchanged during the run`, the reviewer does not repeat the whole ignored run, only the ignored
+  tests the task adds or changes, by name. If the code differs, or the state is `unknown`, missing
+  or `CHANGED`, the ignored tests of the changed parts are run again, and the whole ignored run when
+  the safe write in `pw-metadata` is touched. The ordinary `.\tools\check.ps1` is always run by the
+  reviewer.
 - **When it is Done and committed:** `git mv` the file to `done/`, move its row to `done/README.md`.
 - **The change log (owner, 2026-11-20, ADR 0031 RL-Q3):** at the Done of a task that changes what
   a user sees or gets (a feature, a fix, a changed file format, a new requirement on the PC), the

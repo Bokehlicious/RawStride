@@ -789,6 +789,12 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   the whole image (T197's measurements). It matters only if the loupe ever renders many small
   tiles of a RAF.
 
+## The tested state (`tools/test-state.ps1`)
+
+- **A change of only line endings is not seen** (T383, 2026-11-30): `git diff` normalises line
+  endings (`.gitattributes`), so a tracked file where only CRLF or LF changed gives the same
+  `Tested state`.
+
 ## Old prototypes
 
 - **The Tauri prototypes' lock files** (T224, 2026-11-20, as T207 accepted the prototypes' broken

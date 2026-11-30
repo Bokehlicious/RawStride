@@ -19,6 +19,41 @@ function Write-ReportLine {
     [System.IO.File]::AppendAllText($script:outputPath, $Message + [Environment]::NewLine, $script:utf8WithoutBom)
 }
 
+function Get-TestedState {
+    param([string]$ScriptPath)
+
+    # Anything but the two expected lines (no output, a missing or blocked script and PowerShell's
+    # own message with its path) is unknown, so it is never written or compared as a state.
+    try {
+        $lines = @(& powershell -NoProfile -File $ScriptPath 2>$null)
+    }
+    catch {
+        $lines = @()
+    }
+    if (($lines.Count -eq 2) -and
+        ($lines[0] -cmatch '\ATested state: HEAD [0-9a-f]{40}\z') -and
+        ($lines[1] -cmatch '\ATested state: files [0-9a-f]{64}\z')) {
+        $lines
+    }
+    else {
+        'Tested state: unknown'
+    }
+}
+
+function Compare-TestedState {
+    param([string[]]$Start, [string[]]$End)
+
+    if (($Start -contains 'Tested state: unknown') -or ($End -contains 'Tested state: unknown')) {
+        'Tested state: unknown (not compared)'
+    }
+    elseif (($Start -join "`n") -ceq ($End -join "`n")) {
+        'Tested state: unchanged during the run'
+    }
+    else {
+        'Tested state: CHANGED during the run'
+    }
+}
+
 function Invoke-CheckStep {
     param(
         [string]$Name,
@@ -76,6 +111,15 @@ try {
     }
 
     Write-ReportLine "Using VCPKG_INSTALLED_DIR: $env:VCPKG_INSTALLED_DIR"
+    $mode = if ($Ignored) { 'ignored' } else { 'ordinary' }
+    $testData = if ([string]::IsNullOrWhiteSpace($env:PW_TESTDATA)) { 'not set' } else { 'set' }
+    Write-ReportLine "Mode: $mode"
+    Write-ReportLine "PW_TESTDATA: $testData"
+    Write-ReportLine 'Tested state at start:'
+    $startState = Get-TestedState (Join-Path $PSScriptRoot 'test-state.ps1')
+    foreach ($line in $startState) {
+        Write-ReportLine $line
+    }
 
     Invoke-CheckStep -Name 'cargo fmt --all --check' -Arguments @('fmt', '--all', '--check')
 
@@ -187,6 +231,14 @@ try {
     }
     Invoke-CheckStep -Name 'cargo test --workspace' -Arguments $testArguments
     Invoke-CheckStep -Name 'cargo clippy --workspace --all-targets' -Arguments @('clippy', '--workspace', '--all-targets')
+
+    Write-ReportLine ''
+    Write-ReportLine 'Tested state at end:'
+    $endState = Get-TestedState (Join-Path $PSScriptRoot 'test-state.ps1')
+    foreach ($line in $endState) {
+        Write-ReportLine $line
+    }
+    Write-ReportLine (Compare-TestedState -Start $startState -End $endState)
 
     Write-ReportLine ''
     Write-ReportLine 'Summary:'

@@ -1,4 +1,4 @@
-# T383. `check.ps1` records which code the tests ran on — Open
+# T383. `check.ps1` records which code the tests ran on — Done
 
 - **Why:** the full ignored run (`.\tools\check.ps1 -Ignored`, the real files in `PW_TESTDATA`) takes
   about 30 minutes. The agent runs it, and the reviewer runs it again, because nothing in
@@ -66,6 +66,9 @@
        one line: `Tested state: unchanged during the run` when both states are equal and neither is
        `unknown`, `Tested state: CHANGED during the run` when they differ, and `Tested state:
        unknown (not compared)` when either is `unknown`.
+     Output that is not exactly the two lines of point 1 (none at all, or PowerShell's own message
+     when the script is missing or blocked) counts as `Tested state: unknown`, in the report too
+     (review, 2026-11-30).
      A changed or unknown state does not fail the check; the line is the signal. The comparison is
      a small function, so it can be tried on its own (see the tests).
   6. **`docs/TESTING.md`:** add a new subsection `### 5.1 What check.ps1 records` at the end of §5
@@ -122,3 +125,6 @@
 |---|---|---|
 | 2026-11-30 | Blocked: waits for the cold read | Written by the reviewer from the owner's question why the ignored tests run twice (about 30 minutes each). |
 | 2026-11-30 | Open | Cold read: two blocking and several should-fix points. Fixed in the text: the TESTING.md place (new §5.1), test step 4 that broke rule 11, the exact hash layout (raw bytes, LF, hex, ordinal order, zero-byte value), raw-byte reading of `git` output in PowerShell 5.1, NUL-split file list, `unknown` handling and "not compared", the child-process call, three more tests (nested `.md`, no git, the comparison), cleanup and the Done-when diff. Search for `.md` or `docs/` read at test time: none. Model kept: Sonnet. |
+| 2026-11-30 | Ready for review | Windows PowerShell 5.1 probes: repeated runs produced identical output, two lines, exit 0. The result from the temporary directory matched. One appended space in `tools/preview-bench/build.rs` changed the files hash and restoring the file restored the hash. The untracked `.txt` changed the hash, the nested `.md` left it unchanged, and deleting both restored the original hash. With Git absent: `Tested state: unknown`, exit 0. Comparison: `Tested state: unchanged during the run`, `Tested state: CHANGED during the run`, and `Tested state: unknown (not compared)`. Both probes were removed and the `.rs` file was restored byte for byte. Check output: `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD a91a6b9f0a0e235d6f02d4682d30727f20e85c4e`<br>`Tested state: files adac9d6cc0ba587f7b3cbc8a95ac37d6dfb636c8c3cae9fcb86f49866c07a859`<br>`Tested state at end:`<br>`Tested state: HEAD a91a6b9f0a0e235d6f02d4682d30727f20e85c4e`<br>`Tested state: files adac9d6cc0ba587f7b3cbc8a95ac37d6dfb636c8c3cae9fcb86f49866c07a859`<br>`Tested state: unchanged during the run`<br>All five checks returned OK. Cargo audit reported three allowed unmaintained-dependency warnings. The build reported a fallback from hard links to copies in the incremental cache. The ignored run was not started. |
+| 2026-11-30 | Ready for review | Review: the hash matches an independent computation in the repository and in a scratch repository (staged, binary, non-ASCII names, nested repository, locked file, no commit, no repository, no git). One finding, a gap in point 5: with no output, or with a missing script, the comparison said `unchanged`, and the report held the script's path. Fixed by the reviewer (the owner's choice): `Get-TestedState` in `check.ps1` takes only the two expected lines, anything else is `unknown`; point 5 says so. Tried with empty, malformed, throwing and missing scripts and with no `powershell` on the path: all `unknown (not compared)`. `check.ps1` after the fix (ordinary, `PW_TESTDATA: set`): all OK, 3138 passed, 0 failed, 121 ignored, `unchanged during the run`, files `05a72637fcfd432a457884e64ae534a3871feda48fe70ae29902f09c2c6e4cdd`. For the reviewer's rule at Done: a commit of only documents changes the `HEAD` line, so the rule must say how two commits are compared; a change of only line endings in a tracked file is not seen. |
+| 2026-11-30 | Done | Approved by the owner, with the rule for a changed `HEAD`. The reviewer's rule is in `docs/tasks/README.md` (rule 9 and "The ignored tests are not run twice on the same code"); the line-ending limit is in `known-limits.md` ("The tested state"). No `CHANGELOG.md` line (tools only), no hand check. |

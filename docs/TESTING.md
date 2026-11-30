@@ -163,6 +163,18 @@ Exact commands and prerequisites must be verified against the repository before 
 
 Do not invent a unified test runner if none exists.
 
+### 5.1 What check.ps1 records
+
+`Mode` identifies the ordinary or ignored run. `PW_TESTDATA` records whether the variable was set.
+At the start and end, `Tested state` records the full `HEAD` commit hash and a SHA-256 fingerprint
+of tracked changes and untracked, non-ignored files. The state covers repository files except the
+top-level `docs/` directory and `*.md` files at any depth. The comparison reports whether the states
+matched, differed or could not be compared. This report does not affect the check's exit code.
+
+The next run overwrites `test-output.txt`. For a run that must be trusted later, paste its `Mode`,
+`PW_TESTDATA` and `Tested state` lines into the task's log row. Run `.\tools\test-state.ps1` to get
+the current state for comparison.
+
 ## 6. Test Result Classification
 
 Every test or test group must be classified as one of:
