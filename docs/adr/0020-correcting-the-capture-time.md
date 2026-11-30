@@ -207,6 +207,19 @@ Each step ends with `.\tools\check.ps1`; the owner's hand check comes after C5.
 | **C4** | Plain Rust in the shell: the shift from a known time, the images grouped by camera, the new times, the preview list's content, the texts (rule 13) and the glossary |
 | **C5** | The window, the menu item and the batch with its summary; independent code review; the owner's hand check (two cameras in one folder, one shifted; a RAW and a JPEG; a time zone; Date Created written by hand left alone; sorted by capture time afterwards; another program reading the corrected time from the sidecar) |
 
+**For C4 and C5 (owner, 2026-11-30): keep the shell independent of the write engine**, so that ADR 0032
+(replacing ExifTool) and ADR 0033 (replacing LibRaw) change nothing here. When the tasks are written:
+1. **C4's texts** map the write error to the shell's own wording ("the metadata tool …"). They never
+   print ExifTool's name or an error's own text, so a variant such as `ExifToolTooOld` can change
+   or go without the texts changing.
+2. **C4 shows the report's notices** through its own text function that matches on the notice's
+   kind. Raw strings from the write layer are not passed on to the window.
+3. **C5 (`pw-loupe`) imports nothing from the engine's modules** and tests no engine-specific
+   condition ("too old", "no setup"). It uses only `CaptureTimeChange`, `CaptureTimeReport` and
+   `Event::CaptureTimeWritten` (T381, T382).
+4. **C4 computes the new times itself** with T380's `shift_local`, for the preview list; the write
+   only confirms them. The list therefore does not depend on how the write is made.
+
 ## 5. Not included
 
 - A shift per camera in the import dialog, so the import's folder and file templates use the

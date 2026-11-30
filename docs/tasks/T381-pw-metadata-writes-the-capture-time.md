@@ -121,10 +121,24 @@
        OffsetTime, GPS, maker notes, the RAW file.
      Then **one** `WritePlan`: `write_plan::plan(…)`'s options, args and notices (an empty plan when
      Date Created is not set), with the arguments above appended, and one `write_safely` call.
-  5. The choice of arguments is a plain function of the read fields and the change, without
-     ExifTool, so it is unit-tested. The module comment describes points 2–4 with the question
-     numbers; `date.rs`'s module comment (lines 13–15) names the writer. `WriteReport::Written` gives
-     `Written` with the plan's notices, `Unchanged` gives `Unchanged`.
+  5. The choice of what to write is a plain function of the read fields and the change, without
+     ExifTool, so it is unit-tested. It is kept apart from ExifTool's wording, so that ADR 0032
+     (replacing ExifTool; its trial period Q-E11 runs both backends) can swap the two ends without
+     touching the rules:
+     - **In:** a small struct of the read fields (for example `CaptureFields`: the Exif IFD's and
+       IFD0's DateTimeOriginal, CreateDate, the sub-seconds and offsets, ExifVersion, the primary
+       XMP's three dates, which keys exist), filled by one small function from ExifTool's JSON
+       objects. The rules never see a JSON key.
+     - **Out:** a neutral `Vec<FieldEdit>` (`FieldEdit { group, tag, value }`, with the group and
+       tag as the writer names them, such as `ExifIFD` / `DateTimeOriginal`), not finished
+       `-GROUP:TAG=value` strings. One small function turns the list into the arguments appended to
+       the `WritePlan`. The unit tests of point 4's bullets assert on the `FieldEdit` list.
+     - `verify.rs` is not changed (see "Not in this task"); its allowed keys keep coming from the
+       arguments. Changing that is a step of ADR 0032's writing.
+
+     The module comment describes points 2–4 with the question numbers; `date.rs`'s module comment
+     (lines 13–15) names the writer. `WriteReport::Written` gives `Written` with the plan's notices,
+     `Unchanged` gives `Unchanged`.
 - **Tests to add:**
   - `capture_time.rs` (unit, no ExifTool): each bullet of point 4, the cases named in it, and:
     XMP and Exif times that differ in a JPEG (both become XMP's time + shift); a CreateDate equal
@@ -179,3 +193,4 @@
 |---|---|---|
 | 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
 | 2026-11-30 | Blocked | Cold read, with writes on copies (ExifTool 13.64): doable. Worked in: Date Created compared by `==`, not `same_value` (a zone-less one would not have been written); a time written as a list is `Unsupported`; when a RAW is `Unchanged`; `Z` kept; the zone of a Date Created without one (C3-Q9); the plan's own effects and 2:60 (ADR 0007 Q3) named; unreadable and camera-XMP Date Created; "follows" defined once; bad sub-seconds or zone; the tests' fixtures, read-only samples and "back"; visibility and comments. Size accepted. Model Opus confirmed. |
+| 2026-11-30 | Blocked | Owner asked (ADR 0032 is expected to be accepted): point 5 now keeps the rules apart from ExifTool: a struct of read fields in, a neutral `FieldEdit` list out, one converter to `-GROUP:TAG=value`. `verify.rs` unchanged. |
