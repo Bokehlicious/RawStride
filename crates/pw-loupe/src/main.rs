@@ -2976,7 +2976,12 @@ impl Loupe {
                 self.active_changed(false);
             }
         }
-        if !self.capture_in_flight.is_empty() {
+        if !self.capture_in_flight.is_empty()
+            || self
+                .tabs
+                .active()
+                .is_some_and(|tab| capture_sort_waiting(tab, self.settings.shell.sort))
+        {
             ctx.request_repaint_after(CAPTURE_POLL_INTERVAL);
         }
     }
@@ -3013,6 +3018,11 @@ impl Loupe {
         self.exif_arrived |= self.tabs.active().is_some_and(|tab| {
             tab.meta_filter.needs(Group::Exif) && tab.files.iter().any(|file| file == path)
         });
+    }
+
+    /// Delivers XMP capture reads from the metadata worker to sorting and filtering (ADR 0020 C2).
+    fn follow_capture_reads(&mut self) {
+        self.exif_arrived |= deliver_capture_reads(&mut self.tabs, &mut self.metadata);
     }
 
     /// Follows ADR 0022's reads for the active tab: what its applied filter needs (S2, S3) and
@@ -3614,7 +3624,9 @@ impl Loupe {
             }
         }
         if !relisted.new.is_empty() {
-            let added = resolve_paths(&relisted.new).and_then(|resolved| {
+            let resolved = resolve_paths(&relisted.new)
+                .inspect_err(|_| self.metadata.capture_unread(&relisted.new));
+            let added = resolved.and_then(|resolved| {
                 let added: HashSet<PathBuf> = self
                     .metadata
                     .add_files(resolved.clone(), &mut self.metadata_worker)?
@@ -8514,17 +8526,21 @@ impl Loupe {
             // The relist listed the folder from disk, so it may also have brought in files
             // another program added while the listing was held (T251): any file of the tab not
             // in the metadata cache means its ratings are read again.
-            let unknown = self.tabs.active().is_some_and(|tab| {
-                resolve_paths(&tab.files).map_or(true, |files| {
-                    files.iter().any(|file| !self.metadata.has_image(file))
-                })
-            });
-            if unknown {
+            match self.tabs.active().map(|tab| resolve_paths(&tab.files)) {
+                Some(Ok(files)) if files.iter().all(|file| self.metadata.has_image(file)) => {
+                    // Restored files lost their filter values when they left the tab. Deliver
+                    // their kept XMP reads again, as on a relist (ADR 0020 C2).
+                    if let Err(error) = self.metadata.add_files(files, &mut self.metadata_worker) {
+                        errors.push(error);
+                    }
+                    self.active_reordered();
+                    // The frame already took its XMP answers before following the undo.
+                    ctx.request_repaint();
+                }
                 // The tab was loaded again since the move, or a file came: its ratings are read
                 // again.
-                self.load_active_tab();
-            } else {
-                self.active_reordered();
+                Some(_) => self.load_active_tab(),
+                None => self.active_reordered(),
             }
             // An undo always scrolls to the image brought back (the owner 2026-11-21, ADR 0026
             // §2 point 5, T242 point 9.2): the anchor taken by the relist is dropped, in both
@@ -10347,6 +10363,7 @@ impl Loupe {
         // The XMP orientations read with the ratings, and the turns, go to the view and the
         // thumbnails (T232, T237).
         self.follow_orientations();
+        self.follow_capture_reads();
         // A kept histogram follows RawStride's own metadata writes of its file (U7c-Q7, T145).
         // RawStride's own write of a file another program added renews its stamp, so the write
         // does not make its thumbnail anew; a cell read while the safe write had renamed the
@@ -13572,12 +13589,41 @@ fn disk_change_text(relisted: &Relisted) -> Option<String> {
     }
 }
 
+fn deliver_capture_reads(tabs: &mut Tabs, metadata: &mut MetadataCache) -> bool {
+    let reads = metadata.take_capture_reads();
+    if reads.is_empty() {
+        return false;
+    }
+    let cwd = std::env::current_dir().ok();
+    tabs.record_xmp_captures(
+        cwd.as_deref(),
+        reads
+            .into_iter()
+            .map(|(path, time)| (path, time.as_deref().and_then(CaptureTime::parse)))
+            .collect(),
+    )
+}
+
+/// Whether the active capture sort still waits for a read. Once sorted, only the files waiting
+/// to be placed need another frame (ADR 0020 C2).
+fn capture_sort_waiting(tab: &Tab, order: SortOrder) -> bool {
+    if order.key != SortKey::Capture {
+        return false;
+    }
+    let waiting = if tab.sorted == Some(order) {
+        &tab.unplaced
+    } else {
+        &tab.files
+    };
+    waiting.iter().any(|path| !tab.capture.is_read(path))
+}
+
 /// The capture times to ask for in the active tab under `order` (U14-Q4, ADR 0026 F-Q6, T242):
 /// when the tab is in `order` already, only its waiting (`unplaced`) files not read or asked for
 /// yet, so they are placed when they come; otherwise every file not read or asked for yet, the
 /// shown images first (`read_order`).
 fn capture_requests(tab: &Tab, order: SortOrder, in_flight: &HashSet<PathBuf>) -> Vec<PathBuf> {
-    let wanted = |path: &PathBuf| !tab.capture.is_read(path) && !in_flight.contains(path);
+    let wanted = |path: &PathBuf| !tab.capture.embedded_read(path) && !in_flight.contains(path);
     if tab.sorted == Some(order) {
         return tab
             .unplaced
@@ -16166,11 +16212,13 @@ mod tests {
                 Some("1 image could not be read")
             );
             values.record_exif(&files[0], None);
+            values.record_xmp_capture(&files[0], None);
             assert_eq!(
                 value_list_progress_text(values.counts(Group::Exif, &files)).as_deref(),
                 Some("Reading metadata 1 of 2 …")
             );
             values.record_exif(&files[1], None);
+            values.record_xmp_capture(&files[1], None);
             assert_eq!(
                 value_list_progress_text(values.counts(Group::Exif, &files)),
                 None
@@ -16270,6 +16318,7 @@ mod tests {
         fn an_exif_row_keeps_marks_only_on_hidden_images_that_are_still_unknown() {
             let mut tabs = two_images();
             tabs.record_capture(Path::new("a.jpg"), None, None);
+            tabs.record_xmp_captures(None, vec![("a.jpg".into(), None)]);
             tabs.active_mut().unwrap().selection.all(&[0, 1]);
             assert!(set_tab_rows(&mut tabs, vec![contains(Field::Camera, "x")]));
 
@@ -16291,6 +16340,7 @@ mod tests {
             let tab = tabs.active_mut().unwrap();
             tab.filter_values.mark_in_flight(&tab.files);
             tabs.record_capture(a, None, None);
+            tabs.record_xmp_captures(None, vec![(a.to_owned(), None)]);
             tabs.record_iptc(None, b, Ok(&iptc));
             let counts = |tabs: &Tabs| search_counts(tabs.active().unwrap(), true, &|_| None);
             assert_eq!(
@@ -16311,6 +16361,7 @@ mod tests {
                 })
             );
             tabs.record_capture(b, None, None);
+            tabs.record_xmp_captures(None, vec![(b.to_owned(), None)]);
             assert_eq!(
                 counts(&tabs),
                 Some(SearchCounts {
@@ -16376,6 +16427,7 @@ mod tests {
                 ..Default::default()
             };
             tabs.record_capture(Path::new("b.jpg"), None, Some(&exif));
+            tabs.record_xmp_captures(None, vec![("b.jpg".into(), None)]);
             let tab = tabs.active_mut().unwrap();
             tab.refilter(true, &|_| None, None);
             assert_eq!(tab.visible, [1]);
@@ -18932,9 +18984,9 @@ mod tests {
     mod reload_folder {
         use super::super::{
             AnchorStep, GRID_SPACING, GridView, PlacedTabs, anchor_step, capture_requests,
-            disk_change_text, disk_listing_held, grid_note, leave_out_waiting, list_into_tab,
-            opened_during_import, placed_tabs, preview_must_leave, relist_tab, reload_enabled,
-            reload_tab,
+            capture_sort_waiting, deliver_capture_reads, disk_change_text, disk_listing_held,
+            grid_note, leave_out_waiting, list_into_tab, opened_during_import, placed_tabs,
+            preview_must_leave, relist_tab, reload_enabled, reload_tab, resolve_paths,
         };
         use pw_loupe::{
             ImportTabs, Relisted, SortKey, SortOrder, Tab, Tabs, ViewMode, anchored_offset,
@@ -19413,6 +19465,7 @@ mod tests {
                 ..Tab::default()
             };
             tab.capture.insert(path("a.jpg"), None);
+            tab.capture.insert_xmp(path("a.jpg"), None);
             let none = HashSet::new();
             assert_eq!(capture_requests(&tab, CAPTURE, &none), [path("c.jpg")]);
             let in_flight: HashSet<PathBuf> = [path("c.jpg")].into_iter().collect();
@@ -19426,6 +19479,113 @@ mod tests {
                 [path("b.jpg"), path("c.jpg")]
             );
             assert_eq!(capture_requests(&tab, CAPTURE, &in_flight), [path("b.jpg")]);
+        }
+
+        #[test]
+        fn capture_requests_skip_embedded_reads_while_xmp_is_pending() {
+            let path = PathBuf::from("a.jpg");
+            let mut tab = Tab {
+                files: vec![path.clone()],
+                visible: vec![0],
+                ..Tab::default()
+            };
+            let in_flight = HashSet::new();
+            assert_eq!(
+                capture_requests(&tab, CAPTURE, &in_flight),
+                std::slice::from_ref(&path)
+            );
+            tab.capture.insert(path.clone(), None);
+            assert!(!tab.capture.is_read(&path));
+            assert!(capture_requests(&tab, CAPTURE, &in_flight).is_empty());
+
+            tab.sorted = Some(CAPTURE);
+            tab.unplaced.push(path);
+            assert!(capture_requests(&tab, CAPTURE, &in_flight).is_empty());
+        }
+
+        #[test]
+        fn capture_sort_waits_for_unplaced_files_once_the_tab_is_sorted() {
+            let path = PathBuf::from("a.jpg");
+            let mut tab = Tab {
+                files: vec![path.clone()],
+                sorted: Some(CAPTURE),
+                ..Tab::default()
+            };
+            assert!(!capture_sort_waiting(&tab, CAPTURE));
+            tab.unplaced.push(path.clone());
+            assert!(capture_sort_waiting(&tab, CAPTURE));
+            tab.capture.insert(path.clone(), None);
+            assert!(capture_sort_waiting(&tab, CAPTURE));
+            tab.capture.insert_xmp(path.clone(), None);
+            assert!(!capture_sort_waiting(&tab, CAPTURE));
+
+            tab.sorted = None;
+            tab.unplaced.clear();
+            tab.files.push(PathBuf::from("b.jpg"));
+            assert!(capture_sort_waiting(&tab, CAPTURE));
+            assert!(!capture_sort_waiting(&tab, NAME));
+        }
+
+        #[test]
+        fn undo_reuses_the_kept_xmp_time_for_a_restored_files_exif_group() {
+            use crate::metadata::{MetadataCache, tests::FakeSubmit};
+            use pw_loupe::filter_values::ExifSummary;
+            use pw_loupe::meta_filter::{Field, Group, Value};
+            use pw_metadata::WorkerEvent;
+
+            let folder = std::env::temp_dir();
+            let path = folder.join("restored.jpg");
+            let files = vec![path.clone()];
+            let mut tabs = Tabs::default();
+            tabs.open_in_active(folder, files.clone(), 0);
+            let exif = ExifSummary {
+                date_time_original: Some("1970:01:01 00:00:00".into()),
+                ..Default::default()
+            };
+            let mut metadata = MetadataCache::default();
+            let mut worker = FakeSubmit::new([Ok(41)]);
+            metadata.begin_load(files.clone(), &mut worker).unwrap();
+            worker.events.push_back(WorkerEvent::RatingsRead {
+                id: 41,
+                result: Ok(HashMap::new()),
+                orientations: HashMap::new(),
+                capture_times: HashMap::from([(path.clone(), "1970:01:02 00:00:00".into())]),
+            });
+            assert!(metadata.poll(&mut worker).is_empty());
+            tabs.record_capture(&path, None, Some(&exif));
+            deliver_capture_reads(&mut tabs, &mut metadata);
+            let tab = tabs.active_mut().unwrap();
+            assert!(
+                tab.filter_values
+                    .values(&path)
+                    .unwrap()
+                    .is_read(Group::Exif)
+            );
+            assert!(tab.replace_files(Vec::new(), None, true, &|_| None));
+            assert!(tab.filter_values.values(&path).is_none());
+            assert!(tab.replace_files(files.clone(), Some(&path), true, &|_| None));
+
+            tabs.record_capture(&path, None, Some(&exif));
+            let tab = tabs.active().unwrap();
+            assert!(
+                !tab.filter_values
+                    .values(&path)
+                    .unwrap()
+                    .is_read(Group::Exif)
+            );
+            let resolved = resolve_paths(&tab.files).unwrap();
+            assert!(
+                metadata
+                    .add_files(resolved, &mut worker)
+                    .unwrap()
+                    .is_empty()
+            );
+            deliver_capture_reads(&mut tabs, &mut metadata);
+
+            let image = tabs.active().unwrap().filter_values.values(&path).unwrap();
+            assert!(image.is_read(Group::Exif));
+            assert_eq!(image.value(Field::CaptureDate), Some(&Value::Date(86_400)));
+            assert_eq!(worker.read_attempts, [files]);
         }
 
         #[test]

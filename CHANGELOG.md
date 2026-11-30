@@ -44,6 +44,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - The date variables and the Date Created suggestion now use the capture time in the image's XMP
   (for a RAW file, in its sidecar) when there is one, instead of the camera's Exif time.
+- Sort by capture time and the filter's Capture Date also use the capture time in the image's XMP
+  when there is one, and wait until it has been read.
 - The Settings window lists its pages in a menu on the left, shows each section in a card with
   the labels in a column of their own, and opens wider. Marks and Histogram is a page of its own,
   and Restore Defaults on Preview or on Marks and Histogram resets only that page.

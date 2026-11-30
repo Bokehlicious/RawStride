@@ -2101,6 +2101,7 @@ mod tests {
                 time(&format!("2026:10:30 14:00:{index:02}")),
                 None,
             );
+            tabs.record_xmp_captures(None, vec![(name(index), None)]);
         }
         let order = by(SortKey::Capture, false);
         tabs.follow_sort(order, true, &of(&ratings), &no_time);
@@ -2197,6 +2198,7 @@ mod tests {
         // before the waiting tail, after IMG_005 by name.
         t.capture
             .insert(second.clone(), time("2026:10:30 14:00:05"));
+        t.capture.insert_xmp(second.clone(), None);
         let listed = listing(t, &["ZZZ.ARW"], &[]);
         let relisted = t.relist(listed, None, &never, order, true, &r, &no_time);
         assert_eq!(relisted.added, 1);
@@ -2206,6 +2208,7 @@ mod tests {
 
         // The time of AAA.ARW comes back (before every other): it is placed first.
         tabs.record_capture(&first, time("2026:10:30 13:00:00"), None);
+        tabs.record_xmp_captures(None, vec![(first.clone(), None)]);
         let t = tab(&mut tabs);
         assert!(t.place_waiting(order, true, &r, &no_time));
         assert_eq!(t.files.first(), Some(&first));
@@ -2508,6 +2511,7 @@ mod tests {
         t.relist(listed, None, &never, order, true, &r, &no_time);
         t.capture
             .insert(PathBuf::from("AAA.ARW"), time("2026:10:30 13:00:00"));
+        t.capture.insert_xmp(PathBuf::from("AAA.ARW"), None);
         let before = t.clone();
         assert!(!t.place_waiting(by(SortKey::Capture, true), true, &r, &no_time));
         assert!(!t.place_waiting(by(SortKey::Name, false), true, &r, &no_time));

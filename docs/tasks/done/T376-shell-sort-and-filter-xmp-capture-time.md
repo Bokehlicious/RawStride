@@ -1,4 +1,4 @@
-# T376. ADR 0020 C2b: the sort and the filter take the XMP capture time — Open
+# T376. ADR 0020 C2b: the sort and the filter take the XMP capture time — Done
 
 - **Why:** ADR 0020 §2.6, C-Q8 and C2-Q1, C2-Q6 (answered by the owner, ADR 0020 §3.2). The sort
   by capture time and the filter's Capture Date (ADR 0022) use the XMP `exif:DateTimeOriginal`
@@ -134,6 +134,36 @@
      alone, about lines 478 and 520; any other test the new rule breaks) also record the XMP read (`None`, or the value the test
      needs), with their assertions unchanged. This is the new rule of C2-Q6, not a weakened test;
      name each one in the report.
+  7. **After the review of 2026-11-30** (points 1–6 are done in the working tree and stay, except
+     as changed here; where this point differs from points 4 and 5, it applies):
+     a. **One pass per delivery** (`tabs.rs`, `main.rs`): a folder read answers for every file in
+        one frame, and `record_xmp_capture` walks every file of every tab for each answer
+        (measured in release, one tab: 1.3 s for 3,000 files and 5.2 s for 6,000; with relative
+        paths 3.1 s and 12.3 s), also with no sort or filter that needs it. Replace it by
+        `pub fn record_xmp_captures(&mut self, cwd: Option<&Path>, reads: Vec<(PathBuf,
+        Option<CaptureTime>)>) -> bool`: the reads go into a `HashMap` (a later read of the same
+        path wins), and each tab's files are walked once, each looked up by its path made absolute
+        with `cwd` and, when that gives nothing, as the tab lists it. For a file found:
+        `tab.capture.insert_xmp` and `tab.filter_values.record_xmp_capture`, as now. It returns
+        what it returned before, for any of the reads. `follow_capture_reads` makes one call with
+        the whole list. The tests that call `record_xmp_capture` call the new function, with their
+        assertions unchanged.
+     b. **An undone move** (`main.rs`, `undo_done`, about line 8555): a move drops the image's
+        filter values (`filter_values.retain`) but the image stays in the metadata cache, so the
+        undo takes the `active_reordered()` branch, which reads nothing: the embedded read is made
+        again but the XMP one never is, and the Exif group stays `Unknown`. In that branch, also
+        call `self.metadata.add_files` with the active tab's resolved files: every one is in
+        `images`, so nothing is sent, and each gives its kept value (or its entry when it leaves
+        `Loading`). An error goes into `errors`. The other branch (`load_active_tab`) is not
+        changed.
+     c. **The frame request** (`main.rs`, `follow_sort`, about line 2979): when the active tab's
+        `sorted` is the current order, only `unplaced` is looked through for a file not
+        `is_read`; otherwise all files, as now. So a sorted folder costs nothing per frame. Make
+        it a small function beside `capture_requests`, so it can be tested.
+     d. **Doc comments** (`metadata.rs`) for the fields `capture_times` and `capture_reads`, as
+        the fields beside them have (ADR 0020 C2).
+     e. `forget_deleted` also taking the files out of `added_reads`, which point 1 does not name,
+        is approved and stays.
 - **Tests to add:**
   - `sort.rs`: `is_read` is false with only the embedded read, false with only the XMP read, true
     with both; `get` gives the XMP time before the embedded one, the embedded one when the XMP
@@ -163,6 +193,16 @@
     active tab's need of Exif.
   - `docs/test-inventory.md`: the counts and descriptions of `pw-loupe`'s unit tests, by script
     (`CLAUDE.md` §4).
+  - Point 7a (`tabs.rs`): one call with several reads reaches each file it names in two tabs (a
+    relative and an absolute path), leaves a file it does not name unread, the later of two reads
+    of one path wins, and it reports the active tab's need of Exif. No timing test.
+  - Point 7b (`main.rs` tests, with `MetadataCache`, a fake worker and `Tabs`, since no test builds
+    a `Loupe`): a tab file whose embedded and XMP reads are in is taken out with `replace_files`
+    and put back; after `record_capture`, `add_files` of the tab's files and delivery of
+    `take_capture_reads`, its Exif group is read, Capture Date is the XMP time, and the worker got
+    no new read.
+  - Point 7c (`main.rs`): no frame is wanted for a sorted tab with nothing unplaced; one is for a
+    sorted tab with an unread unplaced file, and for an unsorted tab with an unread file.
 - **Not in this task:** Info, its texts and the glossary (T377); updating a kept time after
   RawStride's own write (ADR 0020 C5, C2-Q9); `pw-metadata` (T375); the import (C2-Q8).
 - **Rules:** `AGENTS.md`; `docs/tasks/README.md` rules 1–12. No new dependency. No text the user
@@ -176,3 +216,7 @@
 | 2026-11-29 | Blocked | Added (ADR 0020 C2, C2-Q1–C2-Q10); waits for T375. |
 | 2026-11-29 | Blocked | Cold read: not doable as first written. Worked in: `capture_requests` uses a new `embedded_read` and `exif_wanted` skips a kept summary (else reads repeat every frame); the entries made where a file leaves `Loading` (`mark_ready`, `fail_loading`, `fail_added`), "one per `begin` or `add_files`"; a failing `begin` and a path `add_files` skips get entries; inactive tabs and Reload Folder stated as accepted; the status text quoted; the frame request placed; `browse.rs` (tests) added and the existing tests that need the XMP read named (point 6). Model Opus confirmed. |
 | 2026-11-30 | Open | T375 is done. |
+| 2026-11-30 | Ready for review | Sorting and Capture Date wait for both reads and use XMP before embedded Exif, with embedded fallback on absent or failed XMP reads. Added 11 tests and reran the full check with the process locale set to C. All steps passed. |
+| 2026-11-30 | Open | Sent back after the review (the owner 2026-11-30: point 7, a–d). `check.ps1` run by the reviewer: all OK. Found: the delivery of a folder's XMP reads is quadratic and freezes the program (point 4's own text asked for it; a), the Exif group stays `Unknown` after an undone move (point 1 covered only `add_files`; b; found by reading the code, not run), the sort's frame request looks through every file each frame (c), two fields without doc comments (d). `forget_deleted`'s change to `added_reads` is approved (e). The rest of points 1–6 is as written. |
+| 2026-11-30 | Ready for review | Delivered folder XMP reads in one pass, restored cached XMP after undoing a move, limited sorted-tab repaint checks to unplaced files, and documented the capture cache fields. Three regression tests passed. The full check passed with process locale C. |
+| 2026-11-30 | Done | Second review: point 7 done as written; a folder of 6,000 is delivered in 9 ms (a debug build; before, 5.2–12.3 s in release). The agent's request for a frame after the undo is right, since the frame's answers are already taken then. The reviewer took out the leftover helper `matches_filter_path` (`tabs.rs`), approved by the owner; `check.ps1` after it all OK. No leftovers. The hand check follows T377: an undone move under an Exif filter (`undo_done`'s call has no test of its own), and the sort and Capture Date of an image with a corrected XMP time. |

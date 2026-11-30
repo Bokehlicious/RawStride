@@ -108,6 +108,14 @@ pub(crate) fn civil_date(day: i64) -> (i64, i64, i64) {
 
 /// Converts available Exif fields and the file extension to filter values.
 pub fn exif_values(path: &Path, summary: Option<&ExifSummary>) -> Vec<(Field, Value)> {
+    exif_values_with_capture(path, summary, None)
+}
+
+fn exif_values_with_capture(
+    path: &Path,
+    summary: Option<&ExifSummary>,
+    xmp: Option<&CaptureTime>,
+) -> Vec<(Field, Value)> {
     let mut values = Vec::new();
     let kind = if pw_metadata::supports_sidecar(path) {
         Some("RAW")
@@ -127,7 +135,8 @@ pub fn exif_values(path: &Path, summary: Option<&ExifSummary>) -> Vec<(Field, Va
     if let Some(kind) = kind {
         values.push((Field::FileType, Value::Text(kind.into())));
     }
-    let Some(s) = summary else { return values };
+    let empty = ExifSummary::default();
+    let s = summary.unwrap_or(&empty);
     let make = s.make.as_deref().unwrap_or_default().trim();
     let model = s.model.as_deref().unwrap_or_default().trim();
     let camera = if model.is_empty() {
@@ -164,7 +173,10 @@ pub fn exif_values(path: &Path, summary: Option<&ExifSummary>) -> Vec<(Field, Va
             Value::Number(f64::from(num) / f64::from(den)),
         ));
     }
-    if let Some(seconds) = s.date_time_original.as_deref().and_then(capture_seconds) {
+    let capture = xmp
+        .map(CaptureTime::as_str)
+        .or(s.date_time_original.as_deref());
+    if let Some(seconds) = capture.and_then(capture_seconds) {
         values.push((Field::CaptureDate, Value::Date(seconds)));
     }
     values
@@ -214,9 +226,18 @@ struct Entry {
     image: ImageValues,
     state: ReadState,
     reread: bool,
+    embedded: Option<ExifSummary>,
+    xmp: Option<Option<CaptureTime>>,
 }
 
 impl Entry {
+    fn publish_exif(&mut self, path: &Path) {
+        if let (Some(embedded), Some(xmp)) = (&self.embedded, &self.xmp) {
+            self.image
+                .set_exif(exif_values_with_capture(path, Some(embedded), xmp.as_ref()));
+        }
+    }
+
     fn mark_unreadable(&mut self, path: &Path) {
         if self.reread {
             let mut image = named_image(path);
@@ -262,6 +283,8 @@ impl TabValues {
                 image: named_image(path),
                 state: ReadState::NotAsked,
                 reread: false,
+                embedded: None,
+                xmp: None,
             })
     }
     /// Drops all groups and pending reads on a fresh listing.
@@ -280,9 +303,19 @@ impl TabValues {
     pub fn values(&self, path: &Path) -> Option<&ImageValues> {
         self.entries.get(path).map(|e| &e.image)
     }
-    /// Records an inspection, including a failed inspection's file type.
+    /// Records an inspection, including a failed one. Exif is published after both reads
+    /// (ADR 0020 C2).
     pub fn record_exif(&mut self, path: &Path, summary: Option<&ExifSummary>) {
-        self.entry(path).image.set_exif(exif_values(path, summary));
+        let entry = self.entry(path);
+        entry.embedded = Some(summary.cloned().unwrap_or_default());
+        entry.publish_exif(path);
+    }
+
+    /// Records or replaces the XMP read, which takes precedence for Capture Date (ADR 0020 C2).
+    pub fn record_xmp_capture(&mut self, path: &Path, time: Option<CaptureTime>) {
+        let entry = self.entry(path);
+        entry.xmp = Some(time);
+        entry.publish_exif(path);
     }
     /// Selects the next eligible paths in the given order, including rereads with old IPTC
     /// values still present. Pending writes are held back and a retry travels alone.
@@ -371,7 +404,7 @@ impl TabValues {
     pub fn exif_wanted(&self, order: &[PathBuf]) -> Vec<PathBuf> {
         order
             .iter()
-            .filter(|p| !self.values(p).is_some_and(|v| v.is_read(Group::Exif)))
+            .filter(|p| !self.entries.get(*p).is_some_and(|e| e.embedded.is_some()))
             .cloned()
             .collect()
     }
@@ -483,6 +516,7 @@ mod tests {
                     ..Default::default()
                 }),
             );
+            tab.record_xmp_capture(path, None);
             tab.mark_in_flight(std::slice::from_ref(path));
             tab.record_iptc(
                 path,
@@ -518,6 +552,7 @@ mod tests {
         let mut tab = TabValues::default();
         for path in [&files[0], &files[1], &files[4]] {
             tab.record_exif(path, None);
+            tab.record_xmp_capture(path, None);
         }
         for path in [&files[0], &files[2]] {
             record_title(&mut tab, path, "a title");
@@ -831,6 +866,7 @@ mod tests {
         let path = &paths[0];
         let mut tab = TabValues::default();
         tab.record_exif(path, None);
+        tab.record_xmp_capture(path, None);
         record_title(&mut tab, path, "old");
         tab.forget_iptc(path);
         tab.mark_unreadable(&paths);
@@ -885,6 +921,7 @@ mod tests {
         tab.record_iptc(&paths[0], Ok(&FilterValues::default()));
         assert!(tab.values(&paths[0]).is_none());
         tab.record_exif(&paths[0], None);
+        tab.record_xmp_capture(&paths[0], None);
         tab.mark_in_flight(&paths);
         tab.record_iptc(
             &paths[0],
@@ -908,5 +945,90 @@ mod tests {
         assert!(tab.values(&paths[1]).is_none());
         tab.clear();
         assert_eq!(tab, TabValues::default());
+    }
+
+    #[test]
+    fn exif_waits_for_both_reads_in_either_order() {
+        let files = [PathBuf::from("a.jpg")];
+        let path = &files[0];
+        let embedded = "2026:11:30 10:00:00";
+        let corrected = "2026:11:29 11:00:00";
+        let summary = ExifSummary {
+            model: Some("Camera".into()),
+            lens: Some("Lens".into()),
+            focal_length: Some(35.0),
+            f_number: Some(2.8),
+            iso: Some(400),
+            exposure_time: Some((1, 125)),
+            date_time_original: Some(embedded.into()),
+            ..Default::default()
+        };
+        for xmp_first in [false, true] {
+            let mut tab = TabValues::default();
+            if xmp_first {
+                tab.record_xmp_capture(path, CaptureTime::parse(corrected));
+                assert_eq!(tab.exif_wanted(&files), files);
+            } else {
+                tab.record_exif(path, Some(&summary));
+                assert!(tab.exif_wanted(&files).is_empty());
+            }
+            assert!(!tab.values(path).unwrap().is_read(Group::Exif));
+            assert_eq!(tab.values(path).unwrap().value(Field::CaptureDate), None);
+            let expected = if xmp_first {
+                tab.record_exif(path, Some(&summary));
+                corrected
+            } else {
+                tab.record_xmp_capture(path, None);
+                embedded
+            };
+            let image = tab.values(path).unwrap();
+            assert!(image.is_read(Group::Exif));
+            assert_eq!(
+                image.value(Field::CaptureDate),
+                Some(&Value::Date(capture_seconds(expected).unwrap()))
+            );
+            assert_eq!(
+                image.value(Field::Camera),
+                Some(&Value::Text("Camera".into()))
+            );
+            assert_eq!(image.value(Field::Iso), Some(&Value::Number(400.0)));
+            assert_eq!(image.value(Field::Lens), Some(&Value::Text("Lens".into())));
+            assert_eq!(image.value(Field::FocalLength), Some(&Value::Number(35.0)));
+            assert_eq!(image.value(Field::Aperture), Some(&Value::Number(2.8)));
+            assert_eq!(
+                image.value(Field::ExposureTime),
+                Some(&Value::Number(1.0 / 125.0))
+            );
+            assert_eq!(
+                image.value(Field::FileType),
+                Some(&Value::Text("JPEG".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_xmp_read_updates_capture_date_immediately() {
+        let path = Path::new("a.jpg");
+        let mut tab = TabValues::default();
+        let embedded = "2026:11:30 10:00:00";
+        let corrected = "2026:11:29 11:00:00";
+        let summary = ExifSummary {
+            date_time_original: Some(embedded.into()),
+            ..Default::default()
+        };
+        tab.record_exif(path, Some(&summary));
+        for (xmp, expected) in [
+            (None, embedded),
+            (CaptureTime::parse(corrected), corrected),
+            (None, embedded),
+        ] {
+            tab.record_xmp_capture(path, xmp);
+            let image = tab.values(path).unwrap();
+            assert!(image.is_read(Group::Exif));
+            assert_eq!(
+                image.value(Field::CaptureDate),
+                Some(&Value::Date(capture_seconds(expected).unwrap()))
+            );
+        }
     }
 }

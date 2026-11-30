@@ -1,4 +1,4 @@
-# T377. ADR 0020 C2c: Info shows the corrected capture time — Blocked: waits for T376
+# T377. ADR 0020 C2c: Info shows the corrected capture time — Open
 
 - **Why:** ADR 0020 §2.6, C-Q8 and C2-Q3–C2-Q5 (answered by the owner, ADR 0020 §3.2). Info's
   Taken row shows the capture time in use: the XMP `exif:DateTimeOriginal` when the image has one,
@@ -98,3 +98,4 @@
 |---|---|---|
 | 2026-11-29 | Blocked | Added (ADR 0020 C2, C2-Q1–C2-Q10); waits for T376. |
 | 2026-11-29 | Blocked | Cold read: doable with the named files (`ExifRow` built and `exif_rows` called only in `inspector.rs`; the borrow in `follow_inspector` and the frame order fine; the preview's Info uses the same `ExifInspector`). Worked in: the value texts' test is `every_exif_value_template`; `set_xmp_taken` returns `false` when the rows come out the same or there is no `Ok` read; `empty()` clears the new fields; a parts helper may be added; a file with only an XMP time shows the Taken row alone. Model Opus confirmed. |
+| 2026-11-30 | Open | T376 is done. |

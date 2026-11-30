@@ -1,6 +1,7 @@
 //! The sort order of the contact sheet (ADR 0017 §2.1, §6.1, U14, T138): the sort keys, the
-//! ordering of a tab's files by one of them, the capture times a tab has read, and the reader
-//! that reads them with `pw_raw::inspect` on a thread of its own. The ordering is plain Rust
+//! ordering of a tab's files by one of them, and the capture times a tab has read. XMP times take
+//! precedence (ADR 0020 C2). The embedded reader uses `pw_raw::inspect` on its own thread.
+//! The ordering is plain Rust
 //! (GR11): the values a key needs come through its arguments.
 
 use std::cmp::Ordering;
@@ -17,7 +18,7 @@ pub enum SortKey {
     /// The file name, ignoring case: the order `list_folder` gives (the default).
     #[default]
     Name,
-    /// Exif DateTimeOriginal, read with `pw_raw::inspect`.
+    /// DateTimeOriginal, preferring XMP over embedded Exif (ADR 0020 C2).
     Capture,
     /// The file's modification time.
     Modified,
@@ -64,30 +65,48 @@ impl CaptureTime {
         let zero = head.chars().all(|c| matches!(c, '0' | ':' | ' '));
         (well_formed && !zero).then(|| Self(head.to_owned()))
     }
+
+    /// The checked local time in Exif form.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// The capture times a tab has read (U14-Q4), by the file path as the tab lists it: `None` for a
-/// file whose date could not be read or that has none. Kept while the tab is open; emptied when
-/// its folder is opened again.
+/// A tab's embedded and XMP reads by tab path. Both must finish, and XMP takes precedence
+/// (ADR 0020 C2). Each read records `None` if it found no usable time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CaptureTimes {
     times: HashMap<PathBuf, Option<CaptureTime>>,
+    xmp: HashMap<PathBuf, Option<CaptureTime>>,
 }
 
 impl CaptureTimes {
-    /// Records the read of `path`.
+    /// Records the embedded read of `path`.
     pub fn insert(&mut self, path: PathBuf, time: Option<CaptureTime>) {
         self.times.insert(path, time);
     }
 
-    /// Whether the read of `path` has come back.
-    pub fn is_read(&self, path: &Path) -> bool {
+    /// Records or replaces the XMP read of `path`.
+    pub fn insert_xmp(&mut self, path: PathBuf, time: Option<CaptureTime>) {
+        self.xmp.insert(path, time);
+    }
+
+    /// Whether the embedded read of `path` has come back.
+    pub fn embedded_read(&self, path: &Path) -> bool {
         self.times.contains_key(path)
     }
 
-    /// The capture time of `path`; `None` when it has none or is not read.
+    /// Whether both reads of `path` have come back.
+    pub fn is_read(&self, path: &Path) -> bool {
+        self.embedded_read(path) && self.xmp.contains_key(path)
+    }
+
+    /// The available capture time of `path`, with XMP taking precedence.
     pub fn get(&self, path: &Path) -> Option<&CaptureTime> {
-        self.times.get(path).and_then(Option::as_ref)
+        self.xmp
+            .get(path)
+            .and_then(Option::as_ref)
+            .or_else(|| self.times.get(path).and_then(Option::as_ref))
     }
 
     /// How many of `files` have been read.
@@ -97,6 +116,7 @@ impl CaptureTimes {
 
     pub fn clear(&mut self) {
         self.times.clear();
+        self.xmp.clear();
     }
 }
 
@@ -479,6 +499,7 @@ mod tests {
         let mut capture = CaptureTimes::default();
         for (name, time) in pairs {
             capture.insert(PathBuf::from(name), time.and_then(CaptureTime::parse));
+            capture.insert_xmp(PathBuf::from(name), None);
         }
         capture
     }
@@ -696,6 +717,7 @@ mod tests {
             PathBuf::from("b.arw"),
             CaptureTime::parse("2026:10:30 14:03:11"),
         );
+        capture.insert_xmp(PathBuf::from("b.arw"), None);
         assert_eq!(
             plan(&files, capture_order, &capture, true, &no_rating, &no_time),
             SortPlan::Order(vec![1, 0, 2])
@@ -731,12 +753,58 @@ mod tests {
             PathBuf::from("other.arw"),
             CaptureTime::parse("2026:01:01 00:00:00"),
         );
+        capture.insert_xmp(PathBuf::from("a.arw"), None);
+        capture.insert_xmp(PathBuf::from("other.arw"), None);
         assert_eq!(capture.read_count(&paths(&["a.arw", "b.arw"])), 1);
         assert!(capture.is_read(Path::new("a.arw")));
         assert_eq!(capture.get(Path::new("a.arw")), None);
         assert!(capture.get(Path::new("other.arw")).is_some());
         capture.clear();
         assert_eq!(capture.read_count(&paths(&["a.arw"])), 0);
+    }
+
+    #[test]
+    fn capture_sort_waits_for_both_reads_and_prefers_xmp() {
+        let files = paths(&["embedded.arw", "corrected.arw"]);
+        let [embedded, corrected] = files.as_slice() else {
+            panic!("two test images");
+        };
+        let mut capture = CaptureTimes::default();
+        let order = SortOrder {
+            key: SortKey::Capture,
+            descending: false,
+        };
+        let early = CaptureTime::parse("2026:10:30 10:00:00").unwrap();
+        let middle = CaptureTime::parse("2026:10:30 11:00:00").unwrap();
+        let late = CaptureTime::parse("2026:10:30 12:00:00").unwrap();
+        let sort =
+            |capture: &CaptureTimes| plan(&files, order, capture, true, &no_rating, &no_time);
+
+        capture.insert(embedded.clone(), Some(middle.clone()));
+        capture.insert_xmp(corrected.clone(), Some(early.clone()));
+        for path in &files {
+            assert!(!capture.is_read(path));
+            assert!(!key_known(path, order, &capture, true));
+        }
+        assert_eq!(
+            sort(&capture),
+            SortPlan::ReadingCaptureTimes { read: 0, total: 2 }
+        );
+        capture.insert_xmp(embedded.clone(), None);
+        assert_eq!(capture.get(embedded), Some(&middle));
+        assert_eq!(
+            sort(&capture),
+            SortPlan::ReadingCaptureTimes { read: 1, total: 2 }
+        );
+        capture.insert(corrected.clone(), Some(late));
+        assert_eq!(capture.get(corrected), Some(&early));
+        for path in &files {
+            assert!(capture.is_read(path));
+            assert!(key_known(path, order, &capture, true));
+        }
+        assert_eq!(sort(&capture), SortPlan::Order(vec![1, 0]));
+        capture.clear();
+        assert_eq!(capture, CaptureTimes::default());
     }
 
     #[test]

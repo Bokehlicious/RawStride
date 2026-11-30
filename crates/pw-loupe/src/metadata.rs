@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -403,6 +403,12 @@ pub(crate) struct MetadataCache {
     /// ordered write queue, kept apart from the ratings' queue. Kept per path like the ratings,
     /// dropped by `prune`. Its changes are taken with `take_orientation_changes`.
     orientations: OrientationStore,
+    /// The most recent XMP capture times by absolute image path (ADR 0020 C2), kept across loads
+    /// until a reload, a new answer or pruning.
+    capture_times: HashMap<PathBuf, String>,
+    /// Completed XMP capture reads since `take_capture_reads`, including `None` when no time was
+    /// available (ADR 0020 C2).
+    capture_reads: Vec<(PathBuf, Option<String>)>,
     /// Which store's write failed last, so `failure_text` names the right kind (T237).
     last_failure: Option<FailedWrite>,
     window: WindowRead,
@@ -496,7 +502,7 @@ impl MetadataCache {
         files: Vec<PathBuf>,
         worker: &mut impl MetadataSubmit,
     ) -> Result<Vec<PathBuf>, String> {
-        self.begin(files, worker, false)
+        self.begin(files, worker, false, std::env::current_dir())
     }
 
     /// As [`Self::begin_load`], for "Reload Folder" (ADR 0026 §3.1): the inspector's metadata is
@@ -507,7 +513,7 @@ impl MetadataCache {
         files: Vec<PathBuf>,
         worker: &mut impl MetadataSubmit,
     ) -> Result<Vec<PathBuf>, String> {
-        self.begin(files, worker, true)
+        self.begin(files, worker, true, std::env::current_dir())
     }
 
     /// The body of `begin_load` and `begin_reload`; `reload` empties the inspector's metadata
@@ -519,25 +525,33 @@ impl MetadataCache {
         files: Vec<PathBuf>,
         worker: &mut impl MetadataSubmit,
         reload: bool,
+        cwd: std::io::Result<PathBuf>,
     ) -> Result<Vec<PathBuf>, String> {
-        let files = absolute_files(files)?;
+        let files = self.absolute_files(files, cwd)?;
         // A late answer of an earlier `add_files` read changes nothing (T250).
         self.added_reads.clear();
         self.pending_added.clear();
         if reload {
             self.orientations.forget_embedded(&files);
+            for path in &files {
+                self.capture_times.remove(path);
+            }
         }
-        self.images = files
-            .iter()
-            .map(|path| {
-                let state = if supports_rating(path) {
-                    LoadState::Loading
-                } else {
-                    LoadState::Unsupported
-                };
-                (path.clone(), ImageMetadata { state })
-            })
-            .collect();
+        self.images.clear();
+        let mut supported = Vec::new();
+        for path in &files {
+            if self.images.contains_key(path) {
+                continue;
+            }
+            let state = if supports_rating(path) {
+                supported.push(path.clone());
+                LoadState::Loading
+            } else {
+                self.capture_unread(std::slice::from_ref(path));
+                LoadState::Unsupported
+            };
+            self.images.insert(path.clone(), ImageMetadata { state });
+        }
         self.load_request = None;
         self.pending_read = None;
         self.read_error = None;
@@ -548,11 +562,6 @@ impl MetadataCache {
             self.inspector.clear();
         }
         self.camera_data.folder_loaded(&files, reload);
-        let supported: Vec<PathBuf> = files
-            .iter()
-            .filter(|path| supports_rating(path))
-            .cloned()
-            .collect();
         if !supported.is_empty() {
             match worker.read_ratings(supported.clone()) {
                 Ok(id) => self.load_request = Some(id),
@@ -577,21 +586,29 @@ impl MetadataCache {
         files: Vec<PathBuf>,
         worker: &mut impl MetadataSubmit,
     ) -> Result<Vec<PathBuf>, String> {
-        let files = absolute_files(files)?;
+        let files = self.absolute_files(files, std::env::current_dir())?;
         let mut added = Vec::new();
         let mut to_read = Vec::new();
-        for path in files {
-            if self.images.contains_key(&path) {
+        let mut seen = HashSet::new();
+        for path in &files {
+            if !seen.insert(path) {
                 continue;
             }
-            let state = if supports_rating(&path) {
+            if let Some(image) = self.images.get(path) {
+                if !matches!(&image.state, LoadState::Loading) {
+                    self.push_capture_read(path);
+                }
+                continue;
+            }
+            let state = if supports_rating(path) {
                 to_read.push(path.clone());
                 LoadState::Loading
             } else {
+                self.capture_unread(std::slice::from_ref(path));
                 LoadState::Unsupported
             };
             self.images.insert(path.clone(), ImageMetadata { state });
-            added.push(path);
+            added.push(path.clone());
         }
         if !to_read.is_empty() {
             match worker.read_ratings(to_read.clone()) {
@@ -631,6 +648,8 @@ impl MetadataCache {
                 && matches!(&metadata.state, LoadState::Loading)
             {
                 metadata.state = LoadState::Error(message.to_owned());
+                self.capture_times.remove(path);
+                self.capture_reads.push((path.clone(), None));
                 failed = true;
             }
         }
@@ -720,6 +739,8 @@ impl MetadataCache {
     /// waiting to be sent (T250; `forget_deleted` goes through here).
     pub fn prune(&mut self, keep: impl Fn(&Path) -> bool) {
         self.pending_added.retain(|path| keep(path));
+        self.capture_times.retain(|path, _| keep(path));
+        self.capture_reads.retain(|(path, _)| keep(path));
         self.camera_data.forget(&keep);
         if self
             .inspector
@@ -745,6 +766,52 @@ impl MetadataCache {
     /// them to the view cores and makes the thumbnails again.
     pub fn take_orientation_changes(&mut self) -> Vec<(PathBuf, Option<u16>)> {
         self.orientations.take_changes()
+    }
+
+    /// The last XMP capture time read for an absolute image path (ADR 0020 C2).
+    pub fn xmp_capture_time(&self, path: &Path) -> Option<&str> {
+        self.capture_times.get(path).map(String::as_str)
+    }
+
+    /// Takes the completed XMP capture reads, including paths with no XMP time (ADR 0020 C2).
+    pub fn take_capture_reads(&mut self) -> Vec<(PathBuf, Option<String>)> {
+        std::mem::take(&mut self.capture_reads)
+    }
+
+    /// Completes XMP reads for paths that could not be resolved or sent (ADR 0020 C2).
+    pub fn capture_unread(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.capture_times.remove(path);
+            self.capture_reads.push((path.clone(), None));
+        }
+    }
+
+    fn push_capture_read(&mut self, path: &Path) {
+        let time = self.xmp_capture_time(path).map(str::to_owned);
+        self.capture_reads.push((path.to_owned(), time));
+    }
+
+    /// Keys paths by the current directory, or completes their reads under the given paths if
+    /// that directory is unavailable.
+    fn absolute_files(
+        &mut self,
+        files: Vec<PathBuf>,
+        cwd: std::io::Result<PathBuf>,
+    ) -> Result<Vec<PathBuf>, String> {
+        let cwd = cwd.map_err(|error| {
+            self.capture_unread(&files);
+            path_resolution_error_text(&error.to_string())
+        })?;
+        Ok(files
+            .into_iter()
+            .map(|path| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    cwd.join(path)
+                }
+            })
+            .collect())
     }
 
     /// Rotate Left (`clockwise` false) or Rotate Right on `paths` (ADR 0024 §2.1, §2.5; T237):
@@ -871,17 +938,26 @@ impl MetadataCache {
         for (path, metadata) in &mut self.images {
             if matches!(&metadata.state, LoadState::Loading) && !added.contains(path) {
                 metadata.state = LoadState::Error(message.to_owned());
+                self.capture_times.remove(path);
+                self.capture_reads.push((path.clone(), None));
             }
         }
     }
 
-    /// Makes `paths` that are still loading `Ready`.
-    fn mark_ready(&mut self, paths: &[PathBuf]) {
+    /// Makes `paths` that are still loading `Ready` and records their XMP capture reads.
+    fn mark_ready(&mut self, paths: &[PathBuf], mut capture_times: HashMap<PathBuf, String>) {
         for path in paths {
             if let Some(metadata) = self.images.get_mut(path)
                 && matches!(&metadata.state, LoadState::Loading)
             {
                 metadata.state = LoadState::Ready;
+                let time = capture_times.remove(path);
+                if let Some(time) = &time {
+                    self.capture_times.insert(path.clone(), time.clone());
+                } else {
+                    self.capture_times.remove(path);
+                }
+                self.capture_reads.push((path.clone(), time));
             }
         }
     }
@@ -1458,6 +1534,11 @@ impl MetadataCache {
     pub(crate) fn forget_deleted(&mut self, files: &[PathBuf]) {
         let deleted = |path: &Path| files.iter().any(|file| file == path);
         self.images.retain(|path, _| !deleted(path));
+        // A file listed again under the same path waits for its new read.
+        self.added_reads.retain(|_, paths| {
+            paths.retain(|path| !deleted(path));
+            !paths.is_empty()
+        });
         if let Some(pending) = self.pending_read.as_mut() {
             pending.retain(|path| !deleted(path));
             if pending.is_empty() {
@@ -1573,7 +1654,7 @@ impl MetadataCache {
                 id,
                 result,
                 orientations,
-                capture_times: _,
+                capture_times,
             } if Some(id) == self.load_request => {
                 self.load_request = None;
                 match result {
@@ -1591,7 +1672,7 @@ impl MetadataCache {
                             .collect();
                         self.ratings.read(id, &ratings, &paths);
                         self.orientations.read(id, &orientations, &paths);
-                        self.mark_ready(&paths);
+                        self.mark_ready(&paths, capture_times);
                     }
                     Err(error) => self.fail_read(&error),
                 }
@@ -1602,7 +1683,7 @@ impl MetadataCache {
                 id,
                 result,
                 orientations,
-                capture_times: _,
+                capture_times,
             } if self.added_reads.contains_key(&id) => {
                 let sent = self.added_reads.remove(&id).unwrap_or_default();
                 let paths: Vec<PathBuf> = sent
@@ -1617,7 +1698,7 @@ impl MetadataCache {
                     Ok(ratings) => {
                         self.ratings.read(id, &ratings, &paths);
                         self.orientations.read(id, &orientations, &paths);
-                        self.mark_ready(&paths);
+                        self.mark_ready(&paths, capture_times);
                     }
                     Err(error) => failures.extend(self.fail_added(&paths, &error)),
                 }
@@ -1911,22 +1992,6 @@ fn save_failed_text(path: &Path, reason: String) -> String {
     })
 }
 
-/// `files` made absolute against the current directory, so they match the paths sent to the view
-/// core; the error text when the current directory cannot be read.
-fn absolute_files(files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
-    let cwd = std::env::current_dir().map_err(|e| path_resolution_error_text(&e.to_string()))?;
-    Ok(files
-        .into_iter()
-        .map(|path| {
-            if path.is_absolute() {
-                path
-            } else {
-                cwd.join(path)
-            }
-        })
-        .collect())
-}
-
 pub(crate) fn submit_error(error: SubmitError) -> String {
     match error {
         SubmitError::QueueFull => write_reason_text(&WriteReason::QueueFull),
@@ -1935,7 +2000,7 @@ pub(crate) fn submit_error(error: SubmitError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pw_metadata::Rating;
     use pw_metadata::WriteSetup;
@@ -1970,14 +2035,14 @@ mod tests {
     /// (T188).
     type DeleteImageCall = (RequestId, PathBuf, Vec<String>, Vec<String>);
 
-    struct FakeSubmit {
+    pub(crate) struct FakeSubmit {
         read_responses: VecDeque<Result<RequestId, SubmitError>>,
-        read_attempts: Vec<Vec<PathBuf>>,
+        pub(crate) read_attempts: Vec<Vec<PathBuf>>,
         write_attempts: Vec<PathBuf>,
         /// The path and value of every `write_orientation` call (T237).
         orientation_writes: Vec<(PathBuf, u16)>,
         operations: Vec<&'static str>,
-        events: VecDeque<WorkerEvent>,
+        pub(crate) events: VecDeque<WorkerEvent>,
         next_write_id: RequestId,
         /// When set, every accepted write is answered with this result on the next `try_recv`.
         write_result: Option<Result<(), String>>,
@@ -2267,7 +2332,9 @@ mod tests {
     }
 
     impl FakeSubmit {
-        fn new(read_responses: impl IntoIterator<Item = Result<RequestId, SubmitError>>) -> Self {
+        pub(crate) fn new(
+            read_responses: impl IntoIterator<Item = Result<RequestId, SubmitError>>,
+        ) -> Self {
             Self {
                 read_responses: read_responses.into_iter().collect(),
                 read_attempts: Vec::new(),
@@ -6259,6 +6326,174 @@ mod tests {
             capture_times: HashMap::new(),
         });
         cache.poll(worker)
+    }
+
+    const CAPTURE_TIME: &str = "2026:11:29 10:00:00";
+
+    fn answer_capture_read(
+        cache: &mut MetadataCache,
+        worker: &mut FakeSubmit,
+        id: RequestId,
+        path: &Path,
+    ) {
+        worker.events.push_back(WorkerEvent::RatingsRead {
+            id,
+            result: Ok(HashMap::new()),
+            orientations: HashMap::new(),
+            capture_times: HashMap::from([(path.to_owned(), CAPTURE_TIME.into())]),
+        });
+        assert!(cache.poll(worker).is_empty());
+    }
+
+    #[test]
+    fn folder_capture_reads_report_times_and_absences_once() {
+        let (first, second) = orientation_files();
+        let unsupported = image_path("capture.png");
+        let mut worker = FakeSubmit::new([Ok(41)]);
+        let mut cache = loaded_cache(
+            &[first.clone(), second.clone(), unsupported.clone()],
+            &mut worker,
+        );
+        assert_eq!(cache.take_capture_reads(), [(unsupported, None)]);
+
+        answer_capture_read(&mut cache, &mut worker, 41, &first);
+        assert_eq!(cache.xmp_capture_time(&first), Some(CAPTURE_TIME));
+        assert_eq!(cache.xmp_capture_time(&second), None);
+        let reads = cache.take_capture_reads();
+        assert_eq!(reads.len(), 2);
+        assert!(reads.contains(&(first, Some(CAPTURE_TIME.into()))));
+        assert!(reads.contains(&(second, None)));
+        assert!(cache.take_capture_reads().is_empty());
+    }
+
+    #[test]
+    fn failed_folder_capture_reads_complete_every_path_and_drop_kept_times() {
+        let (first, second) = orientation_files();
+        let files = vec![first.clone(), second.clone()];
+        let mut worker = FakeSubmit::new([Ok(41), Ok(42)]);
+        let mut cache = loaded_cache(&files, &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 41, &first);
+        cache.take_capture_reads();
+
+        cache.begin_load(files, &mut worker).unwrap();
+        assert_eq!(cache.xmp_capture_time(&first), Some(CAPTURE_TIME));
+        assert!(cache.take_capture_reads().is_empty());
+        answer_capture_read(&mut cache, &mut worker, 41, &second);
+        assert!(cache.take_capture_reads().is_empty());
+        assert_eq!(cache.xmp_capture_time(&second), None);
+
+        answer_read(&mut cache, &mut worker, 42, Err("ExifTool failed".into()));
+        assert_eq!(cache.xmp_capture_time(&first), None);
+        let reads = cache.take_capture_reads();
+        assert_eq!(reads.len(), 2);
+        assert!(reads.contains(&(first, None)));
+        assert!(reads.contains(&(second, None)));
+    }
+
+    #[test]
+    fn added_capture_reads_report_success_failure_and_already_known_paths() {
+        let (first, second) = orientation_files();
+        let unsupported = image_path("added.png");
+        let mut worker = FakeSubmit::new([Ok(41), Ok(42)]);
+        let mut cache = MetadataCache::default();
+        cache
+            .add_files(
+                vec![
+                    first.clone(),
+                    second.clone(),
+                    unsupported.clone(),
+                    unsupported.clone(),
+                ],
+                &mut worker,
+            )
+            .unwrap();
+        assert_eq!(cache.take_capture_reads(), [(unsupported, None)]);
+        assert!(
+            cache
+                .add_files(vec![first.clone()], &mut worker)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(cache.take_capture_reads().is_empty());
+        answer_capture_read(&mut cache, &mut worker, 41, &first);
+        assert_eq!(
+            cache.take_capture_reads(),
+            [(first.clone(), Some(CAPTURE_TIME.into())), (second, None)]
+        );
+        assert!(
+            cache
+                .add_files(vec![first.clone(), first.clone()], &mut worker)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(worker.read_attempts.len(), 1);
+        assert_eq!(
+            cache.take_capture_reads(),
+            [(first, Some(CAPTURE_TIME.into()))]
+        );
+
+        let failed = [image_path("added-a.arw"), image_path("added-b.arw")];
+        cache.add_files(failed.to_vec(), &mut worker).unwrap();
+        let failures = answer_read(&mut cache, &mut worker, 42, Err("ExifTool failed".into()));
+        assert_eq!(failures, ["Metadata error: ExifTool failed"]);
+        assert_eq!(cache.take_capture_reads(), failed.map(|path| (path, None)));
+    }
+
+    #[test]
+    fn unresolved_folder_capture_reads_use_the_original_paths() {
+        let files = [PathBuf::from("a.arw"), PathBuf::from("album/b.jpg")];
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        let cwd = Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(
+            cache
+                .begin(files.to_vec(), &mut worker, false, cwd)
+                .is_err()
+        );
+        assert!(worker.read_attempts.is_empty());
+        assert_eq!(cache.take_capture_reads(), files.map(|path| (path, None)));
+    }
+
+    #[test]
+    fn a_relisted_path_does_not_take_the_deleted_files_capture_answer() {
+        let files = [image_path("capture-relisted.arw")];
+        let path = &files[0];
+        let mut worker = FakeSubmit::new([Ok(41), Ok(42)]);
+        let mut cache = MetadataCache::default();
+        cache.add_files(files.to_vec(), &mut worker).unwrap();
+        cache.forget_deleted(&files);
+        cache.add_files(files.to_vec(), &mut worker).unwrap();
+
+        answer_capture_read(&mut cache, &mut worker, 41, path);
+        assert!(cache.take_capture_reads().is_empty());
+        assert_eq!(cache.xmp_capture_time(path), None);
+        assert!(answer_read(&mut cache, &mut worker, 42, Ok(HashMap::new())).is_empty());
+        assert_eq!(cache.take_capture_reads(), [(path.clone(), None)]);
+    }
+
+    #[test]
+    fn reload_prune_and_delete_forget_kept_xmp_capture_times() {
+        let (first, second) = orientation_files();
+        let files = vec![first.clone(), second.clone()];
+        let mut worker = FakeSubmit::new([Ok(41), Ok(42), Ok(43)]);
+        let mut cache = loaded_cache(&files, &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 41, &first);
+        cache.take_capture_reads();
+        cache.begin_reload(files.clone(), &mut worker).unwrap();
+        assert_eq!(cache.xmp_capture_time(&first), None);
+
+        answer_capture_read(&mut cache, &mut worker, 42, &second);
+        assert_eq!(cache.xmp_capture_time(&second), Some(CAPTURE_TIME));
+        cache.prune(|path| path == first);
+        assert_eq!(cache.xmp_capture_time(&second), None);
+        assert_eq!(cache.take_capture_reads(), [(first.clone(), None)]);
+
+        cache.begin_load(files, &mut worker).unwrap();
+        answer_capture_read(&mut cache, &mut worker, 43, &first);
+        assert_eq!(cache.xmp_capture_time(&first), Some(CAPTURE_TIME));
+        cache.forget_deleted(std::slice::from_ref(&first));
+        assert_eq!(cache.xmp_capture_time(&first), None);
+        assert_eq!(cache.take_capture_reads(), [(second, None)]);
     }
 
     fn stars_of(cache: &MetadataCache, path: &Path) -> Option<i8> {

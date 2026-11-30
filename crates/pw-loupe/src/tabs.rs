@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::SystemTime;
 
@@ -5,6 +6,7 @@ use pw_metadata::Rating;
 
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, TabValues};
+use crate::meta_filter::Group;
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
 use crate::sort::{CaptureTime, CaptureTimes, SortOrder, SortPlan, plan};
@@ -363,6 +365,36 @@ impl Tabs {
                 tab.filter_values.record_exif(path, exif);
             }
         }
+    }
+
+    /// Delivers XMP capture reads in one pass over open tab files (ADR 0020 C2). Reports
+    /// whether the active tab's applied filter needs Exif for any of the answered images.
+    pub fn record_xmp_captures(
+        &mut self,
+        cwd: Option<&Path>,
+        reads: Vec<(PathBuf, Option<CaptureTime>)>,
+    ) -> bool {
+        if reads.is_empty() {
+            return false;
+        }
+        let mut by_path = HashMap::with_capacity(reads.len());
+        by_path.extend(reads);
+        let mut exif_needed = false;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
+            for file in &tab.files {
+                let read = cwd
+                    .filter(|_| !file.is_absolute())
+                    .and_then(|cwd| by_path.get(&cwd.join(file)))
+                    .or_else(|| by_path.get(file));
+                if let Some(time) = read {
+                    tab.capture.insert_xmp(file.clone(), time.clone());
+                    tab.filter_values.record_xmp_capture(file, time.clone());
+                    exif_needed |= needs_exif;
+                }
+            }
+        }
+        exif_needed
     }
 
     fn for_filter_path(
@@ -1212,6 +1244,7 @@ mod tests {
             ..Default::default()
         };
         tabs.record_capture(&file, None, Some(&summary));
+        tabs.record_xmp_captures(Some(cwd), vec![(resolved.clone(), None)]);
         for tab in &mut tabs.tabs {
             tab.filter_values.mark_in_flight(&tab.files);
         }
@@ -1247,6 +1280,93 @@ mod tests {
             assert_eq!(
                 tab.filter_values.iptc_chunk(&tab.files, &|_| false),
                 tab.files
+            );
+        }
+    }
+
+    #[test]
+    fn xmp_capture_reaches_absolute_and_relative_paths_in_every_matching_tab() {
+        use crate::meta_filter::{Condition, Field, Row, Value};
+
+        let cwd = std::env::temp_dir();
+        let relative = PathBuf::from("album/a.jpg");
+        let absolute = cwd.join(&relative);
+        let other = PathBuf::from("other.jpg");
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("one".into(), vec![relative.clone()], 0);
+        tabs.open_new("two".into(), vec![absolute.clone()], 0);
+        tabs.open_new("three".into(), vec![other.clone()], 0);
+        for tab in &mut tabs.tabs {
+            tab.meta_filter
+                .push(Row::new(Field::CaptureDate, Condition::AtLeast(0.0)).unwrap());
+        }
+        let time = CaptureTime::parse("2026:11:29 10:00:00");
+        tabs.record_capture(&relative, None, None);
+        tabs.record_capture(&absolute, None, None);
+        assert!(!tabs.record_xmp_captures(Some(&cwd), vec![(absolute.clone(), time.clone())]));
+        for (tab, path) in tabs.tabs().iter().zip([&relative, &absolute]) {
+            assert!(tab.capture.is_read(path));
+            assert_eq!(tab.capture.get(path), time.as_ref());
+            let image = tab.filter_values.values(path).unwrap();
+            assert!(image.is_read(Group::Exif));
+            assert!(matches!(
+                image.value(Field::CaptureDate),
+                Some(Value::Date(_))
+            ));
+        }
+        assert!(tabs.activate(0));
+        assert!(tabs.record_xmp_captures(Some(&cwd), vec![(absolute.clone(), time)]));
+        assert!(tabs.record_xmp_captures(Some(&cwd), vec![(relative.clone(), None)]));
+        assert!(active(&tabs).capture.is_read(&relative));
+        assert_eq!(active(&tabs).capture.get(&relative), None);
+        let image = active(&tabs).filter_values.values(&relative).unwrap();
+        assert_eq!(image.value(Field::CaptureDate), None);
+        tabs.active_mut().unwrap().meta_filter.set_rows(Vec::new());
+        assert!(!tabs.record_xmp_captures(Some(&cwd), vec![(absolute, None)]));
+    }
+
+    #[test]
+    fn xmp_capture_batch_delivers_named_files_and_keeps_the_last_read_per_path() {
+        use crate::meta_filter::{Condition, Field, Row};
+
+        let cwd = std::env::temp_dir();
+        let relative = named(&["album/a.jpg", "album/b.jpg", "album/c.jpg"]);
+        let absolute: Vec<_> = relative.iter().map(|path| cwd.join(path)).collect();
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("relative".into(), relative.clone(), 0);
+        tabs.open_new("absolute".into(), absolute.clone(), 0);
+        tabs.active_mut()
+            .unwrap()
+            .meta_filter
+            .push(Row::new(Field::CaptureDate, Condition::AtLeast(0.0)).unwrap());
+        for path in relative.iter().chain(&absolute) {
+            tabs.record_capture(path, None, None);
+        }
+
+        let old = CaptureTime::parse("2026:11:28 10:00:00");
+        let corrected = CaptureTime::parse("2026:11:29 10:00:00");
+        assert!(tabs.record_xmp_captures(
+            Some(&cwd),
+            vec![
+                (absolute[0].clone(), old),
+                (relative[1].clone(), corrected.clone()),
+                (absolute[1].clone(), None),
+                (absolute[0].clone(), corrected.clone()),
+            ],
+        ));
+        for (tab, files) in tabs.tabs().iter().zip([relative, absolute]) {
+            assert_eq!(tab.capture.get(&files[0]), corrected.as_ref());
+            assert_eq!(tab.capture.get(&files[1]), None);
+            for path in &files[..2] {
+                assert!(tab.capture.is_read(path));
+                assert!(tab.filter_values.values(path).unwrap().is_read(Group::Exif));
+            }
+            assert!(!tab.capture.is_read(&files[2]));
+            assert!(
+                !tab.filter_values
+                    .values(&files[2])
+                    .unwrap()
+                    .is_read(Group::Exif)
             );
         }
     }
@@ -1346,6 +1466,7 @@ mod tests {
             CaptureTime::parse("2026:10:30 14:03:15"),
             None,
         );
+        tabs.record_xmp_captures(None, vec![("a.arw".into(), None)]);
         let follow = tabs.follow_sort(capture, true, &no_rating, &no_time);
         assert_eq!(
             follow,
@@ -1359,11 +1480,13 @@ mod tests {
         assert_eq!(active(&tabs).sorted, None);
 
         tabs.record_capture(Path::new("b.arw"), None, None);
+        tabs.record_xmp_captures(None, vec![("b.arw".into(), None)]);
         tabs.record_capture(
             Path::new("c.arw"),
             CaptureTime::parse("2026:10:30 14:03:12"),
             None,
         );
+        tabs.record_xmp_captures(None, vec![("c.arw".into(), None)]);
         assert_eq!(
             tabs.follow_sort(capture, true, &no_rating, &no_time),
             SortFollow::Reordered { moved: true }
@@ -1437,6 +1560,14 @@ mod tests {
             CaptureTime::parse("2026:10:30 12:00:01"),
             None,
         );
+        tabs.record_xmp_captures(
+            None,
+            vec![
+                ("a.arw".into(), None),
+                ("b.arw".into(), None),
+                ("c.arw".into(), None),
+            ],
+        );
         let capture = by(SortKey::Capture, false);
         assert_eq!(
             tabs.follow_sort(capture, true, &no_rating, &no_time),
@@ -1465,6 +1596,7 @@ mod tests {
             CaptureTime::parse("2026:10:30 12:00:00"),
             None,
         );
+        tabs.record_xmp_captures(None, vec![("d.arw".into(), None)]);
         assert_eq!(
             tabs.follow_sort(capture, true, &no_rating, &no_time),
             SortFollow::Placed { moved: true }
@@ -1518,6 +1650,7 @@ mod tests {
             CaptureTime::parse("2026:10:30 14:03:12"),
             None,
         );
+        tabs.record_xmp_captures(None, vec![("a.arw".into(), None)]);
         assert!(tabs.tabs()[0].capture.is_read(Path::new("a.arw")));
         assert!(!tabs.tabs()[1].capture.is_read(Path::new("a.arw")));
         // Switching tabs keeps it; opening the folder again empties it.
