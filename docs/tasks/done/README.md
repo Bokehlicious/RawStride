@@ -383,3 +383,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T374](T374-serial-number-info-and-filter.md) | ADR 0020 C1b: Serial Number in Info and in the filter's Camera |
 | [T375](T375-pw-metadata-xmp-capture-time.md) | ADR 0020 C2a: `pw-metadata` reads the XMP capture time |
 | [T376](T376-shell-sort-and-filter-xmp-capture-time.md) | ADR 0020 C2b: the sort and the filter take the XMP capture time |
+| [T377](T377-info-corrected-capture-time.md) | ADR 0020 C2c: Info shows the corrected capture time |

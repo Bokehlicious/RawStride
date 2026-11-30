@@ -3,12 +3,13 @@
 //! T103: a read is asked for only while the section is shown and after the image has been the
 //! current one for 200 ms; at most one read is in flight; the newest image is asked for when it
 //! comes back; a result for another image is dropped. The rows are made by pure functions from
-//! `pw_raw::ImageInfo` (U2-Q2, ADR 0023 A3, ADR 0020 C1).
+//! `pw_raw::ImageInfo` and the XMP capture time (U2-Q2, ADR 0023 A3, ADR 0020 C1 and C2).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use pw_metadata::date::capture_time_corrected;
 use pw_raw::{ImageInfo, SUPPORTED_EXTENSIONS};
 
 use crate::inspector_text::{ExifLabel, ExifValue, InspectorText, exif_value_text, inspector_text};
@@ -24,15 +25,20 @@ pub(crate) const INSPECTOR_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) struct ExifRow {
     pub label: ExifLabel,
     pub value: String,
+    pub tooltip: Option<String>,
 }
 
-/// The rows of the Exif summary of `info` in display order (U2-Q2, ADR 0023 A3, ADR 0020 C1),
-/// each only when the file has the value. Empty when it has none of them (`InspectorText::NoExif`).
-pub(crate) fn exif_rows(info: &ImageInfo) -> Vec<ExifRow> {
+/// The rows of the Exif summary in display order (U2-Q2, ADR 0023 A3, ADR 0020 C1 and C2).
+/// Taken prefers the XMP capture time. Empty when there are no values (`InspectorText::NoExif`).
+pub(crate) fn exif_rows(info: &ImageInfo, xmp_taken: Option<&str>) -> Vec<ExifRow> {
     let mut rows = Vec::new();
     let mut push = |label, value: Option<String>| {
         if let Some(value) = value {
-            rows.push(ExifRow { label, value });
+            rows.push(ExifRow {
+                label,
+                value,
+                tooltip: None,
+            });
         }
     };
     push(
@@ -73,17 +79,17 @@ pub(crate) fn exif_rows(info: &ImageInfo) -> Vec<ExifRow> {
             .filter(|bias| bias.is_finite())
             .map(exposure_compensation_text),
     );
-    push(
-        ExifLabel::Taken,
-        info.date_time_original.as_deref().and_then(taken_text),
-    );
-    push(
-        ExifLabel::ImageSize,
-        info.width
-            .zip(info.height)
-            .filter(|(width, height)| *width > 0 && *height > 0)
-            .map(|(width, height)| exif_value_text(&ExifValue::ImageSize { width, height })),
-    );
+    rows.extend(taken_row(info.date_time_original.as_deref(), xmp_taken));
+    if let Some((width, height)) = info.width.zip(info.height)
+        && width > 0
+        && height > 0
+    {
+        rows.push(ExifRow {
+            label: ExifLabel::ImageSize,
+            value: exif_value_text(&ExifValue::ImageSize { width, height }),
+            tooltip: None,
+        });
+    }
     rows
 }
 
@@ -130,13 +136,40 @@ fn exposure_compensation_text(bias: f64) -> String {
     exif_value_text(&ExifValue::ExposureCompensation(value))
 }
 
-/// DateTimeOriginal as `2026-10-30 14:03:12`; a value that is not `YYYY:MM:DD HH:MM:SS` is shown
-/// as stored. `None` when it is empty.
-fn taken_text(stored: &str) -> Option<String> {
-    let trimmed = stored.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-    if trimmed.is_empty() {
-        return None;
+/// Taken uses XMP when available and shows the camera time when the two differ (ADR 0020 C2).
+fn taken_row(embedded: Option<&str>, xmp_taken: Option<&str>) -> Option<ExifRow> {
+    if let Some(xmp) = xmp_taken
+        && capture_time_corrected(xmp, embedded)
+        && let Some([year, month, day, time]) = taken_parts(xmp)
+        && let Some([camera_year, camera_month, camera_day, camera_time]) =
+            embedded.and_then(taken_parts)
+    {
+        return Some(ExifRow {
+            label: ExifLabel::Taken,
+            value: exif_value_text(&ExifValue::TakenCorrected {
+                year,
+                month,
+                day,
+                time,
+            }),
+            tooltip: Some(exif_value_text(&ExifValue::CameraTime {
+                year: camera_year,
+                month: camera_month,
+                day: camera_day,
+                time: camera_time,
+            })),
+        });
     }
+    Some(ExifRow {
+        label: ExifLabel::Taken,
+        value: taken_text(xmp_taken.or(embedded)?)?,
+        tooltip: None,
+    })
+}
+
+/// The four display parts of an Exif timestamp, ignoring surrounding padding.
+fn taken_parts(stored: &str) -> Option<[String; 4]> {
+    let trimmed = stored.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     let bytes = trimmed.as_bytes();
     let well_formed = bytes.len() == 19
         && bytes.iter().enumerate().all(|(index, byte)| match index {
@@ -145,15 +178,28 @@ fn taken_text(stored: &str) -> Option<String> {
             _ => byte.is_ascii_digit(),
         });
     if !well_formed {
-        return Some(stored.to_owned());
+        return None;
     }
-    // Every byte is ASCII here, so the slices are on character boundaries.
-    let part = |range: std::ops::Range<usize>| trimmed.get(range).unwrap_or_default().to_owned();
+    Some([
+        trimmed.get(0..4)?.to_owned(),
+        trimmed.get(5..7)?.to_owned(),
+        trimmed.get(8..10)?.to_owned(),
+        trimmed.get(11..19)?.to_owned(),
+    ])
+}
+
+/// DateTimeOriginal as `2026-10-30 14:03:12`; a value that is not `YYYY:MM:DD HH:MM:SS` is shown
+/// as stored. `None` when it is empty.
+fn taken_text(stored: &str) -> Option<String> {
+    let Some([year, month, day, time]) = taken_parts(stored) else {
+        let trimmed = stored.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        return (!trimmed.is_empty()).then(|| stored.to_owned());
+    };
     Some(exif_value_text(&ExifValue::Taken {
-        year: part(0..4),
-        month: part(5..7),
-        day: part(8..10),
-        time: part(11..19),
+        year,
+        month,
+        day,
+        time,
     }))
 }
 
@@ -257,6 +303,10 @@ pub(crate) struct ExifInspector {
     image: Option<(PathBuf, Instant)>,
     /// The rows of `image`, or why they could not be read, once a result has come back.
     result: Option<Result<Vec<ExifRow>, String>>,
+    /// The successful Exif read, kept so the rows can follow the XMP capture time.
+    info: Option<ImageInfo>,
+    /// The XMP capture time of `image`, once the folder read has given one (ADR 0020 C2).
+    xmp_taken: Option<String>,
     /// `image` must be read: it is new.
     needs_read: bool,
     /// A read is in flight, for whichever image it was asked for.
@@ -292,6 +342,23 @@ impl ExifInspector {
         }
     }
 
+    /// Updates the current image's XMP capture time and tells whether the shown rows changed.
+    pub fn set_xmp_taken(&mut self, value: Option<&str>) -> bool {
+        if self.xmp_taken.as_deref() == value {
+            return false;
+        }
+        self.xmp_taken = value.map(str::to_owned);
+        let (Some(info), Some(Ok(rows))) = (&self.info, &mut self.result) else {
+            return false;
+        };
+        let updated = exif_rows(info, value);
+        if *rows == updated {
+            return false;
+        }
+        *rows = updated;
+        true
+    }
+
     /// The part of [`Self::request`] after the results are taken: follows the image and asks
     /// for its read when it is due.
     fn ask(
@@ -305,6 +372,8 @@ impl ExifInspector {
         if self.image.as_ref().map(|(path, _)| path.as_path()) != image {
             self.image = image.map(|path| (path.to_path_buf(), now));
             self.result = None;
+            self.info = None;
+            self.xmp_taken = None;
             self.needs_read = image.is_some();
         }
         if !shown {
@@ -344,7 +413,17 @@ impl ExifInspector {
                 Ok(ExifRead { path, result }) => {
                     self.in_flight = false;
                     if self.is_image(&path) {
-                        self.result = Some(result.map(|info| exif_rows(&info)));
+                        self.result = Some(match result {
+                            Ok(info) => {
+                                let rows = exif_rows(&info, self.xmp_taken.as_deref());
+                                self.info = Some(info);
+                                Ok(rows)
+                            }
+                            Err(error) => {
+                                self.info = None;
+                                Err(error)
+                            }
+                        });
                         self.needs_read = false;
                         changed = true;
                     }
@@ -408,6 +487,9 @@ mod tests {
     use pw_raw::ExposureTime;
     use std::collections::VecDeque;
 
+    const EMBEDDED_TAKEN: &str = "2026:10:30 14:03:12";
+    const CORRECTED_TAKEN: &str = "2026:10:30 15:03:12";
+
     fn info() -> ImageInfo {
         ImageInfo {
             make: Some("SONY".to_owned()),
@@ -419,7 +501,7 @@ mod tests {
             exposure_time: Some(ExposureTime { num: 1, den: 250 }),
             iso: Some(400),
             exposure_bias: Some(0.0),
-            date_time_original: Some("2026:10:30 14:03:12".to_owned()),
+            date_time_original: Some(EMBEDDED_TAKEN.to_owned()),
             width: Some(8672),
             height: Some(5784),
             ..ImageInfo::default()
@@ -430,11 +512,12 @@ mod tests {
         ExifRow {
             label,
             value: value.to_owned(),
+            tooltip: None,
         }
     }
 
     fn value_of(info: &ImageInfo, label: ExifLabel) -> Option<String> {
-        exif_rows(info)
+        exif_rows(info, None)
             .into_iter()
             .find(|row| row.label == label)
             .map(|row| row.value)
@@ -443,7 +526,7 @@ mod tests {
     #[test]
     fn every_row_in_order() {
         assert_eq!(
-            exif_rows(&info()),
+            exif_rows(&info(), None),
             [
                 row(ExifLabel::Camera, "SONY ILCE-7RM5"),
                 row(ExifLabel::SerialNumber, "1234567"),
@@ -456,6 +539,51 @@ mod tests {
                 row(ExifLabel::Taken, "2026-10-30 14:03:12"),
                 row(ExifLabel::ImageSize, "8672 × 5784"),
             ]
+        );
+    }
+
+    fn corrected_taken_row() -> ExifRow {
+        ExifRow {
+            label: ExifLabel::Taken,
+            value: "2026-10-30 15:03:12 (corrected)".to_owned(),
+            tooltip: Some("Camera time: 2026-10-30 14:03:12".to_owned()),
+        }
+    }
+
+    fn taken_only() -> ImageInfo {
+        ImageInfo {
+            date_time_original: Some(EMBEDDED_TAKEN.to_owned()),
+            ..ImageInfo::default()
+        }
+    }
+
+    #[test]
+    fn xmp_time_equal_to_the_embedded_second_has_no_correction() {
+        let xmp = pw_metadata::date::XmpCaptureTime::parse("2026:10:30 14:03:12.345+01:00")
+            .expect("valid XMP timestamp");
+        assert_eq!(
+            exif_rows(&taken_only(), Some(&xmp.local)),
+            [row(ExifLabel::Taken, "2026-10-30 14:03:12")]
+        );
+    }
+
+    #[test]
+    fn a_different_xmp_time_corrects_only_the_taken_row() {
+        let rows = exif_rows(&info(), Some(CORRECTED_TAKEN));
+        let mut expected = exif_rows(&info(), None);
+        let taken = expected
+            .iter_mut()
+            .find(|row| row.label == ExifLabel::Taken)
+            .expect("embedded Taken row");
+        *taken = corrected_taken_row();
+        assert_eq!(rows, expected);
+    }
+
+    #[test]
+    fn xmp_time_alone_shows_one_taken_row_without_a_correction() {
+        assert_eq!(
+            exif_rows(&ImageInfo::default(), Some(CORRECTED_TAKEN)),
+            [row(ExifLabel::Taken, "2026-10-30 15:03:12")]
         );
     }
 
@@ -694,8 +822,8 @@ mod tests {
             focal_length: Some(0.0),
             ..ImageInfo::default()
         };
-        assert_eq!(exif_rows(&some), [row(ExifLabel::Iso, "ISO 100")]);
-        assert!(exif_rows(&ImageInfo::default()).is_empty());
+        assert_eq!(exif_rows(&some, None), [row(ExifLabel::Iso, "ISO 100")]);
+        assert!(exif_rows(&ImageInfo::default(), None).is_empty());
         assert_eq!(
             exif_state_text(&ExifShown::Rows(&[])).as_deref(),
             Some("The file has no camera information.")
@@ -752,6 +880,78 @@ mod tests {
 
     fn image(name: &str) -> PathBuf {
         std::env::temp_dir().join(name)
+    }
+
+    #[test]
+    fn xmp_time_already_present_is_used_when_exif_arrives() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-xmp-first.ARW");
+        let start = Instant::now();
+        let due = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(&path), true, start, &mut reader);
+        exif.request(Some(&path), true, due, &mut reader);
+
+        assert!(!exif.set_xmp_taken(Some(CORRECTED_TAKEN)));
+        assert_eq!(exif.shown(&path), ExifShown::Loading);
+        reader.answer(&path, Ok(taken_only()));
+        exif.request(Some(&path), true, due, &mut reader);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&[corrected_taken_row()]));
+    }
+
+    #[test]
+    fn late_xmp_time_updates_the_rows_only_when_they_change() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-xmp-late.ARW");
+        let start = Instant::now();
+        let due = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(&path), true, start, &mut reader);
+        exif.request(Some(&path), true, due, &mut reader);
+        reader.answer(&path, Ok(taken_only()));
+        exif.request(Some(&path), true, due, &mut reader);
+
+        let embedded = [row(ExifLabel::Taken, "2026-10-30 14:03:12")];
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&embedded));
+        assert!(!exif.set_xmp_taken(Some(EMBEDDED_TAKEN)));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&embedded));
+        assert!(exif.set_xmp_taken(Some(CORRECTED_TAKEN)));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&[corrected_taken_row()]));
+        assert!(!exif.set_xmp_taken(Some(CORRECTED_TAKEN)));
+        assert!(exif.set_xmp_taken(None));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&embedded));
+    }
+
+    #[test]
+    fn a_new_image_forgets_the_previous_xmp_time() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let first = image("pw-loupe-exif-xmp-one.ARW");
+        let second = image("pw-loupe-exif-xmp-two.ARW");
+        let start = Instant::now();
+        let due = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(&first), true, start, &mut reader);
+        exif.request(Some(&first), true, due, &mut reader);
+        exif.set_xmp_taken(Some(CORRECTED_TAKEN));
+        reader.answer(&first, Ok(taken_only()));
+        exif.request(Some(&first), true, due, &mut reader);
+        assert_eq!(
+            exif.shown(&first),
+            ExifShown::Rows(&[corrected_taken_row()])
+        );
+
+        exif.request(Some(&second), true, due, &mut reader);
+        let due = due + INSPECTOR_READ_DELAY;
+        exif.request(Some(&second), true, due, &mut reader);
+        reader.answer(&second, Ok(taken_only()));
+        exif.request(Some(&second), true, due, &mut reader);
+        let embedded = [row(ExifLabel::Taken, "2026-10-30 14:03:12")];
+        assert_eq!(exif.shown(&second), ExifShown::Rows(&embedded));
+        assert!(exif.set_xmp_taken(Some(CORRECTED_TAKEN)));
+        assert_eq!(
+            exif.shown(&second),
+            ExifShown::Rows(&[corrected_taken_row()])
+        );
     }
 
     #[test]
@@ -905,7 +1105,10 @@ mod tests {
             exif.request(Some(&third), true, t, &mut reader),
             Some(Duration::ZERO)
         );
-        assert_eq!(exif.shown(&third), ExifShown::Rows(&exif_rows(&info())));
+        assert_eq!(
+            exif.shown(&third),
+            ExifShown::Rows(&exif_rows(&info(), None))
+        );
         assert_eq!(exif.request(Some(&third), true, t, &mut reader), None);
         assert_eq!(reader.reads.len(), 2, "a read image is not read again");
         exif.request(Some(&second), true, t, &mut reader);
@@ -961,11 +1164,17 @@ mod tests {
         exif.request(Some(&path), true, t, &mut reader);
         reader.answer(&path, Ok(info()));
         exif.request(Some(&path), true, t, &mut reader);
-        assert_eq!(exif.shown(&path), ExifShown::Rows(&exif_rows(&info())));
+        assert_eq!(
+            exif.shown(&path),
+            ExifShown::Rows(&exif_rows(&info(), None))
+        );
 
         // The same folder loaded again (contact sheet ↔ loupe) keeps it.
         exif.folder_loaded(std::slice::from_ref(&path));
-        assert_eq!(exif.shown(&path), ExifShown::Rows(&exif_rows(&info())));
+        assert_eq!(
+            exif.shown(&path),
+            ExifShown::Rows(&exif_rows(&info(), None))
+        );
 
         // Another folder empties it.
         exif.folder_loaded(&[image("pw-loupe-exif-elsewhere.ARW")]);
@@ -986,10 +1195,16 @@ mod tests {
         exif.request(Some(&path), true, t, &mut reader);
         reader.answer(&path, Ok(info()));
         exif.request(Some(&path), true, t, &mut reader);
-        assert_eq!(exif.shown(&path), ExifShown::Rows(&exif_rows(&info())));
+        assert_eq!(
+            exif.shown(&path),
+            ExifShown::Rows(&exif_rows(&info(), None))
+        );
 
         exif.folder_loaded(std::slice::from_ref(&path));
-        assert_eq!(exif.shown(&path), ExifShown::Rows(&exif_rows(&info())));
+        assert_eq!(
+            exif.shown(&path),
+            ExifShown::Rows(&exif_rows(&info(), None))
+        );
 
         exif.folder_reloaded();
         assert_eq!(exif.shown(&path), ExifShown::Loading);

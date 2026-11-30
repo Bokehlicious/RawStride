@@ -7044,6 +7044,13 @@ impl Loupe {
         let exif_wait = self
             .exif
             .request(image.as_deref(), info_shown, now, &mut self.exif_reader);
+        if self.exif.set_xmp_taken(
+            image
+                .as_deref()
+                .and_then(|path| self.metadata.xmp_capture_time(path)),
+        ) {
+            ctx.request_repaint();
+        }
         let metadata_wait = self.metadata.inspector_request(
             image.as_deref(),
             !in_preview && column_open && shell.inspector_metadata == ColumnState::Open,
@@ -15223,7 +15230,10 @@ fn draw_exif_rows(ui: &mut egui::Ui, shown: &ExifShown<'_>) {
     if let ExifShown::Rows(rows) = shown {
         for row in *rows {
             ui.add(egui::Label::new(egui::RichText::new(exif_label(row.label)).weak()).wrap());
-            ui.add(egui::Label::new(row.value.as_str()).wrap());
+            let value = ui.add(egui::Label::new(row.value.as_str()).wrap());
+            if let Some(tooltip) = &row.tooltip {
+                value.on_hover_text(tooltip.as_str());
+            }
             ui.add_space(PANEL_ROW_SPACING);
         }
     }

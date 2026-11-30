@@ -90,6 +90,18 @@ pub(crate) enum ExifValue {
         day: String,
         time: String,
     },
+    TakenCorrected {
+        year: String,
+        month: String,
+        day: String,
+        time: String,
+    },
+    CameraTime {
+        year: String,
+        month: String,
+        day: String,
+        time: String,
+    },
     /// The file's dimensions as stored.
     ImageSize {
         width: u32,
@@ -111,6 +123,18 @@ pub(crate) fn exif_value_text(value: &ExifValue) -> String {
             day,
             time,
         } => format!("{year}-{month}-{day} {time}"),
+        ExifValue::TakenCorrected {
+            year,
+            month,
+            day,
+            time,
+        } => format!("{year}-{month}-{day} {time} (corrected)"),
+        ExifValue::CameraTime {
+            year,
+            month,
+            day,
+            time,
+        } => format!("Camera time: {year}-{month}-{day} {time}"),
         ExifValue::ImageSize { width, height } => format!("{width} × {height}"),
     }
 }
@@ -182,6 +206,24 @@ mod tests {
                     time: "14:03:12".to_owned(),
                 },
                 "2026-10-30 14:03:12",
+            ),
+            (
+                ExifValue::TakenCorrected {
+                    year: "2026".to_owned(),
+                    month: "10".to_owned(),
+                    day: "30".to_owned(),
+                    time: "15:03:12".to_owned(),
+                },
+                "2026-10-30 15:03:12 (corrected)",
+            ),
+            (
+                ExifValue::CameraTime {
+                    year: "2026".to_owned(),
+                    month: "10".to_owned(),
+                    day: "30".to_owned(),
+                    time: "14:03:12".to_owned(),
+                },
+                "Camera time: 2026-10-30 14:03:12",
             ),
             (
                 ExifValue::ImageSize {
