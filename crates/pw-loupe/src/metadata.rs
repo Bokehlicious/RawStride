@@ -1740,6 +1740,8 @@ impl MetadataCache {
                     failures.push(message);
                 }
             }
+            // The shell sends no capture time write yet; ADR 0020 C5 handles the answer.
+            WorkerEvent::CaptureTimeWritten { .. } => {}
             WorkerEvent::RatingsRead { .. } => {}
             WorkerEvent::FilterValuesRead { id, values } => {
                 if self

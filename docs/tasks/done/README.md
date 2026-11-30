@@ -387,4 +387,5 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T379](T379-pw-raw-ifd0-capture-time.md) | ADR 0020 C3a: `pw-raw` reads the capture time in IFD0 |
 | [T380](T380-pw-metadata-capture-time-groundwork.md) | ADR 0020 C3b: IFD0's capture time, shifting a time, the Xiaomi JPEG warning |
 | [T381](T381-pw-metadata-writes-the-capture-time.md) | ADR 0020 C3c: `pw-metadata` writes the corrected capture time |
+| [T382](T382-worker-writes-the-capture-time.md) | ADR 0020 C3d: the metadata worker writes the capture time |
 | [T383](T383-check-records-the-tested-state.md) | `check.ps1` records which code the tests ran on |

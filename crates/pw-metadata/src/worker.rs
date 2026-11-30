@@ -4,7 +4,7 @@
 //! is the number of ExifTool processes that write (1..=4). With 1 the worker thread runs every
 //! request itself, one at a time and in order. With more, and a setup, the worker thread starts
 //! a [`WritePool`] of that many processes at its first write and gives it the rating, orientation,
-//! edit and template writes, each its own safe-write transaction, keyed by its image
+//! capture time, edit and template writes, each its own safe-write transaction, keyed by its image
 //! ([`write_key`]); it keeps its own process for everything else. Writes of different images may
 //! then answer in another order than they were asked; writes of one image keep their order, and a
 //! request that is not a write starts only when every earlier write has answered and its event
@@ -39,12 +39,16 @@
 //! - [`MetadataWorker::write_orientation`] writes an Exif orientation through
 //!   [`ExifTool::write_orientation_safely`] in the same queue as the ratings (ADR 0024 §2.5) and
 //!   answers with [`Event::OrientationWritten`]; it fails as a rating write does.
+//! - [`MetadataWorker::write_capture_time`] corrects the capture time through
+//!   [`ExifTool::write_capture_time_safely`] in the same queue and pool (ADR 0020 C3-Q13), with the
+//!   current options, and answers with [`Event::CaptureTimeWritten`]; it fails as a rating write
+//!   does.
 //! - [`MetadataWorker::set_options`] changes the [`EditOptions`] without an event. The worker
 //!   starts with the setup's options (the default without a setup); every request queued after
-//!   `set_options` uses the new options for rating writes, edits, template writes and reads (the
-//!   `fallback`). Requests are taken from the queue in order, so a request queued before it uses
-//!   the old options (with several write processes too: a write takes the options current when it
-//!   is taken from the queue).
+//!   `set_options` uses the new options for rating writes, capture time writes, edits, template
+//!   writes and reads (the `fallback`). Requests are taken from the queue in order, so a request
+//!   queued before it uses the old options (with several write processes too: a write takes the
+//!   options current when it is taken from the queue).
 //!
 //! Moving an image with its companion files (ADR 0017 §2.6, step U9b; T170):
 //! - [`MetadataWorker::move_image`] finds the image's group with [`relocate::companions`],
@@ -81,6 +85,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
 use crate::edit::{Edit, EditOptions, EditReport};
 use crate::exiftool::{ToolVersion, exiftool_program};
 use crate::journal::Journal;
@@ -190,6 +195,14 @@ pub enum Event {
         orientation: u16,
         result: std::result::Result<(), WriteError>,
     },
+    /// The answer to [`MetadataWorker::write_capture_time`] (ADR 0020 C3-Q13, T382), with `path`
+    /// and `change` as they were sent. `Ok` also when nothing was written; the report says why.
+    CaptureTimeWritten {
+        id: RequestId,
+        path: PathBuf,
+        change: CaptureTimeChange,
+        result: std::result::Result<CaptureTimeReport, WriteError>,
+    },
     /// The answer to [`MetadataWorker::read_metadata`] (T98).
     MetadataRead {
         id: RequestId,
@@ -270,6 +283,11 @@ enum Request {
         id: RequestId,
         path: PathBuf,
         orientation: u16,
+    },
+    WriteCaptureTime {
+        id: RequestId,
+        path: PathBuf,
+        change: CaptureTimeChange,
     },
     ReadMetadata {
         id: RequestId,
@@ -433,6 +451,19 @@ impl MetadataWorker {
             path,
             orientation,
         })?;
+        Ok(id)
+    }
+
+    /// Queues a correction of the capture time without blocking (ADR 0020 C3-Q13, T382), run with
+    /// [`ExifTool::write_capture_time_safely`] and the current options, and answered with
+    /// [`Event::CaptureTimeWritten`]. Writes of one image run in request order.
+    pub fn write_capture_time(
+        &mut self,
+        path: PathBuf,
+        change: CaptureTimeChange,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::WriteCaptureTime { id, path, change })?;
         Ok(id)
     }
 
@@ -834,6 +865,11 @@ enum WriteHeader {
         path: PathBuf,
         orientation: u16,
     },
+    CaptureTime {
+        id: RequestId,
+        path: PathBuf,
+        change: CaptureTimeChange,
+    },
     /// An edit or a template write (T299): both answer with [`Event::EditsWritten`].
     Edits { id: RequestId, path: PathBuf },
 }
@@ -843,6 +879,7 @@ impl WriteHeader {
         match self {
             WriteHeader::Rating { path, .. }
             | WriteHeader::Orientation { path, .. }
+            | WriteHeader::CaptureTime { path, .. }
             | WriteHeader::Edits { path, .. } => path,
         }
     }
@@ -864,6 +901,12 @@ impl WriteHeader {
                 id,
                 path,
                 orientation,
+                result: Err(error),
+            },
+            WriteHeader::CaptureTime { id, path, change } => Event::CaptureTimeWritten {
+                id,
+                path,
+                change,
                 result: Err(error),
             },
             WriteHeader::Edits { id, path } => Event::EditsWritten {
@@ -900,7 +943,8 @@ enum Changes {
     Template(TemplateFile),
 }
 
-/// A rating, orientation, edit or template write taken from a request (T266, T299).
+/// A rating, orientation, capture time, edit or template write taken from a request (T266, T299,
+/// T382).
 #[derive(Debug)]
 struct Write {
     header: WriteHeader,
@@ -928,6 +972,10 @@ impl Write {
                 },
                 changes: Changes::Edits(Vec::new()),
             }),
+            Request::WriteCaptureTime { id, path, change } => Ok(Write {
+                header: WriteHeader::CaptureTime { id, path, change },
+                changes: Changes::Edits(Vec::new()),
+            }),
             Request::WriteEdits { id, path, edits } => Ok(Write {
                 header: WriteHeader::Edits { id, path },
                 changes: Changes::Edits(edits),
@@ -953,6 +1001,9 @@ impl Write {
                 path,
                 orientation,
             },
+            WriteHeader::CaptureTime { id, path, change } => {
+                Request::WriteCaptureTime { id, path, change }
+            }
             WriteHeader::Edits { id, path } => match self.changes {
                 Changes::Edits(edits) => Request::WriteEdits { id, path, edits },
                 Changes::Template(template) => Request::ApplyTemplate { id, path, template },
@@ -998,6 +1049,17 @@ impl Write {
                     id,
                     path,
                     orientation,
+                    result,
+                }
+            }
+            WriteHeader::CaptureTime { id, path, change } => {
+                let result = tool
+                    .write_capture_time_safely(&path, &change, options, checks, journal)
+                    .map_err(WriteError::from);
+                Event::CaptureTimeWritten {
+                    id,
+                    path,
+                    change,
                     result,
                 }
             }
@@ -1098,6 +1160,16 @@ fn handle(
                     path,
                     orientation,
                 },
+                changes: Changes::Edits(Vec::new()),
+            },
+        ),
+        Request::WriteCaptureTime { id, path, change } => handle_write(
+            running,
+            unavailable,
+            setup,
+            options,
+            Write {
+                header: WriteHeader::CaptureTime { id, path, change },
                 changes: Changes::Edits(Vec::new()),
             },
         ),
@@ -1451,6 +1523,52 @@ mod tests {
         }
     }
 
+    /// A capture time change of `shift_seconds` without a zone.
+    fn shift(expected: &str, shift_seconds: i64) -> CaptureTimeChange {
+        CaptureTimeChange {
+            expected: expected.to_string(),
+            shift_seconds,
+            zone_minutes: None,
+        }
+    }
+
+    /// The result of the next event, which must be a capture time write (T382) with `id`, `path`
+    /// and `change` as sent.
+    fn next_capture_time(
+        worker: &MetadataWorker,
+        id: RequestId,
+        path: &Path,
+        change: &CaptureTimeChange,
+    ) -> std::result::Result<CaptureTimeReport, WriteError> {
+        match next_event(worker) {
+            Event::CaptureTimeWritten {
+                id: event_id,
+                path: event_path,
+                change: event_change,
+                result,
+            } => {
+                assert_eq!(event_id, id);
+                assert_eq!(event_path, path);
+                assert_eq!(&event_change, change);
+                result
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+
+    /// Writes `change` to `path` through the worker (T382) and checks that the answer carries the
+    /// id, path and change as sent.
+    fn capture_time_result(
+        worker: &mut MetadataWorker,
+        path: &Path,
+        change: &CaptureTimeChange,
+    ) -> std::result::Result<CaptureTimeReport, WriteError> {
+        let id = worker
+            .write_capture_time(path.to_path_buf(), change.clone())
+            .expect("request should be accepted");
+        next_capture_time(worker, id, path, change)
+    }
+
     /// Reads the ratings of `images` through the worker.
     fn read_result(
         worker: &mut MetadataWorker,
@@ -1640,6 +1758,7 @@ mod tests {
                     | Event::CameraDataRead { .. }
                     | Event::FilterValuesRead { .. }
                     | Event::OrientationWritten { .. }
+                    | Event::CaptureTimeWritten { .. }
                     | Event::EditsWritten { .. }
                     | Event::Moved { .. }
                     | Event::MovedBack { .. }
@@ -1769,6 +1888,44 @@ mod tests {
             Err(WriteError::NoJournal)
         );
         assert!(!folder.path().join("TN0001.xmp").exists());
+    }
+
+    #[test]
+    fn without_a_setup_a_capture_time_write_fails_and_writes_nothing() {
+        let folder = TempDir::new("no-journal-capture-time");
+        let raw = folder.path().join("TN0001.ARW");
+        std::fs::write(&raw, b"not really a raw file").expect("write the fake RAW");
+        let (program, args) = fake_exiftool("normal");
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut worker =
+            MetadataWorker::start_with(&program, &args, None).expect("worker should start");
+
+        assert_eq!(
+            capture_time_result(&mut worker, &raw, &shift("2026:11:04 10:15:30", 3600)),
+            Err(WriteError::NoJournal)
+        );
+        assert!(!folder.path().join("TN0001.xmp").exists());
+        assert_eq!(
+            std::fs::read(&raw).expect("read the RAW"),
+            b"not really a raw file"
+        );
+    }
+
+    #[test]
+    fn a_capture_time_write_without_exiftool_is_other_with_the_start_error() {
+        let folder = TempDir::new("no-exiftool-capture-time");
+        let journal = TempDir::new("no-exiftool-capture-time-journal");
+        let raw = raw_with_sidecar(folder.path());
+        let mut worker = start_without_exiftool("capture-time", Some(test_setup(journal.path())));
+
+        match capture_time_result(&mut worker, &raw, &shift("2026:11:04 10:15:30", 3600)) {
+            Err(WriteError::Other(text)) => assert!(text.contains("could not start"), "{text}"),
+            other => panic!("expected the start error, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read(folder.path().join("TN0001.xmp")).expect("read the sidecar"),
+            b"<x:xmpmeta/>"
+        );
     }
 
     #[test]
@@ -1908,6 +2065,28 @@ mod tests {
 
         assert_eq!(
             orientation_result(&mut worker, &raw, 6),
+            Err(WriteError::ExifToolTooOld)
+        );
+        assert_eq!(
+            std::fs::read(&sidecar).expect("read the sidecar"),
+            b"<x:xmpmeta/>"
+        );
+    }
+
+    #[test]
+    fn an_old_exiftool_refuses_capture_time_writes() {
+        let folder = TempDir::new("version-old-capture-time");
+        let journal = TempDir::new("version-old-capture-time-journal");
+        let raw = raw_with_sidecar(folder.path());
+        let sidecar = folder.path().join("TN0001.xmp");
+        let mut worker = start_with_version("12.40", journal.path());
+        assert!(matches!(
+            wait_for_version(&worker, Duration::from_secs(10)),
+            Some(Ok(_))
+        ));
+
+        assert_eq!(
+            capture_time_result(&mut worker, &raw, &shift("2026:11:04 10:15:30", 3600)),
             Err(WriteError::ExifToolTooOld)
         );
         assert_eq!(
@@ -2690,6 +2869,7 @@ mod tests {
                 | Event::FilterValuesRead { id, .. }
                 | Event::RatingWritten { id, .. }
                 | Event::OrientationWritten { id, .. }
+                | Event::CaptureTimeWritten { id, .. }
                 | Event::MetadataRead { id, .. }
                 | Event::FocusPointRead { id, .. }
                 | Event::CameraDataRead { id, .. }
@@ -2793,6 +2973,52 @@ mod tests {
 
                 assert_eq!(next_ids(&worker, 2), vec![first, second], "{n} processes");
                 // One after the other: each reads the image with a slow command first.
+                assert!(started.elapsed() >= SLOW_WAIT * 2, "{n} processes");
+            }
+        }
+
+        #[test]
+        fn a_shift_and_a_rating_of_different_images_overlap() {
+            for n in [2, 4] {
+                let folder = TempDir::new(&format!("pooled-shift-overlap-{n}"));
+                let journal = TempDir::new(&format!("pooled-shift-overlap-{n}-journal"));
+                let slow = image(folder.path(), "a.jpg", true);
+                let quick = image(folder.path(), "b.jpg", false);
+                let mut worker = start_slow(journal.path(), n, &[]);
+
+                let started = Instant::now();
+                let shift_id = worker
+                    .write_capture_time(slow.clone(), shift("2026:11:04 10:15:30", 3600))
+                    .expect("request should be accepted");
+                let rating_id = rate(&mut worker, &quick);
+
+                // The rating, asked second, answered while the shift still ran: the shift went
+                // through the pool, not the worker's own process.
+                assert_eq!(
+                    next_ids(&worker, 2),
+                    vec![rating_id, shift_id],
+                    "{n} processes"
+                );
+                assert!(started.elapsed() < SLOW_WAIT * 2, "{n} processes");
+            }
+        }
+
+        #[test]
+        fn a_shift_and_a_rating_of_one_image_answer_in_order() {
+            for n in [2, 4] {
+                let folder = TempDir::new(&format!("pooled-shift-{n}"));
+                let journal = TempDir::new(&format!("pooled-shift-{n}-journal"));
+                let file = image(folder.path(), "a.jpg", true);
+                let mut worker = start_slow(journal.path(), n, &[]);
+
+                let started = Instant::now();
+                let first = worker
+                    .write_capture_time(file.clone(), shift("2026:11:04 10:15:30", 3600))
+                    .expect("request should be accepted");
+                let second = rate(&mut worker, &file);
+
+                assert_eq!(next_ids(&worker, 2), vec![first, second], "{n} processes");
+                // One after the other: two slow commands.
                 assert!(started.elapsed() >= SLOW_WAIT * 2, "{n} processes");
             }
         }
@@ -2946,6 +3172,7 @@ mod tests {
     #[cfg(windows)]
     mod real_exiftool {
         use super::*;
+        use crate::DateCreatedChange;
         use crate::MIN_EXIFTOOL_VERSION;
         use crate::iim::Fallback;
         use crate::reconcile::FileKind;
@@ -3570,6 +3797,249 @@ mod tests {
             assert_eq!(tag(&mut et, &before, "IPTC:City"), "-");
             assert_eq!(tag(&mut et, &after, "XMP-photoshop:City"), "Lund");
             assert_eq!(tag(&mut et, &after, "IPTC:City"), "Lund");
+            assert_eq!(entries(journal.path()), Vec::<PathBuf>::new());
+        }
+
+        const T0: &str = "2026:11:04 10:15:30";
+        const T1: &str = "2026:11:04 11:15:30";
+        const T2: &str = "2026:11:04 12:15:30";
+
+        /// A fake RAW whose sidecar holds the capture time [`T0`]; the RAW and the sidecar.
+        fn raw_with_capture_time(folder: &Path) -> (PathBuf, PathBuf) {
+            let raw = folder.join("TN0001.ARW");
+            std::fs::write(&raw, b"FAKE_RAW").expect("write the fake RAW");
+            let sidecar = folder.join("TN0001.xmp");
+            std::fs::write(
+                &sidecar,
+                r#"<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?>
+<x:xmpmeta xmlns:x='adobe:ns:meta/'>
+  <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+    <rdf:Description rdf:about='' xmlns:exif='http://ns.adobe.com/exif/1.0/'>
+      <exif:DateTimeOriginal>2026-11-04T10:15:30</exif:DateTimeOriginal>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end='w'?>"#,
+            )
+            .expect("write the sidecar");
+            (raw, sidecar)
+        }
+
+        /// The fixture as `name` in `folder` with the capture time [`T0`] and `tags`.
+        fn jpeg_with_capture_time(
+            et: &mut ExifTool,
+            folder: &Path,
+            name: &str,
+            tags: &[&str],
+        ) -> PathBuf {
+            let path = folder.join(name);
+            std::fs::write(&path, jpeg_fixture::SMALL).expect("write the JPEG");
+            let mut all = vec!["-ExifIFD:DateTimeOriginal=2026:11:04 10:15:30"];
+            all.extend_from_slice(tags);
+            write_tags(et, &path, &all);
+            path
+        }
+
+        /// The report of a write from `old` to `new` without a notice.
+        fn written(old: &str, new: &str, date_created: DateCreatedChange) -> CaptureTimeReport {
+            CaptureTimeReport::Written {
+                old: old.to_string(),
+                new: new.to_string(),
+                date_created,
+                notices: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn three_shifts_of_one_raw_run_in_order_and_the_stale_one_is_changed() {
+            let folder = TempDir::new("three-shifts");
+            let journal = TempDir::new("three-shifts-journal");
+            let (raw, sidecar) = raw_with_capture_time(folder.path());
+            let mut worker = start_pooled(journal.path(), 2);
+
+            let sent: Vec<(RequestId, CaptureTimeChange)> = [T0, T1, T0]
+                .into_iter()
+                .map(|expected| {
+                    let change = shift(expected, 3600);
+                    let id = worker
+                        .write_capture_time(raw.clone(), change.clone())
+                        .expect("request should be accepted");
+                    (id, change)
+                })
+                .collect();
+            let results: Vec<_> = sent
+                .iter()
+                .map(|(id, change)| next_capture_time(&worker, *id, &raw, change))
+                .collect();
+
+            assert_eq!(
+                results,
+                vec![
+                    Ok(written(T0, T1, DateCreatedChange::NotPresent)),
+                    Ok(written(T1, T2, DateCreatedChange::NotPresent)),
+                    Ok(CaptureTimeReport::Changed {
+                        found: T2.to_string()
+                    }),
+                ]
+            );
+            let mut et = direct();
+            assert_eq!(tag(&mut et, &sidecar, "XMP-exif:DateTimeOriginal"), T2);
+            assert_eq!(std::fs::read(&raw).expect("read the RAW"), b"FAKE_RAW");
+            assert_eq!(entries(journal.path()), Vec::<PathBuf>::new());
+        }
+
+        #[test]
+        fn a_rating_a_shift_and_an_orientation_of_one_raw_are_answered_in_order() {
+            let folder = TempDir::new("shift-between");
+            let journal = TempDir::new("shift-between-journal");
+            let (raw, sidecar) = raw_with_capture_time(folder.path());
+            let mut worker = start_pooled(journal.path(), 2);
+
+            let rating = Rating {
+                stars: Some(3),
+                label: None,
+            };
+            let change = shift(T0, 3600);
+            let rating_id = worker
+                .write_rating(raw.clone(), rating)
+                .expect("request should be accepted");
+            let shift_id = worker
+                .write_capture_time(raw.clone(), change.clone())
+                .expect("request should be accepted");
+            let orientation_id = worker
+                .write_orientation(raw.clone(), 6)
+                .expect("request should be accepted");
+
+            match next_event(&worker) {
+                Event::RatingWritten { id, result, .. } => {
+                    assert_eq!(id, rating_id);
+                    assert_eq!(result, Ok(()));
+                }
+                other => panic!("expected the rating first, got {other:?}"),
+            }
+            assert_eq!(
+                next_capture_time(&worker, shift_id, &raw, &change),
+                Ok(written(T0, T1, DateCreatedChange::NotPresent))
+            );
+            match next_event(&worker) {
+                Event::OrientationWritten { id, result, .. } => {
+                    assert_eq!(id, orientation_id);
+                    assert_eq!(result, Ok(()));
+                }
+                other => panic!("expected the orientation third, got {other:?}"),
+            }
+            let mut et = direct();
+            assert_eq!(tag(&mut et, &sidecar, "XMP-xmp:Rating"), "3");
+            assert_eq!(tag(&mut et, &sidecar, "XMP-exif:DateTimeOriginal"), T1);
+            assert_eq!(tag(&mut et, &sidecar, "XMP-tiff:Orientation#"), "6");
+            assert_eq!(std::fs::read(&raw).expect("read the RAW"), b"FAKE_RAW");
+            assert_eq!(entries(journal.path()), Vec::<PathBuf>::new());
+        }
+
+        #[test]
+        fn a_shift_of_a_read_only_jpeg_fails_and_the_other_is_written() {
+            let folder = TempDir::new("shift-read-only");
+            let journal = TempDir::new("shift-read-only-journal");
+            let mut et = direct();
+            let locked = jpeg_with_capture_time(&mut et, folder.path(), "locked.jpg", &[]);
+            let open = jpeg_with_capture_time(&mut et, folder.path(), "open.jpg", &[]);
+            let bytes = std::fs::read(&locked).expect("read the JPEG");
+            let writable = std::fs::metadata(&locked).expect("metadata").permissions();
+            let mut read_only = writable.clone();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(&locked, read_only).expect("set read-only");
+            let mut worker = start_pooled(journal.path(), 2);
+
+            let locked_id = worker
+                .write_capture_time(locked.clone(), shift(T0, 3600))
+                .expect("request should be accepted");
+            let open_id = worker
+                .write_capture_time(open.clone(), shift(T0, 3600))
+                .expect("request should be accepted");
+            let events = [next_event(&worker), next_event(&worker)];
+
+            let after = std::fs::read(&locked);
+            std::fs::set_permissions(&locked, writable).expect("restore the permissions");
+            let mut results = HashMap::new();
+            for event in events {
+                match event {
+                    Event::CaptureTimeWritten {
+                        id,
+                        path,
+                        change,
+                        result,
+                    } => {
+                        assert_eq!(change, shift(T0, 3600));
+                        results.insert(id, (path, result));
+                    }
+                    other => panic!("unexpected event {other:?}"),
+                }
+            }
+            assert_eq!(
+                results.remove(&locked_id),
+                Some((locked, Err(WriteError::ReadOnly)))
+            );
+            assert_eq!(after.expect("read the JPEG"), bytes);
+            assert_eq!(
+                results.remove(&open_id),
+                Some((
+                    open.clone(),
+                    Ok(written(T0, T1, DateCreatedChange::NotPresent))
+                ))
+            );
+            assert_eq!(tag(&mut et, &open, "ExifIFD:DateTimeOriginal"), T1);
+            assert_eq!(entries(journal.path()), Vec::<PathBuf>::new());
+        }
+
+        #[test]
+        fn a_shift_uses_the_options_current_when_it_is_sent() {
+            let folder = TempDir::new("shift-options");
+            let journal = TempDir::new("shift-options-journal");
+            let mut et = direct();
+            let created = ["-XMP-photoshop:DateCreated=2026-11-04T10:15:30"];
+            let before = jpeg_with_capture_time(&mut et, folder.path(), "before.jpg", &created);
+            let after = jpeg_with_capture_time(&mut et, folder.path(), "after.jpg", &created);
+            for file in [&before, &after] {
+                assert_eq!(tag(&mut et, file, "IPTC:all"), "", "the JPEG has IIM");
+            }
+            let mut worker = start_pooled(journal.path(), 2);
+
+            let first = worker
+                .write_capture_time(before.clone(), shift(T0, 3600))
+                .expect("request should be accepted");
+            worker
+                .set_options(EditOptions {
+                    settings: WriteSettings { create_iim: true },
+                    fallback: Fallback::default(),
+                })
+                .expect("the options should be accepted");
+            let second = worker
+                .write_capture_time(after.clone(), shift(T0, 3600))
+                .expect("request should be accepted");
+            let mut answered = Vec::new();
+            for _ in 0..2 {
+                match next_event(&worker) {
+                    Event::CaptureTimeWritten { id, result, .. } => {
+                        assert_eq!(result, Ok(written(T0, T1, DateCreatedChange::Moved)));
+                        answered.push(id);
+                    }
+                    other => panic!("unexpected event {other:?}"),
+                }
+            }
+            answered.sort_unstable();
+            assert_eq!(answered, vec![first, second]);
+
+            assert_eq!(tag(&mut et, &before, "XMP-photoshop:DateCreated"), T1);
+            assert_eq!(tag(&mut et, &before, "IPTC:DateCreated"), "-");
+            assert_eq!(tag(&mut et, &after, "XMP-photoshop:DateCreated"), T1);
+            assert_eq!(tag(&mut et, &after, "IPTC:DateCreated"), "2026:11:04");
+
+            // The JPEG shifted before the new options, shifted again with them.
+            assert_eq!(
+                capture_time_result(&mut worker, &before, &shift(T1, 3600)),
+                Ok(written(T1, T2, DateCreatedChange::Moved))
+            );
+            assert_eq!(tag(&mut et, &before, "IPTC:DateCreated"), "2026:11:04");
             assert_eq!(entries(journal.path()), Vec::<PathBuf>::new());
         }
 
