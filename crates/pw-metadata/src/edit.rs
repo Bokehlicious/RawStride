@@ -415,7 +415,7 @@ fn is_changed(metadata: &Metadata, property: &str) -> bool {
 }
 
 /// True when `property` has a conflict with the rule `Open` (§5.1, Q1).
-fn has_open_conflict(metadata: &Metadata, property: &str) -> bool {
+pub(crate) fn has_open_conflict(metadata: &Metadata, property: &str) -> bool {
     metadata
         .conflicts()
         .iter()

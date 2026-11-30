@@ -1,5 +1,5 @@
-//! The real image check (ADR 0007 I9d, T90) on every DNG in `PW_TESTDATA`, copied to temporary
-//! folders. All tests are ignored by default. Run them with
+//! The real image check on camera files in `PW_TESTDATA`, copied to temporary folders.
+//! All tests are ignored by default. Run them with
 //! `$env:PW_TESTDATA = "<folder>"; cargo test --workspace -- --ignored`.
 //!
 //! The write test needs ExifTool (`exiftool` on PATH, or `PW_EXIFTOOL_PL=/path/to/exiftool` run
@@ -14,13 +14,15 @@ use std::time::{Duration, Instant};
 
 use pw_imagecheck::RawImageCheck;
 use pw_libraw::DAMAGED;
-use pw_metadata::ExifTool;
+use pw_metadata::date::{IptcDate, shift_local};
+use pw_metadata::edit::EditOptions;
 use pw_metadata::iim::CodedCharset;
 use pw_metadata::journal::Journal;
 use pw_metadata::reconcile::{FileKind, IimDigest};
 use pw_metadata::safe_write::{DataHash, ImageCheck, WriteReport};
 use pw_metadata::value::{Metadata, Value};
 use pw_metadata::write_plan::{ExifPresent, FileState, WriteSettings, XmpPresent, plan};
+use pw_metadata::{CaptureTimeChange, CaptureTimeReport, DateCreatedChange, ExifTool};
 
 fn testdata() -> PathBuf {
     let Some(dir) = std::env::var_os("PW_TESTDATA") else {
@@ -92,6 +94,231 @@ fn exiftool() -> ExifTool {
         panic!("ExifTool from {source} does not answer: {e} (docs/TESTING.md §4.5)");
     }
     et
+}
+
+fn tag(et: &mut ExifTool, file: &Path, name: &str) -> Option<String> {
+    let response = et
+        .execute(&[
+            "-s3".into(),
+            format!("-{name}"),
+            file.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+    let text = response.split("--- stderr ---").next().unwrap().trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn local_date(text: &str) -> String {
+    let mut date = IptcDate::parse_exiftool(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+    if let Some(time) = date.time.as_mut() {
+        time.fraction = None;
+        time.zone = None;
+    }
+    date.to_xmp()
+}
+
+fn iim_date_created(et: &mut ExifTool, file: &Path) -> Option<String> {
+    let date = tag(et, file, "IPTC:DateCreated")?;
+    let text = match tag(et, file, "IPTC:TimeCreated") {
+        Some(time) => format!("{date} {time}"),
+        None => date,
+    };
+    Some(local_date(&text))
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn real_capture_time_shifts_round_trip_with_the_same_image_data() {
+    let mut et = exiftool();
+    let dir = temp_dir("capture-time");
+    let journal = Journal::open(&dir.join("journal")).unwrap();
+    let checks = RawImageCheck::without_release();
+    let data = testdata();
+    let mut failures = Vec::new();
+    for sample in [
+        "level-c/xiaomi_dng.dng",
+        "level-c/TN002363.DNG",
+        "level-c/PM-jpg.JPG",
+        "level-c/xiaomi_jpg.jpg",
+        "handtest/TN005701_DxO.jpg",
+        "TN002683.tif",
+    ] {
+        let source = data.join(sample);
+        let file = dir.join(name(&source));
+        std::fs::copy(source, &file).unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // This test only runs on Windows.
+        perms.set_readonly(false);
+        std::fs::set_permissions(&file, perms).unwrap();
+        if let Err(error) = capture_time_round_trip(&mut et, &file, sample, &checks, &journal) {
+            failures.push(format!("{sample}: {error}"));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+fn capture_time_round_trip(
+    et: &mut ExifTool,
+    file: &Path,
+    sample: &str,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<(), String> {
+    let embedded = pw_raw::inspect(file).unwrap().date_time_original.unwrap();
+    let old = et
+        .read_folder_values(&[file.to_owned()])
+        .unwrap()
+        .capture_times
+        .remove(file)
+        .unwrap_or_else(|| embedded.clone());
+    let new = shift_local(&old, 3600).unwrap();
+    let hash = et.image_data_hash(file).unwrap();
+    assert!(hash.is_some(), "{sample}");
+    let other_dates = [
+        "ExifIFD:CreateDate",
+        "XMP-exif:DateTimeDigitized",
+        "XMP-xmp:CreateDate",
+        "XMP-photoshop:DateCreated",
+    ]
+    .map(|name| (name, tag(et, file, name).as_deref().map(local_date)));
+    let iim_created = iim_date_created(et, file);
+    let tiff_create = (sample == "TN002683.tif").then(|| {
+        let text = tag(et, file, "XMP-xmp:CreateDate").expect("the TIFF has xmp:CreateDate");
+        IptcDate::parse_exiftool(&text)
+            .unwrap()
+            .time
+            .unwrap()
+            .fraction
+            .expect("the TIFF has fractional seconds")
+    });
+    let options = EditOptions::default();
+    let report = et
+        .write_capture_time_safely(
+            file,
+            &CaptureTimeChange {
+                expected: old.clone(),
+                shift_seconds: 3600,
+                zone_minutes: Some(120),
+            },
+            &options,
+            checks,
+            journal,
+        )
+        .map_err(|error| format!("forward write: {error}"))?;
+    let CaptureTimeReport::Written {
+        old: reported_old,
+        new: reported_new,
+        date_created,
+        ..
+    } = report
+    else {
+        return Err(format!("forward write: {report:?}"));
+    };
+    assert_eq!((&reported_old, &reported_new), (&old, &new), "{sample}");
+    assert_eq!(et.image_data_hash(file).unwrap(), hash, "{sample}");
+    assert_eq!(
+        pw_raw::inspect(file).unwrap().date_time_original.as_deref(),
+        Some(new.as_str()),
+        "{sample}"
+    );
+    if sample == "level-c/PM-jpg.JPG" {
+        assert_eq!(date_created, DateCreatedChange::Left);
+    }
+    if let Some(fraction) = &tiff_create {
+        assert_eq!(date_created, DateCreatedChange::Moved);
+        let text = tag(et, file, "XMP-xmp:CreateDate").unwrap();
+        assert_eq!(text, format!("{new}.{fraction}+02:00"));
+        assert_eq!(
+            tag(et, file, "ExifIFD:OffsetTimeDigitized").as_deref(),
+            Some("+02:00")
+        );
+    }
+    let xmp_written = tag(et, file, "XMP-exif:DateTimeOriginal");
+    let exif_zone = tag(et, file, "ExifIFD:OffsetTimeOriginal");
+    assert!(
+        exif_zone.as_deref() == Some("+02:00")
+            || xmp_written
+                .as_deref()
+                .is_some_and(|text| text.ends_with("+02:00")),
+        "{sample}"
+    );
+
+    let report = et
+        .write_capture_time_safely(
+            file,
+            &CaptureTimeChange {
+                expected: new.clone(),
+                shift_seconds: -3600,
+                zone_minutes: None,
+            },
+            &options,
+            checks,
+            journal,
+        )
+        .map_err(|error| format!("reverse write: {error}"))?;
+    let CaptureTimeReport::Written {
+        old: reported_old,
+        new: reported_new,
+        ..
+    } = report
+    else {
+        return Err(format!("reverse write: {report:?}"));
+    };
+    assert_eq!((&reported_old, &reported_new), (&new, &old), "{sample}");
+    assert_eq!(et.image_data_hash(file).unwrap(), hash, "{sample}");
+    assert_eq!(
+        pw_raw::inspect(file).unwrap().date_time_original.as_deref(),
+        Some(embedded.as_str()),
+        "{sample}"
+    );
+    assert_eq!(
+        tag(et, file, "ExifIFD:OffsetTimeOriginal"),
+        exif_zone,
+        "{sample}"
+    );
+    if let Some(xmp) = xmp_written {
+        let suffix = xmp.strip_prefix(&new).unwrap();
+        assert_eq!(
+            tag(et, file, "XMP-exif:DateTimeOriginal"),
+            Some(format!("{old}{suffix}")),
+            "{sample}"
+        );
+        assert_eq!(
+            et.read_folder_values(&[file.to_owned()])
+                .unwrap()
+                .capture_times
+                .get(file),
+            Some(&old),
+            "{sample}"
+        );
+    }
+    if let Some(fraction) = tiff_create {
+        let text = tag(et, file, "XMP-xmp:CreateDate").unwrap();
+        assert_eq!(text, format!("{old}.{fraction}+02:00"));
+        assert_eq!(
+            tag(et, file, "ExifIFD:OffsetTimeDigitized").as_deref(),
+            Some("+02:00")
+        );
+    }
+    for (name, before) in other_dates {
+        if let Some(before) = before {
+            assert_eq!(
+                tag(et, file, name).as_deref().map(local_date).as_ref(),
+                Some(&before),
+                "{sample}: {name}"
+            );
+        }
+    }
+    if let Some(before) = iim_created {
+        assert_eq!(
+            iim_date_created(et, file).as_ref(),
+            Some(&before),
+            "{sample}: IPTC Date Created"
+        );
+    }
+    Ok(())
 }
 
 /// [`RawImageCheck`] that records how long each `check_copy` took.

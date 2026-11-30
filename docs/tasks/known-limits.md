@@ -693,6 +693,22 @@ only if it is seen in use.)
 - *Shifting back is not always an undo* (ADR 0020 §2.7, C3-Q17, owner 2026-11-30): for example a
   Date Created the user had already set to the right time is moved by the shift back. A task only
   if it is seen in use.
+- *A shown time that cannot be shifted* (T381, owner 2026-11-30): a DNG whose only time is in its
+  preview's Exif shows a time, and the write answers `NoCaptureTime`; the same for a malformed
+  Exif time. An `exif:DateTimeOriginal` written as a list or with a qualifier is refused, as
+  `Changed` or as unsupported. A task only if it is seen in use.
+- *A qualified Date Created in an ordinary edit* (T381, owner 2026-11-30): only the capture-time
+  write protects a Date Created with a qualifier (C3-Q19); an ordinary edit does not look for one.
+  A task only if it is seen in use.
+- *Qualified XMP dates ExifTool does not show as such* (ADR 0020 C3-Q21, owner 2026-11-30): a date
+  with `rdf:value` alone, or with a qualifier of the rdf namespace or with a non-ASCII name, reads
+  as an ordinary text. A shift writes the new time beside the old one, without a warning. Taken up
+  if `verify.rs` gets a check of the number of values.
+- *An XMP time without seconds* (ADR 0020 C3-Q22, owner 2026-11-30): a shift gives the Exif time
+  its `:00`, and shifting back does not restore Exif's seconds; in a RAW's sidecar it gets `:00`
+  and Exif's sub-seconds. A task only if it is seen in use.
+- *XMP `exifEX:OffsetTimeOriginal`* (ADR 0020 C3-Q23, owner 2026-11-30): neither read nor written,
+  so it keeps its zone when another is given. A task of its own if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 

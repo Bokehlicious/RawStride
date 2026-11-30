@@ -1,4 +1,4 @@
-# T382. ADR 0020 C3d: the metadata worker writes the capture time — Blocked: waits for T381
+# T382. ADR 0020 C3d: the metadata worker writes the capture time — Open
 
 - **Why:** ADR 0020 C3-Q13, C3-Q14 (owner, 2026-11-30, §3.3). C5's batch sends its writes to the
   worker, as ratings, rotations and edits are sent. Last task of the chain T379 → T380 → T381 → T382.
@@ -74,3 +74,4 @@
 |---|---|---|
 | 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
 | 2026-11-30 | Blocked | Cold read: doable with the named files; line numbers right. Worked in: `from_request`'s catch-all and a test that the shift overlaps in the pool; the fixtures with a capture time; the three shifts sent without waiting; the form of the times; `Other` needs a setup; the options passed, with a test; the two exhaustive test matches; the comments; the inventory's Prerequisites cell. Model Opus confirmed. |
+| 2026-11-30 | Open | T381 is done. Its three types are exported as written here, and `worker.rs` is unchanged since the cold read. |

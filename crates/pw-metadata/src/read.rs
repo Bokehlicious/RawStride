@@ -110,6 +110,13 @@ pub struct MetadataRead {
     pub state: FileState,
 }
 
+pub(crate) struct MetadataObjects {
+    pub kind: FileKind,
+    pub file: Map<String, Json>,
+    pub sidecar: Option<Map<String, Json>>,
+    pub metadata: (MetadataRead, VariableValues),
+}
+
 /// Something about the files next to the image, or the image's IIM block, the user is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileNotice {
@@ -147,22 +154,32 @@ impl ExifTool {
         image: &Path,
         fallback: Fallback,
     ) -> Result<(MetadataRead, VariableValues)> {
+        self.read_metadata_objects(image, fallback, &[])
+            .map(|objects| objects.metadata)
+    }
+
+    pub(crate) fn read_metadata_objects(
+        &mut self,
+        image: &Path,
+        fallback: Fallback,
+        extra_image_tags: &[&str],
+    ) -> Result<MetadataObjects> {
         let kind = file_kind(image)?;
-        let file = self.read_json(&image_args(image), image)?;
+        let file = self.read_json(&image_args(image, extra_image_tags), image)?;
         let sidecars = find_sidecars(image)?;
 
         let sidecar = sidecars
             .raw_sidecar(kind)
             .map(|path| self.read_json(&sidecar_args(path), path))
             .transpose()?;
-        Ok(metadata_from_objects(
-            image,
-            &file,
-            sidecar.as_ref(),
-            sidecars,
+        let metadata =
+            metadata_from_objects(image, &file, sidecar.as_ref(), sidecars, kind, fallback);
+        Ok(MetadataObjects {
             kind,
-            fallback,
-        ))
+            file,
+            sidecar,
+            metadata,
+        })
     }
 
     /// Reads the same reconciled metadata as a single read, with one answer per input in order.
@@ -513,10 +530,11 @@ fn file_kind(image: &Path) -> Result<FileKind> {
     }
 }
 
-fn image_args(image: &Path) -> Vec<String> {
+fn image_args(image: &Path, extra_tags: &[&str]) -> Vec<String> {
     JSON_OPTIONS
         .iter()
         .chain(IMAGE_TAGS)
+        .chain(extra_tags)
         .map(|arg| arg.to_string())
         .chain([image.to_string_lossy().into_owned()])
         .collect()
@@ -931,12 +949,7 @@ fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
     let field = |name: &str| text(tag(object, name));
     let exif_ifd_time = text(object.get("ExifIFD:DateTimeOriginal"));
     let ifd0_time = text(object.get("IFD0:DateTimeOriginal"));
-    let unknown_time = |time: &str| time.bytes().all(|b| matches!(b, b' ' | b'0' | b':' | 0));
-    let date_time_original = match (exif_ifd_time, ifd0_time) {
-        (None, ifd0) => ifd0,
-        (Some(exif), Some(ifd0)) if unknown_time(&exif) && !unknown_time(&ifd0) => Some(ifd0),
-        (exif, _) => exif,
-    };
+    let date_time_original = preferred_exif_time(exif_ifd_time, ifd0_time);
     ExifFields {
         image_description: field("ImageDescription"),
         copyright: field("Copyright")
@@ -958,10 +971,24 @@ fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
     }
 }
 
+pub(crate) fn preferred_exif_time<T: AsRef<str>>(
+    exif_ifd: Option<T>,
+    ifd0: Option<T>,
+) -> Option<T> {
+    let unknown_time = |time: &str| time.bytes().all(|b| matches!(b, b' ' | b'0' | b':' | 0));
+    match (exif_ifd, ifd0) {
+        (None, ifd0) => ifd0,
+        (Some(exif), Some(ifd0)) if unknown_time(exif.as_ref()) && !unknown_time(ifd0.as_ref()) => {
+            Some(ifd0)
+        }
+        (exif, _) => exif,
+    }
+}
+
 /// The text of an Exif value. Bytes that are not UTF-8 arrive as `base64:…` and are decoded
 /// ASCII → UTF-8 → fallback (§6.2). Text after a `base64:` that is not valid base64 is kept as it
 /// is.
-fn exif_text(json: &Json, fallback: Fallback) -> Option<String> {
+pub(crate) fn exif_text(json: &Json, fallback: Fallback) -> Option<String> {
     let text = scalar_text(json)?;
     if let Some(encoded) = text.strip_prefix(BASE64_PREFIX)
         && let Ok(bytes) = decode_base64(encoded)

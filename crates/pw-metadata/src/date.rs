@@ -13,7 +13,8 @@
 //! - These functions read Exif DateTimeOriginal, SubSecTimeOriginal and OffsetTimeOriginal
 //!   (`from_exif`) and compute the values of a capture-time correction (ADR 0020). T381's
 //!   `capture_time.rs` writes those values. No other operation changes DateTimeOriginal.
-//! - [`XmpCaptureTime`] reads the XMP form of DateTimeOriginal (ADR 0020 C2). There is no writer.
+//! - [`XmpCaptureTime`] reads the XMP form of DateTimeOriginal (ADR 0020 C2). The writer in
+//!   `capture_time.rs` uses [`IptcDate`] to keep the original zone spelling.
 
 use std::fmt;
 
@@ -163,7 +164,7 @@ impl fmt::Display for DateError {
 impl std::error::Error for DateError {}
 
 impl IptcDate {
-    fn exif_local(&self) -> Option<String> {
+    pub(crate) fn exif_local(&self) -> Option<String> {
         let (month, day, time) = (self.month?, self.day?, self.time.as_ref()?);
         Some(format!(
             "{:04}:{month:02}:{day:02} {:02}:{:02}:{:02}",
@@ -472,7 +473,7 @@ fn parse_iim_time(text: &str) -> Option<Time> {
 
 /// `±hh:mm` (with a colon) or `±hhmm` (without), hours 0–23 and minutes 0–59. A negative zero
 /// offset is refused (see [`IptcDate::parse_xmp`]).
-fn parse_offset(text: &str, colon: bool) -> Option<Zone> {
+pub(crate) fn parse_offset(text: &str, colon: bool) -> Option<Zone> {
     if !text.is_ascii() {
         return None;
     }

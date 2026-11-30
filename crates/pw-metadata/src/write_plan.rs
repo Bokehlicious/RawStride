@@ -25,9 +25,10 @@
 //!   its read value by `edit.rs` before the plan is made, so it is never a change here.
 //! - **Exif** (§6.3, §6.5, §6.6; JPEG, TIFF and DNG): only the "both ways" fields that already
 //!   exist are updated or removed, never created. ImageEditor gets the name of Contributor's content
-//!   editor, and is removed when there is none; it is never written to Artist. DateTimeOriginal and
-//!   its sub-fields, ImageUniqueID and GPS are never written. Rating and RatingPercent follow a
-//!   rating change when they exist, and are removed for a reject (§6.3 Q16).
+//!   editor, and is removed when there is none; it is never written to Artist. Only
+//!   `capture_time.rs` writes DateTimeOriginal, ExifIFD CreateDate, OffsetTimeOriginal and
+//!   OffsetTimeDigitized. Sub-seconds, ImageUniqueID and GPS are never written. Rating and
+//!   RatingPercent follow a rating change when they exist, and are removed for a reject (§6.3 Q16).
 //! - **Line breaks** (`-stay_open` takes one argument per line): when a value holds one, the plan
 //!   asks for ExifTool's `-ec` option and writes a line feed as `\n`, a carriage return as `\r` and
 //!   `\` as `\\` in every argument.
@@ -685,7 +686,8 @@ fn has_xmp(metadata: &Metadata) -> bool {
 /// Photographer, Contributor → the name of its content editor to ImageEditor (§6.6, never to
 /// Artist); each only when the field exists, and removed when the property was cleared (for
 /// ImageEditor also when the list has no content editor or its name is blank). Every other
-/// property gives nothing (DateTimeOriginal, ImageUniqueID and GPS are never written).
+/// property gives nothing. Only `capture_time.rs` writes DateTimeOriginal, ExifIFD CreateDate,
+/// OffsetTimeOriginal and OffsetTimeDigitized. ImageUniqueID and GPS are never written.
 fn exif_args(xmp_id: &str, value: Option<&Value>, present: ExifPresent, args: &mut Vec<String>) {
     if xmp_id == CONTRIBUTOR {
         if present.image_editor {
