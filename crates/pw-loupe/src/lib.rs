@@ -6,6 +6,7 @@
 
 mod browse;
 mod capture_shift;
+mod capture_time_text;
 pub mod clipping;
 mod compare;
 mod deletes;
@@ -64,6 +65,14 @@ pub use capture_shift::{
     CameraKey, CameraShiftGroup, KnownTimeBlock, ReadyShift, SerialPart, ShiftImage, ShiftParts,
     ShiftPlan, ShiftRow, ZoneError, camera_groups, camera_key, known_shift, known_time_reference,
     parse_known_time, parse_shift_field, parse_zone, plan_shift, shift_parts, shift_seconds,
+};
+pub use capture_time_text::{
+    SHIFT_LIST_LIMIT, camera_group_text, capture_error_text, capture_notice_text,
+    capture_report_text, date_created_rule_text, image_files_changed_text, known_time_block_text,
+    known_time_error_text, more_rows_text, no_time_count_text, out_of_range_text,
+    reading_capture_times_text, shared_sidecar_text, shift_count_text, shift_field_error_text,
+    shift_row_text, shift_text, shown_time_text, shown_time_with_zone_text, unchosen_partners_text,
+    unsupported_count_text, zone_error_text,
 };
 pub use compare::{Compare, Layout, follow, open_indexes, sides};
 pub use deletes::{
