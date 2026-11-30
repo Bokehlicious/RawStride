@@ -90,6 +90,7 @@ const IMAGE_TAGS: &[&str] = &[
     "-IFD0:RatingPercent",
     "-ExifIFD:ImageUniqueID",
     "-ExifIFD:DateTimeOriginal",
+    "-IFD0:DateTimeOriginal",
     "-ExifIFD:SubSecTimeOriginal",
     "-ExifIFD:OffsetTimeOriginal",
     "-GPS:GPSLatitudeRef",
@@ -138,8 +139,9 @@ impl ExifTool {
 
     /// [`ExifTool::read_metadata`], and also the values the variables of a metadata text are
     /// filled with for `image` (ADR 0017 U13-Q9). Capture time comes from primary XMP when readable
-    /// (ADR 0020 C2), otherwise from embedded Exif DateTimeOriginal. IFD0 Make and Model come
-    /// from the image file and are decoded with `fallback` as other Exif fields are.
+    /// (ADR 0020 C2), otherwise from embedded DateTimeOriginal in ExifIFD or IFD0 (ADR 0020 C3).
+    /// IFD0 Make and Model come from the image file and are decoded with `fallback` as other
+    /// Exif fields are.
     pub(crate) fn read_metadata_with_values(
         &mut self,
         image: &Path,
@@ -921,10 +923,19 @@ fn iim_digest(stored: Option<&str>, current: Option<&str>) -> IimDigest {
 
 /// The Exif fields of the image (§6.2, §6.5). Blank values are `None`.
 fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
-    let field = |name: &str| {
-        tag(object, name)
+    let text = |value: Option<&Json>| {
+        value
             .and_then(|json| exif_text(json, fallback))
             .filter(|text| !iim::is_blank(text))
+    };
+    let field = |name: &str| text(tag(object, name));
+    let exif_ifd_time = text(object.get("ExifIFD:DateTimeOriginal"));
+    let ifd0_time = text(object.get("IFD0:DateTimeOriginal"));
+    let unknown_time = |time: &str| time.bytes().all(|b| matches!(b, b' ' | b'0' | b':' | 0));
+    let date_time_original = match (exif_ifd_time, ifd0_time) {
+        (None, ifd0) => ifd0,
+        (Some(exif), Some(ifd0)) if unknown_time(&exif) && !unknown_time(&ifd0) => Some(ifd0),
+        (exif, _) => exif,
     };
     ExifFields {
         image_description: field("ImageDescription"),
@@ -935,7 +946,7 @@ fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
         photographer: field("Photographer"),
         image_editor: field("ImageEditor"),
         image_unique_id: field("ImageUniqueID"),
-        date_time_original: field("DateTimeOriginal"),
+        date_time_original,
         sub_sec_time_original: field("SubSecTimeOriginal"),
         offset_time_original: field("OffsetTimeOriginal"),
         gps_latitude: field("GPSLatitude"),
@@ -1030,6 +1041,88 @@ mod tests {
         match serde_json::from_str::<Json>(json) {
             Ok(Json::Object(object)) => object,
             other => panic!("not a JSON object: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ifd0_capture_time_supplies_variables_and_date_created() {
+        let ifd0 = "2026-10-26T08:46:28";
+        let exif = "2026-10-26T10:00:00";
+        let cases = [
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28"}"#,
+                Some(ifd0),
+                None,
+            ),
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28","ExifIFD:DateTimeOriginal":"2026:10:26 10:00:00"}"#,
+                Some(exif),
+                None,
+            ),
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28","ExifIFD:DateTimeOriginal":"   "}"#,
+                Some(ifd0),
+                None,
+            ),
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28","ExifIFD:DateTimeOriginal":"0000:00:00 00:00:00"}"#,
+                Some(ifd0),
+                None,
+            ),
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28","ExifIFD:DateTimeOriginal":" 0000:00:00 00:00:00\u0000"}"#,
+                Some(ifd0),
+                None,
+            ),
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28","ExifIFD:DateTimeOriginal":"2026:10:26 10:00:00","XMP-exif:DateTimeOriginal":"2026:10:26 12:00:00"}"#,
+                Some("2026-10-26T12:00:00"),
+                None,
+            ),
+            (r#"{"ExifIFD:DateTimeOriginal":"\u0000\u0000"}"#, None, None),
+            (r#"{"ExifIFD:DateTimeOriginal":"   "}"#, None, None),
+            (
+                r#"{"IFD0:DateTimeOriginal":"0000:00:00 00:00:00","ExifIFD:DateTimeOriginal":"0000:00:00 00:00:00"}"#,
+                None,
+                None,
+            ),
+            (
+                r#"{"IFD0:DateTimeOriginal":"2026:10:26 08:46:28","ExifIFD:DateTimeOriginal":"2026:13:04 10:00:00"}"#,
+                None,
+                Some("2026:13:04 10:00:00"),
+            ),
+        ];
+        for (json, expected_time, unreadable) in cases {
+            let (read, values) = metadata_from_objects(
+                Path::new("photo.dng"),
+                &object(json),
+                None,
+                Sidecars::default(),
+                FileKind::Dng,
+                Fallback::default(),
+            );
+            assert_eq!(
+                values.capture_time.map(|time| time.to_xmp()).as_deref(),
+                expected_time,
+                "{json}"
+            );
+            assert_eq!(
+                read.reconciled
+                    .suggested_date_created
+                    .map(|date| date.to_xmp())
+                    .as_deref(),
+                expected_time,
+                "{json}"
+            );
+            let notices: Vec<_> = unreadable
+                .map(|text| Notice::Unreadable {
+                    property: "photoshop:DateCreated".to_string(),
+                    origin: Origin::Exif,
+                    text: text.to_string(),
+                })
+                .into_iter()
+                .collect();
+            assert_eq!(read.reconciled.notices, notices, "{json}");
         }
     }
 

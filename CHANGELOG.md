@@ -66,6 +66,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - The capture time of a DNG that stores it in its first IFD, such as the Xiaomi 17 Ultra's, is
   read from there instead of from the embedded preview, which could be a second later.
+- The date variables and the Date Created suggestion read the capture time of a DNG that stores
+  it in its first IFD.
+- A JPEG from a Xiaomi 17 Ultra can be rotated and its Exif fields written; the write was refused
+  before.
 
 ## [0.8.0] - 2026-11-27
 

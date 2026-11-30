@@ -16,7 +16,8 @@
 //!   the target is only read. A new sidecar is made without a source file (measured: `-o x.xmp`
 //!   from a RAW copies the RAW's Exif into the sidecar). ExifTool must report one file created
 //!   and no warning, except the known harmless ones accepted by name (`HARMLESS_WRITE_WARNINGS`,
-//!   D17 and D18). That one call is the whole write, also for a TIFF or DNG whose plan writes
+//!   D17, D18 and D19). The call uses `-a` so an accepted warning cannot hide a later warning.
+//!   That one call is the whole write, also for a TIFF or DNG whose plan writes
 //!   `-IPTCDigest=new` (ADR 0007 §9.7, Q21 and Q22; measured in T269): with ExifTool 13.64, the
 //!   lowest version the app writes with, `-IPTCDigest=new` in the IIM write's own call stores a
 //!   current checksum in a TIFF or DNG, and the process that wrote a TIFF with an `AgHg` resource
@@ -444,7 +445,9 @@ impl Transaction<'_> {
 
     /// Writes the copy with one ExifTool call (§9.2).
     fn write_copy(&mut self, open: &Open, original_exists: bool) -> Result<(), (Stage, String)> {
-        let mut args = self.plan.options.clone();
+        // Ask for every warning so the first one cannot hide later warnings.
+        let mut args = vec!["-a".to_string()];
+        args.extend(self.plan.options.iter().cloned());
         args.extend(self.plan.args.iter().cloned());
         args.push("-o".to_string());
         args.push(open.copy.to_string_lossy().into_owned());
@@ -574,21 +577,29 @@ impl Transaction<'_> {
     }
 }
 
-/// Write warnings known to be harmless, accepted by name (owner's decisions D17, 2026-11-19, and
-/// D18, 2026-11-20, ADR 0007 §9.2). Each entry is the start of a line of ExifTool's answer,
+/// Write warnings known to be harmless, accepted by name (owner's decisions D17, D18 and D19,
+/// ADR 0007 §9.2). Each entry is the start of a line of ExifTool's answer,
 /// compared case-sensitively after leading whitespace; the rest of the line (` - <path>`) may be
 /// anything. Every other warning, also every other `[minor]` one, still refuses the write.
 ///
 /// - `Error reading HiddenData`: a JPEG or DNG that DxO PhotoLab exported from a Sony RAW keeps
 ///   Sony's maker note, whose `HiddenInfo` points at data that exists only in the original ARW.
-///   ExifTool keeps the pointer as it was and the image data hash is unchanged.
+///   ExifTool keeps the pointer as it was and the image data hash is unchanged (D17, 2026-11-19).
 /// - `Fixed incorrect HiddenDataOffset`: a JPEG from a Sony camera (measured on the ILCE-1) whose
 ///   maker note's `HiddenDataOffset` does not point at the hidden data. On an Exif write ExifTool
 ///   corrects the pointer; the hidden data and the image data hash are unchanged (D18,
 ///   2026-11-20).
+/// - `Entries in … were out of sequence. Fixed.` for IFD0, ExifIFD, GPS and IFD1: a JPEG from a
+///   Xiaomi 17 Ultra has unsorted entries in these directories. ExifTool sorts them on an Exif
+///   write, preserving the values, thumbnail and image data hash (D19, 2026-11-30). These
+///   warnings are accepted for any file, as `verify_copy` checks the copy.
 const HARMLESS_WRITE_WARNINGS: &[&str] = &[
     "Warning: [minor] Error reading HiddenData",
     "Warning: [minor] Fixed incorrect HiddenDataOffset",
+    "Warning: [minor] Entries in IFD0 were out of sequence. Fixed.",
+    "Warning: [minor] Entries in ExifIFD were out of sequence. Fixed.",
+    "Warning: [minor] Entries in GPS were out of sequence. Fixed.",
+    "Warning: [minor] Entries in IFD1 were out of sequence. Fixed.",
 ];
 
 /// True if ExifTool's answer to the write of the copy reports exactly one file created, no failed
@@ -729,6 +740,57 @@ mod tests {
     /// form.
     const HIDDEN_DATA_OFFSET: &str =
         "Warning: [minor] Fixed incorrect HiddenDataOffset - C:/x/a.jpg\n";
+
+    #[test]
+    fn unsorted_exif_directory_warnings_are_accepted_by_name() {
+        const UNSORTED_IFD0: &str =
+            "Warning: [minor] Entries in IFD0 were out of sequence. Fixed. - C:/x/a.jpg\n";
+        for warnings in [
+            UNSORTED_IFD0.to_string(),
+            format!("{HIDDEN_DATA}{UNSORTED_IFD0}{HIDDEN_DATA_OFFSET}"),
+        ] {
+            assert!(copy_written(&format!(
+                "    1 image files created\r\n--- stderr ---\n{warnings}"
+            )));
+        }
+        let mut all_d19 = UNSORTED_IFD0.to_string();
+        for group in ["ExifIFD", "GPS", "IFD1"] {
+            let warning = UNSORTED_IFD0.replace("IFD0", group);
+            assert!(copy_written(&format!(
+                "    1 image files created\r\n--- stderr ---\n{warning}"
+            )));
+            all_d19.push_str(&warning);
+        }
+        assert!(copy_written(&format!(
+            "    1 image files created\r\n--- stderr ---\n{all_d19}"
+        )));
+        for group in ["SubIFD", "InteropIFD"] {
+            let warning = UNSORTED_IFD0.replace("IFD0", group);
+            for accepted in ["", all_d19.as_str()] {
+                let answer =
+                    format!("    1 image files created\r\n--- stderr ---\n{accepted}{warning}");
+                assert!(!copy_written(&answer), "{answer:?}");
+            }
+        }
+        for (summary, warnings) in [
+            (
+                "    1 image files created\r\n",
+                format!("{all_d19}Warning: [minor] IPTC:City exceeds length limit\n"),
+            ),
+            ("    0 image files created\r\n", UNSORTED_IFD0.to_string()),
+            (
+                "    1 image files created\r\n    1 files weren't updated due to errors\r\n",
+                UNSORTED_IFD0.to_string(),
+            ),
+            (
+                "    1 image files created\r\n",
+                UNSORTED_IFD0.replace("minor", "Minor"),
+            ),
+        ] {
+            let answer = format!("{summary}--- stderr ---\n{warnings}");
+            assert!(!copy_written(&answer), "{answer:?}");
+        }
+    }
 
     #[test]
     fn the_hiddendata_warning_alone_is_accepted_by_name() {

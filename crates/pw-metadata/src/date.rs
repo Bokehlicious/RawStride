@@ -10,8 +10,9 @@
 //! - The IIM form (`to_iim`, `from_iim`) is Date Created 2:55 (`YYYYMMDD`, `00` for an unknown month
 //!   or day) and Time Created 2:60 (`hhmmss±hhmm`), which is only written when the zone is known
 //!   (Q3). IIM has no sub-seconds, so they are dropped there.
-//! - Exif DateTimeOriginal, SubSecTimeOriginal and OffsetTimeOriginal are only read
-//!   (`from_exif`); nothing here writes Exif (ADR 0007 §7: DateTimeOriginal is never changed).
+//! - These functions read Exif DateTimeOriginal, SubSecTimeOriginal and OffsetTimeOriginal
+//!   (`from_exif`) and compute the values of a capture-time correction (ADR 0020). T381's
+//!   `capture_time.rs` writes those values. No other operation changes DateTimeOriginal.
 //! - [`XmpCaptureTime`] reads the XMP form of DateTimeOriginal (ADR 0020 C2). There is no writer.
 
 use std::fmt;
@@ -82,6 +83,63 @@ pub fn capture_time_corrected(xmp_local: &str, embedded: Option<&str>) -> bool {
         .and_then(|text| IptcDate::from_exif(text.trim_matches([' ', '\0']), None, None).ok())
         .and_then(|date| date.exif_local())
         .is_some_and(|local| local != xmp_local)
+}
+
+/// Shifts a local Exif time by whole seconds using the Gregorian calendar, with no time zone.
+/// Both the input and result must be in years 1–9999.
+pub fn shift_local(local: &str, seconds: i64) -> Option<String> {
+    const SECONDS_PER_DAY: i64 = 86_400;
+    const DAYS_PER_400_YEARS: i64 = 146_097;
+
+    let mut date = IptcDate::from_exif(local, None, None).ok()?;
+    let prior_years = i64::from(date.year.checked_sub(1)?);
+    let prior_month_days: i64 = (1..date.month?)
+        .map(|month| i64::from(days_in_month(date.year, month)))
+        .sum();
+    let day_index = prior_years * 365 + prior_years / 4 - prior_years / 100
+        + prior_years / 400
+        + prior_month_days
+        + i64::from(date.day?)
+        - 1;
+    let time = date.time.as_mut()?;
+    let second_of_day =
+        i64::from(time.hour) * 3600 + i64::from(time.minute) * 60 + i64::from(time.second?);
+    let shifted = (day_index * SECONDS_PER_DAY + second_of_day).checked_add(seconds)?;
+    let day_index = shifted.div_euclid(SECONDS_PER_DAY);
+    // Skip complete 400-year cycles, then walk the remaining years and months.
+    let mut year = u16::try_from(day_index.div_euclid(DAYS_PER_400_YEARS) * 400 + 1).ok()?;
+    let mut day = day_index.rem_euclid(DAYS_PER_400_YEARS);
+    while year <= 9999 {
+        let year_days = 365 + i64::from(days_in_month(year, 2)) - 28;
+        if day < year_days {
+            break;
+        }
+        day -= year_days;
+        year += 1;
+    }
+    if year > 9999 {
+        return None;
+    }
+    let mut month = 1;
+    while day >= i64::from(days_in_month(year, month)) {
+        day -= i64::from(days_in_month(year, month));
+        month += 1;
+    }
+    let second_of_day = shifted.rem_euclid(SECONDS_PER_DAY);
+    time.hour = u8::try_from(second_of_day / 3600).ok()?;
+    time.minute = u8::try_from(second_of_day / 60 % 60).ok()?;
+    time.second = Some(u8::try_from(second_of_day % 60).ok()?);
+    date.year = year;
+    date.month = Some(month);
+    date.day = Some(u8::try_from(day + 1).ok()?);
+    date.exif_local()
+}
+
+/// Formats an Exif offset in whole minutes east of UTC, from `-14:00` to `+14:00`.
+pub fn zone_text(minutes: i16) -> Option<String> {
+    (-840..=840)
+        .contains(&minutes)
+        .then(|| offset_text(minutes, ":"))
 }
 
 /// Why a date or time could not be read.
@@ -508,6 +566,66 @@ fn clock_in_range(hour: u8, minute: u8, second: Option<u8>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_local_crosses_calendar_boundaries_in_both_directions() {
+        let cases = [
+            ("2026:10:27 14:28:37", 0, "2026:10:27 14:28:37"),
+            ("2026:10:27 14:28:37", 1, "2026:10:27 14:28:38"),
+            ("2026:10:27 23:59:59", 1, "2026:10:28 00:00:00"),
+            ("2026:10:27 14:28:37", 3600, "2026:10:27 15:28:37"),
+            ("2026:04:30 23:30:00", 3600, "2026:05:01 00:30:00"),
+            ("2023:02:28 23:59:59", 1, "2023:03:01 00:00:00"),
+            ("2024:02:28 23:59:59", 1, "2024:02:29 00:00:00"),
+            ("2024:02:29 23:59:59", 1, "2024:03:01 00:00:00"),
+            ("1900:02:28 23:59:59", 1, "1900:03:01 00:00:00"),
+            ("2000:02:28 23:59:59", 1, "2000:02:29 00:00:00"),
+            ("2000:02:29 23:59:59", 1, "2000:03:01 00:00:00"),
+            ("2000:12:31 23:59:59", 1, "2001:01:01 00:00:00"),
+            ("1984:03:01 12:34:56", 1_262_304_000, "2024:03:01 12:34:56"),
+        ];
+        for (start, seconds, end) in cases {
+            assert_eq!(shift_local(start, seconds).as_deref(), Some(end), "{start}");
+            assert_eq!(shift_local(end, -seconds).as_deref(), Some(start), "{end}");
+        }
+    }
+
+    #[test]
+    fn shift_local_rejects_invalid_inputs_and_out_of_range_results() {
+        for (local, seconds) in [
+            ("0001:01:01 00:00:00", -1),
+            ("9999:12:31 23:59:59", 1),
+            ("2026:10:27 14:28:37", i64::MAX),
+            ("2026:10:27 14:28:37", i64::MIN),
+            ("0000:01:01 00:00:00", 1),
+            ("", 0),
+            ("2026:10:27", 0),
+            ("garbage", 0),
+            ("2026:10:27 14:28:37.500", 0),
+            (" 2026:10:27 14:28:37", 0),
+            ("2026:10:27 14:28:37 ", 0),
+            ("\x002026:10:27 14:28:37", 0),
+            ("2026:10:27 14:28:37\0", 0),
+        ] {
+            assert_eq!(shift_local(local, seconds), None, "{local:?}, {seconds}");
+        }
+    }
+
+    #[test]
+    fn zone_text_formats_only_supported_offsets() {
+        for (minutes, text) in [
+            (0, "+00:00"),
+            (120, "+02:00"),
+            (-330, "-05:30"),
+            (840, "+14:00"),
+            (-840, "-14:00"),
+        ] {
+            assert_eq!(zone_text(minutes).as_deref(), Some(text));
+        }
+        for minutes in [-841, 841, i16::MIN, i16::MAX] {
+            assert_eq!(zone_text(minutes), None);
+        }
+    }
 
     #[test]
     fn xmp_capture_time_reads_local_time_fraction_and_offset() {

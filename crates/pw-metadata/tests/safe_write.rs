@@ -639,6 +639,43 @@ fn an_argument_exiftool_refuses_fails_in_write_copy() {
     s.remove();
 }
 
+/// D19's allowed warning must not hide a warning from a later part of the same write.
+#[test]
+fn an_unsorted_ifd0_does_not_hide_a_later_write_warning() {
+    let mut et = exiftool();
+    let s = Scratch::new("unsorted-ifd0");
+    let file = s.jpeg();
+    let app1 = [
+        0xff, 0xe1, 0x00, 0x2e, b'E', b'x', b'i', b'f', 0, 0, // APP1 and Exif identifier
+        b'I', b'I', 42, 0, 8, 0, 0, 0, // TIFF header, IFD0 at offset 8
+        2, 0, // Two entries, in descending tag order
+        0x98, 0x82, 2, 0, 4, 0, 0, 0, b'A', b'B', b'C', 0, // Copyright (0x8298)
+        0x0f, 0x01, 2, 0, 4, 0, 0, 0, b'C', b'a', b'm', 0, // Make (0x010F)
+        0, 0, 0, 0, // No next IFD
+    ];
+    let original = [&SMALL[..2], &app1, &SMALL[2..]].concat();
+    std::fs::write(&file, &original).unwrap();
+    let orientation = "-IFD0:Orientation#=3";
+    let result = et.write_safely(&file, &args_plan(&[orientation]), &NoImageCheck, &s.journal);
+    assert_eq!(result, written(&file));
+    s.assert_clean();
+
+    std::fs::write(&file, &original).unwrap();
+    let city = format!("-IPTC:City={}", "a".repeat(60));
+    let result = et.write_safely(
+        &file,
+        &args_plan(&[orientation, &city]),
+        &NoImageCheck,
+        &s.journal,
+    );
+    let error = assert_failed(result, Stage::WriteCopy);
+    assert!(error.reason.contains("Entries in IFD0"), "{error}");
+    assert!(error.reason.contains("exceeds length limit"), "{error}");
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    s.assert_clean();
+    s.remove();
+}
+
 /// `-XMP:all=` removes `XMP-photoshop:City`, which the plan does not name: `Verify`.
 #[test]
 fn removing_all_xmp_fails_in_verify() {

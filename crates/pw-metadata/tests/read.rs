@@ -120,6 +120,40 @@ fn read_file(et: &mut ExifTool, file: &Path) -> MetadataRead {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn single_and_batch_reads_suggest_date_created_from_ifd0_or_exif_ifd() {
+    let mut et = exiftool();
+    let (dir, ifd0_only) = jpeg("ifd0-capture-time");
+    write(
+        &mut et,
+        &ifd0_only,
+        &["-IFD0:DateTimeOriginal=2026:10:26 08:46:28"],
+    );
+    let both = dir.join("both.jpg");
+    std::fs::copy(&ifd0_only, &both).unwrap();
+    write(
+        &mut et,
+        &both,
+        &["-ExifIFD:DateTimeOriginal=2026:10:26 10:00:00"],
+    );
+
+    let images = [ifd0_only, both];
+    let expected = ["2026-10-26T08:46:28", "2026-10-26T10:00:00"];
+    let batch = et.read_metadata_many(&images, Fallback::Windows1252);
+    assert_eq!(batch.len(), images.len());
+    for (((path, result), image), date) in batch.into_iter().zip(&images).zip(expected) {
+        assert_eq!(&path, image);
+        let single = read_file(&mut et, image);
+        assert_eq!(result.unwrap(), single);
+        assert_eq!(
+            single.reconciled.suggested_date_created.unwrap().to_xmp(),
+            date
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The value and origin of a property.
 fn get(read: &MetadataRead, id: &str) -> Option<(Value, Origin)> {
     read.reconciled

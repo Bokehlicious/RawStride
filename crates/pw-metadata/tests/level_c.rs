@@ -332,6 +332,34 @@ fn tag(et: &mut ExifTool, file: &Path, name: &str) -> String {
     .to_string()
 }
 
+/// Reads the embedded thumbnail as binary stdout.
+fn thumbnail_bytes(file: &Path) -> Vec<u8> {
+    let mut command = if let Some(script) = std::env::var_os("PW_EXIFTOOL_PL") {
+        let mut perl = std::process::Command::new("perl");
+        perl.arg(script);
+        perl
+    } else {
+        std::process::Command::new("exiftool")
+    };
+    let output = command
+        .args(["-b", "-IFD1:ThumbnailImage"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "reading the thumbnail of {} failed: {}",
+        file.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.stdout.is_empty(),
+        "{} has no thumbnail",
+        file.display()
+    );
+    output.stdout
+}
+
 /// The tags `tags` of `file` as ExifTool's JSON object (`-j -G1 -n -struct`), without
 /// `SourceFile`.
 fn json_tags(et: &mut ExifTool, file: &Path, tags: &[&str]) -> Map<String, Json> {
@@ -1102,6 +1130,66 @@ fn an_orientation_on_a_copy_of_the_xiaomi_dng() {
 
     s.remove();
     fingerprints.assert_unchanged();
+}
+
+/// D19: an Exif orientation write sorts IFD0 and moves the thumbnail pointer.
+#[test]
+#[ignore = "needs the level-C samples: set PW_TESTDATA and run with --ignored"]
+fn an_orientation_on_a_copy_of_the_xiaomi_jpg_fixes_ifd0_order() {
+    let fingerprints = Fingerprints::of(&[XIAOMI_JPG]);
+    let mut et = exiftool();
+    let original = sample(XIAOMI_JPG);
+    let before = et.snapshot(&original).unwrap();
+    let thumbnail_before = thumbnail_bytes(&original);
+    assert_eq!(
+        before.listing.get("IFD0:Orientation").map(String::as_str),
+        Some("6")
+    );
+    assert!(!before.listing.contains_key("XMP-tiff:Orientation"));
+
+    let (mut et, s, image) = orientation_on_a_copy("xiaomi-jpg-orientation", XIAOMI_JPG, 3);
+    let after = et.snapshot(&image).unwrap();
+    assert_eq!(thumbnail_bytes(&image), thumbnail_before);
+    let changed: std::collections::BTreeSet<_> = before
+        .listing
+        .keys()
+        .chain(after.listing.keys())
+        .map(String::as_str)
+        .filter(|key| {
+            !key.split_once(':')
+                .is_some_and(|(group, _)| matches!(group, "System" | "ExifTool" | "Composite"))
+        })
+        .filter(|&key| before.listing.get(key) != after.listing.get(key))
+        .collect();
+    assert_eq!(changed, ["IFD0:Orientation", "IFD1:ThumbnailOffset"].into());
+    s.remove();
+    fingerprints.assert_unchanged();
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn the_xiaomi_capture_time_in_ifd0_suggests_date_created() {
+    let root = std::env::var_os("PW_TESTDATA").expect("PW_TESTDATA is not set");
+    let image = PathBuf::from(root).join("IMG_20261026_084628.dng");
+    let before = size_and_sha256(&image);
+    let mut et = exiftool();
+    assert_eq!(
+        tag(&mut et, &image, "IFD0:DateTimeOriginal"),
+        "2026:10:26 08:46:28"
+    );
+    assert_eq!(tag(&mut et, &image, "ExifIFD:DateTimeOriginal"), "-");
+    let read = et.read_metadata(&image, Fallback::Windows1252).unwrap();
+    assert!(
+        read.reconciled
+            .metadata
+            .get("photoshop:DateCreated")
+            .is_none()
+    );
+    assert_eq!(
+        read.reconciled.suggested_date_created.unwrap().to_xmp(),
+        "2026-10-26T08:46:28"
+    );
+    assert_eq!(size_and_sha256(&image), before);
 }
 
 /// `TN002363.DNG` (IFD0 and `XMP-tiff:Orientation` both 1) turned to 8 on a copy: the XMP value

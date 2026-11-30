@@ -1,4 +1,4 @@
-# T381. ADR 0020 C3c: `pw-metadata` writes the corrected capture time — Blocked: waits for T380
+# T381. ADR 0020 C3c: `pw-metadata` writes the corrected capture time — Open
 
 - **Why:** ADR 0020 §2.3–§2.5, §2.7 and C3-Q2–C3-Q10, C3-Q12, C3-Q13 (owner, 2026-11-30, §3.3). One
   image's capture time is shifted, its zone set, and the fields that follow it written, in one safe
@@ -194,3 +194,4 @@
 | 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
 | 2026-11-30 | Blocked | Cold read, with writes on copies (ExifTool 13.64): doable. Worked in: Date Created compared by `==`, not `same_value` (a zone-less one would not have been written); a time written as a list is `Unsupported`; when a RAW is `Unchanged`; `Z` kept; the zone of a Date Created without one (C3-Q9); the plan's own effects and 2:60 (ADR 0007 Q3) named; unreadable and camera-XMP Date Created; "follows" defined once; bad sub-seconds or zone; the tests' fixtures, read-only samples and "back"; visibility and comments. Size accepted. Model Opus confirmed. |
 | 2026-11-30 | Blocked | Owner asked (ADR 0032 is expected to be accepted): point 5 now keeps the rules apart from ExifTool: a struct of read fields in, a neutral `FieldEdit` list out, one converter to `-GROUP:TAG=value`. `verify.rs` unchanged. |
+| 2026-11-30 | Open | T380 is done. |
