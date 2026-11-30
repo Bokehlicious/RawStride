@@ -90,10 +90,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T381](T381-pw-metadata-writes-the-capture-time.md) | ADR 0020 C3c: `pw-metadata` writes the corrected capture time | Open | Opus |
 | [T382](T382-worker-writes-the-capture-time.md) | ADR 0020 C3d: the metadata worker writes the capture time | Blocked: waits for T381 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
+| [T383](T383-check-records-the-tested-state.md) | `check.ps1` records which code the tests ran on | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T383 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T384 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
