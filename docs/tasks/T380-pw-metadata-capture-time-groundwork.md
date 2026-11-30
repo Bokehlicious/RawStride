@@ -1,0 +1,101 @@
+# T380. ADR 0020 C3b: IFD0's capture time, shifting a time, and the Xiaomi JPEG warning — Blocked: waits for T379
+
+- **Why:** ADR 0020 C3-Q1, C3-Q11, C3-Q12 (owner, 2026-11-30, §3.3; ADR 0007 D19). What T381's
+  write needs in `pw-metadata`: the capture time read where the file has it, the arithmetic of a
+  shift, and the one ExifTool warning that today refuses every Exif write in a Xiaomi JPEG. Second
+  task of the chain T379 → T380 → T381 → T382.
+- **What the reviewer checked (2026-11-30):**
+  - `crates/pw-metadata/src/read.rs`: `IMAGE_TAGS` (about line 78) asks for
+    `-ExifIFD:DateTimeOriginal` only, so a Xiaomi 17 Ultra DNG (time in IFD0, no Exif IFD) has no
+    capture time for the date variables and Date Created's suggestion. `exif_fields` (about line
+    923) reads by `tag()` (about line 860), which takes the **first** key with the name in any group
+    but XMP; `serde_json` keeps ExifTool's order (`preserve_order`), which is the order the tags are
+    asked for, so `tag()`'s answer would depend on the order of `IMAGE_TAGS`. The test module has
+    `object()` (about line 1029) and
+    `variables_and_date_created_prefer_readable_primary_xmp_capture_time` (about line 1037).
+  - `crates/pw-metadata/src/date.rs`: `IptcDate::from_exif`, `exif_local`, `checked_date` (which
+    accepts year 0), `days_in_month`, `offset_text`.
+  - `crates/pw-metadata/src/safe_write.rs`: `HARMLESS_WRITE_WARNINGS` (about line 589) and its
+    tests (about lines 724–830: D17's and D18's lines, each alone and with others).
+  - `crates/pw-metadata/tests/level_c.rs` (about line 1150): D18's real-file test on `PM-jpg.JPG`.
+  - On a copy of `level-c/xiaomi_jpg.jpg` an Exif write (Orientation, Copyright or
+    DateTimeOriginal alike) is answered `Warning: [minor] Entries in IFD0 were out of sequence.
+    Fixed. - <path>`; only the fields written and `IFD1:ThumbnailOffset` changed, `ImageDataHash`
+    and the thumbnail's bytes were the same, and the validation went from `0 79 34` to `0 25 17`.
+    An XMP-only write gives no warning.
+- **Crate:** `pw-metadata`. **Files:** `crates/pw-metadata/src/read.rs`,
+  `crates/pw-metadata/src/date.rs`, `crates/pw-metadata/src/safe_write.rs`,
+  `crates/pw-metadata/tests/read.rs`, `crates/pw-metadata/tests/level_c.rs`,
+  `docs/test-inventory.md` (rule 12), and this task's own file (status and log).
+- **Model:** Opus — the safe write.
+- **What:**
+  1. **IFD0's time (C3-Q1)**, `read.rs`: `IMAGE_TAGS` gets `-IFD0:DateTimeOriginal`. In
+     `exif_fields`, `ExifIFD:DateTimeOriginal` and `IFD0:DateTimeOriginal` are each read by exact key
+     (`object.get`), through `exif_text` and the `iim::is_blank` filter as `field` does (only spaces
+     and NULs = missing). `date_time_original` is the Exif IFD's, unless that is missing or holds
+     only spaces, zeros, colons and NULs while IFD0's holds something else; then, and without an
+     Exif IFD value, it is IFD0's. An Exif IFD value that is invalid but not blank
+     (`2026:13:04 10:00:00`) is kept, and its notice with it. SubSecTimeOriginal and
+     OffsetTimeOriginal are read as before, and XMP still comes first (C2-Q7). Update the doc comment
+     of `read_metadata_with_values` (about line 141). `variables.rs`, `reconcile.rs` and
+     `iptc_table.rs` also say "Exif DateTimeOriginal"; they stay as they are.
+  2. **Shifting a local time (C3-Q12)**, `date.rs`: `pub fn shift_local(local: &str, seconds: i64)
+     -> Option<String>`: `local` in the form `YYYY:MM:DD hh:mm:ss` (read with
+     `IptcDate::from_exif(local, None, None)`), the result in the same form; plain calendar
+     arithmetic without a zone or summer time, and without a fraction. Spaces or NULs around `local`
+     give `None` (the caller trims). `None` too when `local` does not read, when the year of
+     `local` or of the result is outside 1–9999, or on overflow (checked arithmetic, no panic for
+     any `i64`).
+  3. **A zone (C3-Q12)**, `date.rs`: `pub fn zone_text(minutes: i16) -> Option<String>`: the form
+     `±hh:mm` (`0` is `+00:00`) for −840…840 minutes (`-14:00`–`+14:00`), `None` outside.
+  4. **D19**, `safe_write.rs`: `"Warning: [minor] Entries in IFD0 were out of sequence. Fixed."` is
+     added to `HARMLESS_WRITE_WARNINGS`, with a bullet in its doc comment: a JPEG from a Xiaomi 17
+     Ultra, whose IFD0 entries are unsorted; ExifTool sorts them on an Exif write; the values, the
+     thumbnail and the image data hash are unchanged (D19, 2026-11-30). Like the others it is accepted
+     for any file, since `verify_copy` checks the copy. The same warning about `ExifIFD` is **not**
+     accepted. The module comment (lines 19–20) and the first paragraph of the list's doc comment
+     name D19 too.
+  5. `date.rs`'s module comment (lines 13–15): its "nothing here writes Exif (ADR 0007 §7:
+     DateTimeOriginal is never changed)" becomes: these functions compute the values of a correction
+     (ADR 0020) and T381's `capture_time.rs` writes them; nothing else changes DateTimeOriginal.
+- **Tests to add:**
+  - `src/read.rs`: `metadata_from_objects` with `IFD0:DateTimeOriginal` only (`FileKind::Dng`) gives
+    the capture time and the suggested Date Created; with both, **IFD0's key placed first in the
+    JSON**, the Exif IFD's; with a blank or zero Exif IFD value and a real IFD0 value, IFD0's; with
+    XMP `exif:DateTimeOriginal` besides, the XMP's; an Exif IFD value of only NULs or of only spaces
+    and no IFD0 value → no time and no notice; `0000:00:00 00:00:00` in both → no suggestion and no
+    notice; an invalid Exif IFD value and a good IFD0 value → the Exif IFD's, with its notice.
+  - `tests/read.rs` (Windows, ExifTool): a JPEG with `-IFD0:DateTimeOriginal` only, read through
+    `read_metadata` and `read_metadata_many`, gives the suggested Date Created; with both tags at
+    different times, the Exif IFD's. This is what shows that the tag is asked for.
+  - `date.rs`: `shift_local` by 0, ±1 s, ±3600, over midnight, over a month's end, over 28/29
+    February in 2023, 2024, 1900 and 2000, over a year's end, by ±1 262 304 000 s (14 610 days) and
+    back to the same text; `0001:01:01 00:00:00` − 1 s and `9999:12:31 23:59:59` + 1 s → `None`; `i64::MAX` and
+    `i64::MIN` → `None`; year 0000, `""`, `2026:10:27` and garbage → `None`. `zone_text` of 0,
+    120, −330, 840, −840 and of ±841, `i16::MIN`, `i16::MAX`.
+  - `safe_write.rs`: D19's line alone counts as written, also together with D17's and D18's; with
+    another warning, with no file written or with a failed file it does not; the `ExifIFD` form and
+    another case of the letters do not.
+  - `level_c.rs` (ignored, `PW_TESTDATA`): `orientation_on_a_copy` on `xiaomi_jpg.jpg` with
+    orientation 3 (before: IFD0 Orientation 6, no `XMP-tiff:Orientation`): the listings of
+    `ExifTool::snapshot` before and after differ, outside `System`, `ExifTool` and `Composite`, only
+    in `IFD0:Orientation` and `IFD1:ThumbnailOffset`, and the helper's own checks hold (modelled on
+    D18's test). `read_metadata` of `IMG_20261026_084628.dng` (in `PW_TESTDATA` itself;
+    `IFD0:DateTimeOriginal`, no Exif IFD, no Date Created) suggests `2026-10-26T08:46:28`. Run
+    `.\tools\check.ps1 -Ignored`, report its result, and then the ordinary `.\tools\check.ps1`
+    last (`test-output.txt` is from that run).
+  - `docs/test-inventory.md`: the counts and descriptions, by script (`CLAUDE.md` §4).
+- **Not in this task:** any new write of a capture time (T381); the worker (T382); `pw-raw` (T379);
+  ADRs (the reviewer has written D19).
+- **For the reviewer at Done:** an independent review of the diff (C3-Q14); `known-limits.md`'s "Variables: the camera's tags in other groups"
+  is changed (the DNG's IFD0 time is read); `CHANGELOG.md`: a Xiaomi JPEG can be rotated and its
+  Exif fields written.
+- **Rules:** `AGENTS.md`; `docs/tasks/README.md` rules 1–12. No new dependency.
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
+| 2026-11-30 | Blocked | Cold read: doable; the warning, the validation counts and the changed keys confirmed on a copy. Worked in: a test that `IMAGE_TAGS` asks for the tag (`tests/read.rs` added to the files); the exact blank rule, with the notice cases; the reason for the exact keys; the comments that name D17 and D18; D19 is for any file, as the others; the `level_c` tests made exact; line numbers. Model Opus confirmed. |

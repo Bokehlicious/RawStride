@@ -49,7 +49,8 @@
   time (with `exif:SubSecTimeOriginal` and the time zone when they exist). The embedded Exif is
   never changed (C-Q4; ADR 0007 §4).
 - **JPEG, TIFF and DNG**: Exif DateTimeOriginal and DateTimeDigitized (CreateDate) are written in
-  the file by the safe write with ExifTool, and the XMP forms are kept in step (C-Q5).
+  the file by the safe write with ExifTool, and the XMP forms are kept in step (C-Q5). The
+  digitized time follows only when it equals the old capture time or the Exif time (C3-Q6, owner 2026-11-30).
 - **Never changed**: ModifyDate, the GPS time stamp, sub-seconds (C-Q5).
 
 ### 2.4 Time zone
@@ -88,7 +89,10 @@
   was).
 - **The original time is not kept** in a field of its own (C-Q9): for RAW it stays in the file;
   for JPEG, TIFF and DNG it is overwritten. A correction is undone by shifting back by the same
-  amount. Keeping the original would need a RawStride namespace, which RawStride does not have (ADR 0007
+  amount, **except** (C3-Q17, owner 2026-11-30): a Date Created or digitized date the user had set
+  to the corrected time is not moved by the first shift but is by the one back; Exif and XMP times
+  that differed stay equal; a digitized value equal only to the Exif time does not get its own value
+  back; an added zone or XMP time stays; an IIM Time Created without a zone stays removed. Keeping the original would need a RawStride namespace, which RawStride does not have (ADR 0007
   D1 dropped, 2026-11-18); it gets its own decision if it is ever wanted.
 
 ### 2.8 Changes to ADR 0007 (written there with this ADR, 2026-11-17)
@@ -107,7 +111,7 @@
 | C-Q2 | Which images | The marked, otherwise the current one; the window lists the cameras with counts, a check box each |
 | C-Q3 | What a camera is | Make, model and body serial number; make and model when there is no serial number; `pw-raw` reads the serial number (C1) |
 | C-Q4 | Manufacturer RAW | `exif:DateTimeOriginal` (with sub-seconds and zone when they exist) in the sidecar; the embedded Exif never changed |
-| C-Q5 | JPEG, TIFF, DNG | Exif DateTimeOriginal and DateTimeDigitized in the file by the safe write, XMP kept in step; ModifyDate, GPS time and sub-seconds never changed |
+| C-Q5 | JPEG, TIFF, DNG | Exif DateTimeOriginal and DateTimeDigitized in the file by the safe write, XMP kept in step; ModifyDate, GPS time and sub-seconds never changed. DateTimeDigitized only when it equals the old time (changed by C3-Q6, owner 2026-11-30) |
 | C-Q6 | Time zone | An optional field written as OffsetTimeOriginal; empty writes no zone; the zone can be set alone |
 | C-Q7 | Date Created | Shifted when it equalled the old capture time, otherwise left and named in the summary |
 | C-Q8 | Reading | XMP `exif:DateTimeOriginal` before the embedded value everywhere; for RAW not a conflict; Info shows "corrected" with the original in the tooltip |
@@ -158,6 +162,38 @@ and `XMP-tiff:Orientation` in one ExifTool call (ADR 0024 O1), is where the XMP 
 | C2-Q8 | The import | The folder and file name templates (`pw-ingest`) keep reading the embedded time from the source (a memory card has no sidecars; a shift at import is §5, C-Q11): a known limit. The import's metadata template with `{date}` follows C2-Q7 |
 | C2-Q9 | Changes while the folder is open | A sidecar another program changes is read on Reload Folder (F5). Updating the kept value after RawStride's own write is C5's (in its step's row) |
 | C2-Q10 | Tasks | A chain: `pw-metadata` (the batch read, the value's parsing, the "corrected" rule, `read.rs`), then `pw-loupe` (the kept times, the sort and the filter), then `pw-loupe` (the Info row, the texts and the glossary); all Opus; a cold read each and a chain review; the owner's short hand check after the last, on a copy with a changed sidecar the reviewer prepares; no `latency.ps1` (the view is not changed) |
+
+### 3.3 C3's questions (answered by the owner, 2026-11-30: every proposal approved)
+
+**The survey (2026-11-30, a code read, and writes on copies of the owner's files with ExifTool
+13.64):** a Xiaomi 17 Ultra DNG has DateTimeOriginal in IFD0 and no Exif IFD; `pw-metadata` does not
+read it there, and `pw-raw` takes the embedded preview's time, one second later in two of five
+files. A Xiaomi JPEG answers every Exif write with `[minor] Entries in IFD0 were out of sequence.
+Fixed.`, which the safe write refuses. A new OffsetTimeOriginal is refused too in a file with
+ExifVersion 0221 (one more validation warning) and in a Xiaomi DNG (ExifTool adds an Exif IFD with
+ComponentsConfiguration and ColorSpace). `xmp:CreateDate` is often there, mostly equal to the
+capture time, sometimes following a Date Created the user wrote. Sony, Ricoh and DxO files and the
+TIFFs gave only accepted warnings (D17, D18).
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| C3-Q1 | A time in IFD0 | `pw-raw` and `pw-metadata` read DateTimeOriginal from the Exif IFD, otherwise from IFD0, otherwise (`pw-raw` only) from the embedded preview as before. C3 writes it where it is. A Xiaomi DNG may show a time one second other than before, also in the import's templates |
+| C3-Q2 | What the write is given | The image, the **expected old local time** (what the user was shown), the shift in seconds and an optional zone. The file is read again; when its time is not the expected one, the image is refused and nothing is written |
+| C3-Q3 | The old time | The time in use by C2: XMP first, otherwise Exif. Missing or unreadable: the image is left out ("no capture time") |
+| C3-Q4 | Manufacturer RAW | `exif:DateTimeOriginal` in the sidecar, made when missing. Sub-seconds and zone are **in the value** (`…T15:28:37.252+02:00`), from the XMP or otherwise from Exif, as C2 reads them; no `exif:SubSecTimeOriginal` of its own (makes C-Q4 clear) |
+| C3-Q5 | JPEG, TIFF, DNG | An existing Exif DateTimeOriginal and an existing XMP `exif:DateTimeOriginal` both get the new time, also when they differed. A missing form is not created (ADR 0007 §6.3), except by C3-Q8 |
+| C3-Q6 | DateTimeDigitized (**changes C-Q5**, which always wrote it) | `ExifIFD:CreateDate`, `exif:DateTimeDigitized` and `xmp:CreateDate` get the new time when they exist and equal the old time or the Exif time (local, to the second), with their own sub-seconds and zone. Otherwise they are left (scanned film; a date the user wrote). Never created |
+| C3-Q7 | A shift without a zone | The existing zone is kept. The shift is of the local time, without summer time rules |
+| C3-Q8 | A zone given | Written to Exif when OffsetTimeOriginal exists or ExifVersion is at least 0231, and to the XMP time when there is one. **Otherwise it is written in XMP `exif:DateTimeOriginal`, made for it** (a Xiaomi DNG, older Exif). ExifVersion and OffsetTime are never changed. OffsetTimeDigitized and the zone of C3-Q6's XMP fields follow only when the field exists, has a zone already and follows by C3-Q6 |
+| C3-Q9 | Date Created | "Equal" is the same date and local time to the second; sub-seconds and zone do not count. Then it moves, keeps its sub-seconds and gets the zone when one is given. A date alone, minutes only, another time or an open conflict: left, and named. Empty: stays empty, not named. Written by the ordinary write plan (IIM and its checksum) in the **same** transaction |
+| C3-Q10 | IIM Digital Creation Date (2:62, 2:63) | Not changed: a known limit |
+| C3-Q11 | The Xiaomi JPEG's warning | `Warning: [minor] Entries in IFD0 were out of sequence. Fixed.` is accepted by name (ADR 0007 D19). A rotation and the IFD0 fields can then be written in a Xiaomi JPEG too |
+| C3-Q12 | Limits | A new time outside the years 0001–9999, or a zone outside `-14:00`–`+14:00` (whole minutes): refused, nothing written. Nothing to change: unchanged, no write. A RAW shifted back: the value stays, equal to the Exif one, and is shown without "corrected" |
+| C3-Q13 | Errors and the batch | Each file is its own transaction; one error stops nothing else; an interrupted write leaves the file as it was. The answer is written (old and new time; Date Created moved, left or none), unchanged, no capture time, changed since shown, out of range, or the error. A retry on a file already shifted is refused by C3-Q2, so **nothing is shifted twice** by a retry with the same expected time (made clear by C3-Q15) |
+| C3-Q14 | Tasks | A chain of four, all Opus: `pw-raw` reads IFD0's time; `pw-metadata`'s IFD0 reading, time arithmetic and D19; the write; the worker's request and event (and what `pw-loupe` needs to build). A cold read each, a chain review, an independent review of the diff of the last three. No hand check of its own (it follows C5) |
+| C3-Q15 | A batch cut off (found by the chain review; answered 2026-11-30) | A new command after the times are read again is a new shift: after a crash some images are shifted and some are not, and marking them all again shifts the done ones twice. A known limit; no journal of the batch. When the program is closed during a batch, C5's summary names the images not done |
+| C3-Q16 | Two RAWs with one basename (`TN1.ARW`, `TN1.NEF`; answered 2026-11-30) | They share a sidecar, so both are left out of the shift and named in the window (C4). That the folder read gives the sidecar's time to only one of them is a known limit. RAW+JPEG and RAW+DNG are not concerned |
+| C3-Q17 | Shifting back (answered 2026-11-30) | Accepted that it does not always restore everything (§2.7): a known limit, since avoiding it needs the original kept (C-Q9) |
 
 ## 4. Steps
 

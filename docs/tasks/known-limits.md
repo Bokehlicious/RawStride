@@ -681,6 +681,18 @@ only if it is seen in use.)
   where `exif:DateTimeOriginal` is an array, the folder read takes the time, while the date
   variables and the Date Created suggestion keep the Exif time, so after T376 and T377 the sort
   and Info can differ from `{date}`. A task only if it is seen in use.
+- *IIM Digital Creation Date* (ADR 0020 C3-Q10, owner 2026-11-30): a correction of the capture
+  time leaves 2:62 and 2:63 (seen in TIFF files from Photoshop) as they are. A task only if it
+  is seen in use.
+- *A shift batch cut off* (ADR 0020 C3-Q15, owner 2026-11-30): after a crash in the middle of a
+  batch some images are shifted and some are not; marking them all and shifting again shifts the
+  done ones twice. A task only if it is seen in use.
+- *Two RAWs sharing a sidecar* (ADR 0020 C3-Q16, owner 2026-11-30): of two RAWs with the same
+  basename, `read_folder_values` gives the sidecar's time (and rating) to only one, while
+  `read.rs` reads it for both. C4 leaves both out of a shift. A task only if it is seen in use.
+- *Shifting back is not always an undo* (ADR 0020 §2.7, C3-Q17, owner 2026-11-30): for example a
+  Date Created the user had already set to the right time is moved by the shift back. A task only
+  if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 
