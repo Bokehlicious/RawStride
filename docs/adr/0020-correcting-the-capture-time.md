@@ -201,6 +201,31 @@ TIFFs gave only accepted warnings (D17, D18).
 | C3-Q22 | An XMP time without seconds beside an Exif time with them (as C3-Q21) | A known limit: by C3-Q3 and C3-Q5 the Exif time gets the XMP's, with `:00`, and shifting back does not restore its seconds. **Extended by the owner, 2026-11-30 (T381's second review):** a RAW's XMP time without seconds gets `:00` and Exif's sub-seconds (`…T00:28:00.252`) |
 | C3-Q23 | An XMP `exifEX:OffsetTimeOriginal` (as C3-Q21) | A known limit: neither read nor written, so it keeps its zone when another is given; a task of its own if it is seen in use |
 
+### 3.4 C4's questions (answered by the owner, 2026-11-30: every proposal approved)
+
+**The survey (2026-11-30, a code read):** each tab keeps both capture-time reads in `CaptureTimes`
+(`sort.rs`; XMP first, as C2), and the make, model and serial number of each image in its filter
+values (`ExifSummary`, from the sort's read). The images a command acts on are
+`Selection::targets` (`selection.rs`). The shell's write reasons (`WriteReason` in `editor.rs`) name
+ExifTool in one text, which §4 point 1 forbids for C4. RAW and JPEG files of one shot are separate
+images in a tab.
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| C4-Q1 | Which images | The visible marked images, otherwise the current one (`Selection::targets`, C-Q2), in the tab's order. The time used is C2's (XMP first, otherwise Exif); it is also the expected old time sent to the write (C3-Q2) |
+| C4-Q2 | Images left out | No capture time (counted); a file type that cannot be written (counted); two RAWs with one basename, in any case (C3-Q16, named); a new time outside the years 1–9999, that is `shift_local` gives none (named). Only the rest can be shifted |
+| C4-Q3 | Times not read yet | The window waits until both reads (Exif and XMP) of every chosen image have come back, showing "Reading capture times: {i} of {n}"; Apply cannot be pressed meanwhile |
+| C4-Q4 | A camera (**takes up** the known limit "one body as two cameras", C1-Q4) | Images are grouped by make and model. The serial number splits a group only when the chosen images have **two or more different** serial numbers for that make and model; the images without a number then form a group of their own, "(no serial number)". Images with neither make nor model are "Unknown camera". Groups in alphabetical order, Unknown camera last; all ticked at the start |
+| C4-Q5 | The shift | Days, hours, minutes and seconds take whole numbers ≥ 0 (also more than usual, for example 90 minutes), with forwards or backwards. Shown without empty parts, for example "+1 h 30 min" |
+| C4-Q6 | A known time | Typed as `YYYY-MM-DD hh:mm:ss`, as Info shows it. The shift is the known time minus the current image's time, in seconds, as local time. The current image must have a time and be one of the images shifted (its camera ticked, not left out); otherwise the mode cannot be chosen and the window says why |
+| C4-Q7 | The time zone | `+hh:mm` or `-hh:mm`, from −14:00 to +14:00 in whole minutes; empty is no zone. With a zone alone and a shift of 0, the list shows the zone beside the new time. A shift of 0 and no zone is nothing to change: Apply is greyed |
+| C4-Q8 | The list before writing | The first **10** images: file name, old time, new time (with its zone when one is given), then "and {m} more". The new time is computed by C4 itself with `shift_local` (§4 point 4) |
+| C4-Q9 | The count | "{n} images: {s} sidecars and {f} image files will be changed", and, when JPEG, TIFF or DNG files are among them, a sentence that those files are changed and their old time is not kept (C-Q9) |
+| C4-Q10 | Date Created and the digitized time in the confirmation | The shell does not know beforehand which images have them, so the rule is said in **one sentence** for all images: they move only where they equal the capture time; the others are left and named in the summary. What happened to each image is in C5's summary |
+| C4-Q11 | RAW+JPEG pairs | Only the chosen images are shifted; a partner is not added. The window says "{n} images have a RAW+JPEG partner that is not chosen", so the user can cancel and mark it |
+| C4-Q12 | The answers' texts | A text module of their own (`capture_time_text.rs`): written (old → new; Date Created moved or left), unchanged, no capture time, "changed since it was shown (now {found}); press F5 and try again", out of range; the errors in the shell's own words ("the metadata tool …"), never ExifTool's name or an error's own text (§4 point 1); a text per kind of notice (§4 point 2); the terms in the glossary |
+| C4-Q13 | Tasks | A chain of two in `pw-loupe`: T384, the logic (the choice, the groups, the shift, the known time, the zone, the list), Opus (many cases and states); T385, the texts and the glossary, Sonnet. A cold read each; no chain review (nothing written or run at the same time); no hand check and no change-log line (nothing a user sees before C5) |
+
 ## 4. Steps
 
 Each step ends with `.\tools\check.ps1`; the owner's hand check comes after C5.
