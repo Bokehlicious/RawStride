@@ -89,8 +89,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T384](T384-capture-shift-logic.md) | ADR 0020 C4a: the capture-time shift's plain logic in the shell | Open | Opus |
-| [T385](T385-capture-shift-texts.md) | ADR 0020 C4b: the capture-time shift's texts and glossary | Blocked: waits for T384 | Sonnet |
+| [T385](T385-capture-shift-texts.md) | ADR 0020 C4b: the capture-time shift's texts and glossary | Open | Sonnet |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
 
 ## Writing a task (owner and reviewer)

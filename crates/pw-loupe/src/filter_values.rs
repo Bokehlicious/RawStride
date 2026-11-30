@@ -41,7 +41,7 @@ pub fn exif_summary(info: &pw_raw::ImageInfo) -> ExifSummary {
     }
 }
 
-fn capture_seconds(stored: &str) -> Option<i64> {
+pub(crate) fn capture_seconds(stored: &str) -> Option<i64> {
     CaptureTime::parse(stored)?;
     let head = stored.trim().get(..19)?;
     let digits = |range: std::ops::Range<usize>| head.get(range)?.parse::<i64>().ok();
@@ -106,6 +106,18 @@ pub(crate) fn civil_date(day: i64) -> (i64, i64, i64) {
     )
 }
 
+pub(crate) fn camera_name(make: Option<&str>, model: Option<&str>) -> String {
+    let make = make.unwrap_or_default().trim();
+    let model = model.unwrap_or_default().trim();
+    if model.is_empty() {
+        make.to_owned()
+    } else if model.to_lowercase().starts_with(&make.to_lowercase()) {
+        model.to_owned()
+    } else {
+        format!("{make} {model}")
+    }
+}
+
 /// Converts available Exif fields and the file extension to filter values.
 pub fn exif_values(path: &Path, summary: Option<&ExifSummary>) -> Vec<(Field, Value)> {
     exif_values_with_capture(path, summary, None)
@@ -137,15 +149,7 @@ fn exif_values_with_capture(
     }
     let empty = ExifSummary::default();
     let s = summary.unwrap_or(&empty);
-    let make = s.make.as_deref().unwrap_or_default().trim();
-    let model = s.model.as_deref().unwrap_or_default().trim();
-    let camera = if model.is_empty() {
-        make.to_owned()
-    } else if model.to_lowercase().starts_with(&make.to_lowercase()) {
-        model.to_owned()
-    } else {
-        format!("{make} {model}")
-    };
+    let camera = camera_name(s.make.as_deref(), s.model.as_deref());
     if !camera.is_empty() {
         let serial = s.serial_number.as_deref().unwrap_or_default().trim();
         let camera = if serial.is_empty() {
@@ -479,6 +483,15 @@ impl TabValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_name_uses_trimmed_make_and_model() {
+        assert_eq!(camera_name(Some(" Sony "), Some(" A1 ")), "Sony A1");
+        assert_eq!(camera_name(Some("Nikon"), Some("NIKON Z9")), "NIKON Z9");
+        assert_eq!(camera_name(Some("Sony"), None), "Sony");
+        assert_eq!(camera_name(Some(" "), Some("Z9")), "Z9");
+        assert_eq!(camera_name(None, Some(" ")), "");
+    }
     use crate::meta_filter::{Condition, Row};
 
     #[test]

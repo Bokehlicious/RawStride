@@ -389,3 +389,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T381](T381-pw-metadata-writes-the-capture-time.md) | ADR 0020 C3c: `pw-metadata` writes the corrected capture time |
 | [T382](T382-worker-writes-the-capture-time.md) | ADR 0020 C3d: the metadata worker writes the capture time |
 | [T383](T383-check-records-the-tested-state.md) | `check.ps1` records which code the tests ran on |
+| [T384](T384-capture-shift-logic.md) | ADR 0020 C4a: the capture-time shift's plain logic in the shell |

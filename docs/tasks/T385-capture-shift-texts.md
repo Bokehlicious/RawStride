@@ -1,4 +1,4 @@
-# T385. ADR 0020 C4b: the capture-time shift's texts and glossary — Blocked: waits for T384
+# T385. ADR 0020 C4b: the capture-time shift's texts and glossary — Open
 
 - **Why:** ADR 0020 C4 (C4-Q2–C4-Q12, answered by the owner 2026-11-30, ADR 0020 §3.4, and §4 "For
   C4 and C5" points 1 and 2): every text the "Adjust Capture Time…" window (C5) will show, made by
@@ -176,3 +176,4 @@
 |---|---|---|
 | 2026-11-30 | Blocked | Added (ADR 0020 C4-Q2–C4-Q12, §3.4); waits for T384 |
 | 2026-11-30 | Blocked | Cold read: `OriginalState`'s path corrected (`pw_metadata::safe_write`); every case a whole template (the camera texts, the error texts) instead of a head and a reason (rule 13), and the shift's unit symbols explained; Date Created's label from `property_label`; every singular form and the punctuation written out; `… and {n} more` as `import_text.rs`; `shown_time_text`'s form exact; the zone by `unsigned_abs`; a zone set alone shown in the answer (`capture_report_text` takes the change); the `Truncated` notice in `notice_text`'s words; the glossary's row given exactly, and its sections corrected |
+| 2026-11-30 | Open | T384 is done; its types have the names and fields used here. |

@@ -5,6 +5,7 @@
 //! `pw-viewcore` and `pw-render`.
 
 mod browse;
+mod capture_shift;
 pub mod clipping;
 mod compare;
 mod deletes;
@@ -59,6 +60,11 @@ use std::path::{Path, PathBuf};
 use pw_viewcore::Status;
 
 pub use browse::{LoupeMove, Relisted, metadata_neighbour, metadata_steps};
+pub use capture_shift::{
+    CameraKey, CameraShiftGroup, KnownTimeBlock, ReadyShift, SerialPart, ShiftImage, ShiftParts,
+    ShiftPlan, ShiftRow, ZoneError, camera_groups, camera_key, known_shift, known_time_reference,
+    parse_known_time, parse_shift_field, parse_zone, plan_shift, shift_parts, shift_seconds,
+};
 pub use compare::{Compare, Layout, follow, open_indexes, sides};
 pub use deletes::{
     DeleteBatch, DeletePlan, DeleteResult, DeleteStep, image_partners, plan_delete,
