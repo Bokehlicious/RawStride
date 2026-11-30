@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T375](T375-pw-metadata-xmp-capture-time.md) | ADR 0020 C2a: `pw-metadata` reads the XMP capture time | Open | Opus |
-| [T376](T376-shell-sort-and-filter-xmp-capture-time.md) | ADR 0020 C2b: the sort and the filter take the XMP capture time | Blocked: waits for T375 | Opus |
+| [T376](T376-shell-sort-and-filter-xmp-capture-time.md) | ADR 0020 C2b: the sort and the filter take the XMP capture time | Open | Opus |
 | [T377](T377-info-corrected-capture-time.md) | ADR 0020 C2c: Info shows the corrected capture time | Blocked: waits for T376 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
 

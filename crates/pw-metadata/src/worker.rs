@@ -172,6 +172,8 @@ pub enum Event {
         /// The `XMP-tiff:Orientation` (1–8) of the images that have one, read in the same call
         /// (ADR 0024 §2.4); empty when the read failed.
         orientations: HashMap<PathBuf, u16>,
+        /// Local XMP capture times read in the same call (ADR 0020 C2); empty when the read failed.
+        capture_times: HashMap<PathBuf, String>,
     },
     RatingWritten {
         id: RequestId,
@@ -1061,11 +1063,13 @@ fn handle(
                     id,
                     result: Ok(values.ratings),
                     orientations: values.orientations,
+                    capture_times: values.capture_times,
                 },
                 Err(error) => Event::RatingsRead {
                     id,
                     result: Err(error),
                     orientations: HashMap::new(),
+                    capture_times: HashMap::new(),
                 },
             }
         }
@@ -1653,7 +1657,7 @@ mod tests {
         }
     }
 
-    /// T230: a failed read gives an `Err` result and no orientations (ADR 0024 §2.4).
+    /// A failed read gives an `Err` result, no orientations (T230) and no capture times (T375).
     #[test]
     fn a_failed_read_gives_no_orientations() {
         let mut worker = start_without_exiftool("read-orientations", None);
@@ -1665,10 +1669,12 @@ mod tests {
                 id: event_id,
                 result,
                 orientations,
+                capture_times,
             } => {
                 assert_eq!(event_id, id);
                 assert!(result.is_err(), "a read without ExifTool should fail");
                 assert!(orientations.is_empty());
+                assert!(capture_times.is_empty());
             }
             other => panic!("unexpected event {other:?}"),
         }

@@ -1573,6 +1573,7 @@ impl MetadataCache {
                 id,
                 result,
                 orientations,
+                capture_times: _,
             } if Some(id) == self.load_request => {
                 self.load_request = None;
                 match result {
@@ -1601,6 +1602,7 @@ impl MetadataCache {
                 id,
                 result,
                 orientations,
+                capture_times: _,
             } if self.added_reads.contains_key(&id) => {
                 let sent = self.added_reads.remove(&id).unwrap_or_default();
                 let paths: Vec<PathBuf> = sent
@@ -2621,6 +2623,7 @@ mod tests {
                     },
                 )])),
                 orientations: HashMap::new(),
+                capture_times: HashMap::new(),
             },
             &mut failures,
         );
@@ -2666,6 +2669,7 @@ mod tests {
             id: 7,
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
 
@@ -2702,6 +2706,7 @@ mod tests {
                 id: 41,
                 result,
                 orientations,
+                capture_times: HashMap::new(),
             },
             &mut failures,
         );
@@ -3533,6 +3538,7 @@ mod tests {
             id: 7,
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.ratings_ready());
@@ -3559,6 +3565,7 @@ mod tests {
             id: 3,
             result: Err("exiftool saknas".to_owned()),
             orientations: HashMap::new(),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
 
@@ -3610,6 +3617,7 @@ mod tests {
             id: 6,
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
@@ -4742,6 +4750,7 @@ mod tests {
             id: 1,
             result: Ok(HashMap::new()),
             orientations: HashMap::from([(a.clone(), 6)]),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert_eq!(cache.take_orientation_changes(), vec![(a.clone(), Some(6))]);
@@ -4800,6 +4809,7 @@ mod tests {
             id: 2,
             result: Ok(old_values.clone()),
             orientations: HashMap::from([(a.clone(), 8)]),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert_eq!(
@@ -4819,6 +4829,7 @@ mod tests {
             id: 3,
             result: Ok(old_values),
             orientations: HashMap::from([(a.clone(), 6)]),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.ratings_ready());
@@ -6182,6 +6193,7 @@ mod tests {
             id: 7,
             result: Ok(ratings),
             orientations: HashMap::new(),
+            capture_times: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.ratings.contains(&deleted));
@@ -6244,6 +6256,7 @@ mod tests {
             id,
             result,
             orientations: HashMap::new(),
+            capture_times: HashMap::new(),
         });
         cache.poll(worker)
     }

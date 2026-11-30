@@ -62,6 +62,7 @@ pub use worker::{
     PreparedDelete, RequestId, SubmitError, WriteSetup,
 };
 
+use date::XmpCaptureTime;
 use edit::EditError;
 use safe_write::{OriginalState, Stage};
 
@@ -217,14 +218,17 @@ pub struct Rating {
     pub label: Option<String>,
 }
 
-/// The values one batch read of a folder gives (ADR 0024 §2.4): the ratings and the XMP
-/// `tiff:Orientation` of the images, read in the same ExifTool call.
+/// The values one batch read of a folder gives: ratings, XMP orientation (ADR 0024 §2.4) and
+/// XMP capture time (ADR 0020 C2), read in the same ExifTool call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderValues {
     /// As `read_ratings` returns them: unrated images are absent.
     pub ratings: HashMap<PathBuf, Rating>,
     /// `XMP-tiff:Orientation` (1–8) of the images whose rating file holds one; others absent.
     pub orientations: HashMap<PathBuf, u16>,
+    /// Local Exif form of XMP `exif:DateTimeOriginal` from the image's rating file, when readable.
+    /// Other images are absent.
+    pub capture_times: HashMap<PathBuf, String>,
 }
 
 impl Rating {
@@ -306,9 +310,10 @@ impl ExifTool {
         self.read_folder_values(images).map(|values| values.ratings)
     }
 
-    /// Reads rating, label and `XMP-tiff:Orientation` for the given images in one ExifTool call
-    /// (ADR 0024 §2.4), from the same files as [`ExifTool::read_ratings`]. An orientation is kept
-    /// only when it is 1–8; `1` is kept, because a sidecar saying 1 overrides an embedded turn.
+    /// Reads rating, label, XMP orientation (ADR 0024 §2.4) and XMP capture time (ADR 0020 C2)
+    /// for the given images in one ExifTool call, from the same files as
+    /// [`ExifTool::read_ratings`]. An orientation is kept only when it is 1–8; `1` is kept,
+    /// because a sidecar saying 1 overrides an embedded turn.
     pub fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
         let mut by_sidecar: HashMap<String, PathBuf> = HashMap::new();
         let mut args = vec![
@@ -318,6 +323,7 @@ impl ExifTool {
             "-XMP-xmp:Rating".to_string(),
             "-XMP-xmp:Label".to_string(),
             "-XMP-tiff:Orientation#".to_string(),
+            "-XMP-exif:DateTimeOriginal".to_string(),
         ];
         for img in images.iter().filter(|p| supports_rating(p)) {
             let sc = rating_file(img);
@@ -356,6 +362,13 @@ impl ExifTool {
                 .filter(|o| (1..=8).contains(o));
             if let Some(orientation) = orientation {
                 values.orientations.insert(img.clone(), orientation);
+            }
+            if let Some(local) = cols
+                .get(4)
+                .and_then(|col| XmpCaptureTime::parse(col))
+                .map(|time| time.local)
+            {
+                values.capture_times.insert(img.clone(), local);
             }
         }
         Ok(values)

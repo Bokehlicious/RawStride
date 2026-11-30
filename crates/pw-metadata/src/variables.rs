@@ -19,8 +19,8 @@
 //! Alt texts, list entries and structure fields, never in dates and numbers.
 //!
 //! The variables are filled when an image is written (T288), so the image gets the value and a
-//! template file keeps the variable. The capture time is the embedded Exif DateTimeOriginal until
-//! ADR 0020 C2 reads the corrected one.
+//! template file keeps the variable. The capture time comes from primary XMP when readable
+//! (ADR 0020 C2), otherwise from embedded Exif DateTimeOriginal.
 
 use std::fmt;
 use std::path::Path;
@@ -39,10 +39,10 @@ pub struct VariableValues {
 }
 
 impl VariableValues {
-    /// The values of `image`: the capture time from Exif DateTimeOriginal (spaces and NULs
-    /// trimmed at both ends; a text that is not a date gives none), make and model trimmed (a
-    /// blank one is `None`), the file name without its extension and the name of the folder the
-    /// image is in (each empty when the path has none).
+    /// The values of `image`: capture time in Exif form from primary XMP when readable, otherwise
+    /// embedded Exif DateTimeOriginal (spaces and NULs trimmed at both ends, invalid dates give
+    /// none), make and model trimmed (a blank one is `None`), the file name without its extension
+    /// and the name of the folder the image is in (each empty when the path has none).
     pub fn of(
         image: &Path,
         date_time_original: Option<&str>,

@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json};
 
-use crate::date::{DateError, IptcDate};
+use crate::date::{DateError, IptcDate, XmpCaptureTime};
 use crate::iim::{self, CodedCharset, Fallback};
 use crate::iim_read::{iim_values, parse_block};
 use crate::properties::{self, Occurrence, ValueKind};
@@ -137,9 +137,9 @@ impl ExifTool {
     }
 
     /// [`ExifTool::read_metadata`], and also the values the variables of a metadata text are
-    /// filled with for `image` (ADR 0017 U13-Q9): Exif DateTimeOriginal as read, IFD0 Make and
-    /// Model, decoded as the other Exif fields (with `fallback`), all read from the image file (for
-    /// a manufacturer RAW the RAW itself).
+    /// filled with for `image` (ADR 0017 U13-Q9). Capture time comes from primary XMP when readable
+    /// (ADR 0020 C2), otherwise from embedded Exif DateTimeOriginal. IFD0 Make and Model come
+    /// from the image file and are decoded with `fallback` as other Exif fields are.
     pub(crate) fn read_metadata_with_values(
         &mut self,
         image: &Path,
@@ -406,7 +406,22 @@ fn metadata_from_objects(
         })
         .collect();
 
-    let exif = exif_fields(file, fallback);
+    let primary_xmp = if kind == FileKind::Raw {
+        sidecar
+    } else {
+        Some(file)
+    };
+    let capture_time = primary_xmp
+        .and_then(|object| object.get("XMP-exif:DateTimeOriginal"))
+        .and_then(Json::as_str)
+        .and_then(XmpCaptureTime::parse);
+    let mut exif = exif_fields(file, fallback);
+    let state = file_state(kind, iim.as_ref(), &exif, file, xmp_present);
+    if let Some(time) = capture_time {
+        exif.date_time_original = Some(time.local);
+        exif.sub_sec_time_original = time.fraction.or(exif.sub_sec_time_original);
+        exif.offset_time_original = time.offset.or(exif.offset_time_original);
+    }
     let camera_text = |name: &str| tag(file, name).and_then(|json| exif_text(json, fallback));
     let values = VariableValues::of(
         image,
@@ -414,7 +429,6 @@ fn metadata_from_objects(
         camera_text("Make").as_deref(),
         camera_text("Model").as_deref(),
     );
-    let state = file_state(kind, iim.as_ref(), &exif, file, xmp_present);
     let mut reconciled = reconcile(Readings {
         kind,
         xmp: primary.values,
@@ -1016,6 +1030,95 @@ mod tests {
         match serde_json::from_str::<Json>(json) {
             Ok(Json::Object(object)) => object,
             other => panic!("not a JSON object: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn variables_and_date_created_prefer_readable_primary_xmp_capture_time() {
+        let exif = object(
+            r#"{
+                "ExifIFD:DateTimeOriginal": "2026:10:27 14:28:37",
+                "ExifIFD:SubSecTimeOriginal": "252",
+                "ExifIFD:OffsetTimeOriginal": "+01:00"
+            }"#,
+        );
+        let sidecar = object(r#"{"XMP-exif:DateTimeOriginal": "2026:10:27 15:28:37+02:00"}"#);
+        let date_only = object(r#"{"XMP-exif:DateTimeOriginal": "2026:10:27"}"#);
+        let fraction_only = object(r#"{"XMP-exif:DateTimeOriginal": "2026:10:27 15:28:37.400"}"#);
+        let mut embedded_xmp = exif.clone();
+        embedded_xmp.extend(sidecar.clone());
+        let cases = [
+            (
+                "sidecar XMP",
+                "photo.ARW",
+                FileKind::Raw,
+                &exif,
+                Some(&sidecar),
+                "2026-10-27T15:28:37",
+                "2026-10-27T15:28:37.252+02:00",
+            ),
+            (
+                "absent sidecar",
+                "photo.ARW",
+                FileKind::Raw,
+                &exif,
+                None,
+                "2026-10-27T14:28:37",
+                "2026-10-27T14:28:37.252+01:00",
+            ),
+            (
+                "JPEG XMP",
+                "photo.JPG",
+                FileKind::Jpeg,
+                &embedded_xmp,
+                None,
+                "2026-10-27T15:28:37",
+                "2026-10-27T15:28:37.252+02:00",
+            ),
+            (
+                "camera XMP",
+                "photo.ARW",
+                FileKind::Raw,
+                &embedded_xmp,
+                None,
+                "2026-10-27T14:28:37",
+                "2026-10-27T14:28:37.252+01:00",
+            ),
+            (
+                "date-only XMP",
+                "photo.ARW",
+                FileKind::Raw,
+                &exif,
+                Some(&date_only),
+                "2026-10-27T14:28:37",
+                "2026-10-27T14:28:37.252+01:00",
+            ),
+            (
+                "XMP with fraction and no offset",
+                "photo.ARW",
+                FileKind::Raw,
+                &exif,
+                Some(&fraction_only),
+                "2026-10-27T15:28:37",
+                "2026-10-27T15:28:37.400+01:00",
+            ),
+        ];
+        for (case, image, kind, file, sidecar, capture, suggested) in cases {
+            let (read, values) = metadata_from_objects(
+                Path::new(image),
+                file,
+                sidecar,
+                Sidecars::default(),
+                kind,
+                Fallback::default(),
+            );
+            assert_eq!(values.capture_time.unwrap().to_xmp(), capture, "{case}");
+            assert_eq!(
+                read.reconciled.suggested_date_created.unwrap().to_xmp(),
+                suggested,
+                "{case}"
+            );
+            assert!(read.reconciled.notices.is_empty(), "{case}");
         }
     }
 

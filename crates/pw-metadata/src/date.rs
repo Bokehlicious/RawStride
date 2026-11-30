@@ -12,6 +12,7 @@
 //!   (Q3). IIM has no sub-seconds, so they are dropped there.
 //! - Exif DateTimeOriginal, SubSecTimeOriginal and OffsetTimeOriginal are only read
 //!   (`from_exif`); nothing here writes Exif (ADR 0007 §7: DateTimeOriginal is never changed).
+//! - [`XmpCaptureTime`] reads the XMP form of DateTimeOriginal (ADR 0020 C2). There is no writer.
 
 use std::fmt;
 
@@ -49,6 +50,40 @@ pub enum Zone {
     Offset(i16),
 }
 
+/// The local capture time read from XMP `exif:DateTimeOriginal`, with its optional Exif fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XmpCaptureTime {
+    pub local: String,
+    pub fraction: Option<String>,
+    pub offset: Option<String>,
+}
+
+impl XmpCaptureTime {
+    /// Reads ExifTool's date form, requiring both a full date and a time.
+    pub fn parse(exiftool_text: &str) -> Option<Self> {
+        let date = IptcDate::parse_exiftool(exiftool_text.trim_matches([' ', '\0'])).ok()?;
+        let local = date.exif_local()?;
+        let time = date.time?;
+        let offset = time.zone.map(|zone| match zone {
+            Zone::Utc => "+00:00".to_string(),
+            Zone::Offset(minutes) => offset_text(minutes, ":"),
+        });
+        Some(Self {
+            local,
+            fraction: time.fraction,
+            offset,
+        })
+    }
+}
+
+/// Whether the XMP local time differs to the second from a readable embedded Exif time.
+pub fn capture_time_corrected(xmp_local: &str, embedded: Option<&str>) -> bool {
+    embedded
+        .and_then(|text| IptcDate::from_exif(text.trim_matches([' ', '\0']), None, None).ok())
+        .and_then(|date| date.exif_local())
+        .is_some_and(|local| local != xmp_local)
+}
+
 /// Why a date or time could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DateError {
@@ -70,6 +105,17 @@ impl fmt::Display for DateError {
 impl std::error::Error for DateError {}
 
 impl IptcDate {
+    fn exif_local(&self) -> Option<String> {
+        let (month, day, time) = (self.month?, self.day?, self.time.as_ref()?);
+        Some(format!(
+            "{:04}:{month:02}:{day:02} {:02}:{:02}:{:02}",
+            self.year,
+            time.hour,
+            time.minute,
+            time.second.unwrap_or(0)
+        ))
+    }
+
     /// Reads the XMP form (IPTC §14.2): `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, `YYYY-MM-DDThh:mm`,
     /// `YYYY-MM-DDThh:mm:ss` or `YYYY-MM-DDThh:mm:ss.s…`, each time form with or without `Z` or
     /// `±hh:mm`.
@@ -462,6 +508,83 @@ fn clock_in_range(hour: u8, minute: u8, second: Option<u8>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xmp_capture_time_reads_local_time_fraction_and_offset() {
+        let cases = [
+            (
+                " \0 2026:10:27 14:28:37.252+02:00\0 ",
+                "2026:10:27 14:28:37",
+                Some("252"),
+                Some("+02:00"),
+            ),
+            ("2026:10:27 14:28:37", "2026:10:27 14:28:37", None, None),
+            ("2026:10:27 14:28", "2026:10:27 14:28:00", None, None),
+            (
+                "2026:10:27 14:28:37Z",
+                "2026:10:27 14:28:37",
+                None,
+                Some("+00:00"),
+            ),
+            (
+                "2026:10:27 14:28:37-05:30",
+                "2026:10:27 14:28:37",
+                None,
+                Some("-05:30"),
+            ),
+        ];
+        for (text, local, fraction, offset) in cases {
+            assert_eq!(
+                XmpCaptureTime::parse(text),
+                Some(XmpCaptureTime {
+                    local: local.to_string(),
+                    fraction: fraction.map(str::to_string),
+                    offset: offset.map(str::to_string),
+                }),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn xmp_capture_time_requires_a_valid_date_and_time() {
+        for text in [
+            "2026:10:27",
+            "2026:10",
+            "",
+            "  ",
+            "0000:00:00 00:00:00",
+            "2026:13:27 14:28:37",
+            "2026-10-27T14:28:37",
+            "garbage",
+        ] {
+            assert_eq!(XmpCaptureTime::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn capture_time_is_corrected_only_if_a_readable_embedded_time_differs() {
+        let xmp = XmpCaptureTime::parse("2026:10:27 14:28:37.252+02:00").unwrap();
+        for (embedded, corrected) in [
+            (Some("2026:10:27 14:28:37"), false),
+            (Some("2026:10:27 14:28:36"), true),
+            (Some("2026:10:26 14:28:37"), true),
+            (None, false),
+            (Some(""), false),
+            (Some("    :  :     :  :  "), false),
+            (Some("0000:00:00 00:00:00"), false),
+            (Some("2026:13:27 14:28:37"), false),
+            (Some("2026:10:27 14:28:37\0"), false),
+            (Some(" 2026:10:27 14:28:37 "), false),
+            (Some(" 2026:10:27 14:28:36\0"), true),
+        ] {
+            assert_eq!(
+                capture_time_corrected(&xmp.local, embedded),
+                corrected,
+                "{embedded:?}"
+            );
+        }
+    }
 
     fn xmp(text: &str) -> IptcDate {
         match IptcDate::parse_xmp(text) {

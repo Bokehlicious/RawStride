@@ -19,7 +19,8 @@
 //!    camera position fills an absent or empty Location Created, or is added to a first entry
 //!    without coordinates (its origin kept); other coordinates in the first entry are a conflict
 //!    that XMP wins; GPS that cannot be used is reported. GPS is never written (§6.3).
-//! 5. **Date Created** (§7) is only *suggested* from DateTimeOriginal, never inserted.
+//! 5. **Date Created** (§7) is only *suggested* from the capture time (the primary XMP
+//!    DateTimeOriginal when readable, ADR 0020 C2, otherwise Exif's), never inserted.
 //!
 //! Equality ([`same_value`]) is tested on the predicted IIM value (§5.1) "or the whole XMP text, as
 //! a program that ignores the IIM limit writes it" (§5.1, T129) and, against Exif, on the shown text
@@ -66,7 +67,7 @@ const GPS_LATITUDE: &str = "exif:GPSLatitude";
 /// The largest difference, in degrees, between the camera's and a Location's latitude or
 /// longitude that still counts as the same coordinates (about 11 m; §6.7).
 const SAME_COORDINATES_DEGREES: f64 = 0.0001;
-/// Date Created, only suggested from Exif (§7).
+/// Date Created, only suggested from the capture time (§7, ADR 0020 C2).
 const DATE_CREATED: &str = "photoshop:DateCreated";
 /// Rating; a camera rating of 0 inside a RAW file counts as no rating (§4.2).
 const RATING: &str = "xmp:Rating";
@@ -102,7 +103,8 @@ pub struct IimRead {
 }
 
 /// The Exif fields the reconciliation uses, already decoded by the reader (I6). `None` when the
-/// tag is missing.
+/// tag is missing. The three capture time fields hold the primary XMP DateTimeOriginal when it is
+/// readable, with Exif's sub-seconds and offset where it has none (ADR 0020 C2, C2-Q7).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExifFields {
     pub image_description: Option<String>,
@@ -159,7 +161,8 @@ pub struct Reconciled {
     /// The values and the conflicts.
     pub metadata: Metadata,
     pub notices: Vec<Notice>,
-    /// Date Created from Exif DateTimeOriginal when the file has none (§7). Never in `metadata`.
+    /// Date Created from the capture time when the file has none (§7, ADR 0020 C2). Never in
+    /// `metadata`.
     pub suggested_date_created: Option<IptcDate>,
 }
 

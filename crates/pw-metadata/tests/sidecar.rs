@@ -1,6 +1,6 @@
 //! Tests of which file holds an image's metadata (`supports_sidecar`, `sidecar_path`,
 //! `rating_file`), and, on Windows, integration tests of the safe write keeping a sidecar's name
-//! and of the folder's batch read of ratings and `XMP-tiff:Orientation` (T230), against a real
+//! and of the folder's batch read of ratings, XMP orientation and XMP capture time, against a real
 //! ExifTool: `exiftool` on PATH, or `PW_EXIFTOOL_PL=/path/to/exiftool` (run through
 //! `perl`).
 //!
@@ -83,6 +83,7 @@ fn image_with_sidecar(dir: &Path, name: &str, attributes: Option<&str>) -> PathB
              <rdf:Description rdf:about=''\n \
              xmlns:xmp='http://ns.adobe.com/xap/1.0/'\n \
              xmlns:tiff='http://ns.adobe.com/tiff/1.0/'\n \
+             xmlns:exif='http://ns.adobe.com/exif/1.0/'\n \
              {attributes}/>\n\
              </rdf:RDF>\n\
              </x:xmpmeta>\n\
@@ -91,6 +92,51 @@ fn image_with_sidecar(dir: &Path, name: &str, attributes: Option<&str>) -> PathB
         std::fs::write(sidecar_path(&image), packet).unwrap();
     }
     image
+}
+
+/// T375: the batch read keeps local capture times alongside ratings and skips date-only XMP.
+#[cfg(windows)]
+#[test]
+fn folder_values_read_the_sidecar_capture_time() {
+    let dir = temp_dir("folder-values-capture-time");
+    let rated = image_with_sidecar(
+        &dir,
+        "rated.ARW",
+        Some("xmp:Rating='3' exif:DateTimeOriginal='2026-10-27T14:28:37.252+02:00'"),
+    );
+    let no_seconds = image_with_sidecar(
+        &dir,
+        "no-seconds.RW2",
+        Some("exif:DateTimeOriginal='2026-10-27T14:28'"),
+    );
+    let date_only = image_with_sidecar(
+        &dir,
+        "date-only.RAF",
+        Some("exif:DateTimeOriginal='2026-10-27'"),
+    );
+    let no_date = image_with_sidecar(&dir, "no-date.ARW", Some("tiff:Orientation='6'"));
+    let values = exiftool()
+        .read_folder_values(&[rated.clone(), no_seconds.clone(), date_only, no_date])
+        .unwrap();
+
+    assert_eq!(
+        values.capture_times,
+        HashMap::from([
+            (rated.clone(), "2026:10:27 14:28:37".to_string()),
+            (no_seconds, "2026:10:27 14:28:00".to_string()),
+        ])
+    );
+    assert_eq!(
+        values.ratings,
+        HashMap::from([(
+            rated,
+            Rating {
+                stars: Some(3),
+                label: None,
+            },
+        )])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// T230: the sidecars' `tiff:Orientation` of three RAW kinds is read in the batch read.

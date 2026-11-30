@@ -1,4 +1,4 @@
-# T376. ADR 0020 C2b: the sort and the filter take the XMP capture time — Blocked: waits for T375
+# T376. ADR 0020 C2b: the sort and the filter take the XMP capture time — Open
 
 - **Why:** ADR 0020 §2.6, C-Q8 and C2-Q1, C2-Q6 (answered by the owner, ADR 0020 §3.2). The sort
   by capture time and the filter's Capture Date (ADR 0022) use the XMP `exif:DateTimeOriginal`
@@ -175,3 +175,4 @@
 |---|---|---|
 | 2026-11-29 | Blocked | Added (ADR 0020 C2, C2-Q1–C2-Q10); waits for T375. |
 | 2026-11-29 | Blocked | Cold read: not doable as first written. Worked in: `capture_requests` uses a new `embedded_read` and `exif_wanted` skips a kept summary (else reads repeat every frame); the entries made where a file leaves `Loading` (`mark_ready`, `fail_loading`, `fail_added`), "one per `begin` or `add_files`"; a failing `begin` and a path `add_files` skips get entries; inactive tabs and Reload Folder stated as accepted; the status text quoted; the frame request placed; `browse.rs` (tests) added and the existing tests that need the XMP read named (point 6). Model Opus confirmed. |
+| 2026-11-30 | Open | T375 is done. |

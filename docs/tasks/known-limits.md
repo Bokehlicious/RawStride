@@ -672,6 +672,15 @@ only if it is seen in use.)
 - *One body as two cameras* (ADR 0020 C1-Q4, owner 2026-11-29): a body that writes its serial
   number in one file type and not in another (for example RAW and not JPEG) is two values in
   the filter's Camera list. Taken up again by C4's grouping by camera.
+- *An unreadable-date notice that mixes XMP and Exif* (T375's review, owner 2026-11-30): when
+  the XMP time has no sub-seconds or no zone and the Exif field used in its place (C2-Q7) is
+  malformed, Date Created gets no suggestion, and the notice shows the XMP time joined with the
+  bad Exif text as read from Exif, also for a file without an Exif DateTimeOriginal. A task only
+  if it is seen in use.
+- *An XMP capture time written as a list* (T375's review, owner 2026-11-30): in a malformed XMP
+  where `exif:DateTimeOriginal` is an array, the folder read takes the time, while the date
+  variables and the Date Created suggestion keep the Exif time, so after T376 and T377 the sort
+  and Info can differ from `{date}`. A task only if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 
