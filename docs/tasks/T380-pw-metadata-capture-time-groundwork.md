@@ -1,4 +1,4 @@
-# T380. ADR 0020 C3b: IFD0's capture time, shifting a time, and the Xiaomi JPEG warning — Blocked: waits for T379
+# T380. ADR 0020 C3b: IFD0's capture time, shifting a time, and the Xiaomi JPEG warning — Open
 
 - **Why:** ADR 0020 C3-Q1, C3-Q11, C3-Q12 (owner, 2026-11-30, §3.3; ADR 0007 D19). What T381's
   write needs in `pw-metadata`: the capture time read where the file has it, the arithmetic of a
@@ -99,3 +99,4 @@
 |---|---|---|
 | 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
 | 2026-11-30 | Blocked | Cold read: doable; the warning, the validation counts and the changed keys confirmed on a copy. Worked in: a test that `IMAGE_TAGS` asks for the tag (`tests/read.rs` added to the files); the exact blank rule, with the notice cases; the reason for the exact keys; the comments that name D17 and D18; D19 is for any file, as the others; the `level_c` tests made exact; line numbers. Model Opus confirmed. |
+| 2026-11-30 | Open | T379 is done. |

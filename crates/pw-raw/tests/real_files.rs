@@ -98,6 +98,18 @@ fn dng_preview_orientation_is_neutralized() {
 
 #[test]
 #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn xiaomi_dng_capture_time_comes_from_ifd0() {
+    for (file, expected) in [
+        ("IMG_20261026_084628.dng", "2026:10:26 08:46:28"),
+        ("IMG_20261026_091722.dng", "2026:10:26 09:17:22"),
+    ] {
+        let info = pw_raw::inspect(&test_file(file)).unwrap();
+        assert_eq!(info.date_time_original.as_deref(), Some(expected), "{file}");
+    }
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
 fn fujifilm_raf() {
     let p = test_file("_DSF4243.RAF");
     let i = pw_raw::inspect(&p).unwrap();

@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T379](T379-pw-raw-ifd0-capture-time.md) | ADR 0020 C3a: `pw-raw` reads the capture time in IFD0 | Open | Opus |
-| [T380](T380-pw-metadata-capture-time-groundwork.md) | ADR 0020 C3b: IFD0's capture time, shifting a time, the Xiaomi JPEG warning | Blocked: waits for T379 | Opus |
+| [T380](T380-pw-metadata-capture-time-groundwork.md) | ADR 0020 C3b: IFD0's capture time, shifting a time, the Xiaomi JPEG warning | Open | Opus |
 | [T381](T381-pw-metadata-writes-the-capture-time.md) | ADR 0020 C3c: `pw-metadata` writes the corrected capture time | Blocked: waits for T380 | Opus |
 | [T382](T382-worker-writes-the-capture-time.md) | ADR 0020 C3d: the metadata worker writes the capture time | Blocked: waits for T381 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |

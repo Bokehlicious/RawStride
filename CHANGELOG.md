@@ -62,6 +62,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   "Favourites" is now spelt "Favorites", and a recent folder's right-click menu also has Add
   to Favorites.
 
+### Fixed
+
+- The capture time of a DNG that stores it in its first IFD, such as the Xiaomi 17 Ultra's, is
+  read from there instead of from the embedded preview, which could be a second later.
+
 ## [0.8.0] - 2026-11-27
 
 ### Added

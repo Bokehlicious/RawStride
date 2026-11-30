@@ -132,7 +132,10 @@ pub struct ImageInfo {
     /// CameraSerialNumber (0xC62F) in IFD0. `None` when neither has a value (ADR 0020 C1-Q1).
     pub serial_number: Option<String>,
     pub lens: Option<String>,
-    /// EXIF DateTimeOriginal as stored ("YYYY:MM:DD HH:MM:SS").
+    /// DateTimeOriginal from the Exif IFD, then IFD0, then the embedded preview's Exif
+    /// when the preview is inspected. Embedded Exif also checks its Exif IFD before its IFD0.
+    /// The text ("YYYY:MM:DD HH:MM:SS") is cut at NUL and trimmed. The first nonblank value
+    /// wins, falling back to the first decoded blank when present.
     pub date_time_original: Option<String>,
     pub exposure_time: Option<ExposureTime>,
     pub f_number: Option<f64>,
@@ -621,6 +624,170 @@ pub(crate) mod tests {
         assert_eq!(serial_number_of(&jpeg).as_deref(), Some("ABC123"));
         let jpeg = jpeg_with_exif_tiff(&exif_serial_tiff(None, Some("DNG42")));
         assert_eq!(serial_number_of(&jpeg), None);
+    }
+
+    const IFD0_DIMENSIONS: [(u16, u16, u32, u32); 2] = [(0x0100, 4, 1, 4), (0x0101, 4, 1, 4)];
+    const IFD0_TIME: &str = "2026:10:26 08:46:28";
+    const EXIF_TIME: &str = "2026:10:26 08:46:29";
+    const BLANK_TIME: &str = "0000:00:00 00:00:00";
+
+    fn capture_time_tiff(
+        ifd0_time: Option<&str>,
+        exif_time: Option<&str>,
+        preview: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let exif_at = 100;
+        let mut f = vec![0u8; 192];
+        f[..8].copy_from_slice(b"II*\0\x08\0\0\0");
+        let mut ifd0 = IFD0_DIMENSIONS.to_vec();
+        if let Some(jpeg) = preview {
+            ifd0.push((0x0201, 4, 1, f.len() as u32));
+            ifd0.push((0x0202, 4, 1, jpeg.len() as u32));
+            f.extend_from_slice(jpeg);
+        }
+        // Deliberately put DateTimeOriginal before the Exif IFD pointer when both are present.
+        if let Some(time) = ifd0_time {
+            ifd0.push(ascii_entry(&mut f, 0x9003, time));
+        }
+        if let Some(time) = exif_time {
+            ifd0.push((0x8769, 4, 1, exif_at));
+            let time = ascii_entry(&mut f, 0x9003, time);
+            put_ifd(&mut f, exif_at as usize, &[time]);
+        }
+        put_ifd(&mut f, 8, &ifd0);
+        f
+    }
+
+    fn capture_time_of(data: &[u8]) -> Option<String> {
+        inspect_source(&mut SliceSource(data))
+            .unwrap()
+            .date_time_original
+    }
+
+    #[test]
+    fn tiff_capture_time_prefers_exif_ifd_then_ifd0() {
+        for (ifd0, exif, expected) in [
+            (Some(IFD0_TIME), None, Some(IFD0_TIME)),
+            (None, Some(EXIF_TIME), Some(EXIF_TIME)),
+            (Some(IFD0_TIME), Some(EXIF_TIME), Some(EXIF_TIME)),
+            (Some(IFD0_TIME), Some(BLANK_TIME), Some(IFD0_TIME)),
+            (Some(IFD0_TIME), Some("    "), Some(IFD0_TIME)),
+            (Some("0:0"), Some(BLANK_TIME), Some(BLANK_TIME)),
+            (Some("  text\0ignored  "), None, Some("text")),
+            (None, None, None),
+        ] {
+            let tiff = capture_time_tiff(ifd0, exif, None);
+            assert_eq!(
+                capture_time_of(&tiff).as_deref(),
+                expected,
+                "{ifd0:?}, {exif:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiff_capture_time_ignores_subifd_and_ifd1_tags() {
+        for subifd in [true, false] {
+            let mut tiff = capture_time_tiff(None, None, None);
+            let time = ascii_entry(&mut tiff, 0x9003, IFD0_TIME);
+            let secondary = 100u32;
+            put_ifd(&mut tiff, secondary as usize, &[time]);
+            if subifd {
+                let mut ifd0 = IFD0_DIMENSIONS.to_vec();
+                ifd0.push((0x014A, 4, 1, secondary));
+                put_ifd(&mut tiff, 8, &ifd0);
+            } else {
+                let next_ifd = 8 + 2 + 12 * IFD0_DIMENSIONS.len();
+                tiff[next_ifd..next_ifd + 4].copy_from_slice(&secondary.to_le_bytes());
+            }
+            assert_eq!(capture_time_of(&tiff), None, "SubIFD: {subifd}");
+        }
+    }
+
+    #[test]
+    fn tiff_capture_time_uses_first_nonblank_exif_ifd() {
+        let mut tiff = capture_time_tiff(None, Some(BLANK_TIME), None);
+        let mut ifd0 = IFD0_DIMENSIONS.to_vec();
+        ifd0.extend([
+            (0x8769, 4, 1, 100),
+            (0x8769, 4, 1, 130),
+            (0x8769, 4, 1, 160),
+        ]);
+        put_ifd(&mut tiff, 8, &ifd0);
+        let second = ascii_entry(&mut tiff, 0x9003, EXIF_TIME);
+        put_ifd(&mut tiff, 130, &[second]);
+        let third = ascii_entry(&mut tiff, 0x9003, IFD0_TIME);
+        put_ifd(&mut tiff, 160, &[third]);
+        assert_eq!(capture_time_of(&tiff).as_deref(), Some(EXIF_TIME));
+    }
+
+    #[test]
+    fn tiff_capture_time_uses_preview_after_ifd0() {
+        let jpeg = jpeg_with_exif_tiff(&capture_time_tiff(None, Some(EXIF_TIME), None));
+        for (ifd0, expected) in [
+            (Some(IFD0_TIME), IFD0_TIME),
+            (None, EXIF_TIME),
+            (Some(BLANK_TIME), EXIF_TIME),
+        ] {
+            let tiff = capture_time_tiff(ifd0, None, Some(&jpeg));
+            assert_eq!(capture_time_of(&tiff).as_deref(), Some(expected));
+        }
+
+        let jpeg = jpeg_with_exif_tiff(&capture_time_tiff(Some(EXIF_TIME), None, None));
+        let tiff = capture_time_tiff(Some(IFD0_TIME), None, Some(&jpeg));
+        assert_eq!(capture_time_of(&tiff).as_deref(), Some(IFD0_TIME));
+
+        let jpeg = jpeg_with_exif_tiff(&capture_time_tiff(None, Some("0:0"), None));
+        let tiff = capture_time_tiff(Some(BLANK_TIME), None, Some(&jpeg));
+        assert_eq!(capture_time_of(&tiff).as_deref(), Some(BLANK_TIME));
+    }
+
+    #[test]
+    fn missing_or_blank_capture_time_alone_does_not_read_preview_exif() {
+        let jpeg = jpeg_with_exif_tiff(&capture_time_tiff(None, Some(EXIF_TIME), None));
+        for expected in [None, Some(BLANK_TIME)] {
+            let mut tiff = capture_time_tiff(None, None, None);
+            let exposure_at = tiff.len() as u32;
+            tiff.extend_from_slice(&[1, 0, 0, 0, 60, 0, 0, 0]);
+            let mut exif = vec![(0x829A, 5, 1, exposure_at)];
+            if let Some(time) = expected {
+                exif.push(ascii_entry(&mut tiff, 0x9003, time));
+            }
+            put_ifd(&mut tiff, 100, &exif);
+            let mut ifd0 = IFD0_DIMENSIONS.to_vec();
+            ifd0.push(ascii_entry(&mut tiff, 0x010F, "Camera"));
+            ifd0.extend([
+                (0x0201, 4, 1, tiff.len() as u32),
+                (0x0202, 4, 1, jpeg.len() as u32),
+                (0x8769, 4, 1, 100),
+            ]);
+            put_ifd(&mut tiff, 8, &ifd0);
+            tiff.extend_from_slice(&jpeg);
+            assert_eq!(capture_time_of(&tiff).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn rw2_capture_time_can_come_from_the_preview() {
+        let jpeg = jpeg_with_exif_tiff(&capture_time_tiff(None, Some(EXIF_TIME), None));
+        let mut rw2 = b"IIU\0\x08\0\0\0".to_vec();
+        rw2.resize(64, 0);
+        let preview = (0x002E, 7, jpeg.len() as u32, rw2.len() as u32);
+        put_ifd(&mut rw2, 8, &[preview]);
+        rw2.extend_from_slice(&jpeg);
+        assert_eq!(capture_time_of(&rw2).as_deref(), Some(EXIF_TIME));
+    }
+
+    #[test]
+    fn jpeg_capture_time_prefers_exif_ifd_then_ifd0() {
+        for (exif, expected) in [
+            (None, IFD0_TIME),
+            (Some(BLANK_TIME), IFD0_TIME),
+            (Some(EXIF_TIME), EXIF_TIME),
+        ] {
+            let jpeg = jpeg_with_exif_tiff(&capture_time_tiff(Some(IFD0_TIME), exif, None));
+            assert_eq!(capture_time_of(&jpeg).as_deref(), Some(expected));
+        }
     }
 
     /// Prints the Exif colour space of every file in `PW_TESTDATA` that `pw-raw` lists; asserts

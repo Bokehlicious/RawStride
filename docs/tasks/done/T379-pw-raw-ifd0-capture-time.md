@@ -1,4 +1,4 @@
-# T379. ADR 0020 C3a: `pw-raw` reads the capture time in IFD0 — Open
+# T379. ADR 0020 C3a: `pw-raw` reads the capture time in IFD0 — Done
 
 - **Why:** ADR 0020 C3-Q1 (owner, 2026-11-30, §3.3). A Xiaomi 17 Ultra DNG has its DateTimeOriginal
   (0x9003) in IFD0 and no Exif IFD. `pw_raw::inspect` does not read it there and takes the time of
@@ -66,3 +66,5 @@
 | 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
 | 2026-11-30 | Blocked | Cold read: doable with the named files. Worked in: a time blank in every source stays as stored (the point making it `None` would have changed Info, without a decision); which Exif IFD and when the preview is read; one exact "blank" helper; the test helper without an Exif IFD, the SubIFD and IFD1 cases and the unsorted JPEG; how the ignored tests are run; the import. Model Opus confirmed. |
 | 2026-11-30 | Open | Chain review (T379–T382): the order is right, each task leaves a working tree, and the written value reads back the same in the folder read, `read.rs` and T381. Worked in: T381 a TIFF sample, `exif_time` by T380's rule, XMP trimmed, what a retry is; T380 the independent review; ADR 0007 §6.3's exception; ADR 0020 §2.3. For C4 and C5 (in their plan rows): the kept embedded times, a fixed `expected`, the embedded reader's order, the waits and the texts. |
+| 2026-11-30 | Ready for review | Implemented capture-time precedence with seven unit tests and a real-file test covering both Xiaomi DNGs. The ordinary check was all OK (3131 passed, 119 ignored). The full ignored run passed 118 tests including the Xiaomi test. The filter timing test passed on rerun with `PW_FILTER_TIMING_DIR` set to the configured RAW folder. |
+| 2026-11-30 | Done | Reviewed: done as written, no change by the reviewer. `check.ps1` run again by the reviewer: all OK (3131 passed, 0 failed, 119 ignored); the 7 ignored `pw-raw` real-file tests passed; the full ignored run was not repeated. The time `pw-raw` reads equals ExifTool's (the Exif IFD's, otherwise IFD0's) for all 79 files directly in `PW_TESTDATA`; five mutations of `tiff.rs` were each caught by the new tests. The filter timing test needs `PW_FILTER_TIMING_DIR` (`docs/test-inventory.md`), nothing to do with this task. No leftovers; no hand check of its own (after C5). |

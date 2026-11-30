@@ -212,6 +212,16 @@ fn serial_text(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.chars().all(|c| c == '0'))
 }
 
+/// Keeps the first nonblank time, or the first decoded blank if there is no nonblank time.
+fn prefer_capture_time(time: &mut Option<String>, candidate: Option<String>) {
+    let is_blank = |text: &str| text.chars().all(|c| matches!(c, ' ' | '0' | ':' | '\0'));
+    if let Some(candidate) = candidate
+        && (time.is_none() || (time.as_deref().is_some_and(is_blank) && !is_blank(&candidate)))
+    {
+        *time = Some(candidate);
+    }
+}
+
 /// Whether the Interoperability IFD at `off` has InteroperabilityIndex "R03" (DCF: Adobe RGB).
 /// An IFD that cannot be read counts as no.
 fn interop_is_r03<S: Source>(p: &mut Parser<'_, S>, off: u32) -> bool {
@@ -241,8 +251,8 @@ fn read_exif_ifd<S: Source>(p: &mut Parser<'_, S>, off: u32, info: &mut ImageInf
                 info.f_number = p.rational(e).and_then(|(n, d)| ratio(n, d));
             }
             ISO if info.iso.is_none() => info.iso = p.uint(e, 0).filter(|&v| v > 0),
-            DATE_TIME_ORIGINAL if info.date_time_original.is_none() => {
-                info.date_time_original = p.ascii(e);
+            DATE_TIME_ORIGINAL => {
+                prefer_capture_time(&mut info.date_time_original, p.ascii(e));
             }
             EXPOSURE_BIAS if info.exposure_bias.is_none() => {
                 info.exposure_bias = p
@@ -290,10 +300,12 @@ pub(crate) fn fill_from_exif_tiff<S: Source>(
         return;
     };
     let had_orientation = info.orientation != 1;
+    let mut ifd0_time = None;
     for e in &entries {
         match e.tag {
             MAKE if info.make.is_none() => info.make = p.ascii(e),
             MODEL if info.model.is_none() => info.model = p.ascii(e),
+            DATE_TIME_ORIGINAL => prefer_capture_time(&mut ifd0_time, p.ascii(e)),
             ORIENTATION if !had_orientation => {
                 if let Some(o) = p.uint(e, 0) {
                     info.orientation = o as u16;
@@ -307,6 +319,7 @@ pub(crate) fn fill_from_exif_tiff<S: Source>(
             _ => {}
         }
     }
+    prefer_capture_time(&mut info.date_time_original, ifd0_time);
 }
 
 /// Absolute offset and length of the Exif thumbnail (IFD1's `JPEGInterchangeFormat` and
@@ -358,6 +371,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
     let mut candidates: Vec<(u64, u64, String)> = Vec::new();
     let mut raw_dims: Option<(u32, u32)> = None;
     let mut exif_offsets = Vec::new();
+    let mut ifd0_time = None;
     let mut camera_serial_number = None;
     let mut pana = [None::<u32>; 8];
     // Size of IFD0's image; for plain TIFF files this is the image itself.
@@ -408,6 +422,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
                 }
                 MAKE if is_ifd0 => info.make = p.ascii(e),
                 MODEL if is_ifd0 => info.model = p.ascii(e),
+                DATE_TIME_ORIGINAL if is_ifd0 => prefer_capture_time(&mut ifd0_time, p.ascii(e)),
                 CAMERA_SERIAL_NUMBER if is_ifd0 => camera_serial_number = p.ascii(e),
                 ORIENTATION if is_ifd0 => {
                     if let Some(o) = p.uint(e, 0) {
@@ -470,6 +485,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
     for off in exif_offsets {
         read_exif_ifd(&mut p, off, &mut info);
     }
+    prefer_capture_time(&mut info.date_time_original, ifd0_time);
 
     if format == Format::Panasonic {
         let g = |t: u16| pana[usize::from(t)];

@@ -384,3 +384,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T375](T375-pw-metadata-xmp-capture-time.md) | ADR 0020 C2a: `pw-metadata` reads the XMP capture time |
 | [T376](T376-shell-sort-and-filter-xmp-capture-time.md) | ADR 0020 C2b: the sort and the filter take the XMP capture time |
 | [T377](T377-info-corrected-capture-time.md) | ADR 0020 C2c: Info shows the corrected capture time |
+| [T379](T379-pw-raw-ifd0-capture-time.md) | ADR 0020 C3a: `pw-raw` reads the capture time in IFD0 |
