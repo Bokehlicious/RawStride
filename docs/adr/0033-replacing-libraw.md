@@ -1,0 +1,100 @@
+# ADR 0033: Replacing LibRaw (and libjpeg-turbo) with Rust code
+
+- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is decided, built or installed by
+  this ADR. Its first step is a **measurement** (Y0); the rest waits for its result. Not placed in
+  the plan (§6).
+- Date: 2026-11-30
+- Related:
+  - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2.4 (LibRaw under LGPL-2.1,
+    linked statically): both would change in part;
+  - ADR 0006 (the RAW rendering pipeline): the decode, the region render, the stop, the memory
+    figures; `docs/analyses/2026-11-04-m2-libraw-decode.md`;
+  - ADR 0008 (image presentation): the JPEG decoders, zune-jpeg against libjpeg-turbo (§P0 and
+    the matrix of 2026-11-05);
+  - ADR 0016 (colour management) and ADR 0027 (display adjustments): they use what the decoder
+    delivers (white balance, statistics, exposure);
+  - `pw-imagecheck` (ADR 0007 §9.3 point 4): the DNG image check unpacks the RAW data with LibRaw;
+  - `docs/libraw-build.md` (the build: vcpkg, OpenMP, `vcomp140.dll`);
+  - ADR 0032 (replacing ExifTool) and ADR 0034 (platforms and the interface): the reasons beyond
+    this ADR, Linux (an Android version is a backlog item);
+  - `requirements-image-viewer.md` (V1–V8): the speed and memory targets any new decoder must keep.
+
+## 1. Context
+
+- `pw-libraw` (a C++ shim and a safe Rust API) decodes RAW files for the full-size preview, the
+  region render (a zoomed part), the half-size render, statistics and white balance. LibRaw is
+  built through vcpkg with OpenMP, and linked statically (LGPL-2.1, ADR 0002).
+- `pw-libjpeg` wraps libjpeg-turbo for JPEG; zune-jpeg was measured to be 15–20 % slower and
+  single-threaded (ADR 0008).
+- `pw-imagecheck` uses LibRaw to prove that a DNG written by the safe write still unpacks (96–99 %
+  of that check's time, ADR 0007 §9.7).
+- **The owner's reasons (2026-11-30):** a pure Rust program is easier to build for Windows, Linux
+  and a possible Android version (no vcpkg, MSVC runtime DLLs or C++ shim), and a Rust decoder might be faster. Both
+  must be **measured**, not assumed: LibRaw is highly optimised C++ and uses all cores through
+  OpenMP.
+- **What LibRaw does that a decoder crate may not:** besides unpacking the RAW data it
+  **demosaics** (PPG; X-Trans needs its own algorithm), applies the white balance and the camera
+  matrices, and reports damaged files. A Rust "raw decoder" such as `rawler` (LGPL-2.1, from the
+  DNGLab project) is first of all a decoder of the RAW data and its metadata; its demosaic and
+  development steps, if any, are less proven. RawStride's own demosaic would be new code.
+- **Where the culling work happens:** import and culling use the **embedded JPEG** of the RAW
+  file, not LibRaw (ADR 0003). A possible Android version (backlog) would also need only that.
+  LibRaw matters for the full-size preview, the zoom, the histogram and the marks, and
+  for the DNG check.
+
+## 2. The proposal
+
+1. **Measure first (Y0).** Compare the decoders on the owner's files, with the build that exists
+   (`tools/raw-decode-bench`): time per image on one thread and on all threads, peak memory, the
+   quality of the result (a pixel difference against LibRaw's, and the owner's eye), and which of
+   the owner's cameras are supported at all. Nothing else is decided before this result.
+2. **A seam.** The RAW engine behind one trait (decode, region, half-size, statistics, stop,
+   damage), so that LibRaw and a Rust engine can run side by side and be compared by tests.
+3. **Replace by use:** the DNG check and the damage detection first (they need unpacking, not
+   demosaicing), then the previews if Y0 shows the result is as good.
+4. **Remove LibRaw** from `vcpkg.json`, the packages and the notices when the Rust engine has been
+   hand-checked on every camera of the owner, and one release has run with both.
+
+## 3. Steps (proposed)
+
+| # | Step | Result |
+|---|---|---|
+| Y0 | The measurement on the owner's files (§2.1) | An analysis document; no decision |
+| Y1 | A trait around the RAW engine and the check | Same behaviour |
+| Y2 | The DNG image check and the damage detection with the Rust unpack | `pw-imagecheck` without LibRaw's unpack |
+| Y3 | Demosaic, white balance and matrices in Rust, per sensor type (Bayer, X-Trans) | Only if Y0 allows |
+| Y4 | The JPEG decoder: the same measurement for zune-jpeg against libjpeg-turbo | One decision |
+| Y5 | A period with both, then LibRaw (and libjpeg-turbo, if chosen) removed | No vcpkg, no OpenMP DLL |
+
+## 4. Questions
+
+| # | Question | Proposal |
+|---|---|---|
+| Q-R1 | **What is the goal?** Speed, a simpler build, Linux, or all three? | The owner's list (§1); the measurement tells which is reachable. A simpler build is worth some loss only if V1–V8 still hold |
+| Q-R2 | **The acceptance of Y0:** which numbers decide? | The targets of `requirements-image-viewer.md` (V1–V8) and the measured baseline of LibRaw (ADR 0006: unpack about 0.32 s, a tile about 0.06 s, 170–280 MB while a tile or a half-size image is processed); a Rust engine must be **no slower and no larger**, or the owner accepts the difference with the figures in front of them |
+| Q-R3 | **Quality:** how is "the same picture" judged? | A numeric difference of the demosaiced image against LibRaw's per camera, then the owner's own look at a few files (sharp edges, X-Trans colour, noise); the owner's judgement decides |
+| Q-R4 | **Cameras:** which must work? | Every camera in the owner's test data (Sony, Panasonic, Fujifilm incl. X-Trans, Ricoh DNG, Olympus/OM, Canon, Xiaomi DNG as in ADR 0008). A camera a crate does not know is a refusal with a clear text, never a wrong picture; a fallback to LibRaw during the trial period |
+| Q-R5 | **Whose demosaic?** | Y0 says what `rawler` offers. If it is not enough, a demosaic of our own is a separate ADR with its own measurement; **X-Trans** is the hard case (the owner's Fujifilm files) |
+| Q-R6 | **Damage detection** (ADR 0006 §"damaged files": cut data, corrupt data) | The same tests (`pw-imagecheck`'s damaged copies) must pass with the Rust unpack before it replaces LibRaw's. Edge: other kinds of damage (a wrong tile offset) that the earlier measurement did not cover (ADR 0007 §9.7) |
+| Q-R7 | **Threads:** OpenMP is replaced by what? | `rayon` or own threads; measured in Y0 (ADR 0006's four-decoders finding must still hold) |
+| Q-R8 | **Stop:** the RAW call that can be stopped (ADR 0027 W5, T327) | A Rust engine can be stopped between rows or tiles; checked in Y0 against the 220–350 ms of LibRaw's stop |
+| Q-R9 | **The JPEG decoder (Y4):** libjpeg-turbo (C, vcpkg, 15–20 % faster, multithreaded) or zune-jpeg (pure Rust, single-threaded)? | Measured again; for Linux (and a possible Android) the pure Rust one removes a native build, for Windows the speed may decide. The two can differ per platform only if the owner accepts that |
+| Q-R10 | **Licences:** `rawler` is LGPL-2.1, as LibRaw; is that compatible with `GPL-3.0-or-later` (AGENTS §8)? | Checked before Y1, for the crate and every crate it brings, with the owner's approval of each new dependency (AGENTS §3) |
+| Q-R11 | **Colour:** ADR 0016's chain starts from LibRaw's output | The camera matrices and white balance of the Rust engine are compared with LibRaw's in Y0; a difference is a colour regression and is shown to the owner |
+| Q-R12 | **The trial period** (Y5) | One release with both and a switch, as in ADR 0032 Q-E11; its length is the owner's |
+| Q-R13 | **Documents:** ADR 0001, ADR 0002 §2.4, ADR 0006, `docs/libraw-build.md` and the notices change at each step's Done | Yes, by the reviewer |
+
+## 5. Risks
+
+- **A worse picture or a slower preview** are the risks the owner feels directly; that is why
+  Y0 comes first and the old engine stays during the trial.
+- **A new camera** is supported by a crate only when its maintainers add it; LibRaw is updated
+  often. Y0 notes how active each project is.
+- **Memory** of a Rust demosaic must be kept near LibRaw's tile approach (ADR 0006).
+
+## 6. Not decided
+
+- Whether LibRaw is replaced at all: only Y0 can say. The ADR is useful as a plan even if the
+  answer is "only the DNG check", or "not on Windows".
+- **Where it goes in the plan:** the owner's decision. Y0 can be done at any time, since it
+  changes no code; Y1 onward belongs after ADR 0032's X1 or independent of it.

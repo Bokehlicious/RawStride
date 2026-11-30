@@ -13,6 +13,23 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
+- **An Android version** (owner, 2026-11-30; taken out of ADR 0034 the same day, for the owner to
+  think over). The wish: a complement on journeys, on the owner's **existing** Android device
+  (no new hardware; phone or tablet not yet said): **import** from a card, a **quick cull**
+  (Rejected, stars, colour), metadata if it is not too hard, and a **simple edit of a single RAW
+  image in the field, shared at once as a JPEG** (the engine of ADR 0033, or a
+  ready-made open-source one, is the candidate). Notes from the discussion: the cull uses the embedded JPEG, not a RAW
+  decode; ratings and the template go to XMP sidecars (needs ADR 0032 X2–X3); embedded writing
+  in JPEG, TIFF and DNG is left out; a JPEG made for sharing is a new file, so ADR 0007 §9's risks
+  do not apply to it (it needs a JPEG writer, ADR 0032 X6); file access on Android (an all-files
+  permission or the system's document access) decides whether import is possible and how fast;
+  the interface must be designed for touch, with no hover, right-click or shortcuts, and is a
+  separate small app over the same core (technology to choose: Slint, egui, Compose or Qt; a
+  spike first); the Rust core must build for `aarch64-linux-android` without ExifTool and
+  LibRaw (ADR 0032, ADR 0033); a full demosaic's memory and time on the device and the GPU
+  (Vulkan) are not measured. **Alternatives to weigh first:** a Windows tablet or a small laptop
+  with today's RawStride (touch support is a far smaller task); existing Android RAW editors and
+  the camera's own transfer of JPEGs. The owner's decision before any ADR.
 - **The library tree's top level and icons** (owner, 2026-11-29, after T364's hand check; ADR
   0017 §6.7 U17-Q4–U17-Q7): Desktop, Pictures, Documents, Downloads, the user's folder and This
   PC above the drives; icons drawn by RawStride's own code (grey, or a muted yellow for folders);
@@ -155,6 +172,20 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Technical work
 
+- **The speed of an import of thousands of images with metadata** (owner, 2026-11-30, in the
+  discussion of ADR 0032–0034; picked up when the owner chooses). The owner sometimes imports
+  thousands of images that get the template in the same pass. What is known:
+  `docs/analyses/2026-11-21-metadata-write-time.md` and ADR 0007 §9.6–§9.7: the time of an
+  embedded write is the safe write (a complete copy, then readings with a SHA-256 of the image
+  data), not ExifTool's start; a RAW with a sidecar is about 0.06 s; four ExifTool processes
+  write a batch 3.5 times as fast as one (T267, warm cache; a memory card, a network share and a
+  hard disk were not measured); a larger file costs more (3.8 s for a 177 MB TIFF). Replacing
+  ExifTool or LibRaw does not by itself make this faster (ADR 0032 §2.2, ADR 0033). First step
+  would be a **measurement of a real import** of a few hundred images (card to disk, copy,
+  template, checks), to see which part is the largest: the copy, the template writes, the
+  checks, or the thumbnails. Then the owner decides whether the safe write's checks can be made
+  cheaper without proving less, whether the number of processes should depend on the disk, or
+  whether the template is written to RAW files' sidecars only during the import.
 - **A stop that LibRaw feels sooner: `setCancelFlag()`** (T327, 2026-11-25; ADR 0027 W5-Q1): the
   progress handler is asked only between LibRaw's stages, so a stop takes 220–350 ms on a
   whole-image PPG render of an ARW and up to 1.3 s on an X-Trans RAF (its demosaic has no ask).
