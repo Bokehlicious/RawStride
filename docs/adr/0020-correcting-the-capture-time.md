@@ -194,6 +194,9 @@ TIFFs gave only accepted warnings (D17, D18).
 | C3-Q15 | A batch cut off (found by the chain review; answered 2026-11-30) | A new command after the times are read again is a new shift: after a crash some images are shifted and some are not, and marking them all again shifts the done ones twice. A known limit; no journal of the batch. When the program is closed during a batch, C5's summary names the images not done |
 | C3-Q16 | Two RAWs with one basename (`TN1.ARW`, `TN1.NEF`; answered 2026-11-30) | They share a sidecar, so both are left out of the shift and named in the window (C4). That the folder read gives the sidecar's time to only one of them is a known limit. RAW+JPEG and RAW+DNG are not concerned |
 | C3-Q17 | Shifting back (answered 2026-11-30) | Accepted that it does not always restore everything (§2.7): a known limit, since avoiding it needs the original kept (C-Q9) |
+| C3-Q18 | A Date Created in the XMP that is a list, a malformed form (found by T381's second cold read; answered 2026-11-30) | Left, and named, also when IIM or a RAW's camera XMP gives a value; the rest is written. Writing it makes ExifTool answer a warning the safe write refuses, so the whole shift would fail |
+| C3-Q19 | An XMP date with a qualifier (`rdf:value` and another field; as C3-Q18) | Counts as malformed: the image is refused as unsupported for `exif:DateTimeOriginal`; `exif:DateTimeDigitized` and `xmp:CreateDate` are left; Date Created is left, and named. ExifTool 13.64 writes a second element, keeps the old time and gives no warning |
+| C3-Q20 | `Z` and a given `+00:00` (as C3-Q18) | The same zone: `Z` is kept, and nothing is written for the zone's sake |
 
 ## 4. Steps
 

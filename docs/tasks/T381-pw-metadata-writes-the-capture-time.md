@@ -1,6 +1,6 @@
 # T381. ADR 0020 C3c: `pw-metadata` writes the corrected capture time — Open
 
-- **Why:** ADR 0020 §2.3–§2.5, §2.7 and C3-Q2–C3-Q10, C3-Q12, C3-Q13 (owner, 2026-11-30, §3.3). One
+- **Why:** ADR 0020 §2.3–§2.5, §2.7 and C3-Q2–C3-Q10, C3-Q12, C3-Q13, C3-Q18–C3-Q20 (owner, 2026-11-30, §3.3). One
   image's capture time is shifted, its zone set, and the fields that follow it written, in one safe
   write. Third task of the chain T379 → T380 → T381 → T382; T382 gives it to the worker.
 - **What the reviewer checked (2026-11-30):**
@@ -29,9 +29,9 @@
     ExifVersion, ComponentsConfiguration and ColorSpace; both would be refused.
 - **Crates:** `pw-metadata`, and a test in `pw-imagecheck`. **Files:**
   `crates/pw-metadata/src/capture_time.rs` (new), `crates/pw-metadata/src/lib.rs`
-  (`pub mod capture_time;` and `pub use` of the two types), `crates/pw-metadata/src/read.rs`,
+  (`pub mod capture_time;` and `pub use` of point 1's three types), `crates/pw-metadata/src/read.rs`,
   `crates/pw-metadata/src/edit.rs` (`has_open_conflict` becomes `pub(crate)`),
-  `crates/pw-metadata/src/date.rs` (the visibility of `exif_local`, `parse_offset` and
+  `crates/pw-metadata/src/date.rs` (the visibility of `exif_local`, `parse_offset` and, as needed,
   `offset_text`, and the module comment), `crates/pw-metadata/src/write_plan.rs` (doc comments only,
   about lines 28 and 688: DateTimeOriginal is never written "except by `capture_time.rs`"),
   `crates/pw-metadata/tests/capture_time.rs` (new), `crates/pw-imagecheck/tests/real_files.rs`,
@@ -56,7 +56,9 @@
   3. **The read:** once, the objects `read_metadata_with_values` reads, plus, for the image,
      `-ExifIFD:CreateDate`, `-ExifIFD:OffsetTimeDigitized` and `-ExifIFD:ExifVersion` (only in this
      read, so other reads stay as they are). Split `read_metadata_with_values` so both use the same
-     code; no second ExifTool call per file. The **primary XMP** is a RAW's sidecar (none: no XMP)
+     code; no second ExifTool call per file. The shared part is a `pub(crate)` function that takes the
+     extra image arguments and gives the kind, the file's object, the sidecar's object (if any) and
+     `(MetadataRead, VariableValues)`; `exif_text` becomes `pub(crate)`. The **primary XMP** is a RAW's sidecar (none: no XMP)
      and the file's own XMP otherwise; the camera XMP inside a RAW is never used here. Exif keys
      are read exactly, with surrounding spaces and NULs trimmed; a missing, blank or zero value
      counts as no time.
@@ -66,11 +68,17 @@
        `exif_time` (C3-Q3). When neither reads: `NoCaptureTime`.
      - `old != expected` (also an `expected` in another form): `Changed { found: old }` (C3-Q2). So
        a retry **with the same `expected`** never shifts twice (C3-Q13).
+     - **A malformed XMP date** (C3-Q18, C3-Q19): a value that is not a JSON string, or a string
+       beside a key in the same object that is the tag's key followed by an ASCII upper-case letter
+       (a qualifier, as `xmp_present` in `read.rs` finds one; `XMP-exif:DateTimeOriginalNote`). It
+       gives no time; ExifTool would keep the old time beside the new one, without a warning.
      - A shift of 0 without a zone: `Unchanged` (C3-Q12), whatever the forms hold.
      - Then `new = shift_local(old, shift_seconds)`; `None`: `OutOfRange` (C3-Q12).
      - XMP dates are read with `IptcDate::parse_exiftool`, trimmed of spaces and NULs as
        `XmpCaptureTime::parse` does, and keep their own `Zone`: `Z` stays `Z`
-       in every XMP value written (`XmpCaptureTime` would make it `+00:00`). SubSecTimeOriginal and
+       in every XMP value written (`XmpCaptureTime` would make it `+00:00`). `Z` and `+00:00` are the
+       same zone in every comparison of zones or values below (C3-Q20): a given `+00:00` leaves a
+       `Z` as it is. SubSecTimeOriginal and
        OffsetTimeOriginal are read one by one: a bad one counts as missing and is no error.
   4. **What is written.** "Already there" compares parsed values (for XMP), or trimmed texts (Exif);
      a value without seconds equals one with `:00`. An argument whose value is already there is left
@@ -79,7 +87,9 @@
      - **Exif** (JPEG, TIFF, DNG; never a RAW): `ExifIFD:DateTimeOriginal` and
        `IFD0:DateTimeOriginal`, each when its key exists, also with a blank or different value,
        become `new`; a missing one is not created (C3-Q5).
-     - **XMP `exif:DateTimeOriginal`**, as `YYYY:MM:DD hh:mm:ss[.fraction][zone]`. A RAW's sidecar
+     - **XMP `exif:DateTimeOriginal`**, as `YYYY-MM-DDThh:mm:ss[.fraction][zone]`
+       (`IptcDate::to_xmp`, like every XMP value here; measured: ExifTool 13.64 stores it as it stores
+       its own form). A RAW's sidecar
        gets it (made when missing, C3-Q4) when `new` differs from `old`, or a zone is given that is
        not the one in use (the XMP value's, otherwise a valid Exif OffsetTimeOriginal); otherwise
        nothing, so a RAW without anything to change gets no sidecar (C3-Q12). Another file gets it
@@ -87,9 +97,9 @@
        fraction and the zone are the XMP value's own when it was readable; for a RAW a missing one
        comes from Exif SubSecTimeOriginal and OffsetTimeOriginal, and so they do for a value that is
        created or was not readable. A given zone replaces the zone.
-     - **A list:** when the primary XMP's `exif:DateTimeOriginal` is there but is not a JSON string
-       (a malformed XMP, for example an rdf:Seq), ExifTool cannot write it without a warning the safe
-       write refuses: the call is `EditError::Unsupported` (the XMP capture time is malformed),
+     - **Malformed:** when the primary XMP's `exif:DateTimeOriginal` is malformed (point 3: an
+       rdf:Seq, a qualifier), ExifTool cannot write it without a warning the safe write refuses, or
+       writes a second element silently: the call is `EditError::Unsupported` (the XMP capture time is malformed),
        after the `Changed` and `OutOfRange` checks, and nothing is written.
      - **OffsetTimeOriginal** (JPEG, TIFF, DNG, only with a zone given, C3-Q8): written when
        `ExifIFD:OffsetTimeOriginal` exists, or when the file has a DateTimeOriginal key in the Exif
@@ -100,14 +110,15 @@
        `exif:DateTimeDigitized` and `xmp:CreateDate`. Each **follows** when it exists and its date
        and local time, to the second, equal `old` or `exif_time`, also when its own argument is left
        out because the time is already there; otherwise it is untouched. An XMP value without
-       seconds, without a time or not a string is not equal. It becomes `new` with its own fraction
+       seconds, without a time or malformed is not equal. It becomes `new` with its own fraction
        and zone. With a zone given: a following XMP value that has a zone gets the given one, and
        `ExifIFD:OffsetTimeDigitized`, when it exists and is not blank and CreateDate follows, too.
        None is ever created.
      - **Date Created** (C3-Q9), `photoshop:DateCreated` in `read.reconciled.metadata`, also a value
        that comes from IIM or from a RAW's camera XMP (it is then written to the sidecar): no value
-       → `NotPresent`, but `Left` when the reconciliation has a `Notice::Unreadable` for it from the
-       primary XMP (also when IIM gave a value). A value with an `Open` conflict, without seconds,
+       → `NotPresent`, but `Left` when the reconciliation has a `Notice::Unreadable` or `Notice::Refused` for it from
+       the primary XMP, or when it has a qualifier there (point 3), also when IIM or a RAW's camera XMP
+       gave a value (C3-Q18, C3-Q19). A value with an `Open` conflict, without seconds,
        without a time, or whose date and local time differ from `old` → `Left` (untouched).
        Otherwise `Moved`: it becomes `new` with its own fraction, and the given zone when one is
        given (also when it has none), otherwise its own. It is compared with the old `IptcDate` by
@@ -125,19 +136,29 @@
      ExifTool, so it is unit-tested. It is kept apart from ExifTool's wording, so that ADR 0032
      (replacing ExifTool; its trial period Q-E11 runs both backends) can swap the two ends without
      touching the rules:
-     - **In:** a small struct of the read fields (for example `CaptureFields`: the Exif IFD's and
-       IFD0's DateTimeOriginal, CreateDate, the sub-seconds and offsets, ExifVersion, the primary
-       XMP's three dates, which keys exist), filled by one small function from ExifTool's JSON
-       objects. The rules never see a JSON key.
-     - **Out:** a neutral `Vec<FieldEdit>` (`FieldEdit { group, tag, value }`, with the group and
-       tag as the writer names them, such as `ExifIFD` / `DateTimeOriginal`), not finished
-       `-GROUP:TAG=value` strings. One small function turns the list into the arguments appended to
-       the `WritePlan`. The unit tests of point 4's bullets assert on the `FieldEdit` list.
+     - **In:** a small struct of the read fields (for example `CaptureFields`): whether the file is a
+       RAW; the Exif IFD's and IFD0's DateTimeOriginal, CreateDate, the sub-seconds and offsets and
+       ExifVersion, each `Option<String>` (trimmed; `Some("")` is a key that exists and is blank);
+       the primary XMP's three dates, each missing, a text or malformed (an enum); Date Created's
+       `Option<IptcDate>`, whether it has an `Open` conflict, and whether it must be left (point 4).
+       One small function fills it from ExifTool's JSON objects and the `MetadataRead`. The rules
+       never see a JSON key.
+     - **Out:** an enum: a stop with its report (`NoCaptureTime`, `Changed`, `Unchanged`,
+       `OutOfRange`); malformed (the caller makes the `EditError`); or a write with `old`, `new`,
+       `edits: Vec<FieldEdit>`, the `DateCreatedChange`, and the `Option<IptcDate>` to set. It is
+       `Unchanged` when `edits` is empty and there is no date to set. **Date Created is never a
+       `FieldEdit`:** the caller sets it and calls `write_plan::plan`, or IIM and the checksum would
+       be missed. `FieldEdit { group, tag, value }` has the group and tag as the writer names them,
+       such as `ExifIFD` / `DateTimeOriginal`, and a non-empty value (nothing is ever removed): the
+       stored text for Exif, `to_xmp` for XMP. It is not a finished `-GROUP:TAG=value` string; one
+       small function makes those, with no `#`, quoting or escaping (the values hold no backslash or
+       line break), appended to the `WritePlan`'s args. The unit tests of point 4's bullets assert
+       on this result.
      - `verify.rs` is not changed (see "Not in this task"); its allowed keys keep coming from the
        arguments. Changing that is a step of ADR 0032's writing.
 
-     The module comment describes points 2–4 with the question numbers; `date.rs`'s module comment
-     (lines 13–15) names the writer. `WriteReport::Written` gives `Written` with the plan's notices,
+     The module comment describes points 2–4 with the question numbers; `date.rs`'s module comment:
+     T380 named the writer in lines 13–15; line 16's "There is no writer." is corrected. `WriteReport::Written` gives `Written` with the plan's notices,
      `Unchanged` gives `Unchanged`.
 - **Tests to add:**
   - `capture_time.rs` (unit, no ExifTool): each bullet of point 4, the cases named in it, and:
@@ -149,7 +170,13 @@
     Date Created moved within the day without a zone given, and with one; Date Created unreadable in
     XMP; one from a RAW's camera XMP; a RAW with shift 0, without a zone, with the zone in use and
     with another; ExifVersion `0230`, `0231`, `0232`, missing, not digits; `Changed`,
-    `NoCaptureTime` (also an invalid Exif IFD time beside a good IFD0 one), `OutOfRange`.
+    `NoCaptureTime` (also an invalid Exif IFD time beside a good IFD0 one), `OutOfRange`; a `Z` with
+    `+00:00` given (shift 0: nothing; a shift: `Z` kept), in XMP and in Date Created; a qualifier at each of
+    the three XMP dates and at Date Created; a Date Created list in the primary XMP, with a value from IIM,
+    from camera XMP and with neither → `Left`, the other edits made.
+  - `capture_time.rs` (unit): JSON objects → the struct (a missing key and a blank one, NULs and
+    spaces, a list, a qualifier, a RAW with and without a sidecar, camera XMP not used); the list →
+    the exact arguments.
   - `tests/capture_time.rs` (Windows, ExifTool; files made as `tests/edits.rs` and
     `tests/sidecar.rs` make theirs): a JPEG with Exif and XMP times, IPTC IIM and Date Created
     shifted over midnight (all forms read back with ExifTool, the IIM checksum current, sub-seconds
@@ -162,7 +189,11 @@
     modification time unchanged**), and one with a sidecar (other content kept, `xmp:CreateDate`
     follows); `read_folder_values` gives the new time for the files with an XMP time, and
     `read_metadata`'s suggested Date Created the new time for a file without Date Created; a sidecar
-    with the time as an rdf:Seq is `Unsupported` and unchanged; `NoCaptureTime`, `OutOfRange` and
+    with the time as an rdf:Seq, and one with it qualified (`rdf:value` and a field of another
+    namespace), are `Unsupported` and unchanged; a JPEG with Date Created as an rdf:Seq in XMP and a value in
+    IIM is `Written` with `Left`, Date Created's XMP and IIM unchanged; `create_iim` with a moved Date
+    Created makes its IIM form; `zone_minutes` of ±841 and a file kind that is not supported are
+    `Unsupported` and unchanged; `NoCaptureTime`, `OutOfRange` and
     `Unchanged` leave no sidecar and the bytes unchanged; a read-only JPEG, and a RAW's read-only
     sidecar, are `EditError::Write` at `Stage::Precheck` (as `a_read_only_jpeg_fails_in_precheck`)
     and unchanged.
@@ -181,8 +212,8 @@
   (C4, C5); a new write warning or a change in `verify.rs` (if one is needed, stop and report).
 - **For the reviewer at Done:** an independent review of the diff (`docs/tasks/README.md`); leftover:
   a DNG whose only time is in its preview's Exif shows a time but is `NoCaptureTime`,
-  as is a malformed Exif time, and a capture time written as a list is refused (as `Changed` or as
-  unsupported) (`known-limits.md`); no
+  as is a malformed Exif time, and a capture time written as a list or with a qualifier is refused (as `Changed` or as
+  unsupported); an ordinary edit of a qualified Date Created is not looked at here (`known-limits.md`); no
   `CHANGELOG.md` line (nothing uses it until C5).
 - **Rules:** `AGENTS.md`; `docs/tasks/README.md` rules 1–12. No new dependency.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.
@@ -195,3 +226,4 @@
 | 2026-11-30 | Blocked | Cold read, with writes on copies (ExifTool 13.64): doable. Worked in: Date Created compared by `==`, not `same_value` (a zone-less one would not have been written); a time written as a list is `Unsupported`; when a RAW is `Unchanged`; `Z` kept; the zone of a Date Created without one (C3-Q9); the plan's own effects and 2:60 (ADR 0007 Q3) named; unreadable and camera-XMP Date Created; "follows" defined once; bad sub-seconds or zone; the tests' fixtures, read-only samples and "back"; visibility and comments. Size accepted. Model Opus confirmed. |
 | 2026-11-30 | Blocked | Owner asked (ADR 0032 is expected to be accepted): point 5 now keeps the rules apart from ExifTool: a struct of read fields in, a neutral `FieldEdit` list out, one converter to `-GROUP:TAG=value`. `verify.rs` unchanged. |
 | 2026-11-30 | Open | T380 is done. |
+| 2026-11-30 | Open | Second cold read, of point 5 as rewritten (it should have come before Open), with writes on copies: doable with the named files; T380's `-a` breaks none of the six samples (hand-built writes; only accepted warnings, no more validation warnings). Worked in: point 5's result (an enum; Date Created never a `FieldEdit`) and input; ISO XMP values; three types; visibility; `date.rs` line 16; the missing tests. The owner's decisions C3-Q18 (a Date Created list), C3-Q19 (a qualified XMP date) and C3-Q20 (`Z` and `+00:00`). One task kept; Model Opus confirmed. |
