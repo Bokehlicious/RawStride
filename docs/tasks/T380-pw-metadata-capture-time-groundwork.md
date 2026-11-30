@@ -26,6 +26,7 @@
 - **Crate:** `pw-metadata`. **Files:** `crates/pw-metadata/src/read.rs`,
   `crates/pw-metadata/src/date.rs`, `crates/pw-metadata/src/safe_write.rs`,
   `crates/pw-metadata/tests/read.rs`, `crates/pw-metadata/tests/level_c.rs`,
+  `crates/pw-metadata/tests/safe_write.rs` (point 6),
   `docs/test-inventory.md` (rule 12), and this task's own file (status and log).
 - **Model:** Opus — the safe write.
 - **What:**
@@ -53,11 +54,21 @@
      Ultra, whose IFD0 entries are unsorted; ExifTool sorts them on an Exif write; the values, the
      thumbnail and the image data hash are unchanged (D19, 2026-11-30). Like the others it is accepted
      for any file, since `verify_copy` checks the copy. The same warning about `ExifIFD` is **not**
-     accepted. The module comment (lines 19–20) and the first paragraph of the list's doc comment
+     accepted (changed by point 6). The module comment (lines 19–20) and the first paragraph of the list's doc comment
      name D19 too.
   5. `date.rs`'s module comment (lines 13–15): its "nothing here writes Exif (ADR 0007 §7:
      DateTimeOriginal is never changed)" becomes: these functions compute the values of a correction
      (ADR 0020) and T381's `capture_time.rs` writes them; nothing else changes DateTimeOriginal.
+  6. **Added after the review (owner, 2026-11-30; ADR 0007 §9.2 and D19 as amended).** Points 1–3 and
+     5 are done and reviewed; only this point is left, and it changes point 4. Without `-a` ExifTool
+     prints only the **first** warning of a write, so an accepted one hides every later one.
+     - `safe_write.rs`, `write_copy`: `-a` is the first argument of the write call, before
+       `plan.options`, with a comment saying why. `WritePlan` and `plan.options` are not changed,
+       nor is `template_file.rs` (it refuses every warning, so the first is enough).
+     - `HARMLESS_WRITE_WARNINGS`: besides the `IFD0` line, the same line for `ExifIFD`, `GPS` and
+       `IFD1` (four whole entries, no pattern); every other IFD's (`SubIFD`, `InteropIFD`) is
+       refused. The bullet in the list's doc comment names the four, the module comment says that
+       the call has `-a` and why, and nothing says any more that the `IFD0` form alone is accepted.
 - **Tests to add:**
   - `src/read.rs`: `metadata_from_objects` with `IFD0:DateTimeOriginal` only (`FileKind::Dng`) gives
     the capture time and the suggested Date Created; with both, **IFD0's key placed first in the
@@ -75,7 +86,17 @@
     120, −330, 840, −840 and of ±841, `i16::MIN`, `i16::MAX`.
   - `safe_write.rs`: D19's line alone counts as written, also together with D17's and D18's; with
     another warning, with no file written or with a failed file it does not; the `ExifIFD` form and
-    another case of the letters do not.
+    another case of the letters do not. **Changed by point 6:** the `ExifIFD`, `GPS` and `IFD1`
+    forms are each accepted alone and all four together; `SubIFD`'s and `InteropIFD`'s are refused,
+    alone and with the four; the four with another warning after them are refused.
+  - Point 6, `tests/safe_write.rs` (real ExifTool): the file's small JPEG with an APP1 Exif built in
+    the test whose IFD0 is unsorted (Copyright 0x8298 before Make 0x010F; the reviewer measured
+    that ExifTool 13.64 answers the IFD0 line for it). `args_plan` with `-IFD0:Orientation#=3` is
+    written; the same with `-IPTC:City=` and 60 characters fails in `Stage::WriteCopy`, its reason
+    holds both `Entries in IFD0` and `exceeds length limit`, and the original is byte for byte as
+    it was. This test must fail without `-a`; try it and say so in the report.
+  - Point 6, `level_c.rs`: the Xiaomi JPEG's test also compares the bytes of
+    `-b -IFD1:ThumbnailImage` (not empty) before and after, as D19's comment says they are kept.
   - `level_c.rs` (ignored, `PW_TESTDATA`): `orientation_on_a_copy` on `xiaomi_jpg.jpg` with
     orientation 3 (before: IFD0 Orientation 6, no `XMP-tiff:Orientation`): the listings of
     `ExifTool::snapshot` before and after differ, outside `System`, `ExifTool` and `Composite`, only
@@ -89,7 +110,7 @@
   ADRs (the reviewer has written D19).
 - **For the reviewer at Done:** an independent review of the diff (C3-Q14); `known-limits.md`'s "Variables: the camera's tags in other groups"
   is changed (the DNG's IFD0 time is read); `CHANGELOG.md`: a Xiaomi JPEG can be rotated and its
-  Exif fields written.
+  Exif fields written; the filter timing test's `PW_FILTER_TIMING_DIR` (both task logs) needs nothing.
 - **Rules:** `AGENTS.md`; `docs/tasks/README.md` rules 1–12. No new dependency.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.
 
@@ -100,3 +121,5 @@
 | 2026-11-30 | Blocked | Added (ADR 0020 C3, C3-Q1–C3-Q14). |
 | 2026-11-30 | Blocked | Cold read: doable; the warning, the validation counts and the changed keys confirmed on a copy. Worked in: a test that `IMAGE_TAGS` asks for the tag (`tests/read.rs` added to the files); the exact blank rule, with the notice cases; the reason for the exact keys; the comments that name D17 and D18; D19 is for any file, as the others; the `level_c` tests made exact; line numbers. Model Opus confirmed. |
 | 2026-11-30 | Open | T379 is done. |
+| 2026-11-30 | Ready for review | Added the IFD0 capture-time fallback, local shifts and offset formatting, and acceptance of the D19 warning. All eight new tests passed. The ordinary check was all OK (3137 passed, 121 ignored). The ignored check had 120 passes and one failure because PW_FILTER_TIMING_DIR was unset. That test passed separately with PW_TESTDATA as its input folder. |
+| 2026-11-30 | Open | Reviewed, with an independent review (C3-Q14). Points 1–3 and 5 done as written, no defect found (`shift_local` against a calendar on 400 000 random cases); the reviewer's `check.ps1` all OK (3137 passed, 0 failed, 121 ignored), and the ignored tests of `level_c`, `read` and `safe_write` pass. D19 was wrong as decided: without `-a` ExifTool prints only the first warning, so an accepted one hid the later ones (D17 and D18 too), and the Xiaomi JPEG has the line for ExifIFD, GPS and IFD1 as well. The owner chose `-a` and the four forms. The reviewer measured `-a` on copies of 89 files: the same bytes, and more warnings only for the Xiaomi JPEG. Left: point 6 and its tests. Afterwards a new review of the diff. |
