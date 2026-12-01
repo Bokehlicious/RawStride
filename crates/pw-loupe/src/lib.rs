@@ -48,6 +48,7 @@ mod settings;
 mod shell;
 mod shell_text;
 mod sort;
+mod style_lab;
 mod tabs;
 mod tasks;
 mod tasks_text;
@@ -216,6 +217,9 @@ pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
     insert_position, key_known, modified_time, read_order,
 };
+pub use style_lab::{LabValues, current, image_area_from, palette_from};
+#[cfg(debug_assertions)]
+pub use style_lab::{apply_shapes, set, values_text};
 pub use tabs::{SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_folder};
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks, pending_writes,

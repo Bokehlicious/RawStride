@@ -398,3 +398,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T390](T390-capture-answers-other-tab.md) | ADR 0020 C5: the capture-time answers for images of another tab |
 | [T391](T391-info-after-capture-write.md) | ADR 0020 C5: Info reads the file again after a capture-time write |
 | [T392](T392-capture-batch-queue.md) | ADR 0020 C5: the capture-time batch leaves room in the worker's queue |
+| [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only |

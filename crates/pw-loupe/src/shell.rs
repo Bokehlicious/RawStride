@@ -399,8 +399,14 @@ const fn grey(value: u8) -> Color32 {
     Color32::from_rgb(value, value, value)
 }
 
-/// The palette of `theme`.
+/// The palette of `theme`: the Style Lab's while it holds values (a debug build only, ADR 0017
+/// §6.8, T378), otherwise [`palette_today`].
 pub fn palette(theme: Theme) -> Palette {
+    crate::style_lab::palette_from(theme, crate::style_lab::current().as_ref())
+}
+
+/// The palette of `theme` as the program ships it.
+pub(crate) fn palette_today(theme: Theme) -> Palette {
     match theme {
         Theme::Dark => Palette {
             panel: grey(0x26),
@@ -463,6 +469,31 @@ pub mod image_area {
     pub const WEAK_TEXT: Color32 = Color32::from_gray(0x80);
     /// The frame of a marked cell (ADR 0014 §5.1: the label blue, the dark theme's accent).
     pub const MARKED: Color32 = Color32::from_rgb(0x4c, 0x8d, 0xff);
+    /// The faint fill of a marked cell.
+    pub const MARKED_FILL: Color32 = Color32::from_rgba_premultiplied(0x0f, 0x1c, 0x33, 0x33);
+
+    /// The image area's colours the Style Lab can change (ADR 0017 §6.8, T378).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ImageAreaColours {
+        pub background: Color32,
+        pub cell: Color32,
+        pub marked: Color32,
+        pub marked_fill: Color32,
+    }
+
+    impl ImageAreaColours {
+        /// The colours as the program ships them: [`BACKGROUND`], [`CELL`], [`MARKED`] and
+        /// [`MARKED_FILL`].
+        pub const fn today() -> Self {
+            Self {
+                background: BACKGROUND,
+                cell: CELL,
+                marked: MARKED,
+                marked_fill: MARKED_FILL,
+            }
+        }
+    }
+
     /// The disc of a button on a thumbnail (ADR 0017 §2.8, U15-Q6, T245): black at about 55 %
     /// opacity, so the image shows through and the disc stands out on a light image.
     pub const THUMB_BUTTON_DISC: Color32 = Color32::from_black_alpha(0x8c);

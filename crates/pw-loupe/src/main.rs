@@ -145,6 +145,8 @@ use pw_loupe::{
     restore_preview_defaults, save_key_map, settings_card, settings_menu_width,
     settings_window_size, take_key_press,
 };
+#[cfg(debug_assertions)]
+use pw_loupe::{LabValues, apply_shapes, set as set_style_lab, values_text};
 use pw_loupe::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
@@ -163,6 +165,7 @@ use pw_loupe::{
     not_loaded_lines, refused_text, save_failed_text, template_files, template_name, template_rows,
     template_text, template_window_size, templates_folder, window_template, with_xmp_extension,
 };
+use pw_loupe::{current as style_lab_current, image_area_from};
 use pw_loupe::{reading_metadata_text, unreadable_images_text};
 use pw_metadata::edit::{Edit, EditOptions};
 use pw_metadata::iim::Fallback;
@@ -194,17 +197,14 @@ use capture_summary::{
 };
 use focus_point::{FocusAnswer, FocusShape, focus_shape};
 
-/// The contact sheet's and the loupe's background: the same neutral dark grey in both themes
-/// (ADR 0017 §2.5, U1-Q4).
-const BACKGROUND: egui::Color32 = image_area::BACKGROUND;
 /// Width of the narrow star-condition list ("≥", "=", "≤", ADR 0014 §5.2, amendment 1).
 const CONDITION_COMBO_WIDTH: f32 = 40.0;
 const GRID_SPACING: f32 = 8.0;
 const GRID_LABEL_HEIGHT: f32 = 18.0;
-/// The outline and, faint, the fill of a marked cell (ADR 0014 §5.1: the label blue, which is
-/// also the dark theme's accent, ADR 0017 §2.5).
+/// The compare's frames of the held and the current image (ADR 0014 §5.1: the label blue, which
+/// is also the dark theme's accent, ADR 0017 §2.5). A cell's frames and fill come from
+/// `image_area_from` (T378).
 const MARKED_BLUE: egui::Color32 = image_area::MARKED;
-const MARKED_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(0x0f, 0x1c, 0x33, 0x33);
 /// The folder dialog's starting folder as text when there is none (not shown; `pick_folder` then
 /// starts in the open tab's folder).
 const NO_FOLDER_TEXT: &str = "";
@@ -594,6 +594,164 @@ fn egui_theme(theme: Theme) -> egui::Theme {
         Theme::Dark => egui::Theme::Dark,
         Theme::Light => egui::Theme::Light,
     }
+}
+
+/// The Style Lab (ADR 0017 §6.8, U18, T378), in a debug build only: `Ctrl+Shift+F12` opens and
+/// closes it. Its controls change the look while the program runs; nothing is saved. Its labels
+/// are not user texts (rule 13 does not apply, owner 2026-11-29): the window is never in a
+/// release build.
+#[cfg(debug_assertions)]
+fn draw_style_lab(ctx: &egui::Context) {
+    let open_id = egui::Id::unique("style-lab-open");
+    let pressed = ctx.input_mut(|input| {
+        input.consume_key(
+            egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+            egui::Key::F12,
+        )
+    });
+    let was_open = ctx
+        .data(|data| data.get_temp::<bool>(open_id))
+        .unwrap_or(false);
+    let mut open = was_open != pressed;
+    if !open {
+        if was_open {
+            ctx.data_mut(|data| data.insert_temp(open_id, false));
+        }
+        return;
+    }
+    let mut values = style_lab_current().unwrap_or_default();
+    let before = values;
+    let mut reset = false;
+    egui::Window::new("Style Lab")
+        .open(&mut open)
+        .resizable(true)
+        .vscroll(true)
+        .default_height(600.0)
+        .show(ctx, |ui| {
+            for (section, palette) in [("Dark", &mut values.dark), ("Light", &mut values.light)] {
+                ui.heading(section);
+                let Palette {
+                    panel,
+                    card,
+                    extreme,
+                    inactive,
+                    hovered,
+                    active,
+                    text,
+                    weak_text,
+                    border,
+                    accent,
+                    selection,
+                    selection_text,
+                    warning,
+                    error,
+                } = palette;
+                let fields = [
+                    ("panel", panel),
+                    ("card", card),
+                    ("extreme", extreme),
+                    ("inactive", inactive),
+                    ("hovered", hovered),
+                    ("active", active),
+                    ("text", text),
+                    ("weak_text", weak_text),
+                    ("border", border),
+                    ("accent", accent),
+                    ("selection", selection),
+                    ("selection_text", selection_text),
+                    ("warning", warning),
+                    ("error", error),
+                ];
+                style_lab_colours(ui, section, fields);
+            }
+            ui.heading("Image area");
+            let image_area::ImageAreaColours {
+                background,
+                cell,
+                marked,
+                marked_fill,
+            } = &mut values.image;
+            style_lab_colours(
+                ui,
+                "Image area",
+                [
+                    ("background", background),
+                    ("cell", cell),
+                    ("marked", marked),
+                    ("marked_fill", marked_fill),
+                ],
+            );
+            ui.heading("Shapes");
+            ui.add(egui::Slider::new(&mut values.corner_radius, 0..=12).text("corner_radius"));
+            ui.add(egui::Slider::new(&mut values.border_width, 0.0..=2.0).text("border_width"));
+            ui.add(egui::Slider::new(&mut values.marked_width, 1.0..=6.0).text("marked_width"));
+            ui.heading("Spacing");
+            ui.add(
+                egui::Slider::new(&mut values.item_spacing.x, 0.0..=16.0).text("item_spacing.x"),
+            );
+            ui.add(
+                egui::Slider::new(&mut values.item_spacing.y, 0.0..=16.0).text("item_spacing.y"),
+            );
+            ui.add(
+                egui::Slider::new(&mut values.button_padding.x, 0.0..=16.0)
+                    .text("button_padding.x"),
+            );
+            ui.add(
+                egui::Slider::new(&mut values.button_padding.y, 0.0..=16.0)
+                    .text("button_padding.y"),
+            );
+            ui.separator();
+            // Named here, not passed straight to `button(`: the window's labels are literals of
+            // this function only (T378 point 8), and the check of the drawing code stays as it is.
+            let (copy_values, reset_label) = ("Copy Values", "Reset");
+            ui.horizontal(|ui| {
+                if ui.button(copy_values).clicked() {
+                    ui.ctx().copy_text(values_text(&values));
+                }
+                if ui.button(reset_label).clicked() {
+                    reset = true;
+                }
+            });
+        });
+    ctx.data_mut(|data| data.insert_temp(open_id, open));
+    if reset {
+        set_style_lab(None);
+        restyle_for_lab(ctx, &LabValues::default());
+    } else if values != before {
+        set_style_lab(Some(values));
+        restyle_for_lab(ctx, &values);
+    }
+}
+
+/// One colour button per `(name, colour)`, labelled with the name, in a grid of two columns.
+#[cfg(debug_assertions)]
+fn style_lab_colours<'a>(
+    ui: &mut egui::Ui,
+    grid: &str,
+    fields: impl IntoIterator<Item = (&'static str, &'a mut egui::Color32)>,
+) {
+    egui::Grid::new(("style-lab", grid))
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (name, colour) in fields {
+                ui.label(name);
+                ui.color_edit_button_srgba(colour);
+                ui.end_row();
+            }
+        });
+}
+
+/// Both themes' visuals built again (through `palette`, which reads the lab), then the text sizes
+/// and `lab`'s shapes and spacing, after `set_visuals_of` replaced the visuals (T378).
+#[cfg(debug_assertions)]
+fn restyle_for_lab(ctx: &egui::Context, lab: &LabValues) {
+    ctx.set_visuals_of(egui::Theme::Dark, visuals(Theme::Dark));
+    ctx.set_visuals_of(egui::Theme::Light, visuals(Theme::Light));
+    ctx.all_styles_mut(|style| {
+        apply_text_sizes(style);
+        apply_shapes(style, lab);
+    });
+    ctx.request_repaint();
 }
 
 /// What the metadata window says above its buttons (T105, T107).
@@ -4942,7 +5100,10 @@ impl Loupe {
     ) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter().clone();
-        painter.rect_filled(full, 0.0, BACKGROUND);
+        let lab = style_lab_current();
+        let image = image_area_from(lab.as_ref());
+        let marked_width = lab.unwrap_or_default().marked_width;
+        painter.rect_filled(full, 0.0, image.background);
         let Some(mut tab) = self.tabs.active().cloned() else {
             return;
         };
@@ -5119,6 +5280,8 @@ impl Loupe {
                         index == tab.current,
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
+                        &image,
+                        marked_width,
                     );
                     let response = ui.interact(
                         cell_rect,
@@ -8056,7 +8219,10 @@ impl Loupe {
             }
 
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, BACKGROUND);
+            let lab = style_lab_current();
+            let image = image_area_from(lab.as_ref());
+            let marked_width = lab.unwrap_or_default().marked_width;
+            painter.rect_filled(rect, 0.0, image.background);
             let stride = FILMSTRIP_CELL_WIDTH + FILMSTRIP_SPACING;
             let shown = filmstrip_range(count, offset, width, 0);
             for (position, &index) in shown.clone().zip(list.get(shown).unwrap_or(&[])) {
@@ -8089,6 +8255,8 @@ impl Loupe {
                     index == current,
                     self.thumb_grid.state(index),
                     self.thumb_textures.get(&index),
+                    &image,
+                    marked_width,
                 );
                 if held.as_deref() == Some(path.as_path()) {
                     let frame = cell_rect.shrink(HELD_FRAME_INSET);
@@ -11155,7 +11323,11 @@ impl Loupe {
             if mode_after == Some(ViewMode::Grid) {
                 self.scroll_request = scroll_to;
             }
-            ui.painter().rect_filled(full, 0.0, BACKGROUND);
+            ui.painter().rect_filled(
+                full,
+                0.0,
+                image_area_from(style_lab_current().as_ref()).background,
+            );
             ctx.request_repaint();
             return;
         }
@@ -11219,7 +11391,11 @@ impl Loupe {
         }
         // The background first, then the image area (T152): the function draws one view core's
         // image into its rectangle; what belongs to the current image only is kept here.
-        ui.painter().rect_filled(full, 0.0, BACKGROUND);
+        ui.painter().rect_filled(
+            full,
+            0.0,
+            image_area_from(style_lab_current().as_ref()).background,
+        );
         // The tab's current image comes from the tab, not from `frame.pos`: every step goes through
         // the tab and the core follows it (ADR 0014 §4.4). The status line counts the whole folder.
         let tab = self.tabs.active();
@@ -14684,6 +14860,8 @@ fn paint_cell(
     current: bool,
     state: CellState,
     texture: Option<&egui::TextureHandle>,
+    colours: &image_area::ImageAreaColours,
+    marked_width: f32,
 ) {
     let CellRects {
         cell: cell_rect,
@@ -14691,9 +14869,9 @@ fn paint_cell(
         label: label_rect,
     } = rects;
     if marked {
-        painter.rect_filled(cell_rect, 0.0, MARKED_FILL);
+        painter.rect_filled(cell_rect, 0.0, colours.marked_fill);
     }
-    painter.rect_filled(image_rect, 0.0, image_area::CELL);
+    painter.rect_filled(image_rect, 0.0, colours.cell);
     match state {
         CellState::Ready => {
             if let Some(texture) = texture {
@@ -14758,7 +14936,7 @@ fn paint_cell(
         painter.rect_stroke(
             cell_rect,
             0.0,
-            egui::Stroke::new(2.0, MARKED_BLUE),
+            egui::Stroke::new(marked_width, colours.marked),
             egui::StrokeKind::Outside,
         );
     }
@@ -14766,7 +14944,7 @@ fn paint_cell(
         painter.rect_stroke(
             cell_rect,
             0.0,
-            egui::Stroke::new(2.0, MARKED_BLUE),
+            egui::Stroke::new(marked_width, colours.marked),
             egui::StrokeKind::Inside,
         );
     }
@@ -16028,6 +16206,9 @@ impl eframe::App for Loupe {
     /// side columns and, in the middle, the folder tabs with the contact sheet or the loupe.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // The Style Lab takes its key first (a debug build only, T378).
+        #[cfg(debug_assertions)]
+        draw_style_lab(&ctx);
         // Before anything is drawn or reads the keys (ADR 0017 U8-Q7, T281).
         self.take_key_for_change(&ctx);
         self.poll_import_worker(&ctx);
