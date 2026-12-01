@@ -1,4 +1,4 @@
-# T378. ADR 0017 U18: the Style Lab, a window in the debug build only — Blocked: waits for ADR 0020 C5
+# T378. ADR 0017 U18: the Style Lab, a window in the debug build only — Open
 
 - **Why:** ADR 0017 §6.8 (U18, the owner, 2026-11-29). The owner finds the interface dull and
   wants to try colours, borders, corners and spacing by looking, not by reading proposals. The
@@ -8,8 +8,9 @@
   written after this task's hand check. A release build (the installed program, the MSI) looks and
   behaves as today: it has no window, no key, no override and no static of the lab; only the plain
   value types and the two `…_from` functions below are compiled into it, with `None` for the lab.
-- **What the reviewer checked (2026-11-29, a code read and a cold read):**
-  - `crates/pw-loupe/src/shell.rs`: `pub struct Palette` (about line 370, 14 `Color32` fields:
+- **What the reviewer checked (2026-11-29, a code read and a cold read; the line numbers
+    checked 2026-12-01 after ADR 0020 C5):**
+  - `crates/pw-loupe/src/shell.rs`: `pub struct Palette` (about line 373, 14 `Color32` fields:
     `panel`, `card`, `extreme`, `inactive`, `hovered`, `active`, `text`, `weak_text`, `border`,
     `accent`, `selection`, `selection_text`, `warning`, `error`); `const fn grey` (line 398);
     `pub fn palette(theme: Theme) -> Palette` (about line 403); `pub fn settings_card(palette:
@@ -17,22 +18,23 @@
     450) with the consts `BACKGROUND` (0x20), `CELL` (0x40), `TEXT`, `WEAK_TEXT`, `MARKED` and the
     thumbnail buttons' colours; `pub fn visuals(theme: Theme) -> egui::Visuals` (about line 546)
     builds egui's visuals from `palette(theme)`. Tests: `visuals_use_the_palette` (about line
-    1553), the contrast tests and `non_text_pairs` (about lines 663–675) read `palette` and the
-    consts. `lib.rs` re-exports shell's names at about lines 174–185.
-  - `crates/pw-loupe/src/main.rs`: `const BACKGROUND = image_area::BACKGROUND` (line 185),
-    `const MARKED_BLUE = image_area::MARKED` (line 192), `const MARKED_FILL` (line 193). Their
-    uses: `BACKGROUND` at about lines 4809, 7898, 10691, 10754; `MARKED_FILL` at about line 13963;
-    `image_area::CELL` at about line 13965, both in `paint_cell` (about line 13947, already
-    `#[allow(clippy::too_many_arguments)]`, called at about lines 4973 and 7918). `MARKED_BLUE`
-    as `Stroke::new(2.0, MARKED_BLUE)` at about lines 14030 and 14038 (a marked cell's frame) and
-    at about lines 7942 (the compare's dashed held frame) and 10891 (the compare's current frame).
-    `palette(…)` is called per frame at about lines 2631 and 9937 (`self.settings.shell.theme`)
-    and 7591, 12318, 14433, 14540, 14946 (`shell.theme`); the library's bands use
-    `colours.extreme` and `colours.accent` (about line 14361). The visuals are set once, in
-    `eframe::run_native`'s closure (about line 15816): `set_visuals_of` for both themes, then
-    `all_styles_mut(apply_text_sizes)`. `App::ui` (about line 15295) draws the one viewport, so a
+    1557), the contrast tests and `non_text_pairs` (about line 658) read `palette` and the
+    consts. `lib.rs` re-exports shell's names up to about line 204.
+  - `crates/pw-loupe/src/main.rs`: `const BACKGROUND = image_area::BACKGROUND` (line 199),
+    `const MARKED_BLUE = image_area::MARKED` (line 206), `const MARKED_FILL` (line 207). Their
+    uses: `BACKGROUND` at about lines 4945, 8059, 11158, 11222; `MARKED_FILL` at about line 14694;
+    `image_area::CELL` at about line 14696, both in `paint_cell` (about line 14678, already
+    `#[allow(clippy::too_many_arguments)]`, called at about lines 5109 and 8079). `MARKED_BLUE`
+    as `Stroke::new(2.0, MARKED_BLUE)` at about lines 14761 (a marked cell's frame) and 14769
+    (the current cell's frame), both in `paint_cell`, and at about lines 8103 (the compare's dashed
+    held frame) and 11359 (the compare's current frame).
+    `palette(…)` is called per frame at about lines 2712 and 10376 (`self.settings.shell.theme`)
+    and 7752, 12789, 15164, 15271, 15677 (`shell.theme`); the library's bands use
+    `colours.extreme` and `colours.accent` (about line 15092). The visuals are set once, in
+    `eframe::run_native`'s closure (about line 16553): `set_visuals_of` for both themes, then
+    `all_styles_mut(apply_text_sizes)`. `App::ui` (about line 16029) draws the one viewport, so a
     window drawn there shows over the contact sheet and the preview alike. The `use pw_loupe::{…}`
-    list is at about lines 72–80.
+    list is at about lines 72–82.
   - egui 0.37: `Context::set_visuals_of` (replaces the whole `style.visuals`), `all_styles_mut`,
     `copy_text(String)`, `Ui::color_edit_button_srgba(&mut Color32)`, `WidgetVisuals`'s
     `corner_radius` and `bg_stroke`; egui's dark widgets have `corner_radius` 6 for `inactive`,
@@ -44,7 +46,7 @@
   `docs/test-inventory.md` (rule 12), and this task's own file (status and log).
 - **Model:** Opus — a design across the whole shell's look (a process-wide override read by the
   palette and the image area), code gated so a release build has neither it nor a warning, and
-  `main.rs` is about 19,800 lines.
+  `main.rs` is about 21,100 lines.
 - **What:**
   1. **The image area's colours** (`shell.rs`, `image_area`): `pub struct ImageAreaColours {
      background, cell, marked, marked_fill }` (`Color32`, `Clone`, `Copy`, `PartialEq`, `Debug`)
@@ -87,9 +89,9 @@
   6. **Read through the override** (`main.rs`): the four `BACKGROUND` uses read
      `image_area_from(current().as_ref()).background`; `paint_cell` gets one more parameter,
      `image: &ImageAreaColours`, read once per frame by its two callers, for `marked_fill`,
-     `cell` and the marked frame. The marked cell's frame (about lines 14030 and 14038) takes
-     `marked` and `marked_width` (pass `marked_width` beside `image`, or put both in one small
-     struct, the agent's choice). The compare's frames (about lines 7942 and 10891) stay
+     `cell` and the marked frame. The marked cell's and the current cell's frames (about lines
+     14761 and 14769) take `marked` and `marked_width` (pass `marked_width` beside `image`, or put both in one small
+     struct, the agent's choice). The compare's frames (about lines 8103 and 11359) stay
      `Stroke::new(2.0, MARKED_BLUE)`.
   7. **The window** (`main.rs`, `#[cfg(debug_assertions)]`, drawn from `App::ui`):
      `Ctrl+Shift+F12` opens and closes a window "Style Lab" (an `egui::Window`, resizable,
@@ -135,3 +137,4 @@
 |---|---|---|
 | 2026-11-29 | Blocked | Added by the reviewer at the owner's request (ADR 0017 U18); placed after ADR 0020 C2, since T375–T377 change `pw-loupe` too and one agent works at a time. Cold read (a fresh agent): doable with the named files; fixed the test's name (`visuals_use_the_palette`), `palette_today` `pub(crate)`, `ImageAreaColours` placed in `shell::image_area`, the corner radius and border width limited to the four widget states (and `noninteractive`'s border), applied only in `apply_shapes`, `paint_cell`'s new parameter and callers, the compare's frames left at 2.0, the `cfg` gates on re-exports and imports and a release `current()`, `image.` in the copied names, no test calls `set`, and the release build's check |
 | 2026-11-29 | Blocked | Moved by the owner after ADR 0020 C5 (order 6a): ADR 0020 is finished first. Before Open, check the line numbers above against `main.rs` and `shell.rs` as C2–C5 left them |
+| 2026-12-01 | Open | ADR 0020 C5 is done. The line numbers brought up to date; the code the task names is otherwise as it was when the cold read was done (`git diff 6095db4 HEAD` of `shell.rs` and `main.rs`: only moved), so no new cold read. Made clear: the second frame in `paint_cell` is the current cell's, and both take the lab's `marked` and `marked_width` |
