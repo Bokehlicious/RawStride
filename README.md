@@ -42,6 +42,9 @@ Folder and crate names (`pw-*`) keep the old name for now.
 - **Search and filter:** a search box (Ctrl+F) over the file name and the IPTC text fields, and a
   "Filter…" window with conditions on camera, lens, exposure, capture date, file type and IPTC
   fields, together with the star and label filter.
+- **Correcting the capture time:** shift the capture time for one camera or several, or set it
+  from one image's known time, for example when a camera's clock was wrong, with an optional
+  time zone.
 - **Metadata templates:** fill in and save templates as XMP files, load and save them from the
   metadata window, and apply them to the marked images from the right-click menu or to every
   image of an import; text fields can hold variables such as `{date}` and `{name}`.
@@ -60,8 +63,6 @@ Panasonic (RW2), Fujifilm (RAF) and DNG files.
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **Correcting the capture time:** shift the capture time for one camera or several, for example
-  when a camera's clock was wrong.
 - **Editor profiles:** see which images have been edited in another program, and step between an
   original and its export.
 - **A catalog across folders:** search all indexed images, including folders on drives that are

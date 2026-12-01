@@ -2,7 +2,8 @@
 
 - Status: **accepted by the owner (2026-11-17):** every question answered, all proposals approved
   (§3). Nothing is built, installed or added as a dependency by this ADR. Each step in §4 becomes
-  its own task, with its own approval and commit.
+  its own task, with its own approval and commit. **Done (2026-12-01):** C1–C5 built (T373–T377,
+  T379–T382, T384–T392) and hand-checked by the owner.
 - Date: 2026-11-17
 - Related:
   - ADR 0007 §4 (storage per file type), §6.3 (writing Exif), §7 (date, time and time zone) and
