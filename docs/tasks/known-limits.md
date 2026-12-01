@@ -66,6 +66,11 @@ dropped is removed; git history and `done/` keep it.
   JPEG or TIFF. A task only if a camera or program is found that puts a different orientation in
   a RAW's own XMP.
 
+- *Four ExifTool write processes, not a setting* (T268, ADR 0007 §9.6 point 2; from the backlog,
+  owner 2026-12-01): `WRITE_PROCESSES` in `pw-loupe`'s `main.rs` is four (owner, 2026-11-22); a
+  memory card, a network share and a hard disk were not measured. A task if a user needs fewer or
+  the owner asks.
+
 ## Delete to the Recycle Bin
 
 (T189's brief and its reviews, 2026-11-18; none seen in the hand checks of B4 and B5. The limits
@@ -363,6 +368,12 @@ only if it is seen in use.)
 - *A `keys.txt` from 0.5.0 with D on another action* (T314's review): that line is lost on
   loading (the key map's rule for a taken key); written in `CHANGELOG.md`.
 
+- *Fine details stand still while stepping quickly* (T328's hand check, 2026-11-25; from the
+  backlog, owner 2026-12-01): with fine details on, quick steps leave the main image standing
+  until the user pauses, likely because the fine render starts at once and takes every core. A
+  possible fix: start it only after the dwell. The owner hardly uses fine details and would
+  rather have a mask that shows them. A task only if it is seen in use.
+
 ## Sharpening (ADR 0027 W3)
 
 (T316's independent review, 2026-11-24.)
@@ -479,6 +490,13 @@ only if it is seen in use.)
 
 - *A failed refresh hides the histogram*: when the statistics at the new levels fail on a session that is still usable, `Unavailable` replaces the good entry, so the histogram goes and auto exposure falls back to its no-statistics value (the view is made again). Only seen if LibRaw fails on a file it read a moment before.
 
+- *Steps that stall at 51.2 % with the clipping marks on* (T328's latency run, 2026-11-25; from
+  the backlog, owner 2026-12-01): in one `latency.ps1` run some steps showed nothing within 8 s
+  with `clip_highlights` and `clip_shadows` on, and every step with them off; T326's and T329's
+  runs saw every step, and the owner sees no stall by hand. Not explained. A task only if it is
+  seen in use (then `latency.ps1` with clipping on and off, and the clipping job's place in
+  `pick`).
+
 ## Correcting the capture time (ADR 0020)
 
 - *A shift batch cut off* (ADR 0020 C3-Q15, owner 2026-11-30): after a crash in the middle of a
@@ -546,6 +564,18 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   64 px on each axis, about 0.26–0.45 s for a 1024 px tile on `_DSF4243.RAF` against 1.55 s for
   the whole image (T197's measurements). It matters only if the loupe ever renders many small
   tiles of a RAF.
+
+- *A stop LibRaw feels late* (T327, 2026-11-25, ADR 0027 W5-Q1; from the backlog, owner
+  2026-12-01): the progress handler is asked only between LibRaw's stages, so a stop takes
+  220–350 ms on a whole-image render of an ARW and up to 1.3 s on an X-Trans RAF. LibRaw's
+  `setCancelFlag()` might stop sooner. A task only if a stop is felt late.
+
+## Thumbnails (`pw-thumbcache`)
+
+- *RAF thumbnails from the large JPEG* (review of T159/T160, 2026-11-16; from the backlog, owner
+  2026-12-01): a RAF has only a 160 px thumbnail and a 4416 px JPEG, so each contact-sheet
+  thumbnail decodes the large JPEG. A task only if a folder with many RAF files is found slow
+  (a scaled decode or a cached mid-size preview).
 
 ## The tested state (`tools/test-state.ps1`)
 

@@ -75,31 +75,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   owner may want the auto-exposed view a little brighter than the 99.9th percentile 1/3 EV
   below clipping; to be tuned after T338–T340, when the owner has used auto exposure at start
   for a while.
-- **Fine details stand still while stepping quickly** (T328's hand check, 2026-11-25): with
-  fine details on, quick steps leave the main image standing still until the user pauses; with
-  them off the image changes almost at once. The same before T328 (a build without it), so not
-  caused by the stop. Likely cause: the new image's fine render starts as soon as it is opened
-  and takes its only session and every core, while the neighbours are asked for only after the
-  dwell. A possible fix: start the fine render only after the dwell. The owner (2026-11-25) will
-  hardly use fine details and thinks what was wanted was rather a mask that shows the fine
-  details; a question for the owner before any task (ADR 0027 §4.2 said no more work on fine
-  details unless seen in use).
-- **Steps that stall at 51.2 % with the clipping marks on** (T328's latency run, 2026-11-25): in
-  `s6\a1` at 51.2 %, steps 2 and 6–10 of 13 changed nothing on the screen within 8 s (about
-  2.8 s of CPU and 270 MB each), with and without sharpening, and the same with the view core
-  from before T328 and `pw-libraw` from before T327; with `clip_highlights` and `clip_shadows`
-  off every step was seen (4.8–5.3 ms). T326's run earlier that day saw every step, the owner
-  says with clipping on, though its CPU per step (250–650 ms) matches the run without; not
-  explained. The owner sees no stall stepping by hand. T329's run (2026-11-25, same folder, with
-  T329) saw every step at 51.2 % and 64 % with clipping on (5.2–7.2 ms). A question of its own
-  (`latency.ps1` with clipping on and off, the clipping job's place in `pick`).
-- **TIFF files stutter when dragged between 50 % and 100 %** (T329's hand check, 2026-11-25):
-  TIFF files in a folder viewed in RAW mode stutter badly when the user drags them, also after
-  the view has stood still for 1 s, while RAW files drag smoothly then. Not known whether it was
-  so before T329 (the first drag stood still on every image then). Not looked into; the pan view
-  (`State::pan_view`) has no limit on the source, so a TIFF's pan view (its decode or size) or
-  its ring are where to look first. A question of its own (which levels, how large the files,
-  JPEG mode too, a build before T329).
 
 - **Custom buttons in the template window's questions** (found at T293's review, 2026-11-23):
   `rfd` is built without its `common-controls-v6` feature, so "Discard the changes to the
@@ -172,6 +147,12 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   (dragging images into an order of the user's own, beside U14's keys); printing and slide shows;
   uploading. Deliberately left out, not to be taken up: video (ADR 0005 choice 5) and deleting
   from the card (ADR 0005 choice 3, ADR 0018 §2.6).
+- **ExifTool's timeout and version check wait for ADR 0032** (owner, 2026-12-01): a timeout when
+  an ExifTool process hangs (today only the shutdown has one, `SHUTDOWN_TIMEOUT` in `pw-metadata`'s
+  `exiftool.rs`; a hung worker also holds a delete, a move and an "Open in"), and a check that the
+  ExifTool `tools/package-dist.ps1` ships is not below `MIN_EXIFTOOL_VERSION` (chain review of
+  T270–T272, 2026-11-22; a tooling change, so a task). Both become tasks if ADR 0032 keeps
+  ExifTool, and are dropped if it replaces it.
 
 ## Technical work
 
@@ -189,42 +170,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   checks, or the thumbnails. Then the owner decides whether the safe write's checks can be made
   cheaper without proving less, whether the number of processes should depend on the disk, or
   whether the template is written to RAW files' sidecars only during the import.
-- **A stop that LibRaw feels sooner: `setCancelFlag()`** (T327, 2026-11-25; ADR 0027 W5-Q1): the
-  progress handler is asked only between LibRaw's stages, so a stop takes 220–350 ms on a
-  whole-image PPG render of an ARW and up to 1.3 s on an X-Trans RAF (its demosaic has no ask).
-  LibRaw's `setCancelFlag()` is checked inside some of its loops (`checkCancel`, `libraw.h`) and
-  might stop sooner; it most likely still frees the RAW data (the same exception). The owner's
-  question if a stop is felt late; T328's hand check (2026-11-25) did not show one apart from
-  fine details standing still (above).
-- **A setting for the number of ExifTool write processes** (T268, ADR 0007 §9.6 point 2: "may
-  become a setting later"): the app uses four (`WRITE_PROCESSES` in `pw-loupe`'s `main.rs`,
-  the owner, 2026-11-22, after T267); a memory card, a network share and a hard disk were not
-  measured. A task if a user needs fewer or the owner asks.
-- **The shipped ExifTool at least `MIN_EXIFTOOL_VERSION`** (chain review of T270–T272,
-  2026-11-22): nothing checks that the version `tools/package-dist.ps1` ships (and CI pins) is not
-  below the app's lowest version. A guard in the script or a test; a tooling change, so a task.
-- **The comment of `examples/digest_and_restart.rs`** (T272's review, 2026-11-22): its module
-  comment in `pw-metadata` still says in the present tense that the safe write makes a second
-  call for the checksum and restarts after a TIFF write; both are dropped since T272 (ADR 0007
-  §9.7). Comment only; fix it with the next task that touches the example.
-- **The work folder of `examples/check_timing.rs` and `examples/dng_damage.rs`** (T273's review,
-  2026-11-22): both make a `--work` folder before they check that it is not a source file's
-  folder or inside one, so a refused folder is left behind, empty, where the sources are. Check
-  first (on the parent of a folder that does not exist yet), then make it; with the next task
-  that touches either example.
-- **The wrapper `Timed` of `examples/write_timing.rs`** (T275's review, 2026-11-22): it
-  forwards only `check_copy`, not `ImageCheck::check_copy_with`, so the example times a DNG
-  write with LibRaw's check, which the app leaves out when the original has an image data
-  hash (ADR 0007 §9.7 point 4). Forward `check_copy_with` (as `tests/real_files.rs` does)
-  with the next task that touches the example or measures the write again.
-- **A timeout when ExifTool hangs** (process supervision across threads). Today only the shutdown
-  has a timeout (`SHUTDOWN_TIMEOUT` in `pw-metadata`'s `exiftool.rs`). A worker that never answers
-  also holds a delete, a move and an "Open in" request (`known-limits.md`).
-- **RAF previews** (review of T159/T160, 2026-11-16): a RAF has only a 160 px thumbnail and a
-  4416 px JPEG, so `pw-thumbcache` decodes the large JPEG for each contact-sheet thumbnail. If the
-  contact sheet is found slow, a task decides between a scaled decode of the large JPEG and a
-  cached mid-size preview. T160's hand check (owner, 2026-11-17) had only four RAF files and showed
-  no problem; waits for a folder with many RAF files.
 - **ORF and CR2 in `pw-raw`** (survey, 2026-11-17; owner: no need now, the cameras are gone).
   Both are listed in `SUPPORTED_EXTENSIONS` and LibRaw 0.22.3 renders both, but `pw-raw` falls
   short. Sample files: the owner's five ORF (OM-1, E-M1 Mark II) and three CR2 (EOS-1D X Mark II)
