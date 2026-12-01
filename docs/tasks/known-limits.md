@@ -763,6 +763,13 @@ only if it is seen in use.)
 - *"(corrected)" for a moment after a refused image* (T391's cold read, owner 2026-12-01): when another
   program changed the file, Info's read can come before the XMP reread, which waits behind the
   queued writes; until it comes the row can show the old XMP time. A task only if it is seen in use.
+- *The capture-time batch's speed* (T392, owner 2026-12-01; not measured): at most 6 of its writes and
+  rereads are unanswered, and the next rows are sent when the answers are taken, every 100 ms when
+  nothing else draws the window; so at most about 60 images per second, and a write process can be
+  idle for a moment. A task only if it is seen in use.
+- *More than 6 for a while* (T392, owner 2026-12-01): rereads that a full queue refused do not count,
+  so the batch fills up to 6 and they are sent on top of it later; the room in the queue can then be
+  used up for a while. A task only if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 

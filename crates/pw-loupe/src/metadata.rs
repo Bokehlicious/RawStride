@@ -403,6 +403,13 @@ struct CaptureRow {
     outcome: Option<CaptureOutcome>,
 }
 
+/// How many of a capture-time batch's writes and the sent capture rereads may be unanswered
+/// together before the batch sends its next row: four at work in the worker's processes and two
+/// ready, below the worker's queue of 8 requests. So the batch leaves at least two places in the
+/// queue for the window's reads, the ratings, the rotations and a save, also while a read holds the
+/// writes back and they all lie in the queue.
+const CAPTURE_IN_FLIGHT_LIMIT: usize = 6;
+
 struct CaptureBatch {
     // Keep the original order even if the worker answers out of order.
     rows: Vec<CaptureRow>,
@@ -526,7 +533,9 @@ pub(crate) enum MoveAnswer {
 }
 
 /// One answer of RawStride's metadata write (a rating or label key, an editor save, a write of
-/// "Apply to All Marked"): its file and whether it succeeded (U7c-Q7, T145).
+/// "Apply to All Marked", a capture-time write): its file and whether it succeeded (U7c-Q7, T145).
+/// A capture-time write succeeded only when it wrote the time (`CaptureTimeReport::Written`); its
+/// other answers wrote nothing and count as not succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WriteAnswer {
     pub path: PathBuf,
@@ -1457,7 +1466,11 @@ impl MetadataCache {
     }
 
     /// Sends these absolute paths and fixed capture-time changes in the given order, as the
-    /// worker's queue takes them. The editor's single write can run alongside this batch.
+    /// worker's queue takes them, while fewer than `CAPTURE_IN_FLIGHT_LIMIT` of the batch's writes
+    /// and the sent capture rereads together are unanswered; the next rows are sent from `poll` as
+    /// answers come, so the window's reads, the ratings, the rotations and a save find room in the
+    /// queue meanwhile. A row whose send is refused is not counted. The editor's single write can
+    /// run alongside this batch.
     pub fn start_capture_batch(
         &mut self,
         rows: Vec<(PathBuf, CaptureTimeChange)>,
@@ -1482,7 +1495,8 @@ impl MetadataCache {
         true
     }
 
-    // T389 shows this progress in the status line.
+    /// The progress of the running capture-time batch: the write being waited for (the answered
+    /// ones plus one, at most the total) and the total; `None` while no capture-time batch runs.
     pub fn capture_batch_progress(&self) -> Option<(usize, usize)> {
         self.capture_batch.as_ref().map(|batch| {
             let total = batch.rows.len();
@@ -1500,10 +1514,13 @@ impl MetadataCache {
     }
 
     fn send_capture_batch(&mut self, worker: &mut impl MetadataSubmit) {
+        let rereads = self.capture_rereads.len();
         let Some(batch) = self.capture_batch.as_mut() else {
             return;
         };
-        while let Some(row) = batch.rows.get_mut(batch.next_to_send) {
+        while batch.in_flight.len() + rereads < CAPTURE_IN_FLIGHT_LIMIT
+            && let Some(row) = batch.rows.get_mut(batch.next_to_send)
+        {
             match worker.write_capture_time(row.path.clone(), row.change.clone()) {
                 Ok(id) => {
                     batch.in_flight.insert(id, batch.next_to_send);
@@ -1562,7 +1579,8 @@ impl MetadataCache {
         }) else {
             return;
         };
-        let succeeded = result.is_ok();
+        // Only a written time changed the file; the other answers wrote nothing.
+        let succeeded = matches!(result, Ok(CaptureTimeReport::Written { .. }));
         let outcome = match result {
             Ok(CaptureTimeReport::Changed { found }) => {
                 let shifted =
@@ -2353,6 +2371,9 @@ pub(crate) mod tests {
         capture_writes: Vec<(RequestId, PathBuf, CaptureTimeChange)>,
         /// When set, editor, template and capture-time writes share this limit of accepted writes.
         edits_capacity: Option<usize>,
+        /// When set, editor, template and capture-time writes and rating writes share this limit
+        /// of accepted writes (T392).
+        shared_capacity: Option<usize>,
         /// When true, editor, template and capture-time writes answer `Stopped`.
         edits_stopped: bool,
         /// The image, target, image extensions and suffixes of every `move_image` call, with the
@@ -2646,6 +2667,7 @@ pub(crate) mod tests {
                 template_writes: Vec::new(),
                 capture_writes: Vec::new(),
                 edits_capacity: None,
+                shared_capacity: None,
                 edits_stopped: false,
                 move_images: Vec::new(),
                 move_backs: Vec::new(),
@@ -2669,9 +2691,22 @@ pub(crate) mod tests {
             {
                 return Err(SubmitError::QueueFull);
             }
+            if self.shared_full() {
+                return Err(SubmitError::QueueFull);
+            }
             let id = self.next_edits_id;
             self.next_edits_id += 1;
             Ok(id)
+        }
+
+        /// Whether `shared_capacity` is set and its writes have filled it (T392).
+        fn shared_full(&self) -> bool {
+            let accepted = self.edits_writes.len()
+                + self.template_writes.len()
+                + self.capture_writes.len()
+                + self.write_attempts.len();
+            self.shared_capacity
+                .is_some_and(|capacity| accepted >= capacity)
         }
     }
 
@@ -2681,6 +2716,9 @@ pub(crate) mod tests {
             path: PathBuf,
             rating: Rating,
         ) -> Result<RequestId, SubmitError> {
+            if self.shared_full() {
+                return Err(SubmitError::QueueFull);
+            }
             self.operations.push("write");
             self.write_attempts.push(path.clone());
             let id = self.next_write_id;
@@ -6785,15 +6823,19 @@ pub(crate) mod tests {
         let mut cache = MetadataCache::default();
         assert!(cache.start_capture_batch(rows.clone(), &mut worker));
         assert!(cache.take_capture_batch_done().is_none());
+        // The answers are queued in rounds, as the rows are sent (T392), still out of order.
+        let mut results = results.map(Some);
+        for index in [5, 4, 3] {
+            queue_capture_answer(&mut worker, index, results[index].take().unwrap());
+        }
+        assert!(cache.poll(&mut worker).is_empty());
         worker.edits_stopped = true;
-        let mut answers = results.into_iter().enumerate().rev();
-        for (index, result) in answers.by_ref().take(7) {
-            queue_capture_answer(&mut worker, index, result);
+        for index in [7, 6, 2, 1] {
+            queue_capture_answer(&mut worker, index, results[index].take().unwrap());
         }
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.take_capture_batch_done().is_none());
-        let (index, result) = answers.next().unwrap();
-        queue_capture_answer(&mut worker, index, result);
+        queue_capture_answer(&mut worker, 0, results[0].take().unwrap());
         assert!(cache.poll(&mut worker).is_empty());
         let done = cache.take_capture_batch_done().unwrap();
         assert_eq!(done.total, rows.len());
@@ -6853,9 +6895,202 @@ pub(crate) mod tests {
         assert!(cache.take_capture_answers().is_empty());
         assert_eq!(
             cache.take_written(),
-            [answer(&b, true), answer(&c, true), answer(&a, true)]
+            [answer(&b, false), answer(&c, false), answer(&a, true)]
         );
         assert_eq!(worker.read_attempts.len(), 1);
+    }
+
+    /// Twelve capture rows, each its own image (T392).
+    fn twelve_capture_rows(name: &str) -> Vec<(PathBuf, CaptureTimeChange)> {
+        (0..12)
+            .map(|index| {
+                (
+                    image_path(&format!("pw-loupe-{name}-{index}.jpg")),
+                    capture_change(),
+                )
+            })
+            .collect()
+    }
+
+    /// The paths of the capture-time writes `worker` has accepted, in the order sent (T392).
+    fn sent_capture_paths(worker: &FakeSubmit) -> Vec<PathBuf> {
+        worker
+            .capture_writes
+            .iter()
+            .map(|(_, path, _)| path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_capture_batch_keeps_six_writes_unanswered_and_sends_the_next_rows_as_answers_come() {
+        let rows = twelve_capture_rows("capture-limit");
+        let paths: Vec<PathBuf> = rows.iter().map(|(path, _)| path.clone()).collect();
+        let report = |index: usize| {
+            if index.is_multiple_of(2) {
+                Ok(capture_written_report())
+            } else {
+                Ok(CaptureTimeReport::Unchanged)
+            }
+        };
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(rows.clone(), &mut worker));
+        assert_eq!(sent_capture_paths(&worker), paths[..6]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(sent_capture_paths(&worker), paths[..6]);
+
+        for index in [2, 0, 5] {
+            queue_capture_answer(&mut worker, index, report(index));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(sent_capture_paths(&worker), paths[..9]);
+
+        // The rest answer as they come, the newest sent first; never more than six unanswered.
+        let mut answered = vec![2, 0, 5];
+        while answered.len() < rows.len() {
+            let sent = worker.capture_writes.len();
+            assert!(sent - answered.len() <= 6);
+            let Some(index) = (0..sent).rev().find(|index| !answered.contains(index)) else {
+                panic!("a sent row is unanswered");
+            };
+            queue_capture_answer(&mut worker, index, report(index));
+            answered.push(index);
+            assert!(cache.poll(&mut worker).is_empty());
+        }
+        assert_eq!(sent_capture_paths(&worker), paths);
+        let done = cache.take_capture_batch_done().unwrap();
+        assert_eq!(done.total, 12);
+        assert_eq!(
+            done.outcomes,
+            rows.into_iter()
+                .enumerate()
+                .map(|(index, (path, change))| {
+                    let outcome = match report(index) {
+                        Ok(report) => CaptureOutcome::Answered(report),
+                        Err(error) => CaptureOutcome::Failed(error),
+                    };
+                    (path, change, outcome)
+                })
+                .collect::<Vec<_>>()
+        );
+        assert!(!cache.batch_running());
+    }
+
+    #[test]
+    fn a_capture_batch_leaves_room_for_a_save_and_a_rating() {
+        let rows = twelve_capture_rows("capture-room");
+        let other = image_path("pw-loupe-capture-room-other.ARW");
+
+        // A save of another image, with room for one more write in the queue.
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(7);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(rows.clone(), &mut worker));
+        assert_eq!(worker.capture_writes.len(), 6);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.capture_writes.len(), 6);
+        assert_eq!(cache.save_edits(&other, title_edits(), &mut worker), Ok(()));
+        assert_eq!(worker.edits_writes.len(), 1);
+        assert_eq!(worker.edits_writes[0].1, other);
+        assert!(cache.editor_saving());
+
+        // A rating set while the batch runs is sent by the next poll.
+        let mut worker = FakeSubmit::new([]);
+        worker.shared_capacity = Some(7);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(rows, &mut worker));
+        assert_eq!(worker.capture_writes.len(), 6);
+        assert!(cache.set_rating(&other, RatingKey::Stars(2)).is_ok());
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.capture_writes.len(), 6);
+        assert_eq!(worker.write_attempts, [other]);
+    }
+
+    #[test]
+    fn only_a_written_capture_time_is_a_write_that_succeeded() {
+        use CaptureTimeReport::{Changed, NoCaptureTime, OutOfRange, Unchanged};
+
+        let (a, _, _) = batch_images();
+        let cases = [
+            (Ok(capture_written_report()), true),
+            (Ok(Unchanged), false),
+            (Ok(NoCaptureTime), false),
+            (
+                Ok(Changed {
+                    found: "2026:11:29 09:59:59".into(),
+                }),
+                false,
+            ),
+            (
+                Ok(Changed {
+                    found: SHIFTED_TIME.into(),
+                }),
+                false,
+            ),
+            (Ok(OutOfRange), false),
+            (Err(WriteError::ReadOnly), false),
+        ];
+        for (result, succeeded) in cases {
+            let mut worker = FakeSubmit::new([]);
+            let mut cache = MetadataCache::default();
+            assert!(cache.start_capture_batch(vec![(a.clone(), capture_change())], &mut worker));
+            queue_capture_answer(&mut worker, 0, result.clone());
+            assert!(cache.poll(&mut worker).is_empty());
+            assert!(cache.take_capture_batch_done().is_some());
+            assert_eq!(cache.take_written(), [answer(&a, succeeded)], "{result:?}");
+        }
+    }
+
+    #[test]
+    fn sent_capture_rereads_count_against_the_limit_and_refused_ones_do_not() {
+        let rows = twelve_capture_rows("capture-rereads");
+        let mut worker = FakeSubmit::new([Ok(8), Ok(9), Ok(10)]);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(rows.clone(), &mut worker));
+        assert_eq!(worker.capture_writes.len(), 6);
+
+        // Three refused rows: their rereads are sent, and with the three writes left they fill
+        // the limit.
+        for index in [1, 0, 2] {
+            queue_capture_answer(&mut worker, index, Err(WriteError::ReadOnly));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.read_attempts.len(), 3);
+        assert_eq!(cache.capture_rereads.len(), 3);
+        assert_eq!(worker.capture_writes.len(), 6);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.capture_writes.len(), 6);
+
+        // The rereads answer: the next poll sends the next rows.
+        for (id, (path, _)) in (8..).zip(&rows[..3]) {
+            worker.events.push_back(WorkerEvent::RatingsRead {
+                id,
+                result: Ok(HashMap::new()),
+                orientations: HashMap::new(),
+                capture_times: HashMap::from([(path.clone(), CAPTURE_TIME.into())]),
+            });
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.capture_rereads_pending());
+        assert_eq!(worker.capture_writes.len(), 9);
+
+        // Three more refused rows whose rereads the full queue refuses: the batch goes on.
+        for index in [4, 3, 5] {
+            queue_capture_answer(&mut worker, index, Err(WriteError::Locked));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.capture_rereads_pending());
+        assert!(cache.capture_rereads.is_empty());
+        assert_eq!(worker.capture_writes.len(), 12);
+
+        for index in 6..12 {
+            queue_capture_answer(&mut worker, index, Ok(CaptureTimeReport::Unchanged));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        let done = cache.take_capture_batch_done().unwrap();
+        assert_eq!(done.total, 12);
+        assert_eq!(done.outcomes.len(), 12);
+        assert!(!cache.batch_running());
     }
 
     #[test]

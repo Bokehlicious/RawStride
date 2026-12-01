@@ -188,7 +188,8 @@ pub fn date_created_rule_text() -> String {
     let date_created = property_label("photoshop:DateCreated", Language::En);
     format!(
         "{date_created} and the digitized time move with the capture time only where they equal it; \
-         the others are left as they are and named in the summary."
+         otherwise they are left as they are, and a {date_created} that was left is named in the \
+         summary."
     )
 }
 
@@ -578,7 +579,8 @@ mod tests {
         assert_eq!(
             date_created_rule_text(),
             "Date Created and the digitized time move with the capture time only where they equal it; \
-             the others are left as they are and named in the summary."
+             otherwise they are left as they are, and a Date Created that was left is named in the \
+             summary."
         );
         assert!(
             date_created_rule_text()
