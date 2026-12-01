@@ -746,6 +746,23 @@ only if it is seen in use.)
 - *"Press F5" for a time already read again* (T386–T389's chain review, owner 2026-12-01): the
   summary's line for a `Changed` image asks for F5, though its times are read again after the answer.
   A task only if it is seen in use.
+- *Undo Move during a shift batch* (C5's independent review, owner 2026-12-01): it does not wait for
+  the images' rows not yet written, as a move and a delete do; those rows then fail because the file
+  is gone from its path, and Try Again fails too. Nothing wrong is written; the same holds for a
+  rating not yet written. A task only if it is seen in use.
+- *An image already shifted, with a time zone given* (C5's independent review, owner 2026-12-01): when
+  the file already holds the shifted time from elsewhere, it counts as written (C5-Q10), though the
+  given zone was not written. A task only if it is seen in use.
+- *Many waiting moves or deletes during a long batch* (C5's independent review, owner 2026-12-01): each
+  looks through the batch's rows every frame (not measured). A task only if it is seen in use.
+- *A camera unknown after a failed read* (C5's independent review, owner 2026-12-01; the race itself not
+  verified): an embedded read that fails for a moment, for example while a safe write has renamed the
+  file away, can put the image in "Unknown camera" in Adjust Capture Time until F5; the window shows
+  the group. Info's reread after a shift can in the same way show an error until another image has
+  been current or F5. A task only if it is seen in use.
+- *"(corrected)" for a moment after a refused image* (T391's cold read, owner 2026-12-01): when another
+  program changed the file, Info's read can come before the XMP reread, which waits behind the
+  queued writes; until it comes the row can show the old XMP time. A task only if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 

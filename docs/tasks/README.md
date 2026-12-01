@@ -89,11 +89,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T391](T391-info-after-capture-write.md) | ADR 0020 C5: Info reads the file again after a capture-time write | Open | Opus |
+| [T392](T392-capture-batch-queue.md) | ADR 0020 C5: the capture-time batch leaves room in the worker's queue | Blocked: waits for T391 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T391 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T393 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
