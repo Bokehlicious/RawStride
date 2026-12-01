@@ -55,8 +55,9 @@
   3. Say whether the cause came with T329 (`git show 8ff5624`, "T329 done: the pan view also once
      the view has stood still") or was there before.
   4. Propose one or two fixes, each with what it would change (the files, the behaviour the user
-     sees) and how a test or a timing could show it (the repository has no latency script for the
-     view core; say what a timing would need); the owner decides.
+     sees) and how a test or the owner's `latency.ps1` could show it (the owner's own measuring
+     tool, kept with the test data in `pm-study\tools\`, not in the repository; ADR 0008 and
+     `docs/requirements-image-viewer.md` §Method say what it measures); the owner decides.
   5. Write it all in the analysis file; no code changes, no new tests, no builds other than the
      `cargo build --workspace` a timing would need.
 - **Tests to add:** none (an analysis).
@@ -73,3 +74,4 @@
 | 2026-12-01 | Blocked | Added by the reviewer from the owner's backlog decision (2026-12-01: the TIFF stutter becomes a task that finds its cause). Waits for the owner's answers to the five observations above, then its cold read |
 | 2026-12-01 | Blocked | The owner's answers written into the list above (still happens; mostly anywhere between 50 % and 100 %; every TIFF in the test data's `RAW` folder, their sizes read by the reviewer; RAW mode only, not JPEG mode; both on the first drag and after standing still). Waits for its cold read |
 | 2026-12-01 | Open | Cold read (a fresh agent): doable for `pw-viewcore`, the named symbols and lines right, but the text did not let an agent explain "RAW mode only": a TIFF is keyed `Source::Jpeg` and opened as a TIFF in both modes, so the cause lies elsewhere. Added "RAW mode and JPEG mode" with the places to read (`source_in`, `wanted`'s other-mode and neighbour entries, the `Source::Raw` branches, `pw-loupe`'s mode-dependent work) and point 1 asks for it; `pw-loupe` named read only; the plan named as `fn wanted` (line 1722); T329's commit named (`8ff5624`); `latency.ps1` does not exist, point 4 now asks what a timing would need |
+| 2026-12-01 | Open | Corrected by the owner: `latency.ps1` exists, the owner's own tool kept with the test data (`pm-study\tools\`), not in the repository. Point 4 names it again, with where it is and where its method is described |
