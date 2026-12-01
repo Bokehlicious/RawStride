@@ -89,11 +89,15 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T386](T386-capture-shift-batch.md) | ADR 0020 C5: the capture-time batch in the metadata cache | Open | Opus |
+| [T387](T387-capture-shift-kept-times.md) | ADR 0020 C5: the shell's kept times after a capture-time write | Blocked: waits for T386 | Opus |
+| [T388](T388-capture-shift-window.md) | ADR 0020 C5: the Adjust Capture Time window and its menu item | Blocked: waits for T387 | Opus |
+| [T389](T389-capture-shift-summary.md) | ADR 0020 C5: the capture-time batch's status line, summary and Try Again | Blocked: waits for T388 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T386 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T390 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
