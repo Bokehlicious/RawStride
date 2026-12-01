@@ -52,6 +52,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   buttons keep a clearly visible frame.
 - The contact sheet's cells are softer, the cell under the pointer is a step lighter, and the
   frames of marked and current images are wider, in the filmstrip too.
+- In View ▸ Filter, the frames of the radio buttons and check boxes stay under the pointer, when
+  pressed and with the keyboard focus, in the accent colour as elsewhere.
 - The date variables and the Date Created suggestion now use the capture time in the image's XMP
   (for a RAW file, in its sidecar) when there is one, instead of the camera's Exif time.
 - Sort by capture time and the filter's Capture Date also use the capture time in the image's XMP

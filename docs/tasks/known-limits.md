@@ -533,8 +533,8 @@ only if it is seen in use.)
   the dark theme and 2.6:1 in the light one on `inactive`; U19-Q3 asks for 3:1 on the panel, the
   card and a field, which it reaches. A task only if it is seen in use.
 - *The Style Lab's border width 0.0* (T395, 2026-12-01): text fields, check boxes and radio buttons
-  keep a frame of 1.0, as in a menu; a fractional padding makes the key table's rows up to about a
-  point off. Only in a debug build.
+  keep a frame of 1.0, as in a menu, and under the pointer, pressed and focused the accent's (T399);
+  a fractional padding makes the key table's rows up to about a point off. Only in a debug build.
 - *A slider's value box* (T400's cold read, 2026-12-01, from the code, not measured): egui's `Slider`
   makes its own row of 20 points, so since T395 its value box of 27 stands about 3.5 points low in
   Settings' grids and in the command bar (the thumbnail size, where the bar's first line grows as

@@ -15318,22 +15318,42 @@ fn library_focus_outline(
 
 /// Runs `add` with the frame of a text field, a check box or a radio button at rest in the
 /// `field_border` of the theme `ui` draws in (ADR 0017 U19-Q3, T395), and puts the old stroke
-/// back. A stroke of no width, as egui's menu style has, is drawn 1.0 wide. No child `Ui`, so
-/// the layout does not move.
+/// back. A stroke of no width, as egui's menu style has, is drawn 1.0 wide. Under the pointer,
+/// pressed and with the keyboard focus, where egui's menu style has no stroke either, the frame is
+/// the accent, 1.0 wide; a stroke of another width there is left as it is. No child `Ui`, so the
+/// layout does not move.
 fn with_field_border<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let theme = if ui.visuals().dark_mode {
         Theme::Dark
     } else {
         Theme::Light
     };
-    let before = ui.visuals().widgets.inactive.bg_stroke;
-    let stroke = &mut ui.visuals_mut().widgets.inactive.bg_stroke;
-    stroke.color = palette(theme).field_border;
-    if stroke.width == 0.0 {
-        stroke.width = 1.0;
+    let colours = palette(theme);
+    let widgets = &mut ui.visuals_mut().widgets;
+    let before = [
+        widgets.inactive.bg_stroke,
+        widgets.hovered.bg_stroke,
+        widgets.active.bg_stroke,
+    ];
+    widgets.inactive.bg_stroke.color = colours.field_border;
+    if widgets.inactive.bg_stroke.width == 0.0 {
+        widgets.inactive.bg_stroke.width = 1.0;
+    }
+    for stroke in [
+        &mut widgets.hovered.bg_stroke,
+        &mut widgets.active.bg_stroke,
+    ] {
+        if stroke.width == 0.0 {
+            *stroke = egui::Stroke::new(1.0, colours.accent);
+        }
     }
     let result = add(ui);
-    ui.visuals_mut().widgets.inactive.bg_stroke = before;
+    let widgets = &mut ui.visuals_mut().widgets;
+    [
+        widgets.inactive.bg_stroke,
+        widgets.hovered.bg_stroke,
+        widgets.active.bg_stroke,
+    ] = before;
     result
 }
 
@@ -19579,6 +19599,48 @@ mod tests {
                 let inside = super::with_field_border(ui, |ui| inactive(ui));
                 assert_eq!(inside, Stroke::new(1.5, border), "{theme:?}");
                 assert_eq!(inactive(ui), wide, "{theme:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn with_field_border_shows_the_accent_in_a_menu_under_the_pointer() {
+        use egui::Stroke;
+
+        for theme in super::THEMES {
+            let accent = Stroke::new(1.0, super::palette(theme).accent);
+            measured(|ui| {
+                // The strokes of `hovered`, `active` and `open`.
+                let strokes = |ui: &egui::Ui| {
+                    let widgets = &ui.visuals().widgets;
+                    [
+                        widgets.hovered.bg_stroke,
+                        widgets.active.bg_stroke,
+                        widgets.open.bg_stroke,
+                    ]
+                };
+                *ui.visuals_mut() = super::visuals(theme);
+                egui::containers::menu::menu_style(ui.style_mut());
+                let none = [Stroke::NONE; 3];
+                assert_eq!(strokes(ui), none);
+                let inside = super::with_field_border(ui, |ui| strokes(ui));
+                assert_eq!(inside, [accent, accent, Stroke::NONE], "{theme:?}");
+                assert_eq!(strokes(ui), none, "{theme:?}");
+
+                let red = Stroke::new(1.5, Color32::RED);
+                let blue = Stroke::new(2.5, Color32::BLUE);
+                ui.visuals_mut().widgets.hovered.bg_stroke = red;
+                ui.visuals_mut().widgets.active.bg_stroke = blue;
+                let wide = [red, blue, Stroke::NONE];
+                let inside = super::with_field_border(ui, |ui| strokes(ui));
+                assert_eq!(inside, wide, "{theme:?}");
+                assert_eq!(strokes(ui), wide, "{theme:?}");
+
+                ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+                let mixed = [Stroke::NONE, blue, Stroke::NONE];
+                let inside = super::with_field_border(ui, |ui| strokes(ui));
+                assert_eq!(inside, [accent, blue, Stroke::NONE], "{theme:?}");
+                assert_eq!(strokes(ui), mixed, "{theme:?}");
             });
         }
     }

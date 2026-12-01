@@ -95,7 +95,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) | Open | Opus |
 | [T397](T397-u19-inspector-label-value-rows.md) | ADR 0017 U19 (c): the inspector's label and value on one row | Blocked | Sonnet |
 | [T398](T398-u19-library-icons.md) | ADR 0017 U19 (d): icons for folders and drives in the library | Blocked | Opus |
-| [T399](T399-u19-menu-frame-under-pointer.md) | ADR 0017 U19: the frame of a menu's check boxes under the pointer | Open | Sonnet |
 | [T400](T400-u19-labels-centred-in-rows.md) | ADR 0017 U19: labels centred beside a field or a button | Open | Opus |
 
 ## Writing a task (owner and reviewer)
