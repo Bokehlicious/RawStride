@@ -1,9 +1,12 @@
 # ADR 0032: Replacing ExifTool with Rust code
 
-- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is decided, built or installed by
+- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is built or installed by
   this ADR; every question in §5 waits for the owner. When accepted, each step in §4 becomes its
-  own task chain, with its own approval and commit. The plan in §4 is **not placed** in
-  `plans/adr-0018-0025-steps.md`; the owner places it (§6).
+  own task chain, with its own approval and commit. Only H0 is
+  placed in `plans/adr-0018-0025-steps.md`; the owner places the rest (§6).
+- **Decided by the owner, 2026-12-01** (the rest stays proposed): **H0 (the survey) comes** after
+  ADR 0034 Z1 and before ADR 0029 P1 (step plan, order 6b). It changes no code. H1–H9 wait for
+  the owner's decision on its result.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -95,6 +98,12 @@ when every step before is done and hand-checked.
 | H8 | The safe write's verification without ExifTool | `ImageDataHash` of RawStride's own |
 | H9 | A trial period with both; then ExifTool removed from the package | Smaller package, no Perl |
 
+**For H0 to settle (the reviewer, 2026-12-01; not decided):** the template files
+(`template_file.rs` and `template_io.rs` read and save them with ExifTool and `-config`) belong to
+none of H1–H9; H0 proposes where. H0 also lists the tests and the measuring examples that need
+ExifTool, since it stays in the test suite. H1 touches `worker.rs` and `import_worker.rs`, the
+largest users, so it is a chain, not one task.
+
 Order and the number of tasks are proposals (about 15–18 tasks in all); the order inside H2–H8 is
 the owner's.
 
@@ -126,5 +135,5 @@ the owner's.
   cameras only.
 - **An ExifTool-specific result** (a value's text, a date's format) may differ from RawStride's
   own; the places that show such text are listed in H0.
-- **Not placed:** where in the plan this ADR goes is the owner's decision. The earliest sensible
+- **Not placed (H1–H9):** where in the plan they go is the owner's decision. The earliest sensible
   place is after the steps that are open now; it comes before any Linux build (ADR 0034 Z3).

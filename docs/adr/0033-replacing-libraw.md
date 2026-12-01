@@ -1,8 +1,12 @@
 # ADR 0033: Replacing LibRaw (and libjpeg-turbo) with Rust code
 
-- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is decided, built or installed by
-  this ADR. Its first step is a **measurement** (Y0); the rest waits for its result. Not placed in
-  the plan (§6).
+- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is built or installed by
+  this ADR. Its first step is a **measurement** (Y0); the rest waits for its result. Only Y0 is
+  placed in the plan (§6).
+- **Decided by the owner, 2026-12-01** (the rest stays proposed): **Y0 (the measurement) comes**
+  after ADR 0032 H0 and before ADR 0029 P1 (step plan, order 6b). `rawler` may be added to a tool
+  under `tools/` for Y0, **if** its licence and those of every crate it brings are checked and
+  compatible (Q-R10); not to the shipped crates.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2.4 (LibRaw under LGPL-2.1,
@@ -92,9 +96,13 @@
   often. Y0 notes how active each project is.
 - **Memory** of a Rust demosaic must be kept near LibRaw's tile approach (ADR 0006).
 
+- **Two replacements at once** (the reviewer, 2026-12-01; a proposal, not decided): LibRaw's unpack
+  in the DNG image check is an independent proof of what the safe write wrote. While ADR 0032
+  H6–H8 replace the writer it should stay as it is, so Y2 comes after H8.
+
 ## 6. Not decided
 
 - Whether LibRaw is replaced at all: only Y0 can say. The ADR is useful as a plan even if the
   answer is "only the DNG check", or "not on Windows".
-- **Where it goes in the plan:** the owner's decision. Y0 can be done at any time, since it
-  changes no code; Y1 onward belongs after ADR 0032's H1 or independent of it.
+- **Where Y1–Y5 go in the plan:** the owner's decision. Y0 is placed (order 6b) and changes no
+  product code; Y1 onward belongs after ADR 0032's H1 or independent of it.
