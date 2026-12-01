@@ -33,6 +33,7 @@ use pw_loupe::filter_text::{
 use pw_loupe::filter_values::SearchCounts;
 use pw_loupe::filter_window::{DraftRow, FilterDraft, list_entries};
 use pw_loupe::focus::FocusCache;
+use pw_loupe::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use pw_loupe::library::{
     FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
 };
@@ -643,6 +644,7 @@ fn draw_style_lab(ctx: &egui::Context) {
                     weak_text,
                     border,
                     field_border,
+                    folder_icon,
                     accent,
                     selection,
                     selection_text,
@@ -660,6 +662,7 @@ fn draw_style_lab(ctx: &egui::Context) {
                     ("weak_text", weak_text),
                     ("border", border),
                     ("field_border", field_border),
+                    ("folder_icon", folder_icon),
                     ("accent", accent),
                     ("selection", selection),
                     ("selection_text", selection_text),
@@ -15236,6 +15239,8 @@ enum LibraryAction {
 
 /// How far each level of the tree is indented, in points.
 const TREE_INDENT: f32 = 12.0;
+/// The space between a library row's icon and its name, in points (U19-Q8).
+const ICON_GAP: f32 = 8.0;
 /// The share of the column's height each section's scroll area may take when it is long: the
 /// tree, then each list.
 const TREE_HEIGHT_SHARE: f32 = 0.45;
@@ -15689,6 +15694,17 @@ fn tree_row_width(column_width: f32, widest_row: f32) -> f32 {
     column_width.max(widest_row)
 }
 
+/// The square of the icon whose left is at `left` in the library row `row`, and the x of the name
+/// after it.
+fn icon_and_name_x(left: f32, row: egui::Rect) -> (egui::Rect, f32) {
+    let side = row.height() - 4.0;
+    let square = egui::Rect::from_min_size(
+        egui::pos2(left, row.center().y - side / 2.0),
+        egui::Vec2::splat(side),
+    );
+    (square, square.right() + ICON_GAP)
+}
+
 fn paint_folder_row(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -15703,8 +15719,9 @@ fn paint_folder_row(
     }
 }
 
-/// The folder tree's rows (U4-Q2, U17-Q3). A drive without a disk has no click action,
-/// and a failed expand is one greyed line.
+/// The folder tree's rows (U4-Q2, U17-Q3), each with its folder's or drive's icon before the name
+/// (U19-Q8). A drive without a disk has a dimmed icon and no click action, and a failed expand is
+/// one greyed line without an icon.
 fn draw_tree(
     ui: &mut egui::Ui,
     library: &Library,
@@ -15732,7 +15749,15 @@ fn draw_tree(
                 font.clone(),
                 egui::Color32::PLACEHOLDER,
             );
-            width = tree_row_width(width, name_x + galley.size().x);
+            let text_x = match &row.kind {
+                TreeRowKind::Folder(_) => {
+                    let row_rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                    icon_and_name_x(name_x, row_rect).1
+                }
+                TreeRowKind::Failed(_) => name_x,
+            };
+            width = tree_row_width(width, text_x + galley.size().x);
             (row.kind, triangle_x, name_x, galley)
         })
         .collect();
@@ -15740,14 +15765,16 @@ fn draw_tree(
     let mut has_focus = false;
     for (kind, triangle_x, name_x, galley) in rows {
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
-        let name_pos = egui::pos2(
-            rect.left() + name_x,
-            rect.center().y - galley.size().y / 2.0,
-        );
+        let text_y = rect.center().y - galley.size().y / 2.0;
+        let left = rect.left() + name_x;
         let TreeRowKind::Folder(node) = kind else {
-            ui.painter().galley(name_pos, galley, colours.weak_text);
+            ui.painter()
+                .galley(egui::pos2(left, text_y), galley, colours.weak_text);
             continue;
         };
+        let (icon_square, text_x) = icon_and_name_x(left, rect);
+        let name_pos = egui::pos2(text_x, text_y);
+        let icon = node.drive.map_or(LibraryIcon::Folder, icon_of_drive);
 
         // Salted as the lists' rows are, so the same folder in a list is another row.
         let id = ui.make_persistent_id(("library-tree", &node.path));
@@ -15766,7 +15793,10 @@ fn draw_tree(
                 &node.text,
             )
         });
+        let icon_colour = icon_colour(icon, !node.expandable, selected, colours);
         if !node.expandable {
+            ui.painter()
+                .extend(icon_shapes(icon, icon_square, icon_colour));
             ui.painter().galley(name_pos, galley, colours.weak_text);
             continue;
         }
@@ -15781,6 +15811,8 @@ fn draw_tree(
         let triangle = ui.interact(triangle_rect, id.with("triangle"), egui::Sense::click());
         let whole_row = row.union(triangle.clone());
         paint_folder_row(ui, rect, selected, whole_row.hovered(), colours);
+        ui.painter()
+            .extend(icon_shapes(icon, icon_square, icon_colour));
         let text_colour = if selected {
             colours.selection_text
         } else {
@@ -15843,8 +15875,9 @@ fn can_add_recent_to_favourites(exists: bool, is_favourite: bool) -> bool {
     exists && !is_favourite
 }
 
-/// The favourites or the recent folders (U4-Q3, U4-Q4): each by its name with the full path as
-/// hover text; one that no longer exists is greyed with "Folder not found" and cannot be opened.
+/// The favourites or the recent folders (U4-Q3, U4-Q4): each by a folder's icon (U19-Q8) and its
+/// name with the full path as hover text; one that no longer exists is greyed, its icon dimmed,
+/// with "Folder not found" and cannot be opened.
 /// The right-click menu removes a favourite or offers to add a recent folder and clear the list.
 fn draw_folder_list(
     ui: &mut egui::Ui,
@@ -15899,11 +15932,16 @@ fn draw_folder_list(
                     )
                 });
                 paint_folder_row(ui, rect, false, entry.exists && item.hovered(), colours);
+                let (icon_square, name_x) = icon_and_name_x(rect.left() + 4.0, rect);
+                let icon_colour = icon_colour(LibraryIcon::Folder, !entry.exists, false, colours);
+                ui.painter()
+                    .extend(icon_shapes(LibraryIcon::Folder, icon_square, icon_colour));
 
+                let name_rect = rect.with_min_x(name_x.min(rect.right()));
                 let mut label_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt(id.with("name"))
-                        .max_rect(rect)
+                        .max_rect(name_rect)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 let (pos, galley, _) = egui::Label::new(entry.name.as_str())
@@ -17210,6 +17248,17 @@ mod tests {
 
         assert_eq!(tree_row_width(200.0, 120.0), 200.0);
         assert_eq!(tree_row_width(200.0, 340.0), 340.0);
+    }
+
+    #[test]
+    fn icon_and_name_x_follow_the_row() {
+        use super::icon_and_name_x;
+
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 10.0), egui::vec2(200.0, 20.0));
+        for (left, name_x) in [(14.0, 38.0), (26.0, 50.0), (50.0, 74.0)] {
+            let square = egui::Rect::from_min_size(egui::pos2(left, 12.0), egui::Vec2::splat(16.0));
+            assert_eq!(icon_and_name_x(left, row), (square, name_x));
+        }
     }
 
     use super::section_estimates;

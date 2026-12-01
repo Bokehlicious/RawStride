@@ -24,6 +24,7 @@ pub mod filter_window;
 pub mod focus;
 mod grid;
 mod histogram;
+pub mod icons;
 mod import;
 mod import_dialog;
 mod import_tabs;

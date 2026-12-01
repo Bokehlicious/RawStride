@@ -96,6 +96,7 @@ pub fn values_text(lab: &LabValues) -> String {
             ("weak_text", palette.weak_text),
             ("border", palette.border),
             ("field_border", palette.field_border),
+            ("folder_icon", palette.folder_icon),
             ("accent", palette.accent),
             ("selection", palette.selection),
             ("selection_text", palette.selection_text),
@@ -246,10 +247,11 @@ mod tests {
     fn values_text_writes_every_value_as_rust() {
         let text = values_text(&LabValues::default());
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 40);
+        assert_eq!(lines.len(), 42);
         assert!(lines.contains(&"dark.panel: grey(0x1b)"));
         assert!(lines.contains(&"dark.field_border: grey(0x70)"));
         assert!(lines.contains(&"light.field_border: grey(0x8a)"));
+        assert!(lines.contains(&"dark.folder_icon: Color32::from_rgb(0xc9, 0xb2, 0x6a)"));
         assert!(lines.contains(&"image.background: grey(0x14)"));
         assert!(lines.contains(&"light.accent: Color32::from_rgb(0x1f, 0x5f, 0xc8)"));
         assert!(lines.contains(&"image.cell: grey(0x26)"));

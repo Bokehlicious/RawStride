@@ -55,6 +55,7 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   frames of marked and current images are wider, in the filmstrip too.
 - In the inspector and the preview's right column, Info and the metadata values show each label and
   its value on one row; in a narrow column the label stays above its value.
+- The left column's folders and drives have icons, in Folders, Favorites and Recent.
 - In View ▸ Filter, the frames of the radio buttons and check boxes stay under the pointer, when
   pressed and with the keyboard focus, in the accent colour as elsewhere.
 - The date variables and the Date Created suggestion now use the capture time in the image's XMP

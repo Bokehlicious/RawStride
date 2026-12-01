@@ -93,7 +93,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 |---|---|---|---|
 | [T393](T393-examples-leftovers.md) | Three leftovers in the measuring examples | Open | Opus |
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) | Open | Opus |
-| [T398](T398-u19-library-icons.md) | ADR 0017 U19 (d): icons for folders and drives in the library | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

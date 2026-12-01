@@ -92,6 +92,8 @@ pub struct FolderNode {
     pub path: PathBuf,
     /// What the tree shows: the drive's name or the folder's name.
     pub text: String,
+    /// The drive's kind; `None` for a folder.
+    pub drive: Option<DriveKind>,
     /// `false` for a drive without a disk: it has no triangle.
     pub expandable: bool,
     pub expanded: bool,
@@ -108,6 +110,7 @@ impl FolderNode {
             key: folder_key(&path),
             text: drive_text(drive.letter, drive.label.as_deref(), drive.has_disk),
             path,
+            drive: Some(drive.kind),
             expandable: drive.has_disk,
             expanded: false,
             children: Children::Unread,
@@ -119,6 +122,7 @@ impl FolderNode {
             key: folder_key(&path),
             text: display_name(&path),
             path,
+            drive: None,
             expandable: true,
             expanded: false,
             children: Children::Unread,
@@ -843,6 +847,27 @@ mod tests {
         // A path not in the tree does nothing.
         assert!(!tree.toggle(Path::new("C:\\A"), &fake_read));
         assert!(!tree.toggle(Path::new("Q:\\"), &fake_read));
+    }
+
+    #[test]
+    fn a_drive_node_keeps_its_kind_and_a_folder_has_none() {
+        let mut tree = FolderTree::from_drives(&[
+            Drive::new('C', DriveKind::Fixed, Some("System".to_string())),
+            Drive::new('F', DriveKind::CdRom, Some("FILM_2026".to_string())),
+        ]);
+        let kinds = [DriveKind::Fixed, DriveKind::CdRom];
+        assert_eq!(tree.roots().len(), kinds.len());
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let path = tree.roots()[index].path.clone();
+            assert!(tree.toggle(&path, &fake_read));
+            let root = &tree.roots()[index];
+            assert_eq!(root.drive, Some(kind));
+            let Children::Read(children) = &root.children else {
+                panic!("{:?}", root.children);
+            };
+            assert_eq!(children.len(), 2);
+            assert!(children.iter().all(|child| child.drive.is_none()));
+        }
     }
 
     #[test]

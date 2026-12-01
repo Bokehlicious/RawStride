@@ -383,7 +383,8 @@ pub fn rect_on_a_screen(_rect: [i32; 4]) -> bool {
 }
 
 /// The colours of a theme. Backgrounds and text are colour-neutral greys (R = G = B); the accent is
-/// the one colour for selection and active controls (§2.5).
+/// the one colour for selection and active controls (§2.5). The exception is the folders' yellow
+/// in the library (`folder_icon`, U19-Q8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     /// Panels, bars, columns and windows.
@@ -402,6 +403,8 @@ pub struct Palette {
     pub border: Color32,
     /// The frame of text fields, check boxes and radio buttons (U19-Q3, T395).
     pub field_border: Color32,
+    /// The folders' icons in the library (U19-Q8, T398).
+    pub folder_icon: Color32,
     /// Frames of marked and active controls, the focus outline and links. (The contact sheet's
     /// marked cells use [`image_area::MARKED`], the same in both themes.)
     pub accent: Color32,
@@ -436,6 +439,7 @@ pub(crate) fn palette_today(theme: Theme) -> Palette {
             weak_text: grey(0xa8),
             border: grey(0x3c),
             field_border: grey(0x70),
+            folder_icon: Color32::from_rgb(0xc9, 0xb2, 0x6a),
             accent: Color32::from_rgb(0x4c, 0x8d, 0xff),
             selection: Color32::from_rgb(0x2a, 0x5d, 0xb0),
             selection_text: grey(0xff),
@@ -453,6 +457,7 @@ pub(crate) fn palette_today(theme: Theme) -> Palette {
             weak_text: grey(0x5a),
             border: grey(0xd8),
             field_border: grey(0x8a),
+            folder_icon: Color32::from_rgb(0x87, 0x72, 0x31),
             accent: Color32::from_rgb(0x1f, 0x5f, 0xc8),
             selection: Color32::from_rgb(0x1f, 0x5f, 0xc8),
             selection_text: grey(0xff),
@@ -752,6 +757,12 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
         ("field border on panel", p.field_border, p.panel),
         ("field border on a card", p.field_border, p.card),
         ("field border around a field", p.field_border, p.extreme),
+        // The library's icons (ADR 0017 U19-Q8, T398).
+        ("folder icon on panel", p.folder_icon, p.panel),
+        ("folder icon on a hovered row", p.folder_icon, p.hovered),
+        ("drive icon on panel", p.weak_text, p.panel),
+        ("drive icon on a hovered row", p.weak_text, p.hovered),
+        ("icon on the selected row", p.selection_text, p.selection),
         (
             "marked cell frame on the contact sheet",
             image_area::MARKED,
@@ -1741,6 +1752,32 @@ mod tests {
                 assert!(contrast_ratio(pair.1, pair.2) >= NON_TEXT_CONTRAST);
             }
             assert!(pairs.iter().all(|(_, colour, _)| *colour != p.border));
+        }
+    }
+
+    /// The folders' yellow in the library and the icons' pairs (ADR 0017 U19-Q8, T398).
+    #[test]
+    fn the_folder_icon_has_the_owners_yellow() {
+        assert_eq!(
+            palette_today(Theme::Dark).folder_icon,
+            Color32::from_rgb(0xc9, 0xb2, 0x6a)
+        );
+        assert_eq!(
+            palette_today(Theme::Light).folder_icon,
+            Color32::from_rgb(0x87, 0x72, 0x31)
+        );
+        for theme in THEMES {
+            let p = palette(theme);
+            let pairs = non_text_pairs(theme);
+            for pair in [
+                ("folder icon on panel", p.folder_icon, p.panel),
+                ("folder icon on a hovered row", p.folder_icon, p.hovered),
+                ("drive icon on panel", p.weak_text, p.panel),
+                ("drive icon on a hovered row", p.weak_text, p.hovered),
+                ("icon on the selected row", p.selection_text, p.selection),
+            ] {
+                assert!(pairs.contains(&pair), "{theme:?}: {} is missing", pair.0);
+            }
         }
     }
 
