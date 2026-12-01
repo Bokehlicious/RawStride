@@ -396,3 +396,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T388](T388-capture-shift-window.md) | ADR 0020 C5: the Adjust Capture Time window and its menu item |
 | [T389](T389-capture-shift-summary.md) | ADR 0020 C5: the capture-time batch's status line, summary and Try Again |
 | [T390](T390-capture-answers-other-tab.md) | ADR 0020 C5: the capture-time answers for images of another tab |
+| [T391](T391-info-after-capture-write.md) | ADR 0020 C5: Info reads the file again after a capture-time write |

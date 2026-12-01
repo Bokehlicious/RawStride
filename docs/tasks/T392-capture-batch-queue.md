@@ -1,4 +1,4 @@
-# T392. ADR 0020 C5: the capture-time batch leaves room in the worker's queue — Blocked: waits for T391
+# T392. ADR 0020 C5: the capture-time batch leaves room in the worker's queue — Open
 
 - **Why:** the independent review of C5's diff (2026-12-01, C5-Q13), findings 2, 3, 5 and 9; the
   owner's yes the same day. `send_capture_batch` fills every free slot of the metadata worker's queue
@@ -80,3 +80,4 @@
 | 2026-12-01 | Blocked | Added (the independent review of C5's diff, findings 2, 3, 5 and 9; the owner's yes the same day); waits for T391 and its cold read |
 | 2026-12-01 | Blocked | Cold read: the code changes fit the two files. Changed: the limit 6 instead of 8 (8 is the queue's whole capacity, so a read that holds the writes back left no room), counting the sent capture rereads (each a barrier); two existing tests that break named, and only what may be changed in them (a claim that none did was wrong); the doc comments; test 2 made to fail without the limit, test 3 a batch each, test 4 added. Not measured: whether sidecar writes are fast enough for 6 to leave a process idle for a moment. Waits for T391 |
 | 2026-12-01 | Blocked | The owner's yes to the changes in the two existing tests, and to the two known limits from T391's cold read |
+| 2026-12-01 | Open | T391 is Done |

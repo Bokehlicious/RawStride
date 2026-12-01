@@ -2,7 +2,9 @@
 //! read with `pw_raw::inspect` (no ExifTool, U2-Q1) on a thread of its own, with the rules of
 //! T103: a read is asked for only while the section is shown and after the image has been the
 //! current one for 200 ms; at most one read is in flight; the newest image is asked for when it
-//! comes back; a result for another image is dropped. The rows are made by pure functions from
+//! comes back; a result for another image is dropped. After a capture-time write of a file
+//! (ADR 0020 C5, T391) the file is read again, and a read of it in flight when the write was
+//! answered is out of date and dropped. The rows are made by pure functions from
 //! `pw_raw::ImageInfo` and the XMP capture time (U2-Q2, ADR 0023 A3, ADR 0020 C1 and C2).
 
 use std::path::{Path, PathBuf};
@@ -296,21 +298,32 @@ pub(crate) fn exif_state_text(shown: &ExifShown<'_>) -> Option<String> {
     }
 }
 
+/// The one read in flight.
+#[derive(Debug)]
+struct InFlight {
+    /// The image it was asked for (absolute).
+    path: PathBuf,
+    /// A write of `path` was answered after the read was sent (T391): its answer is dropped.
+    out_of_date: bool,
+}
+
 /// The Exif summary of the inspector's one image (T110).
 #[derive(Default)]
 pub(crate) struct ExifInspector {
     /// The current image (absolute, a kind `pw-raw` reads) and when it became the current one.
     image: Option<(PathBuf, Instant)>,
-    /// The rows of `image`, or why they could not be read, once a result has come back.
+    /// The rows of `image`, or why they could not be read, once a result has come back. After a
+    /// write of `image` (`written`) they stay until the new read is back.
     result: Option<Result<Vec<ExifRow>, String>>,
-    /// The successful Exif read, kept so the rows can follow the XMP capture time.
+    /// The successful Exif read, kept so the rows can follow the XMP capture time; `None` after a
+    /// write of `image` until it has been read again, so no rows are built from the old read.
     info: Option<ImageInfo>,
     /// The XMP capture time of `image`, once the folder read has given one (ADR 0020 C2).
     xmp_taken: Option<String>,
-    /// `image` must be read: it is new.
+    /// `image` must be read: it is new, or its file was written (`written`).
     needs_read: bool,
-    /// A read is in flight, for whichever image it was asked for.
-    in_flight: bool,
+    /// The read in flight, for whichever image it was asked for, and whether it is out of date.
+    in_flight: Option<InFlight>,
 }
 
 impl ExifInspector {
@@ -359,6 +372,22 @@ impl ExifInspector {
         true
     }
 
+    /// RawStride has answered a write of `path` (absolute) that may have changed its embedded
+    /// capture time (ADR 0020 C5-Q8, T391). The current image is read again by the rules of
+    /// [`Self::request`]; what it shows stays until that read is back. A read of `path` in flight
+    /// is out of date: its answer is dropped. Any other path changes nothing.
+    pub fn written(&mut self, path: &Path) {
+        if self.is_image(path) {
+            self.info = None;
+            self.needs_read = true;
+        }
+        if let Some(read) = &mut self.in_flight
+            && read.path == path
+        {
+            read.out_of_date = true;
+        }
+    }
+
     /// The part of [`Self::request`] after the results are taken: follows the image and asks
     /// for its read when it is due.
     fn ask(
@@ -379,7 +408,7 @@ impl ExifInspector {
         if !shown {
             return None;
         }
-        if self.in_flight {
+        if self.in_flight.is_some() {
             return Some(INSPECTOR_POLL_INTERVAL);
         }
         if !self.needs_read {
@@ -391,9 +420,12 @@ impl ExifInspector {
             return Some(INSPECTOR_READ_DELAY - waited);
         }
         self.needs_read = false;
-        match reader.read_exif(path) {
+        match reader.read_exif(path.clone()) {
             Ok(()) => {
-                self.in_flight = true;
+                self.in_flight = Some(InFlight {
+                    path,
+                    out_of_date: false,
+                });
                 Some(INSPECTOR_POLL_INTERVAL)
             }
             Err(ReaderStopped) => {
@@ -403,16 +435,20 @@ impl ExifInspector {
         }
     }
 
-    /// Takes every result that came back; a result for another image is dropped. A stopped
-    /// reader fails the read in flight. Returns whether the current image's section changed (its
-    /// result came back, or the reader stopped while reading).
+    /// Takes every result that came back; a result for another image, or an out-of-date one (its
+    /// file was written while it was read, T391), is dropped and leaves `needs_read` as it is. A
+    /// stopped reader fails the read in flight, out of date or not. Returns whether the current
+    /// image's section changed (its result came back, or the reader stopped while reading).
     fn drain(&mut self, reader: &mut impl ExifSubmit) -> bool {
         let mut changed = false;
         loop {
             match reader.try_recv() {
                 Ok(ExifRead { path, result }) => {
-                    self.in_flight = false;
-                    if self.is_image(&path) {
+                    let out_of_date = self
+                        .in_flight
+                        .take()
+                        .is_some_and(|read| read.out_of_date && read.path == path);
+                    if !out_of_date && self.is_image(&path) {
                         self.result = Some(match result {
                             Ok(info) => {
                                 let rows = exif_rows(&info, self.xmp_taken.as_deref());
@@ -430,7 +466,7 @@ impl ExifInspector {
                 }
                 Err(TryRecvError::Empty) => return changed,
                 Err(TryRecvError::Disconnected) => {
-                    if std::mem::take(&mut self.in_flight) && self.image.is_some() {
+                    if self.in_flight.take().is_some() && self.image.is_some() {
                         self.result = Some(Err(inspector_text(&InspectorText::ReaderStopped)));
                         self.needs_read = false;
                         changed = true;
@@ -457,10 +493,10 @@ impl ExifInspector {
         self.empty();
     }
 
-    /// Empties the summary; a read in flight stays in flight.
+    /// Empties the summary; a read in flight stays in flight, and out of date if it was.
     fn empty(&mut self) {
         *self = Self {
-            in_flight: self.in_flight,
+            in_flight: self.in_flight.take(),
             ..Self::default()
         };
     }
@@ -1214,9 +1250,12 @@ mod tests {
         let t = t + INSPECTOR_READ_DELAY;
         exif.request(Some(&path), true, t, &mut reader);
         assert_eq!(reader.reads.len(), 2);
-        assert!(exif.in_flight);
+        assert!(exif.in_flight.is_some());
         exif.folder_reloaded();
-        assert!(exif.in_flight, "the read in flight stays in flight");
+        assert!(
+            exif.in_flight.is_some(),
+            "the read in flight stays in flight"
+        );
         assert_eq!(exif.shown(&path), ExifShown::Loading);
         exif.request(Some(&path), true, t + INSPECTOR_READ_DELAY, &mut reader);
         assert_eq!(
@@ -1250,5 +1289,303 @@ mod tests {
         for name in ["a.srw", "a.JPG", "a.jpeg", "a.TIF", "a.tiff"] {
             assert!(exif_supported(Path::new(name)), "{name}");
         }
+    }
+
+    // --- read again after a capture-time write (ADR 0020 C5-Q8, T391) ---
+
+    fn new_taken_only() -> ImageInfo {
+        ImageInfo {
+            date_time_original: Some(CORRECTED_TAKEN.to_owned()),
+            ..ImageInfo::default()
+        }
+    }
+
+    fn old_rows() -> [ExifRow; 1] {
+        [row(ExifLabel::Taken, "2026-10-30 14:03:12")]
+    }
+
+    fn new_rows() -> [ExifRow; 1] {
+        [row(ExifLabel::Taken, "2026-10-30 15:03:12")]
+    }
+
+    /// `path` made current at `start`, read with the old embedded time and the XMP time equal to
+    /// it, as before a write; returns when the read was sent.
+    fn read_old(
+        exif: &mut ExifInspector,
+        reader: &mut FakeReader,
+        path: &Path,
+        start: Instant,
+    ) -> Instant {
+        let due = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(path), true, start, reader);
+        exif.request(Some(path), true, due, reader);
+        exif.set_xmp_taken(Some(EMBEDDED_TAKEN));
+        reader.answer(path, Ok(taken_only()));
+        exif.request(Some(path), true, due, reader);
+        exif.set_xmp_taken(Some(EMBEDDED_TAKEN));
+        assert_eq!(exif.shown(path), ExifShown::Rows(&old_rows()));
+        due
+    }
+
+    #[test]
+    fn a_written_image_is_read_again_and_shows_the_new_time_without_a_correction() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written.jpg");
+        let t = read_old(&mut exif, &mut reader, &path, Instant::now());
+
+        // A frame: `written`, `request`, `set_xmp_taken`.
+        exif.written(&path);
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads, [path.clone(), path.clone()], "one new read");
+        assert!(!exif.set_xmp_taken(Some(CORRECTED_TAKEN)));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&old_rows()));
+
+        reader.answer(&path, Ok(new_taken_only()));
+        assert_eq!(
+            exif.request(Some(&path), true, t, &mut reader),
+            Some(Duration::ZERO)
+        );
+        assert!(!exif.set_xmp_taken(Some(CORRECTED_TAKEN)));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&new_rows()));
+        assert_eq!(exif.request(Some(&path), true, t, &mut reader), None);
+        assert_eq!(reader.reads.len(), 2, "nothing more is sent");
+    }
+
+    #[test]
+    fn a_written_image_whose_file_kept_the_old_time_shows_the_correction_once_read() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written-kept.tif");
+        let t = read_old(&mut exif, &mut reader, &path, Instant::now());
+
+        exif.written(&path);
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads.len(), 2, "one new read");
+        exif.set_xmp_taken(Some(CORRECTED_TAKEN));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&old_rows()));
+
+        reader.answer(&path, Ok(taken_only()));
+        exif.request(Some(&path), true, t, &mut reader);
+        exif.set_xmp_taken(Some(CORRECTED_TAKEN));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&[corrected_taken_row()]));
+        assert_eq!(reader.reads.len(), 2);
+    }
+
+    #[test]
+    fn a_read_in_flight_when_its_file_is_written_is_dropped_and_sent_again() {
+        // (a) The first read in flight.
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written-first.DNG");
+        let start = Instant::now();
+        let t = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(&path), true, start, &mut reader);
+        exif.request(Some(&path), true, t, &mut reader);
+        exif.written(&path);
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads.len(), 1, "nothing before the answer");
+        assert_eq!(exif.shown(&path), ExifShown::Loading);
+
+        reader.answer(&path, Ok(taken_only()));
+        assert_eq!(
+            exif.request(Some(&path), true, t, &mut reader),
+            Some(INSPECTOR_POLL_INTERVAL)
+        );
+        assert_eq!(exif.shown(&path), ExifShown::Loading);
+        assert_eq!(reader.reads.len(), 2, "sent again in the same request");
+        reader.answer(&path, Ok(new_taken_only()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&new_rows()));
+
+        // (b) A second write while the reread is in flight.
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written-twice.jpg");
+        let t = read_old(&mut exif, &mut reader, &path, Instant::now());
+        exif.written(&path);
+        exif.request(Some(&path), true, t, &mut reader);
+        exif.set_xmp_taken(Some(CORRECTED_TAKEN));
+        assert_eq!(reader.reads.len(), 2);
+        exif.written(&path);
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads.len(), 2);
+
+        reader.answer(&path, Ok(taken_only()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&old_rows()));
+        assert_eq!(reader.reads.len(), 3, "the last write's read");
+        reader.answer(&path, Ok(new_taken_only()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&new_rows()));
+    }
+
+    #[test]
+    fn an_out_of_date_answer_is_dropped_after_its_image_was_left_and_made_current_again() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let first = image("pw-loupe-exif-written-away.jpg");
+        let second = image("pw-loupe-exif-written-other.jpg");
+        let start = Instant::now();
+        exif.request(Some(&first), true, start, &mut reader);
+        exif.request(
+            Some(&first),
+            true,
+            start + INSPECTOR_READ_DELAY,
+            &mut reader,
+        );
+        let t = start + Duration::from_secs(1);
+        exif.request(Some(&second), true, t, &mut reader);
+        exif.written(&first);
+        let t = t + Duration::from_secs(1);
+        exif.request(Some(&first), true, t, &mut reader);
+
+        reader.answer(&first, Ok(taken_only()));
+        let almost = t + Duration::from_millis(199);
+        exif.request(Some(&first), true, almost, &mut reader);
+        assert_eq!(exif.shown(&first), ExifShown::Loading);
+        assert_eq!(reader.reads.len(), 1, "not before its 200 ms");
+        exif.request(Some(&first), true, t + INSPECTOR_READ_DELAY, &mut reader);
+        assert_eq!(reader.reads, [first.clone(), first]);
+    }
+
+    #[test]
+    fn a_write_of_another_path_changes_nothing() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let name = "pw-loupe-exif-written-same.jpg";
+        let path = image(name);
+        let t = read_old(&mut exif, &mut reader, &path, Instant::now());
+        exif.written(&image("pw-loupe-exif-written-else.jpg"));
+        exif.written(&std::env::temp_dir().join("elsewhere").join(name));
+        assert_eq!(exif.request(Some(&path), true, t, &mut reader), None);
+        assert_eq!(reader.reads.len(), 1);
+        assert!(!exif.set_xmp_taken(Some(EMBEDDED_TAKEN)));
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&old_rows()));
+
+        // The current image's read in flight: its answer is taken.
+        let next = image("pw-loupe-exif-written-next.jpg");
+        exif.request(Some(&next), true, t, &mut reader);
+        let t = t + INSPECTOR_READ_DELAY;
+        exif.request(Some(&next), true, t, &mut reader);
+        exif.written(&path);
+        reader.answer(&next, Ok(taken_only()));
+        exif.request(Some(&next), true, t, &mut reader);
+        assert_eq!(exif.shown(&next), ExifShown::Rows(&old_rows()));
+        assert_eq!(reader.reads.len(), 2);
+    }
+
+    #[test]
+    fn a_write_while_info_is_hidden_is_read_when_info_is_shown() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written-hidden.jpg");
+        let t = read_old(&mut exif, &mut reader, &path, Instant::now());
+        exif.written(&path);
+        assert_eq!(exif.request(Some(&path), false, t, &mut reader), None);
+        exif.set_xmp_taken(Some(CORRECTED_TAKEN));
+        assert_eq!(reader.reads.len(), 1);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&old_rows()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads.len(), 2);
+
+        // An out-of-date answer that comes while hidden is dropped.
+        exif.written(&path);
+        reader.answer(&path, Ok(taken_only()));
+        assert_eq!(exif.request(Some(&path), false, t, &mut reader), None);
+        assert_eq!(reader.reads.len(), 2);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&old_rows()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads.len(), 3);
+        reader.answer(&path, Ok(new_taken_only()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&new_rows()));
+    }
+
+    #[test]
+    fn a_write_after_a_failed_read_keeps_the_error_until_the_new_read() {
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written-error.jpg");
+        let start = Instant::now();
+        let t = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(&path), true, start, &mut reader);
+        exif.request(Some(&path), true, t, &mut reader);
+        reader.answer(&path, Err("gone".to_owned()));
+        exif.request(Some(&path), true, t, &mut reader);
+
+        exif.written(&path);
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(reader.reads.len(), 2);
+        assert_eq!(exif.shown(&path), ExifShown::Error("gone"));
+        reader.answer(&path, Ok(new_taken_only()));
+        exif.request(Some(&path), true, t, &mut reader);
+        assert_eq!(exif.shown(&path), ExifShown::Rows(&new_rows()));
+    }
+
+    #[test]
+    fn an_out_of_date_read_stays_out_of_date_through_a_folder_load_or_reload() {
+        for reload in [true, false] {
+            let mut reader = FakeReader::default();
+            let mut exif = ExifInspector::default();
+            let path = image("pw-loupe-exif-written-reload.jpg");
+            let start = Instant::now();
+            exif.request(Some(&path), true, start, &mut reader);
+            exif.request(Some(&path), true, start + INSPECTOR_READ_DELAY, &mut reader);
+            exif.written(&path);
+            if reload {
+                exif.folder_reloaded();
+            } else {
+                exif.folder_loaded(&[image("pw-loupe-exif-written-folder.jpg")]);
+            }
+            let t = start + Duration::from_secs(1);
+            exif.request(Some(&path), true, t, &mut reader);
+            reader.answer(&path, Ok(taken_only()));
+            exif.request(Some(&path), true, t, &mut reader);
+            assert_eq!(exif.shown(&path), ExifShown::Loading, "reload: {reload}");
+            assert_eq!(reader.reads.len(), 1, "reload: {reload}");
+            exif.request(Some(&path), true, t + INSPECTOR_READ_DELAY, &mut reader);
+            assert_eq!(reader.reads.len(), 2, "one new read, reload: {reload}");
+        }
+    }
+
+    #[test]
+    fn a_write_with_a_stopped_reader_shows_the_reader_stopped_once() {
+        let stopped = ExifShown::Error("Exif reading has stopped");
+
+        // A read in flight, the write, then the reader stops.
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let path = image("pw-loupe-exif-written-stopped.jpg");
+        let start = Instant::now();
+        let t = start + INSPECTOR_READ_DELAY;
+        exif.request(Some(&path), true, start, &mut reader);
+        exif.request(Some(&path), true, t, &mut reader);
+        exif.written(&path);
+        reader.stopped = true;
+        assert_eq!(
+            exif.request(Some(&path), true, t, &mut reader),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(exif.shown(&path), stopped);
+        assert_eq!(exif.request(Some(&path), true, t, &mut reader), None);
+        assert_eq!(reader.reads.len(), 1);
+
+        // Rows shown, the reader already stopped, the write.
+        let mut reader = FakeReader::default();
+        let mut exif = ExifInspector::default();
+        let t = read_old(&mut exif, &mut reader, &path, Instant::now());
+        reader.stopped = true;
+        exif.written(&path);
+        assert_eq!(
+            exif.request(Some(&path), true, t, &mut reader),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(exif.shown(&path), stopped);
+        assert_eq!(
+            exif.request(Some(&path), true, t, &mut reader),
+            None,
+            "asked once"
+        );
     }
 }

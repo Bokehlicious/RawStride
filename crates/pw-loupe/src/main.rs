@@ -3129,6 +3129,13 @@ impl Loupe {
         if answers.is_empty() {
             return;
         }
+        // Info reads the file again (ADR 0020 C5-Q8, T391).
+        for answer in answers
+            .iter()
+            .filter(|answer| capture_answer_changes_file(answer))
+        {
+            self.exif.written(&answer.path);
+        }
         let cwd = std::env::current_dir().ok();
         for path in capture_reread_paths(self.tabs.tabs(), cwd.as_deref(), &answers) {
             self.request_capture(path, true);
@@ -14183,6 +14190,13 @@ fn deliver_capture_reads(tabs: &mut Tabs, metadata: &mut MetadataCache) -> Optio
     )
 }
 
+/// Whether a capture-time write's answer may have changed the file itself, so what was read from
+/// it is read again: an answer without a new time (the write may or may not have happened), or a
+/// written file that is not a RAW (a RAW's write changes only its sidecar; ADR 0020 C5, T391).
+fn capture_answer_changes_file(answer: &CaptureAnswer) -> bool {
+    answer.new.is_none() || !pw_metadata::supports_sidecar(&answer.path)
+}
+
 /// Matches the worker's absolute paths to the spellings used by the tab reader.
 fn capture_reread_paths(
     tabs: &[Tab],
@@ -14191,7 +14205,7 @@ fn capture_reread_paths(
 ) -> HashSet<PathBuf> {
     let reread: HashSet<&Path> = answers
         .iter()
-        .filter(|answer| answer.new.is_none() || !pw_metadata::supports_sidecar(&answer.path))
+        .filter(|answer| capture_answer_changes_file(answer))
         .map(|answer| answer.path.as_path())
         .collect();
     if reread.is_empty() {
@@ -19818,10 +19832,10 @@ mod tests {
     mod reload_folder {
         use super::super::{
             AnchorStep, EmbeddedCaptureReads, GRID_SPACING, GridView, PlacedTabs, anchor_step,
-            capture_requests, capture_reread_paths, capture_sort_waiting, deliver_capture_reads,
-            disk_change_text, disk_listing_held, finish_capture_sort, grid_note, leave_out_waiting,
-            list_into_tab, opened_during_import, placed_tabs, preview_must_leave, relist_tab,
-            reload_enabled, reload_tab, resolve_paths,
+            capture_answer_changes_file, capture_requests, capture_reread_paths,
+            capture_sort_waiting, deliver_capture_reads, disk_change_text, disk_listing_held,
+            finish_capture_sort, grid_note, leave_out_waiting, list_into_tab, opened_during_import,
+            placed_tabs, preview_must_leave, relist_tab, reload_enabled, reload_tab, resolve_paths,
         };
         use crate::metadata::{CaptureAnswer, CaptureBatchDone};
         use pw_loupe::{
@@ -20389,6 +20403,23 @@ mod tests {
                 capture_reread_paths(tabs, Some(&cwd), &uncertain),
                 HashSet::from([jpg, raw])
             );
+        }
+
+        #[test]
+        fn a_capture_answer_changes_the_file_unless_a_raw_was_written() {
+            let answer = |file: &str, new: Option<&str>| CaptureAnswer {
+                path: std::env::temp_dir().join(file),
+                new: new.map(str::to_owned),
+            };
+            let time = Some("2026:12:01 10:00:00");
+            for file in ["a.jpg", "a.JPEG", "a.tif", "a.TIFF", "a.dng", "a.DNG"] {
+                assert!(capture_answer_changes_file(&answer(file, time)), "{file}");
+                assert!(capture_answer_changes_file(&answer(file, None)), "{file}");
+            }
+            for file in ["a.arw", "a.ARW", "a.nef", "a.CR2", "a.rw2"] {
+                assert!(!capture_answer_changes_file(&answer(file, time)), "{file}");
+                assert!(capture_answer_changes_file(&answer(file, None)), "{file}");
+            }
         }
 
         #[test]
