@@ -4404,25 +4404,21 @@ impl Loupe {
                     if let Some(message) = field_error(&state, Field::Dest) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
-                    ui.horizontal(|ui| {
+                    button_row(ui, false, |ui| {
                         with_field_border(ui, |ui| {
                             ui.checkbox(&mut form.backup_on, import_text(ImportText::Backup))
                         });
                         ui.add_enabled_ui(form.backup_on, |ui| {
-                            ui.horizontal(|ui| {
-                                with_field_border(ui, |ui| {
-                                    ui.text_edit_singleline(&mut form.backup)
-                                });
-                                if ui.button(import_text(ImportText::Choose)).clicked()
-                                    && let Some(path) = pick_folder(
-                                        import_text(ImportText::ChooseBackup),
-                                        &form.backup,
-                                        None,
-                                    )
-                                {
-                                    form.backup = path.to_string_lossy().into_owned();
-                                }
-                            });
+                            with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.backup));
+                            if ui.button(import_text(ImportText::Choose)).clicked()
+                                && let Some(path) = pick_folder(
+                                    import_text(ImportText::ChooseBackup),
+                                    &form.backup,
+                                    None,
+                                )
+                            {
+                                form.backup = path.to_string_lossy().into_owned();
+                            }
                         });
                     });
                     if let Some(message) = field_error(&state, Field::Backup) {
@@ -4444,7 +4440,7 @@ impl Loupe {
                     }
 
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    button_row(ui, false, |ui| {
                         ui.label(import_text(ImportText::Job));
                         with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.job));
                         ui.label(import_text(ImportText::FirstNumber));
@@ -4460,7 +4456,7 @@ impl Loupe {
                     // the hover text, or None; marked when an edit for this import applies
                     // (U13-Q21, T298). Choose…, Edit… and None.
                     ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
+                    button_row(ui, true, |ui| {
                         ui.label(import_text(ImportText::MetadataTemplate));
                         let (row_text, weak) =
                             template_row_text(form.template.as_deref(), template_edit.as_ref());
@@ -4510,7 +4506,7 @@ impl Loupe {
                         ui.checkbox(&mut form.incremental, import_text(ImportText::Incremental))
                     });
 
-                    ui.horizontal(|ui| {
+                    button_row(ui, false, |ui| {
                         ui.label(import_text(ImportText::Preview));
                         if ui.button(import_text(ImportText::Rescan)).clicked() {
                             rescan = true;
@@ -12432,7 +12428,7 @@ fn draw_mark_colour(ui: &mut egui::Ui, label: SettingsText, colour: &mut MarkCol
         .selected_text(mark_colour_name(*colour))
         .show_ui(ui, |ui| {
             for candidate in MarkColour::ALL {
-                ui.horizontal(|ui| {
+                button_row(ui, false, |ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::Vec2::splat(12.0), egui::Sense::hover());
                     let [r, g, b, a] = candidate.rgba();
@@ -13310,6 +13306,15 @@ fn button_row_height(ui: &egui::Ui) -> f32 {
         .max(text + 2.0 * spacing.button_padding.y)
 }
 
+/// A row that starts with a label or a check box and holds a field or a button, every item centred
+/// from the start (ADR 0017 U19-Q4, T400): as `ui.horizontal`, or `ui.horizontal_wrapped` with
+/// `wrap`, but started at [`button_row_height`] instead of egui's lower row height.
+fn button_row<R>(ui: &mut egui::Ui, wrap: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let size = egui::vec2(ui.available_size_before_wrap().x, button_row_height(ui));
+    let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrap);
+    ui.allocate_ui_with_layout(size, layout, add).inner
+}
+
 /// The "▼" button of a field with values (U12a-Q5): a square button as high as its field (T395)
 /// with a downward triangle painted on it, as the default fonts have no "▼" glyph (the owner's
 /// hand check of T141).
@@ -13799,7 +13804,7 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
         });
     });
     if inputs.use_known_time {
-        ui.horizontal_wrapped(|ui| {
+        button_row(ui, true, |ui| {
             let label = ui.label(capture_window_text(Text::KnownTime));
             with_field_border(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut inputs.known_time).desired_width(170.0))
@@ -13833,7 +13838,7 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
             Text::Minutes,
             Text::Seconds,
         ]) {
-            ui.horizontal_wrapped(|ui| {
+            button_row(ui, true, |ui| {
                 let label = ui.label(capture_window_text(text));
                 with_field_border(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(field).desired_width(85.0))
@@ -13850,7 +13855,7 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
     } else if let Some(shift) = window.shift() {
         ui.label(shift_text(&shift_parts(shift)));
     }
-    ui.horizontal_wrapped(|ui| {
+    button_row(ui, true, |ui| {
         let label = ui.label(capture_window_text(Text::Zone));
         with_field_border(ui, |ui| {
             ui.add(
@@ -19568,6 +19573,78 @@ mod tests {
             assert!(height > interact, "{height} is not above {interact}");
         }
         assert!(row > interact, "{row} is not above {interact}");
+    }
+
+    /// Each item's centre is at the same height, within 0.5 points (T400).
+    fn assert_centred(what: &str, centres: &[f32]) {
+        let first = centres.first().expect("an item");
+        for centre in centres {
+            assert!((centre - first).abs() <= 0.5, "{what}: {centres:?}");
+        }
+    }
+
+    #[test]
+    fn button_row_centres_a_label_and_a_check_box_before_a_field() {
+        for wrap in [false, true] {
+            let centres = measured(|ui| {
+                super::button_row(ui, wrap, |ui| {
+                    let mut text = String::from("text");
+                    [
+                        ui.label("Job"),
+                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0)),
+                        ui.label("First number"),
+                        ui.add(egui::DragValue::new(&mut 1)),
+                        ui.checkbox(&mut true, "Backup"),
+                        ui.button("Choose"),
+                    ]
+                    .map(|response| response.rect.center().y)
+                })
+            });
+            assert_centred(&format!("wrap {wrap}"), &centres);
+        }
+    }
+
+    #[test]
+    fn button_row_wraps_only_when_asked() {
+        let row = |wrap: bool| {
+            measured(|ui| {
+                ui.set_max_width(150.0);
+                super::button_row(ui, wrap, |ui| {
+                    let wide = || egui::Button::new("Choose").min_size(egui::vec2(100.0, 0.0));
+                    (ui.add(wide()).rect, ui.add(wide()).rect)
+                })
+            })
+        };
+        let (first, second) = row(true);
+        assert!(first.width() > 75.0 && second.width() > 75.0);
+        assert!(
+            second.top() >= first.bottom(),
+            "{second:?} is not below {first:?}"
+        );
+        let (first, second) = row(false);
+        assert!(first.width() > 75.0 && second.width() > 75.0);
+        assert_centred("not wrapped", &[first.center().y, second.center().y]);
+    }
+
+    #[test]
+    fn button_row_centres_what_add_enabled_ui_holds() {
+        let centres = measured(|ui| {
+            super::button_row(ui, false, |ui| {
+                let check = ui.checkbox(&mut true, "Backup").rect;
+                let (field, button) = ui
+                    .add_enabled_ui(true, |ui| {
+                        let mut text = String::from("text");
+                        (
+                            ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0))
+                                .rect,
+                            ui.button("Choose").rect,
+                        )
+                    })
+                    .inner;
+                [check, field, button].map(|rect| rect.center().y)
+            })
+        });
+        assert_centred("in add_enabled_ui", &centres);
     }
 
     #[test]

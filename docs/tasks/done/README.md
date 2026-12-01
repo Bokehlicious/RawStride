@@ -402,3 +402,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T395](T395-u19-palette-borders-spacing-bands.md) | ADR 0017 U19 (a): the palette, soft borders, corners, spacing and the bands' weight |
 | [T396](T396-u19-contact-sheet-cells.md) | ADR 0017 U19 (b): the contact sheet's cells, their frames and the cell under the pointer |
 | [T399](T399-u19-menu-frame-under-pointer.md) | ADR 0017 U19: the frame of a menu's check boxes under the pointer |
+| [T400](T400-u19-labels-centred-in-rows.md) | ADR 0017 U19: labels centred beside a field or a button |

@@ -49,7 +49,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - A fresher look: a darker dark theme, softer borders in both themes, smaller corners, more space
   between rows and in buttons, and bolder section titles. Text fields, check boxes and radio
-  buttons keep a clearly visible frame.
+  buttons keep a clearly visible frame, and the labels before fields and buttons are centred
+  with them.
 - The contact sheet's cells are softer, the cell under the pointer is a step lighter, and the
   frames of marked and current images are wider, in the filmstrip too.
 - In View ▸ Filter, the frames of the radio buttons and check boxes stay under the pointer, when
