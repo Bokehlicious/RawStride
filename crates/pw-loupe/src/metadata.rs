@@ -6,9 +6,10 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use pw_loupe::{
-    EditorText, OrientationStore, OrientationWriter, RatingKey, RatingRefused, RatingStore,
-    RatingWriter, UNSUPPORTED_TEXT, WriteReason, editor_text, notice_text,
-    path_resolution_error_text, status_text, write_reason_text,
+    CaptureTime, EditorText, OrientationStore, OrientationWriter, RatingKey, RatingRefused,
+    RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
+    capture_report_text, editor_text, notice_text, path_resolution_error_text, status_text,
+    write_reason_text,
 };
 use pw_metadata::FilterValues;
 use pw_metadata::edit::Edit;
@@ -17,8 +18,8 @@ use pw_metadata::safe_write::OriginalState;
 use pw_metadata::template_file::TemplateFile;
 use pw_metadata::write_plan::WriteNotice;
 use pw_metadata::{
-    DeleteError, MetadataWorker, Moved, PreparedDelete, Rating, RequestId, SubmitError,
-    WorkerEvent, WriteError, supports_rating,
+    CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PreparedDelete,
+    Rating, RequestId, SubmitError, WorkerEvent, WriteError, supports_rating,
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
@@ -42,6 +43,12 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
 
     /// The editor's edits of one image (T98, T105).
     fn write_edits(&mut self, image: PathBuf, edits: Vec<Edit>) -> Result<RequestId, SubmitError>;
+
+    fn write_capture_time(
+        &mut self,
+        image: PathBuf,
+        change: CaptureTimeChange,
+    ) -> Result<RequestId, SubmitError>;
 
     /// A template file written to one image, answered as `write_edits` is (ADR 0017 U13-Q8,
     /// U13-Q27; T299, T302).
@@ -84,6 +91,14 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
 }
 
 impl MetadataSubmit for MetadataWorker {
+    fn write_capture_time(
+        &mut self,
+        image: PathBuf,
+        change: CaptureTimeChange,
+    ) -> Result<RequestId, SubmitError> {
+        MetadataWorker::write_capture_time(self, image, change)
+    }
+
     fn read_ratings(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {
         MetadataWorker::read_ratings(self, images)
     }
@@ -353,6 +368,52 @@ impl EditorBatch {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CaptureOutcome {
+    Answered(CaptureTimeReport),
+    AlreadyShifted { found: String },
+    Failed(WriteError),
+}
+
+impl CaptureOutcome {
+    fn exit_failure(&self, path: &Path, change: &CaptureTimeChange) -> Option<String> {
+        match self {
+            Self::Answered(CaptureTimeReport::Written { .. } | CaptureTimeReport::Unchanged)
+            | Self::AlreadyShifted { .. } => None,
+            Self::Answered(report) => Some(capture_report_text(&file_name(path), change, report)),
+            Self::Failed(error) => Some(capture_error_text(&file_name(path), error)),
+        }
+    }
+}
+
+pub(crate) struct CaptureBatchDone {
+    // T389 uses the total in the summary.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub total: usize,
+    pub outcomes: Vec<(PathBuf, CaptureTimeChange, CaptureOutcome)>,
+}
+
+// T387 uses these answers to update the tabs' kept times.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CaptureAnswer {
+    pub path: PathBuf,
+    pub new: Option<String>,
+}
+
+struct CaptureRow {
+    path: PathBuf,
+    change: CaptureTimeChange,
+    outcome: Option<CaptureOutcome>,
+}
+
+struct CaptureBatch {
+    // Keep the original order even if the worker answers out of order.
+    rows: Vec<CaptureRow>,
+    next_to_send: usize,
+    in_flight: HashMap<RequestId, usize>,
+}
+
 /// The editor's write and the read after it (T105). One write at a time: the window is read-only
 /// while it runs.
 #[derive(Default)]
@@ -409,6 +470,11 @@ pub(crate) struct MetadataCache {
     /// Completed XMP capture reads since `take_capture_reads`, including `None` when no time was
     /// available (ADR 0020 C2).
     capture_reads: Vec<(PathBuf, Option<String>)>,
+    capture_batch: Option<CaptureBatch>,
+    capture_batch_done: Option<CaptureBatchDone>,
+    capture_answers: Vec<CaptureAnswer>,
+    pending_capture_rereads: VecDeque<PathBuf>,
+    capture_rereads: HashMap<RequestId, PathBuf>,
     /// Which store's write failed last, so `failure_text` names the right kind (T237).
     last_failure: Option<FailedWrite>,
     window: WindowRead,
@@ -697,6 +763,8 @@ impl MetadataCache {
         self.retry_pending_added(worker);
         failures.append(&mut self.added_failures);
         self.send_batch(worker);
+        self.send_capture_rereads(worker);
+        self.send_capture_batch(worker);
         self.send_editor_reload(worker);
         self.send_window_read(worker);
         // The ratings before the rotations: a rating and a turn of the same frame are sent in
@@ -789,6 +857,41 @@ impl MetadataCache {
     fn push_capture_read(&mut self, path: &Path) {
         let time = self.xmp_capture_time(path).map(str::to_owned);
         self.capture_reads.push((path.to_owned(), time));
+    }
+
+    // T387 waits for the rereads before sorting again.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn capture_rereads_pending(&self) -> bool {
+        !self.pending_capture_rereads.is_empty() || !self.capture_rereads.is_empty()
+    }
+
+    fn complete_capture_reread(&mut self, path: PathBuf, time: Option<String>) {
+        if self.images.contains_key(&path) {
+            if let Some(time) = time {
+                self.capture_times.insert(path.clone(), time);
+                self.push_capture_read(&path);
+            } else {
+                self.capture_unread(&[path]);
+            }
+        }
+    }
+
+    fn send_capture_rereads(&mut self, worker: &mut impl MetadataSubmit) {
+        while let Some(path) = self.pending_capture_rereads.pop_front() {
+            if !self.images.contains_key(&path) {
+                continue;
+            }
+            match worker.read_ratings(vec![path.clone()]) {
+                Ok(id) => {
+                    self.capture_rereads.insert(id, path);
+                }
+                Err(SubmitError::QueueFull) => {
+                    self.pending_capture_rereads.push_front(path);
+                    break;
+                }
+                Err(_) => self.complete_capture_reread(path, None),
+            }
+        }
     }
 
     /// Keys paths by the current directory, or completes their reads under the given paths if
@@ -910,6 +1013,12 @@ impl MetadataCache {
                         }
                     }
                     self.finish_batch();
+                    self.stop_capture_batch(&message);
+                    let rereads = std::mem::take(&mut self.capture_rereads);
+                    let waiting = std::mem::take(&mut self.pending_capture_rereads);
+                    for path in rereads.into_values().chain(waiting) {
+                        self.complete_capture_reread(path, None);
+                    }
                     let reload = self.editor.reading.take().map(|(_, path)| path);
                     if let Some(path) = reload.or_else(|| self.editor.reload.take()) {
                         self.editor.events.push(EditorEvent::Reloaded {
@@ -1297,7 +1406,7 @@ impl MetadataCache {
         others: Vec<(PathBuf, Vec<Edit>)>,
         worker: &mut impl MetadataSubmit,
     ) -> bool {
-        if self.editor.writing.is_some() || self.editor.batch.is_some() {
+        if self.editor.writing.is_some() || self.batch_running() {
             return false;
         }
         let queue: VecDeque<(PathBuf, BatchWrite)> =
@@ -1321,7 +1430,7 @@ impl MetadataCache {
         template: TemplateFile,
         worker: &mut impl MetadataSubmit,
     ) -> bool {
-        if images.is_empty() || self.editor.writing.is_some() || self.editor.batch.is_some() {
+        if images.is_empty() || self.editor.writing.is_some() || self.batch_running() {
             return false;
         }
         let template = Arc::new(template);
@@ -1353,9 +1462,162 @@ impl MetadataCache {
         self.send_batch(worker);
     }
 
-    /// Whether a batch of "Apply to All Marked" or of a template file runs.
+    /// Whether an editor, template or capture-time batch runs.
     pub fn batch_running(&self) -> bool {
-        self.editor.batch.is_some()
+        self.editor.batch.is_some() || self.capture_batch.is_some()
+    }
+
+    // T388 starts the batch from the Adjust Capture Time window.
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// Sends these absolute paths and fixed capture-time changes in the given order, as the
+    /// worker's queue takes them. The editor's single write can run alongside this batch.
+    pub fn start_capture_batch(
+        &mut self,
+        rows: Vec<(PathBuf, CaptureTimeChange)>,
+        worker: &mut impl MetadataSubmit,
+    ) -> bool {
+        if rows.is_empty() || self.batch_running() {
+            return false;
+        }
+        self.capture_batch = Some(CaptureBatch {
+            rows: rows
+                .into_iter()
+                .map(|(path, change)| CaptureRow {
+                    path,
+                    change,
+                    outcome: None,
+                })
+                .collect(),
+            next_to_send: 0,
+            in_flight: HashMap::new(),
+        });
+        self.send_capture_batch(worker);
+        true
+    }
+
+    // T389 shows this progress in the status line.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn capture_batch_progress(&self) -> Option<(usize, usize)> {
+        self.capture_batch.as_ref().map(|batch| {
+            let total = batch.rows.len();
+            let answered = batch.next_to_send - batch.in_flight.len();
+            ((answered + 1).min(total), total)
+        })
+    }
+
+    pub fn take_capture_batch_done(&mut self) -> Option<CaptureBatchDone> {
+        self.capture_batch_done.take()
+    }
+
+    // T387 uses these answers to update the tabs' kept times.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn take_capture_answers(&mut self) -> Vec<CaptureAnswer> {
+        std::mem::take(&mut self.capture_answers)
+    }
+
+    fn send_capture_batch(&mut self, worker: &mut impl MetadataSubmit) {
+        let Some(batch) = self.capture_batch.as_mut() else {
+            return;
+        };
+        while let Some(row) = batch.rows.get_mut(batch.next_to_send) {
+            match worker.write_capture_time(row.path.clone(), row.change.clone()) {
+                Ok(id) => {
+                    batch.in_flight.insert(id, batch.next_to_send);
+                }
+                Err(SubmitError::QueueFull) => break,
+                Err(error) => {
+                    row.outcome = Some(CaptureOutcome::Failed(WriteError::Other(submit_error(
+                        error,
+                    ))));
+                }
+            }
+            batch.next_to_send += 1;
+        }
+        self.finish_capture_batch();
+    }
+
+    fn stop_capture_batch(&mut self, message: &str) {
+        if let Some(batch) = self.capture_batch.as_mut() {
+            for row in &mut batch.rows {
+                row.outcome.get_or_insert_with(|| {
+                    CaptureOutcome::Failed(WriteError::Other(message.to_owned()))
+                });
+            }
+            batch.next_to_send = batch.rows.len();
+            batch.in_flight.clear();
+        }
+        self.finish_capture_batch();
+    }
+
+    fn finish_capture_batch(&mut self) {
+        let done = self.capture_batch.as_ref().is_some_and(|batch| {
+            batch.next_to_send == batch.rows.len() && batch.in_flight.is_empty()
+        });
+        if let Some(batch) = self.capture_batch.take_if(|_| done) {
+            self.capture_batch_done = Some(CaptureBatchDone {
+                total: batch.rows.len(),
+                outcomes: batch
+                    .rows
+                    .into_iter()
+                    .filter_map(|row| row.outcome.map(|outcome| (row.path, row.change, outcome)))
+                    .collect(),
+            });
+        }
+    }
+
+    fn capture_written(
+        &mut self,
+        id: RequestId,
+        path: PathBuf,
+        change: &CaptureTimeChange,
+        result: Result<CaptureTimeReport, WriteError>,
+    ) {
+        let Some(row) = self.capture_batch.as_mut().and_then(|batch| {
+            let index = batch.in_flight.remove(&id)?;
+            batch.rows.get_mut(index)
+        }) else {
+            return;
+        };
+        let succeeded = result.is_ok();
+        let outcome = match result {
+            Ok(CaptureTimeReport::Changed { found }) => {
+                let shifted =
+                    pw_metadata::date::shift_local(&change.expected, change.shift_seconds)
+                        .and_then(|time| CaptureTime::parse(&time));
+                if shifted.is_some() && CaptureTime::parse(&found) == shifted {
+                    CaptureOutcome::AlreadyShifted { found }
+                } else {
+                    CaptureOutcome::Answered(CaptureTimeReport::Changed { found })
+                }
+            }
+            Ok(report) => CaptureOutcome::Answered(report),
+            Err(error) => CaptureOutcome::Failed(error),
+        };
+        // A missing value requests a reread; Unchanged needs no update at all.
+        let update = match &outcome {
+            CaptureOutcome::Answered(CaptureTimeReport::Written { new, .. })
+            | CaptureOutcome::AlreadyShifted { found: new } => Some(Some(new.clone())),
+            CaptureOutcome::Answered(CaptureTimeReport::Unchanged) => None,
+            _ => Some(None),
+        };
+        row.outcome = Some(outcome);
+        self.window_written(&path);
+        self.inspector_written(&path);
+        self.camera_data.written(&path);
+        self.written.push(WriteAnswer {
+            path: path.clone(),
+            succeeded,
+        });
+        if let Some(new) = update.filter(|_| self.images.contains_key(&path)) {
+            if let Some(time) = &new {
+                self.capture_times.insert(path.clone(), time.clone());
+                self.push_capture_read(&path);
+            } else {
+                self.pending_capture_rereads.push_back(path.clone());
+            }
+            self.capture_answers.push(CaptureAnswer { path, new });
+        }
+        self.finish_capture_batch();
     }
 
     /// The progress of the running batch, of either kind, for "Writing {i} of {n} …": the write
@@ -1539,6 +1801,8 @@ impl MetadataCache {
             paths.retain(|path| !deleted(path));
             !paths.is_empty()
         });
+        self.capture_rereads.retain(|_, path| !deleted(path));
+        self.pending_capture_rereads.retain(|path| !deleted(path));
         if let Some(pending) = self.pending_read.as_mut() {
             pending.retain(|path| !deleted(path));
             if pending.is_empty() {
@@ -1548,18 +1812,23 @@ impl MetadataCache {
         self.prune(|path| !deleted(path));
     }
 
-    /// Whether a rating or rotation write for `path` (absolute) is queued, or sent and not yet
-    /// answered, or a turn of it waits for its embedded value; a move or delete of the image
-    /// waits for it (T172, T173, T178, T237), so a turn's write never lands on a moved file.
+    /// Whether a rating, rotation or capture-time write for `path` (absolute) is queued or
+    /// unanswered, or a turn waits for its embedded value. Moves and deletes wait for it.
     pub(crate) fn is_pending(&self, path: &Path) -> bool {
         self.ratings.is_pending(path)
             || self.orientations.is_pending(path)
             || self.orientations.is_waiting(path)
+            || self.capture_batch.as_ref().is_some_and(|batch| {
+                batch
+                    .rows
+                    .iter()
+                    .any(|row| row.outcome.is_none() && row.path == path)
+            })
     }
 
     /// Whether a rating, rotation or metadata write of `path` (absolute) is waiting in the queue
     /// or running (ADR 0019 §2.4, T201, T237): a rating or rotation write or a turn waiting for
-    /// its embedded value (`is_pending`), the editor's write in flight, or a
+    /// its embedded value or a capture-time write (`is_pending`), the editor's write in flight, or a
     /// write of the running batch ("Apply to All Marked" or a template file, T302) not yet sent
     /// or not yet answered. "Open in {name}" waits for it.
     pub(crate) fn write_pending(&self, path: &Path) -> bool {
@@ -1740,8 +2009,25 @@ impl MetadataCache {
                     failures.push(message);
                 }
             }
-            // The shell sends no capture time write yet; ADR 0020 C5 handles the answer.
-            WorkerEvent::CaptureTimeWritten { .. } => {}
+            WorkerEvent::CaptureTimeWritten {
+                id,
+                path,
+                change,
+                result,
+            } => {
+                self.capture_written(id, path, &change, result);
+            }
+            WorkerEvent::RatingsRead {
+                id,
+                result,
+                mut capture_times,
+                ..
+            } if self.capture_rereads.contains_key(&id) => {
+                if let Some(path) = self.capture_rereads.remove(&id) {
+                    let time = result.ok().and_then(|_| capture_times.remove(&path));
+                    self.complete_capture_reread(path, time);
+                }
+            }
             WorkerEvent::RatingsRead { .. } => {}
             WorkerEvent::FilterValuesRead { id, values } => {
                 if self
@@ -1873,10 +2159,10 @@ impl UnsavedRatings {
     }
 }
 
-/// Keeps sending and confirming rating and rotation writes until none is pending, and the
-/// editor's write and the batch of "Apply to All Marked" or of a template file are done, or
-/// `EXIT_WAIT_LIMIT` has passed (T44, T105, T126, T237, T302); a batch's failed images are listed
-/// with the failures. The clock and the sleep are passed in so the wait can be
+/// Keeps sending and confirming rating and rotation writes and sending queued rows of editor,
+/// template and capture-time batches. Waits for them and the editor's single write until they
+/// finish or `EXIT_WAIT_LIMIT` passes. A batch's failed images are listed with the failures.
+/// The clock and the sleep are passed in so the wait can be
 /// tested without real time. The turns that wait for their embedded value are not waited for
 /// (the reader's answers come through `main.rs`) but are listed as pending.
 pub(crate) fn finish_pending_writes(
@@ -1932,6 +2218,24 @@ pub(crate) fn finish_pending_writes(
         unsaved
             .pending
             .extend(batch.pending_paths().map(|path| file_name(path)));
+    }
+    if let Some(done) = cache.take_capture_batch_done() {
+        unsaved.failed.extend(
+            done.outcomes
+                .iter()
+                .filter_map(|(path, change, outcome)| outcome.exit_failure(path, change)),
+        );
+    }
+    if let Some(batch) = &cache.capture_batch {
+        for row in &batch.rows {
+            if let Some(outcome) = &row.outcome {
+                unsaved
+                    .failed
+                    .extend(outcome.exit_failure(&row.path, &row.change));
+            } else {
+                unsaved.pending.push(file_name(&row.path));
+            }
+        }
     }
     unsaved
 }
@@ -2062,10 +2366,10 @@ pub(crate) mod tests {
         /// The image and template of every `apply_template` call, with the id each was given from
         /// the same count as `write_edits` (T302).
         template_writes: Vec<(RequestId, PathBuf, TemplateFile)>,
-        /// When set, `write_edits` and `apply_template` answer `QueueFull` once this many of
-        /// either were accepted (T126, T302): the worker has one queue.
+        capture_writes: Vec<(RequestId, PathBuf, CaptureTimeChange)>,
+        /// When set, editor, template and capture-time writes share this limit of accepted writes.
         edits_capacity: Option<usize>,
-        /// When true, `write_edits` and `apply_template` answer `Stopped` (T126, T302).
+        /// When true, editor, template and capture-time writes answer `Stopped`.
         edits_stopped: bool,
         /// The image, target, image extensions and suffixes of every `move_image` call, with the
         /// id each was given (T173).
@@ -2356,6 +2660,7 @@ pub(crate) mod tests {
                 edits_writes: Vec::new(),
                 next_edits_id: 900,
                 template_writes: Vec::new(),
+                capture_writes: Vec::new(),
                 edits_capacity: None,
                 edits_stopped: false,
                 move_images: Vec::new(),
@@ -2367,13 +2672,13 @@ pub(crate) mod tests {
             }
         }
 
-        /// The id of an accepted `write_edits` or `apply_template`, or why it is refused: the
-        /// worker stopped, or `edits_capacity` of the two together reached (T126, T302).
+        /// The id of an accepted editor, template or capture-time write, or why it is refused.
         fn accept_write(&mut self) -> Result<RequestId, SubmitError> {
             if self.edits_stopped {
                 return Err(SubmitError::Stopped);
             }
-            let accepted = self.edits_writes.len() + self.template_writes.len();
+            let accepted =
+                self.edits_writes.len() + self.template_writes.len() + self.capture_writes.len();
             if self
                 .edits_capacity
                 .is_some_and(|capacity| accepted >= capacity)
@@ -2432,6 +2737,16 @@ pub(crate) mod tests {
     }
 
     impl MetadataSubmit for FakeSubmit {
+        fn write_capture_time(
+            &mut self,
+            image: PathBuf,
+            change: CaptureTimeChange,
+        ) -> Result<RequestId, SubmitError> {
+            let id = self.accept_write()?;
+            self.capture_writes.push((id, image, change));
+            Ok(id)
+        }
+
         fn read_ratings(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {
             self.operations.push("read");
             self.read_attempts.push(images);
@@ -6331,6 +6646,533 @@ pub(crate) mod tests {
     }
 
     const CAPTURE_TIME: &str = "2026:11:29 10:00:00";
+    const SHIFTED_TIME: &str = "2026:11:29 11:00:00+01:00";
+
+    fn capture_change() -> CaptureTimeChange {
+        CaptureTimeChange {
+            expected: CAPTURE_TIME.into(),
+            shift_seconds: 3600,
+            zone_minutes: None,
+        }
+    }
+
+    fn capture_written_report() -> CaptureTimeReport {
+        CaptureTimeReport::Written {
+            old: CAPTURE_TIME.into(),
+            new: SHIFTED_TIME.into(),
+            date_created: pw_metadata::DateCreatedChange::NotPresent,
+            notices: Vec::new(),
+        }
+    }
+
+    fn queue_capture_answer(
+        worker: &mut FakeSubmit,
+        index: usize,
+        result: Result<CaptureTimeReport, WriteError>,
+    ) {
+        let (id, path, change) = worker.capture_writes[index].clone();
+        worker.events.push_back(WorkerEvent::CaptureTimeWritten {
+            id,
+            path,
+            change,
+            result,
+        });
+    }
+
+    #[test]
+    fn a_capture_batch_sends_its_fixed_changes_in_order_as_the_queue_takes_them() {
+        let (a, b, c) = batch_images();
+        let rows = vec![
+            (a, capture_change()),
+            (
+                b,
+                CaptureTimeChange {
+                    shift_seconds: -60,
+                    ..capture_change()
+                },
+            ),
+            (
+                c,
+                CaptureTimeChange {
+                    expected: "2026:12:01 06:12:03".into(),
+                    shift_seconds: 0,
+                    zone_minutes: Some(-90),
+                },
+            ),
+        ];
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(1);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(rows.clone(), &mut worker));
+        assert_eq!(
+            worker.capture_writes,
+            [(900, rows[0].0.clone(), rows[0].1.clone())]
+        );
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.capture_writes.len(), 1);
+
+        worker.edits_capacity = None;
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(
+            worker
+                .capture_writes
+                .into_iter()
+                .map(|(_, path, change)| (path, change))
+                .collect::<Vec<_>>(),
+            rows
+        );
+    }
+
+    #[test]
+    fn a_capture_batch_shares_the_batch_slot_but_allows_a_single_editor_write() {
+        let (a, b, _) = batch_images();
+        let rows = vec![(b.clone(), capture_change())];
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        assert!(!cache.start_capture_batch(Vec::new(), &mut worker));
+        assert!(cache.start_template_batch(vec![a.clone()], headline_template(), &mut worker));
+        assert!(!cache.start_capture_batch(rows.clone(), &mut worker));
+        assert!(worker.capture_writes.is_empty());
+
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_batch(&a, title_edits(), Vec::new(), &mut worker));
+        assert!(!cache.start_capture_batch(rows.clone(), &mut worker));
+        assert!(worker.capture_writes.is_empty());
+
+        let mut cache = MetadataCache::default();
+        assert_eq!(cache.save_edits(&a, title_edits(), &mut worker), Ok(()));
+        assert!(cache.start_capture_batch(rows.clone(), &mut worker));
+        assert!(!cache.start_capture_batch(rows, &mut worker));
+        assert!(!cache.start_batch(&a, title_edits(), Vec::new(), &mut worker));
+        assert!(!cache.start_template_batch(vec![a], headline_template(), &mut worker));
+        assert_eq!(worker.capture_writes.len(), 1);
+        assert_eq!(worker.template_writes.len(), 1);
+        assert_eq!(worker.edits_writes.len(), 2);
+    }
+
+    #[test]
+    fn a_capture_batch_gives_every_outcome_once_in_the_order_of_its_rows() {
+        use CaptureTimeReport::{Changed, NoCaptureTime, OutOfRange, Unchanged};
+
+        let shifted = Changed {
+            found: SHIFTED_TIME.into(),
+        };
+        let changed = Changed {
+            found: "2026:11:29 09:59:59".into(),
+        };
+        let invalid = Changed {
+            found: "invalid".into(),
+        };
+        let results = [
+            Ok(capture_written_report()),
+            Ok(Unchanged),
+            Ok(NoCaptureTime),
+            Ok(OutOfRange),
+            Ok(shifted),
+            Ok(changed.clone()),
+            Ok(invalid.clone()),
+            Err(WriteError::ReadOnly),
+        ];
+        let expected = [
+            CaptureOutcome::Answered(capture_written_report()),
+            CaptureOutcome::Answered(Unchanged),
+            CaptureOutcome::Answered(NoCaptureTime),
+            CaptureOutcome::Answered(OutOfRange),
+            CaptureOutcome::AlreadyShifted {
+                found: SHIFTED_TIME.into(),
+            },
+            CaptureOutcome::Answered(changed),
+            CaptureOutcome::Answered(invalid),
+            CaptureOutcome::Failed(WriteError::ReadOnly),
+            CaptureOutcome::Failed(WriteError::Other(submit_error(SubmitError::Stopped))),
+        ];
+        let mut rows: Vec<_> = (0..expected.len())
+            .map(|index| {
+                (
+                    image_path(&format!("capture-{index}.jpg")),
+                    capture_change(),
+                )
+            })
+            .collect();
+        rows[6].1.expected = "invalid".into(); // Two unparseable times do not match.
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(results.len());
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(rows.clone(), &mut worker));
+        assert!(cache.take_capture_batch_done().is_none());
+        worker.edits_stopped = true;
+        let mut answers = results.into_iter().enumerate().rev();
+        for (index, result) in answers.by_ref().take(7) {
+            queue_capture_answer(&mut worker, index, result);
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.take_capture_batch_done().is_none());
+        let (index, result) = answers.next().unwrap();
+        queue_capture_answer(&mut worker, index, result);
+        assert!(cache.poll(&mut worker).is_empty());
+        let done = cache.take_capture_batch_done().unwrap();
+        assert_eq!(done.total, rows.len());
+        assert_eq!(
+            done.outcomes,
+            rows.into_iter()
+                .zip(expected)
+                .map(|((path, change), outcome)| (path, change, outcome))
+                .collect::<Vec<_>>()
+        );
+        assert!(cache.take_capture_batch_done().is_none());
+    }
+
+    #[test]
+    fn capture_answers_publish_written_and_already_shifted_times_but_skip_unchanged() {
+        let (a, b, c) = batch_images();
+        let mut worker = FakeSubmit::new([Ok(7)]);
+        let mut cache = loaded_cache(&[a.clone(), b.clone(), c.clone()], &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 7, &c);
+        cache.take_capture_reads();
+        assert!(
+            cache.start_capture_batch(
+                [a.clone(), b.clone(), c.clone()]
+                    .into_iter()
+                    .map(|path| (path, capture_change()))
+                    .collect(),
+                &mut worker,
+            )
+        );
+        queue_capture_answer(
+            &mut worker,
+            1,
+            Ok(CaptureTimeReport::Changed {
+                found: SHIFTED_TIME.into(),
+            }),
+        );
+        queue_capture_answer(&mut worker, 2, Ok(CaptureTimeReport::Unchanged));
+        queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.xmp_capture_time(&a), Some(SHIFTED_TIME));
+        assert_eq!(cache.xmp_capture_time(&b), Some(SHIFTED_TIME));
+        assert_eq!(cache.xmp_capture_time(&c), Some(CAPTURE_TIME));
+        assert_eq!(
+            cache.take_capture_reads(),
+            [
+                (b.clone(), Some(SHIFTED_TIME.into())),
+                (a.clone(), Some(SHIFTED_TIME.into()))
+            ]
+        );
+        assert_eq!(
+            cache.take_capture_answers(),
+            [b.clone(), a.clone()].map(|path| CaptureAnswer {
+                path,
+                new: Some(SHIFTED_TIME.into())
+            })
+        );
+        assert!(cache.take_capture_answers().is_empty());
+        assert_eq!(
+            cache.take_written(),
+            [answer(&b, true), answer(&c, true), answer(&a, true)]
+        );
+        assert_eq!(worker.read_attempts.len(), 1);
+    }
+
+    #[test]
+    fn a_capture_reread_updates_only_the_xmp_time_and_a_stopped_read_clears_it() {
+        let (a, b, _) = batch_images();
+        let mut worker = FakeSubmit::new([Ok(7)]);
+        let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 7, &b);
+        cache.take_capture_reads();
+        cache.orientations.read(
+            7,
+            &HashMap::from([(a.clone(), 6)]),
+            std::slice::from_ref(&a),
+        );
+        assert!(cache.start_capture_batch(
+            vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
+            &mut worker
+        ));
+        queue_capture_answer(&mut worker, 0, Err(WriteError::ReadOnly));
+        queue_capture_answer(&mut worker, 1, Err(WriteError::Locked));
+        worker
+            .read_responses
+            .extend([Ok(8), Err(SubmitError::Stopped)]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(
+            &worker.read_attempts[1..],
+            &[vec![a.clone()], vec![b.clone()]]
+        );
+        assert!(cache.capture_rereads_pending());
+        assert_eq!(cache.take_capture_reads(), [(b.clone(), None)]);
+        assert_eq!(cache.xmp_capture_time(&b), None);
+        assert_eq!(
+            cache.take_capture_answers(),
+            [a.clone(), b.clone()].map(|path| CaptureAnswer { path, new: None })
+        );
+        assert_eq!(cache.take_written(), [answer(&a, false), answer(&b, false)]);
+
+        cache.restore_rating(&a, three_stars()).unwrap();
+        worker.events.push_back(WorkerEvent::RatingsRead {
+            id: 8,
+            result: Ok(HashMap::from([(a.clone(), Rating::default())])),
+            orientations: HashMap::from([(a.clone(), 3)]),
+            capture_times: HashMap::from([(a.clone(), SHIFTED_TIME.into())]),
+        });
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.capture_rereads_pending());
+        assert_eq!(cache.xmp_capture_time(&a), Some(SHIFTED_TIME));
+        assert_eq!(
+            cache.take_capture_reads(),
+            [(a.clone(), Some(SHIFTED_TIME.into()))]
+        );
+        assert_eq!(cache.shown_rating(&a), Some(&three_stars()));
+        assert!(cache.is_pending(&a));
+        assert_eq!(cache.orientation(&a), Some(6));
+        assert!(matches!(cache.images[&a].state, LoadState::Ready));
+    }
+
+    #[test]
+    fn disconnect_fails_sent_and_waiting_capture_rows_and_completes_the_rereads() {
+        let paths = [
+            "answered-a.jpg",
+            "answered-b.jpg",
+            "sent.jpg",
+            "waiting.jpg",
+        ]
+        .map(image_path);
+        let mut worker = FakeSubmit::new([Ok(7)]);
+        let mut cache = loaded_cache(&paths, &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 7, &paths[0]);
+        cache.take_capture_reads();
+        worker.edits_capacity = Some(3);
+        assert!(
+            cache.start_capture_batch(
+                paths
+                    .iter()
+                    .cloned()
+                    .map(|path| (path, capture_change()))
+                    .collect(),
+                &mut worker
+            )
+        );
+        queue_capture_answer(&mut worker, 0, Ok(CaptureTimeReport::NoCaptureTime));
+        queue_capture_answer(&mut worker, 1, Ok(CaptureTimeReport::OutOfRange));
+        worker.read_responses.push_back(Ok(8));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.capture_writes.len(), 3);
+        assert_eq!(
+            worker.read_attempts[1..],
+            [vec![paths[0].clone()], vec![paths[1].clone()]]
+        );
+        assert!(cache.capture_rereads_pending());
+
+        let mut failures = Vec::new();
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
+        assert!(failures.is_empty());
+        assert!(!cache.batch_running());
+        let done = cache.take_capture_batch_done().unwrap();
+        assert_eq!(done.total, 4);
+        assert_eq!(done.outcomes.len(), 4);
+        for (row, path) in done.outcomes[2..].iter().zip(&paths[2..]) {
+            assert_eq!(row.0, *path);
+            assert_eq!(
+                row.2,
+                CaptureOutcome::Failed(WriteError::Other(submit_error(SubmitError::Stopped)))
+            );
+            assert!(!cache.is_pending(path));
+        }
+        assert!(!cache.capture_rereads_pending());
+        assert_eq!(cache.xmp_capture_time(&paths[0]), None);
+        assert_eq!(
+            cache.take_capture_reads(),
+            [(paths[0].clone(), None), (paths[1].clone(), None)]
+        );
+
+        cache.take_capture_answers();
+        cache.take_written();
+        queue_capture_answer(&mut worker, 2, Ok(capture_written_report()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.take_capture_reads().is_empty());
+        assert!(cache.take_capture_answers().is_empty());
+        assert!(cache.take_written().is_empty());
+    }
+
+    #[test]
+    fn a_capture_batch_holds_each_path_until_its_outcome_and_has_its_own_progress() {
+        let (a, b, _) = batch_images();
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(1);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(
+            vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
+            &mut worker
+        ));
+        for path in [&a, &b] {
+            assert!(cache.is_pending(path));
+            assert!(cache.write_pending(path));
+        }
+        assert!(cache.batch_running());
+        assert_eq!(cache.capture_batch_progress(), Some((1, 2)));
+        assert_eq!(cache.batch_progress(), None);
+        assert_eq!(cache.template_batch_progress(), None);
+
+        queue_capture_answer(&mut worker, 0, Ok(CaptureTimeReport::Unchanged));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.is_pending(&a));
+        assert!(!cache.write_pending(&a));
+        assert!(cache.write_pending(&b));
+        assert_eq!(cache.capture_batch_progress(), Some((2, 2)));
+        worker.edits_capacity = None;
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.is_pending(&b));
+
+        queue_capture_answer(&mut worker, 1, Ok(CaptureTimeReport::Unchanged));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.is_pending(&b));
+        assert!(!cache.write_pending(&b));
+        assert!(!cache.batch_running());
+        assert_eq!(cache.capture_batch_progress(), None);
+    }
+
+    #[test]
+    fn the_exit_wait_sends_waiting_capture_rows_and_lists_failures_and_pending_names() {
+        let (a, b, c) = batch_images();
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(2);
+        let mut cache = MetadataCache::default();
+        assert!(
+            cache.start_capture_batch(
+                [a.clone(), b, c.clone()]
+                    .into_iter()
+                    .map(|path| (path, capture_change()))
+                    .collect(),
+                &mut worker
+            )
+        );
+        assert_eq!(worker.capture_writes.len(), 2);
+        queue_capture_answer(&mut worker, 0, Err(WriteError::ReadOnly));
+        queue_capture_answer(&mut worker, 1, Ok(CaptureTimeReport::Unchanged));
+        worker.edits_capacity = None;
+        let start = Instant::now();
+        let clock = std::cell::Cell::new(start);
+        let unsaved = finish_pending_writes(
+            &mut cache,
+            &mut worker,
+            || clock.get(),
+            |pause| clock.set(clock.get() + pause),
+        );
+        assert_eq!(clock.get() - start, EXIT_WAIT_LIMIT);
+        assert_eq!(worker.capture_writes.len(), 3);
+        assert_eq!(worker.capture_writes[2].1, c);
+        assert_eq!(
+            unsaved.failed,
+            ["pw-loupe-batch-a.jpg: not changed, the file is read-only"]
+        );
+        assert_eq!(unsaved.pending, [file_name(&c)]);
+
+        queue_capture_answer(&mut worker, 2, Ok(CaptureTimeReport::NoCaptureTime));
+        let unsaved = finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {
+            panic!("the last answer has arrived")
+        });
+        assert_eq!(
+            unsaved.failed,
+            [
+                "pw-loupe-batch-a.jpg: not changed, the file is read-only".to_owned(),
+                format!(
+                    "{}: not changed, the file has no capture time that can be changed",
+                    file_name(&c)
+                ),
+            ]
+        );
+        assert!(unsaved.pending.is_empty());
+        assert!(cache.take_capture_batch_done().is_none());
+    }
+
+    #[test]
+    fn opening_another_folder_keeps_capture_outcomes_without_publishing_old_paths() {
+        let (a, b, c) = batch_images();
+        let mut worker = FakeSubmit::new([Ok(7), Ok(8)]);
+        let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 7, &a);
+        cache.take_capture_reads();
+        assert!(cache.start_capture_batch(
+            vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
+            &mut worker
+        ));
+        cache.begin_load(vec![c.clone()], &mut worker).unwrap();
+        cache.prune(|path| path == c);
+        assert!(cache.is_pending(&a));
+        assert!(cache.is_pending(&b));
+        queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
+        queue_capture_answer(&mut worker, 1, Err(WriteError::Locked));
+        assert!(cache.poll(&mut worker).is_empty());
+        let done = cache.take_capture_batch_done().unwrap();
+        assert_eq!(
+            done.outcomes,
+            [
+                (
+                    a.clone(),
+                    capture_change(),
+                    CaptureOutcome::Answered(capture_written_report())
+                ),
+                (
+                    b,
+                    capture_change(),
+                    CaptureOutcome::Failed(WriteError::Locked)
+                ),
+            ]
+        );
+        assert_eq!(cache.xmp_capture_time(&a), None);
+        assert!(cache.take_capture_reads().is_empty());
+        assert!(cache.take_capture_answers().is_empty());
+        assert!(!cache.capture_rereads_pending());
+        assert_eq!(worker.read_attempts.len(), 2);
+    }
+
+    #[test]
+    fn capture_rereads_retry_after_a_full_queue_survive_reload_and_forget_deleted_paths() {
+        let (a, b, c) = batch_images();
+        let paths = vec![a.clone(), b.clone(), c.clone()];
+        let mut worker = FakeSubmit::new([Ok(7)]);
+        let mut cache = loaded_cache(&paths, &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 7, &a);
+        cache.take_capture_reads();
+        assert!(
+            cache.start_capture_batch(
+                paths
+                    .iter()
+                    .cloned()
+                    .map(|path| (path, capture_change()))
+                    .collect(),
+                &mut worker
+            )
+        );
+        for index in 0..paths.len() {
+            queue_capture_answer(&mut worker, index, Err(WriteError::ReadOnly));
+        }
+        worker.read_responses.push_back(Ok(8));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.capture_rereads_pending());
+        assert_eq!(
+            &worker.read_attempts[1..],
+            &[vec![a.clone()], vec![b.clone()]]
+        );
+
+        worker.read_responses.push_back(Ok(9));
+        cache.begin_reload(paths, &mut worker).unwrap();
+        cache.forget_deleted(std::slice::from_ref(&a));
+        worker.read_responses.extend([Ok(10), Ok(11)]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(
+            &worker.read_attempts[4..],
+            &[vec![b.clone()], vec![c.clone()]]
+        );
+        answer_capture_read(&mut cache, &mut worker, 8, &a);
+        assert!(cache.take_capture_reads().is_empty());
+        assert!(answer_read(&mut cache, &mut worker, 10, Err("read failed".into())).is_empty());
+        assert_eq!(cache.take_capture_reads(), [(b, None)]);
+        answer_capture_read(&mut cache, &mut worker, 11, &c);
+        assert_eq!(cache.take_capture_reads(), [(c, Some(CAPTURE_TIME.into()))]);
+        assert!(!cache.capture_rereads_pending());
+    }
 
     fn answer_capture_read(
         cache: &mut MetadataCache,

@@ -391,3 +391,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T383](T383-check-records-the-tested-state.md) | `check.ps1` records which code the tests ran on |
 | [T384](T384-capture-shift-logic.md) | ADR 0020 C4a: the capture-time shift's plain logic in the shell |
 | [T385](T385-capture-shift-texts.md) | ADR 0020 C4b: the capture-time shift's texts and glossary |
+| [T386](T386-capture-shift-batch.md) | ADR 0020 C5: the capture-time batch in the metadata cache |

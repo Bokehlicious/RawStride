@@ -1,4 +1,4 @@
-# T387. ADR 0020 C5: the shell's kept times after a capture-time write — Blocked: waits for T386
+# T387. ADR 0020 C5: the shell's kept times after a capture-time write — Open
 
 - **Why:** ADR 0020 C5-Q8 (§3.5, the owner, 2026-12-01) and C2-Q9. After T386 the metadata cache
   keeps the XMP capture time in step with each answer, and the tabs get it through
@@ -100,3 +100,4 @@
 | 2026-12-01 | Blocked | Added (ADR 0020 C5-Q1–C5-Q13, §3.5); waits for T386 |
 | 2026-12-01 | Blocked | Cold read: the order is global, so the batch's end calls `forget_sort()` as `set_sort` does (no per-tab helper; `tabs.rs` taken off the list); the sort waits for T386's rereads (`capture_rereads_pending`) and the embedded rereads, so it does not use old times; a stopped reader clears the path and its count; drop counts per tab path, one per read in flight; `capture_done` allowed as dead code until T389; `supports_sidecar` named in the rules |
 | 2026-12-01 | Blocked | Chain review (in T386's log): the asked paths kept in `capture_reasked`, and `capture_rereads_in_flight` given to T388 (point 4); T386's dead-code attributes removed for the items used here (point 5); an unreadable current directory named as a known limit |
+| 2026-12-01 | Open | T386 Done; cold read and chain review done above |
