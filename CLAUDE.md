@@ -13,7 +13,8 @@ contributor follows `CONTRIBUTING.md` and `AGENTS.md` §2's first point instead 
 2. Run `git status` and `git diff --staged`. Uncommitted, untracked and staged changes are the
    owner's unless the owner says otherwise (`AGENTS.md` §2).
 3. Read the code, tests and documents related to the task. For an agent task, read
-   `docs/tasks/README.md` and the task's own file under `docs/tasks/`.
+   `docs/tasks/README.md` and the task's own file under `docs/tasks/`. In the reviewer role, also
+   read `docs/tasks/reviewing.md`.
 
 ## 2. Scope
 - Change only what the task or the owner's request covers, with the smallest change that does it.
@@ -37,6 +38,8 @@ contributor follows `CONTRIBUTING.md` and `AGENTS.md` §2's first point instead 
 - A document over about 20 kB is not read whole. Find the part needed first (`grep -n '^## '` for
   the headings, or a search for the term) and read only that range with offset and limit.
 - `docs/adr/0007-metadata-iptc.md` (~80 kB) is read one section at a time.
+- `docs/tasks/known-limits.md`, `docs/tasks/plans/adr-0018-0025-steps.md` (~57 kB) and
+  `docs/tasks/backlog.md` are read by area or row: find the heading or the step first.
 - `docs/test-inventory.md` (~145 kB, lines over 1,000 characters) is never read whole: only the
   matching lines are searched, read with `cut -c` or an awk `substr` range, and changed by
   script (`AGENTS.md` and §3 apply).

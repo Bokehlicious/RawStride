@@ -12,6 +12,8 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | `T<nnn>-<name>.md` (this folder) | Open tasks, one file each |
 | [`backlog.md`](backlog.md) | Not for agents yet: needs a decision, a dependency or an ADR first |
 | [`known-limits.md`](known-limits.md) | Accepted limits and leftovers, by area; a task only if seen in use |
+| [`known-limits-accepted.md`](known-limits-accepted.md) | Known limits accepted for good: not asked about again, read only when an item is seen in use |
+| [`reviewing.md`](reviewing.md) | The reviewer's own working rules; not for task agents |
 | [`plans/`](plans/) | Step lists for ADRs that have none of their own (ADR 0007 milestone 8, ADR 0017, ADR 0018–0031 in one order, in `adr-0018-0025-steps.md`), and making the repository public (`public-release.md`, accepted 2026-11-19) |
 | [`done/`](done/README.md) | Finished tasks T1–T203, and the log they were kept in until 2026-11-13 |
 
@@ -210,7 +212,8 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
   (or an ADR part's) last step, the backlog sort also goes through every item of that ADR's area in
   `known-limits.md` with the owner, not only the new ones. Each becomes a task, is accepted for
   good (marked "Accepted for good, <date>"; not taken up again unless seen in use), or is removed.
-  An item already accepted for good is not asked about again.
+  An item already accepted for good is not asked about again, and it moves to
+  `known-limits-accepted.md` under the same area in the sort's commit (owner, 2026-12-01).
 - **Commit messages (owner, 2026-11-24):** the first line is a short subject of at most about
   72 characters (for example `T304 done: the metadata window in two columns`), then an empty line,
   then the details as a body, wrapped at about 100 characters: the files and what changed, the

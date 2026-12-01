@@ -8,6 +8,9 @@ written. Not for agents.
 - Leftovers that a planned step must take up are in that step's notes in `plans/`.
 - An item that becomes a task, an ADR or a step, or is dropped, is removed from this file; git
   history and `done/` keep it. Nothing is struck and left here.
+- Only what waits for the owner's decision is kept here (owner, 2026-12-01). A review's small
+  leftover or a fault seen at a hand check becomes a task or goes to `known-limits.md`. A new item
+  is a few lines: the details stay in the task, review or analysis it came from.
 
 Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and kept done items.
 

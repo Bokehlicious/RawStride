@@ -5,8 +5,8 @@ anything the owner has seen. They are records of how RawStride behaves, not work
 done. Each becomes a task only if it is seen in use, or it is taken up when its area is next
 changed (the item says which). They are read when a task in the same area is written, not at
 every hand check, and an area's items are gone through with the owner when an ADR there is
-finished (`README.md`, "Known limits after an ADR"); an item marked "Accepted for good" is not
-asked about again.
+finished (`README.md`, "Known limits after an ADR"). An item accepted for good is not asked about
+again and is kept in [`known-limits-accepted.md`](known-limits-accepted.md), under the same area.
 
 Ordered by area. Each item names where it came from (the task or review) and the date. Leftovers
 that belong to a planned step are in that step's row or notes in `plans/`, not here; ideas and
@@ -46,27 +46,6 @@ dropped is removed; git history and `done/` keep it.
   - T193's hand check (owner, 2026-11-19) did not try a JPEG with IIM, a list with qualifiers and
     an IIM/XMP conflict (no such file at hand), so the held list's `DigestNotWritten` is checked
     only by tests: done when such a file is at hand.
-- **List entries in `Edit::Entries`** (**accepted for good, 2026-11-24**; reviewer and `/code-review` of T179, 2026-11-17; none is
-  reached by T180's use):
-  - *`same_value` compares list entries on the IIM prediction:* removing a keyword over 64 bytes
-    and adding it cut to 64 bytes is no change and is lost without a notice (as for `Set`). Rare;
-    a task if it is seen in use.
-  - *Four blank tests:* `apply_entries` uses `trim()` for `add`, `Metadata::set` spaces only
-    (`is_empty_text`), `iim::is_blank` spaces and NUL, `template.rs` its own `is_blank`; a
-    NUL-only or tab-only entry is treated differently on each path. With the tidying below.
-  - *Tidying:* the append rule repeats `template.rs`'s list Append (a shared helper);
-    `entries_left_alone` works out afterwards what `apply_entries` skipped (one source would keep
-    them in step); the separate empty-result branch beside the `Empty` fallback; `contains` in
-    loops (quadratic, small at today's list sizes). U13 changed both files without it (T296,
-    2026-11-23, removed the ingest template's modes and left this out on purpose; none of it
-    became moot), so it waits for a task of its own (**kept** at the sort after U13c, 2026-11-23
-    (owner)); none is reached from the window, whose list text is trimmed and has no empty
-    entries.
-  - *A comma in an entry* (chain review of T179 and T180; owner, ADR 0017 U12d-Q8): an entry
-    with a comma ("Lund, Sweden") is split by the window's list text, so removing it removes
-    nothing on the other images while the confirmation names it; a failed file of a batch can
-    only be retried by making the change again. Known limits in ADR 0017; the comma needs another
-    way to edit lists (since T108); a task if either is seen in use.
 - **Keywords and ratings of other programs** (independent review of T205, 2026-11-19; stays,
   owner, after P0b's hand check): a keyword that itself holds `|` is copied into a flat
   `lr:hierarchicalSubject`, which then reads as nested and is kept unchanged from then on (none of
@@ -86,71 +65,6 @@ dropped is removed; git history and `done/` keep it.
   never from XMP inside the RAW file itself. ADR 0024 §2.4's "embedded" XMP is that of a DNG,
   JPEG or TIFF. A task only if a camera or program is found that puts a different orientation in
   a RAW's own XMP.
-- **`ImageCheck`: a cleaner design** (**accepted for good, 2026-11-24**; `/code-review` of T177, 2026-11-17; for when `ImageCheck` is
-  next changed): the stamp is part of the write, not of the release. A write-only hook (for
-  example `ImageCheck::before_write`, called only by the safe write) would let `release` be the
-  same for writes and moves, and `with_move_release` and the second closure could go.
-
-- **A template file left in `.saving`** (**accepted for good, 2026-11-24**; T285's review, 2026-11-23): when ExifTool does not answer in time but writes the new file afterwards, `write_template_file` has already cleaned up, so the file (and the `.saving` subfolder of the templates' folder) stays. `.saving` is never listed among the templates, so nothing is loaded from it. A task only if it is seen in use.
-
-- **Variables: the camera's tags in other groups** (**accepted for good, 2026-11-24**; T288's review, 2026-11-23; **kept** at the sort after U13b, 2026-11-23 (owner)): `{make}`, `{model}` and the date variables read `IFD0:Make`, `IFD0:Model` and Exif DateTimeOriginal (in the Exif IFD, otherwise in IFD0, as a Xiaomi DNG has it: T380, 2026-11-30). A RAW whose maker stores them elsewhere gives an empty `{make}` and `{model}` and no capture time (a date variable then fails that image). By ExifTool 13.64's tag list Panasonic RW2 has Make and Model in `IFD0`; where an RW2's DateTimeOriginal is was not seen, and no real file was checked. A task only if it is seen in use.
-
-- **Variables: a structure's sub-field emptied by filling** (**accepted for good, 2026-11-24**; T288, accepted in its chain review, 2026-11-23; **kept** at the sort after U13b, 2026-11-23 (owner)): in a Set of a whole structure list from the metadata window (Location Shown, for example), a sub-field whose variable fills to nothing (`{make}` without a Make) is dropped from its entry, so that sub-field's old value leaves the entry too, as the window's Set replaces the whole list.
-
-- **Variables: a Lang Alt inside a structure is not cleaned** (**accepted for good, 2026-11-24**; T288's review, owner 2026-11-23; **kept** at the sort after U13b, 2026-11-23 (owner)): a Lang Alt sub-field (Location Shown's Location Name, for example) whose `x-default` fills to nothing while another language has text keeps an empty `x-default` beside that language, and is written so. The metadata window's own Lang Alt fields send only `x-default`, so they are not affected (an empty one is no change). A task only if it is seen in use.
-
-- **Variables: the §11 warnings count an escaped text** (**accepted for good, 2026-11-24**; T289, 2026-11-23; **kept** at the sort after U13b, 2026-11-23 (owner)): the metadata window's warnings look at the form's edits, where a text read from the file has its braces doubled (`variables::escape`), so an IIM length warning counts a keyword `{x}` from the file as the five bytes of `{{x}}`, and a typed text with its variables (`{date}`, not the date). A task only if a wrong warning is seen in use.
-
-- **Variables: another program's brace in pasted text** (**accepted for good, 2026-11-24**; T289's review, 2026-11-23, ADR 0017 U13-Q9 amended; **kept** at the sort after U13b, 2026-11-23 (owner)): Paste All Fields counts as typing, for fields and for a structure list's shown sub-fields, so a text with another program's `{x}` copied and pasted is a variable error until it is written `{{x}}`. A text read from the file and left unchanged is kept as it is.
-
-## Moves to `_rejected` and `_picked`
-
-**Accepted for good, 2026-11-24** (owner, at the sort after ADR 0017's last step): every item below; not asked about again unless seen in use.
-
-- **`relocate::companions`** (`/code-review` of T169, 2026-11-17; the moves are Windows only;
-  until a Linux or macOS port):
-  - *Case-sensitive file systems:* a file whose name differs from the image's only in case is
-    skipped as if it were the image, so it does not move with the group.
-  - *Links and read errors:* a sidecar that is a symbolic link or junction is not listed (it
-    stays behind); one entry that cannot be read fails the whole listing.
-- **From the review of T174** (`/code-review`, 2026-11-17; tidying the user does not see, and rare
-  races a move's undo puts right):
-  - *The undo's state lives in `main.rs`* (`MoveRun::Undo`, `UndoImage`) without unit tests,
-    beside `Batch` in `moves.rs`; an `UndoRun` in `moves.rs` would make it testable. Also
-    small: `forget_sort` after an undo clears every tab's sort, not only the listed tabs';
-    `send_moves` builds the extension list each frame; the `tab.folder == None` branch in
-    `undo_done` cannot run; `replace_tab_files` gives every tab of the active folder
-    `ratings_ready` (their files and ratings are the active tab's).
-  - *Left by T178* (its cold read): P then X within a frame moves the image to `_picked`
-    though rejected (the Pick batch holds it); a RAW skipped (its reject write failed) while its
-    JPG partner is sent goes along with the JPG to `_rejected`; a rating write whose answer
-    never comes keeps its image's move waiting. From its review: a second P or X on an image
-    whose move failed in the running batch is left out until that batch is done (`contains`
-    holds it, since a failed answer may be a JPG its RAW partner moved along).
-  - *Left by T183* (its cold read, 2026-11-17): a tab on `_rejected` or `_picked` made active
-    while a batch runs is loaded again when the batch is done (its position, filter and
-    inspector reset); a tab open on a `_rejected` folder that was deleted gives a listing error
-    after every batch; an undo that partly fails is not pushed back, so its failed images can no
-    longer be undone. From its review (`/code-review`, 2026-11-17): a move or a move back that
-    fails and whose rollback also fails (files left in `_rejected` or `_picked`) relists neither
-    that folder's tab nor the source tab when no other image of the folder succeeded
-    (`relist_tabs` takes only the moved and restored images); the active `_rejected` tab loaded
-    again (`load_active_tab`, `begin_load`) while a rating write of one of its images is in
-    flight may show that rating as unread for a moment; `undo_done` forgets and follows every
-    tab's sort twice when a `_rejected` or `_picked` tab is open, every finished batch with such a
-    tab open re-sorts every tab (modification times read again), and `relist_tabs` resolves each
-    folder with `same_folder` twice (its pre-check and `tabs_of_folder_mut`).
-- **From the review of T170** (`/code-review`, 2026-11-17; not seen in the owner's hand check of
-  U9b):
-  - *A view core may open the file again between the release and the move:* the worker releases
-    the image files one by one and then moves them; a render or prefetch in between opens a new
-    session, and the move fails with "open in another program". The same gap exists before a
-    safe write. If it is seen, a task holds the view cores' reopening of the group's files until
-    the move's answer.
-  - *The move's answer is text:* `Event::Moved` and `Event::MovedBack` carry `MoveError` as a
-    `String`, so its `left` (files that could not be moved back) is lost for the undo list.
-    ADR 0018 B-Q17 (owner, 2026-11-17): only the delete's answer gets a structured error now; the
-    delete's `DeleteError` (T186) is the one to copy when the moves are next changed.
 
 ## Delete to the Recycle Bin
 
@@ -382,101 +296,6 @@ with ADR 0026 F3, in `plans/adr-0018-0025-steps.md`.)
   cancel is seen at the next progress call (or in the end's wait); writes started finish and
   are listed. With one process no write ran during a copy. The template's writes add no
   progress step, so the progress may also stay at 100 % while they finish.
-- *A backup copy's lines repeat the destination's* (**accepted for good, 2026-11-24**; `/code-review` of T294, 2026-11-23, owner;
-  **kept** at the sort after U13c, 2026-11-23 (owner)): the template is written to the destination copy and the backup copy, and each line of a
-  failure or a notice names the file only (`file_name(target)`), so with a backup every notice
-  (and every failure) shows twice, the same, and the two take two of the ten lines. A task only if
-  it is seen in use.
-- *The template is copied for each pooled write* (**accepted for good, 2026-11-24**; `/code-review` of T294, 2026-11-23, owner;
-  **kept** at the sort after U13c, 2026-11-23 (owner)): with more than one write process,
-  `submit_template` gives each job its own clone of the whole `TemplateFile` (up to 50 fields
-  with lists) where an `Arc` would share one. Not measured; a task only if a large import is
-  seen to slow down.
-- *A template reader that stops while the import waits* (**accepted for good, 2026-11-24**; T295's review, 2026-11-23; **kept** at
-  the sort after U13c, 2026-11-23 (owner)): when the template thread ends after it has taken the
-  import's read at Start, no answer comes, and the dialog shows "Reading the metadata template…"
-  with the form and Start greyed until the dialog is closed (closing drops the wait). The thread
-  ends that way only on a panic, which the rules forbid; a task only if it is seen.
-- *A template path that cannot be read back is not remembered* (**accepted for good, 2026-11-24**; T295's review, 2026-11-23;
-  **kept** at the sort after U13c, 2026-11-23 (owner)): `import_template` is written to
-  `settings.txt` only when the path reads back as it is (`parse_folder`), so a chosen file whose
-  path is not valid Unicode or has spaces at an end is used while the program runs but is gone
-  after a restart, without a notice. A file chosen in the open dialog has a full path, so this is
-  rare.
-- *A change for this import names the import's file, not the one loaded* (**accepted for good, 2026-11-24**; T298's review,
-  2026-11-24; **kept** at the sort after T297 and T298, 2026-11-24 (owner)): when another file
-  is loaded with Load… in the template window opened from the import dialog and Use for This
-  Import is pressed, the row shows the import's own file as "{file} (changed for this import)",
-  though the values came from the other file. This follows U13-Q21 (the row names the import's
-  file); a task only if it confuses in use.
-- *Edit… with a change for this import ignores what the load leaves out* (**accepted for good, 2026-11-24**; T298's review,
-  2026-11-24; **kept** at the sort after T297 and T298, 2026-11-24 (owner)): the window is
-  filled with `TemplateForm::load` of the template the form made at Use for This Import, and
-  `load`'s list of what it could not put in the form is not shown. A field the form makes but
-  cannot load back would be lost from the window without a notice; no such field is known, and
-  tests cover file → form → template but not form → template → form for every field.
-
-## Templates in the metadata window (ADR 0017 U13d)
-
-Every item below **kept** at the sort after U13d (2026-11-24, owner); the first is a decision,
-each of the others a task only if it is seen in use. **Accepted for good, 2026-11-24** (owner, at the sort after ADR 0017's last step): every item below; not asked about again unless seen in use. U13-Q24 stays as decided.
-
-- *Load Template… and "Apply to {n} Marked"* (ADR 0017 U13-Q24, owner 2026-11-24; recorded at
-  T300's Done): a loaded field counts as typed, so the batch follows the window's own rules
-  (U12d-Q1): a list without + is replaced only on the window's image, while the other images get
-  the entries the form added and lose those the window's image had; a list with + adds on every
-  image. To replace whole lists on many images, the right-click menu's Apply Template is used.
-- *A Location Created error after the first entry* (T300's review, 2026-11-24): Save as
-  Template… saves only the first Location Created entry, but an error in any entry refuses it,
-  and the error is named by its sub-field without the entry, as if it were in the first. A task
-  only if it is seen in use.
-- *Apply Template and moves* (T303's chain review, recorded at its Done, 2026-11-24): a move or
-  delete of an image while a template batch still has it pending is not held back (moves wait
-  only for rating writes); the write then fails and the image is listed as failed.
-- *A stopped thread greys the submenu* (T303): a template thread or metadata worker that stops
-  with Apply Template's request taken leaves the submenu greyed until the program restarts.
-- *No undo* (T303): a template write, from the right-click menu or the import, has no undo.
-- *Apply Template during an import* (T303): a template batch on a backup or `subst` tab of a
-  running import may write a file the import is about to write.
-
-## The metadata window's layout (ADR 0017 U10b)
-
-(T278's brief and chain review, 2026-11-22; **kept** at the sort after ADR 0017 U10b, 2026-11-22
-(owner): none was seen in the hand check, so each becomes a task only if it is noticed in use.)
-**Accepted for good, 2026-11-24** (owner, at the sort after ADR 0017's last step): every item below; not asked about again unless seen in use.
-
-- *The Paste button's count after a layout change:* when the layout is changed between Copy All
-  Fields and Paste All Fields, the Paste button's tooltip still counts the copied items that are
-  now hidden, while the paste skips them (U10b-Q4).
-- *An older RawStride:* a version before T277 reading a `settings.txt` with the layout's lines
-  gives one problem per line (unknown key) and drops the lines at its next save, so the layout
-  is back to the default.
-- *A hand-written order line* naming only some entries puts each left-out entry right after its
-  default predecessor, which can move the named ones (`editor_section_order = licence` alone
-  gives the default order); RawStride always writes every entry (T277's review).
-
-## The key map (ADR 0017 U8)
-
-(T279's review, 2026-11-22; **kept** at the sort after ADR 0017 U8, 2026-11-22 (owner): none was
-seen in the hand check, so each becomes a task only if it is noticed in use.)
-**Accepted for good, 2026-11-24** (owner, at the sort after ADR 0017's last step): every item below; not asked about again unless seen in use.
-
-- *Alt+Tab can be given to an action:* the map refuses Tab and Shift+Tab (egui's focus) but not
-  Alt+Tab, which Windows takes before RawStride sees it; such a key never acts.
-- *A hand-written `keys.txt` with a clash:* the clashing line's action gets back those of its
-  default keys that are free at that point, which can take a key a later line names; that line
-  then clashes too (one problem each). A file RawStride saved never clashes.
-- *Key names in the texts* (T280's review): a menu, hover text or label shows the arrows,
-  Escape and `−` as symbols, every other key by egui's name ("PageUp", "Equals", "Backtick"),
-  so a key the user gives may read less well than the defaults.
-- *`keys.txt` is read only at start* (U8's hand check, kept by the owner at the sort): a
-  `keys.txt` edited while RawStride runs is used only after a restart, and a later Save of a
-  changed map on the page Keyboard Shortcuts writes the program's map over the hand edits. A
-  Save that does not change the map leaves the file as it is (T281).
-- *The heading row follows sideways one frame late* (T286, accepted when the task was written;
-  **kept** at the sort after T286, 2026-11-23 (owner)):
-  on the page Keyboard Shortcuts the heading row above the scroll area is shifted by the rows'
-  horizontal offset of the last frame, so while scrolling sideways it lags the rows by one frame.
 
 ## Card eject
 
@@ -658,45 +477,13 @@ only if it is seen in use.)
 
 (T356, from its code review, 2026-11-28.)
 
-- *A backend must stamp the values it was asked with* (**accepted for good, 2026-11-28**, W7's backlog sort): the view core judges a kept statistics entry, clipping map or focus map by its own `levels` or `threshold`, so a backend that returned `of_rgb8`'s `Levels::DEFAULT` at other levels would have the result asked again without end. The native backend and the test backends stamp them, and the `Backend` trait's doc says so.
 - *A failed refresh hides the histogram*: when the statistics at the new levels fail on a session that is still usable, `Unavailable` replaces the good entry, so the histogram goes and auto exposure falls back to its no-statistics value (the view is made again). Only seen if LibRaw fails on a file it read a moment before.
-- *The same image read twice after a change* (T357, accepted in W7's chain review; **accepted for good, 2026-11-28**, W7's backlog sort): while the preview reads the shown image again at the new levels, the inspector may read it too, since the preview's stale result does not count as fresh for it.
-- *The EV histogram's left edge for R and B* (T359, accepted in W7's chain review; **accepted for good, 2026-11-28**, W7's backlog sort): the axis's 0 EV is the white level after the white balance, so for the red and blue channels its left edge (−E EV) differs from the counted deep-shadow level by the channel's white balance multiplier. Green, and the texts under the histogram, are exact.
 
 ## Correcting the capture time (ADR 0020)
 
-- *Two bodies of the same model without an Exif serial number* (**accepted for good, 2026-12-01**; ADR 0020 C1-Q1, owner
-  2026-11-29): `pw-raw` reads only Exif BodySerialNumber and DNG CameraSerialNumber, not the
-  maker notes, so two Sony, Panasonic, Olympus/OM or Ricoh bodies of the same model are one
-  camera in Info, the filter and C4's grouping. A task only if it is seen in use.
-- *One body as two cameras* (**accepted for good, 2026-12-01**; ADR 0020 C1-Q4, owner 2026-11-29): a body that writes its serial
-  number in one file type and not in another (for example RAW and not JPEG) is two values in
-  the filter's Camera list.
-- *An unreadable-date notice that mixes XMP and Exif* (**accepted for good, 2026-12-01**; T375's review, owner 2026-11-30): when
-  the XMP time has no sub-seconds or no zone and the Exif field used in its place (C2-Q7) is
-  malformed, Date Created gets no suggestion, and the notice shows the XMP time joined with the
-  bad Exif text as read from Exif, also for a file without an Exif DateTimeOriginal. A task only
-  if it is seen in use.
-- *An XMP capture time written as a list* (**accepted for good, 2026-12-01**; T375's review, owner 2026-11-30): in a malformed XMP
-  where `exif:DateTimeOriginal` is an array, the folder read takes the time, while the date
-  variables and the Date Created suggestion keep the Exif time, so after T376 and T377 the sort
-  and Info can differ from `{date}`. A task only if it is seen in use.
-- *IIM Digital Creation Date* (**accepted for good, 2026-12-01**; ADR 0020 C3-Q10, owner 2026-11-30): a correction of the capture
-  time leaves 2:62 and 2:63 (seen in TIFF files from Photoshop) as they are. A task only if it
-  is seen in use.
 - *A shift batch cut off* (ADR 0020 C3-Q15, owner 2026-11-30): after a crash in the middle of a
   batch some images are shifted and some are not; marking them all and shifting again shifts the
   done ones twice. A task only if it is seen in use.
-- *Two RAWs sharing a sidecar* (**accepted for good, 2026-12-01**; ADR 0020 C3-Q16, owner 2026-11-30): of two RAWs with the same
-  basename, `read_folder_values` gives the sidecar's time (and rating) to only one, while
-  `read.rs` reads it for both. C4 leaves both out of a shift. A task only if it is seen in use.
-- *Shifting back is not always an undo* (**accepted for good, 2026-12-01**; ADR 0020 §2.7, C3-Q17, owner 2026-11-30): for example a
-  Date Created the user had already set to the right time is moved by the shift back. A task only
-  if it is seen in use.
-- *A shown time that cannot be shifted* (**accepted for good, 2026-12-01**; T381, owner 2026-11-30): a DNG whose only time is in its
-  preview's Exif shows a time, and the write answers `NoCaptureTime`; the same for a malformed
-  Exif time. An `exif:DateTimeOriginal` written as a list or with a qualifier is refused, as
-  `Changed` or as unsupported. A task only if it is seen in use.
 - *A qualified Date Created in an ordinary edit* (T381, owner 2026-11-30): only the capture-time
   write protects a Date Created with a qualifier (C3-Q19); an ordinary edit does not look for one.
   A task only if it is seen in use.
@@ -704,132 +491,23 @@ only if it is seen in use.)
   with `rdf:value` alone, or with a qualifier of the rdf namespace or with a non-ASCII name, reads
   as an ordinary text. A shift writes the new time beside the old one, without a warning. Taken up
   if `verify.rs` gets a check of the number of values.
-- *An XMP time without seconds* (**accepted for good, 2026-12-01**; ADR 0020 C3-Q22, owner 2026-11-30): a shift gives the Exif time
-  its `:00`, and shifting back does not restore Exif's seconds; in a RAW's sidecar it gets `:00`
-  and Exif's sub-seconds. A task only if it is seen in use.
 - *XMP `exifEX:OffsetTimeOriginal`* (ADR 0020 C3-Q23, owner 2026-11-30): neither read nor written,
   so it keeps its zone when another is given. A task of its own if it is seen in use.
-- *A moved image shifted, then the move undone* (**accepted for good, 2026-12-01**; T387's review, owner 2026-12-01): a tab keeps the
-  embedded times of files that left it, so an image moved out, shifted in its new folder and
-  brought back by Undo may keep its old embedded time in the first tab until its folder is opened
-  again. A task only if it is seen in use.
-- *An old capture order in a tab not shown* (**accepted for good, 2026-12-01**; T390's chain review, owner 2026-12-01): a tab sorted by
-  capture time is not shown, and Rating is chosen before the shift's batch ends; when Capture Time
-  is chosen again, the tab keeps its old order until Capture Time is chosen once more. A task only
-  if it is seen in use.
-- *An old time in Adjust Capture Time while its read runs* (**accepted for good, 2026-12-01**; T388's review, owner 2026-12-01): a tab
-  keeps its XMP capture times while Reload Folder or a tab change reads them again. The window
-  opened before that read answers shows and keeps the old time; the write's check refuses the image
-  ("changed since it was shown"), so no wrong time is written. A task only if it is seen in use.
-- *Many left-out images in Adjust Capture Time* (**accepted for good, 2026-12-01**; T388's review, owner 2026-12-01): the images left
-  out for a shared sidecar or an out-of-range date are listed by name without a limit and drawn
-  every frame, so thousands of them may make the window slow (not measured). The summary after the
-  batch draws all its lines every frame in the same way (T389). A task only if it is seen in use.
-- *A summary replaced by the next one* (**accepted for good, 2026-12-01**; T389's review, owner 2026-12-01): a summary that waited
-  behind the Adjust Capture Time window while a new batch was started there, or is shown while that
-  batch runs, is replaced if that batch also ends in a summary, and the first one's Try Again is
-  gone. A task only if it is seen in use.
-- *A move or delete waiting for a long shift batch* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): a
-  move or delete of an image whose row is late in the batch waits until that row is written. A task
-  only if it is seen in use.
-- *A relative tab path after a shift* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): when the current
-  directory cannot be read, a tab with relative paths is not matched with the answers; an image's
-  embedded time is read again when its folder is opened again, not on F5. A task only if it is seen
-  in use.
-- *An embedded read of a tab closed and opened again* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01):
-  a read begun before the write, whose tab is closed and opened again before it answers, can give
-  the old time. A task only if it is seen in use.
-- *A read for each failed row* (**accepted for good, 2026-12-01**; T390's chain review, owner 2026-12-01): each row that was not written
-  is read again once, also after its tab is closed. A task only if it is seen in use.
-- *A failed reread after a shift* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): it takes the tab's XMP
-  time of the image away until the folder is read again. A task only if it is seen in use.
-- *"Press F5" for a time already read again* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): the
-  summary's line for a `Changed` image asks for F5, though its times are read again after the answer.
-  A task only if it is seen in use.
-- *Undo Move during a shift batch* (**accepted for good, 2026-12-01**; C5's independent review, owner 2026-12-01): it does not wait for
-  the images' rows not yet written, as a move and a delete do; those rows then fail because the file
-  is gone from its path, and Try Again fails too. Nothing wrong is written; the same holds for a
-  rating not yet written. A task only if it is seen in use.
 - *An image already shifted, with a time zone given* (C5's independent review, owner 2026-12-01): when
   the file already holds the shifted time from elsewhere, it counts as written (C5-Q10), though the
   given zone was not written. A task only if it is seen in use.
-- *Many waiting moves or deletes during a long batch* (**accepted for good, 2026-12-01**; C5's independent review, owner 2026-12-01): each
-  looks through the batch's rows every frame (not measured). A task only if it is seen in use.
-- *A camera unknown after a failed read* (**accepted for good, 2026-12-01**; C5's independent review, owner 2026-12-01; the race itself not
-  verified): an embedded read that fails for a moment, for example while a safe write has renamed the
-  file away, can put the image in "Unknown camera" in Adjust Capture Time until F5; the window shows
-  the group. Info's reread after a shift can in the same way show an error until another image has
-  been current or F5. A task only if it is seen in use.
-- *"(corrected)" for a moment after a refused image* (**accepted for good, 2026-12-01**; T391's cold read, owner 2026-12-01): when another
-  program changed the file, Info's read can come before the XMP reread, which waits behind the
-  queued writes; until it comes the row can show the old XMP time. A task only if it is seen in use.
-- *The capture-time batch's speed* (**accepted for good, 2026-12-01**; T392, owner 2026-12-01; not measured): at most 6 of its writes and
-  rereads are unanswered, and the next rows are sent when the answers are taken, every 100 ms when
-  nothing else draws the window; so at most about 60 images per second, and a write process can be
-  idle for a moment. The owner approved C5's hand check, with a long batch on its list, on 2026-12-01.
-  A task only if it is seen in use.
-- *More than 6 for a while* (**accepted for good, 2026-12-01**; T392, owner 2026-12-01): rereads that a full queue refused do not count,
-  so the batch fills up to 6 and they are sent on top of it later; the room in the queue can then be
-  used up for a while. A task only if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 
-- *A sidecar changed by another program* (**accepted for good, 2026-11-26**; ADR 0022 S2-Q6, owner 2026-11-25): the filter's values
-  of a tab are read once and kept until its folder is listed again; only RawStride's own writes
-  read them again (S2-Q5). A value another program writes is seen by the filter after F5 (Reload
-  Folder) or when the folder is opened again. A task only if it is seen in use.
-- *A late line of ExifTool's standard error* (**accepted for good, 2026-11-26**; T336's extra review, 2026-11-25): `ExifTool::execute`
-  waits 2 ms for standard error after the answer; a line that comes later (a batch read's summary
-  "N image files read", a "File not found") is given with the next command's answer. A read of
-  many images then may give an image `"no answer for …"` instead of ExifTool's message, and a
-  stale line may show in a later error text. The values read are not affected. Older than T336,
-  seen more often with batch reads. A task only if it is seen in use.
-- *An ExifTool message with `" - "` of its own* (**accepted for good, 2026-11-26**; T336, 2026-11-25): a batch read gives an image
-  the standard error lines whose part after the first `" - "` is its path; a message whose own
-  text has `" - "` before the path is not matched, and the image gets `"no answer for …"`
-  instead. ExifTool's usual "Error: … - <path>" lines are matched. A task only if it is seen in
-  use.
-- *Two tabs of the same folder* (**accepted for good, 2026-11-26**; T337, 2026-11-26): each tab keeps its own filter values, so two
-  tabs of one folder read the same files each. A task only if it is seen in use.
-- *The Exif reads' order* (**accepted for good, 2026-11-26**; T337, 2026-11-26): the filter's Exif requests are queued in the capture
-  reader's channel at once, so their order is fixed when they are queued; scrolling meanwhile
-  does not move the newly visible images first. A task only if it is seen in use.
 - *An ExifTool that hangs* (T337, 2026-11-26): `execute` has no read timeout, so an ExifTool that
   hangs on one file blocks the metadata worker, the filter's reads as every other request. A
   task only if it is seen in use.
-- *Values of other tabs* (**accepted for good, 2026-11-26**; T337, 2026-11-26): only the active tab's values are read; another tab's
-  are read when it becomes active. A task only if it is seen in use.
-- *The search's counts in every frame* (**accepted for good, 2026-11-26**; review of T341, 2026-11-26): while a search is active,
-  the status line's counts (`star_label_list` and `search_counts`, with each file's rating under
-  a star filter) are made again over all the tab's files in every frame drawn, in the contact
-  sheet and the preview. A task only if it is seen in use (large folders). Seen in the hand check
-  of S1–S3 (owner, 2026-11-26): a little slow, manageable. The same holds for the counts of an
-  extended filter (T344, `filter_counts`) and, while the "Filter…" window is open, for each value
-  list of an "is one of" row (`value_counts` over the tab's files in every frame).
-- *The filter window's draft when the tab changes* (**accepted for good, 2026-11-26**; T344, 2026-11-26): when the active tab stops
-  being the one the "Filter…" window was opened for (an import can open a tab while it is open),
-  the window closes as Cancel and the rows typed in it are lost. Rare. A task only if it is seen
-  in use.
-- *An Exif answer looked up in the tab's files* (**accepted for good, 2026-11-26**; review of T344, 2026-11-26): while the active
-  tab's filter needs Exif, each capture read's answer is looked up in the tab's file list to
-  decide whether to refilter, so a large folder's Exif reads cost time that grows with the
-  square of its size, spread over the frames. A task only if it is seen in use.
-- *Exif reads queued for a value list* (**accepted for good, 2026-11-26**; T345, 2026-11-26): the "Filter…" window's value list on
-  Camera or Lens queues the folder's Exif reads in the capture reader at once; closing the window
-  cannot take them back, so they are read and kept. A task only if it is seen in use.
-- *Ctrl+Shift+F while the search box has the keyboard* (**accepted for good, 2026-11-26**; T344 chain review, 2026-11-26): the key
-  does nothing then, as Ctrl+F; the button or View ▸ Filter ▸ Filter… opens the window. A task
-  only if it is seen in use.
 - *The capture reader's thread dying* (T345 chain review, owner 2026-11-26):
   `CaptureReader::try_recv` (`sort.rs`) does not tell a disconnected channel from an empty one, so if its thread dies the
   files asked for stay unknown, "Reading metadata {i} of {n} …" never ends and the sort by
   capture time waits. Older than S4. A shift's rereads wait too (T387, owner 2026-12-01): only the
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
-
-## All Camera Data (ADR 0023 A2)
-
-- *A file changed by another program while it is shown* (T370, accepted in the chain review 2026-11-29; **Accepted for good, 2026-11-29**, at ADR 0023's end): its All Camera Data rows stay as they were read until the image is shown anew or the folder is reloaded, as the histogram (U7c-Q3). RawStride's own writes are read again at once.
 
 ## LibRaw (`pw-libraw`)
 
