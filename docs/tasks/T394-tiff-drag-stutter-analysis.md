@@ -1,4 +1,4 @@
-# T394. Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) — Blocked: waits for the owner's observations and its cold read
+# T394. Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) — Blocked: waits for its cold read
 
 - **Why:** at T329's hand check (2026-11-25) the owner saw TIFF files in a folder viewed in RAW
   mode stutter badly when dragged between 50 % and 100 %, also after the view had stood still for
@@ -7,11 +7,18 @@
   cause; it changes no code. A fix, if one is needed, is a later task written from its result.
 - **The owner's observations first** (in the current build, before the task is set to Open; the
   reviewer writes them into this list):
-  1. Does it still happen?
-  2. At which zoom levels (for example 51 %, 64 %, 75 %, 90 %)?
+  1. Does it still happen? **Yes** (owner, 2026-12-01).
+  2. At which zoom levels (for example 51 %, 64 %, 75 %, 90 %)? **Mostly anywhere between 50 % and
+     100 %** (owner, 2026-12-01).
   3. The files' size (MB, pixels) and bit depth, if known; one file name from the test data.
-  4. In JPEG mode too, or only in RAW mode?
+     **Every TIFF in the test data's `RAW` folder** (owner, 2026-12-01). The reviewer read them
+     with ExifTool: all uncompressed, 16 bits per channel, RGB, chunky, one strip per image, no
+     tiles; from 3201 × 2134 (41 MB, for example `TN002683.tif`) to 7741 × 5161 (240 MB,
+     `TN007718.tif`); `TN006025.tif` is 6654 × 4436 (177 MB).
+  4. In JPEG mode too, or only in RAW mode? **Not in JPEG mode; only in RAW mode** (owner,
+     2026-12-01).
   5. On the first drag after the image became current, after it has stood still for 1 s, or both?
+     **No difference: both** (owner, 2026-12-01).
 - **What the reviewer checked (2026-12-01, a code read):**
   - `crates/pw-viewcore/src/state.rs`: the plan (about line 1780) asks, between 50 % and 100 %,
     for the pan view (`fn pan_view`, about line 1832) in the 100 % ring's place: a scaled view at
@@ -51,3 +58,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-01 | Blocked | Added by the reviewer from the owner's backlog decision (2026-12-01: the TIFF stutter becomes a task that finds its cause). Waits for the owner's answers to the five observations above, then its cold read |
+| 2026-12-01 | Blocked | The owner's answers written into the list above (still happens; mostly anywhere between 50 % and 100 %; every TIFF in the test data's `RAW` folder, their sizes read by the reviewer; RAW mode only, not JPEG mode; both on the first drag and after standing still). Waits for its cold read |
