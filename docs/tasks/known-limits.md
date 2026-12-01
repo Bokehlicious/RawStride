@@ -583,6 +583,20 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   endings (`.gitattributes`), so a tracked file where only CRLF or LF changed gives the same
   `Tested state`.
 
+## The measuring examples (`pw-imagecheck`, `pw-metadata`)
+
+- **The check of the work folder** (T393, 2026-12-01): `check_timing` and `write_timing`
+  compare for equality, so they accept a new folder inside a source folder; `dng_damage` and
+  `digest_and_restart` refuse it. `planned_path` takes an ancestor that exists but cannot be
+  canonicalized (for example on some RAM disks) as missing, so a folder the old check refused
+  may be accepted there. On Unix a source given as `new/../a.dng`, where `new` is the missing
+  work folder, is not compared. On Windows a missing part that reads as a drive (`c::…`)
+  replaces the path. All found by a code read, none seen.
+- **"As the app runs it"** (T393's independent review, 2026-12-01): `check_timing.rs` (lines
+  7–8) and `dng_damage.rs` (the whole check, near its end) say that `check_copy` is the check
+  as the app runs it. Since T275 the app leaves LibRaw out for a DNG whose original has an
+  image data hash. To be corrected when those examples are next changed.
+
 ## Old prototypes
 
 - **The Tauri prototypes' lock files** (T224, 2026-11-20, as T207 accepted the prototypes' broken

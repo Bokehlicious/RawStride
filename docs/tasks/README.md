@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T393](T393-examples-leftovers.md) | Three leftovers in the measuring examples | Open | Opus |
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) | Open | Opus |
 
 ## Writing a task (owner and reviewer)

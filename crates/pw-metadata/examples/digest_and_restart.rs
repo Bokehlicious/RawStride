@@ -1,17 +1,20 @@
-//! Checks whether the two reasons for extra steps in the safe write still hold with the ExifTool in
-//! use, and times both steps (T265, ADR 0007 §9.6 point 3, Q19):
+//! Checks whether the two old reasons for extra steps in the safe write still hold with the
+//! ExifTool in use, and times both steps (T265, ADR 0007 §9.6 point 3, Q19). Both steps were the
+//! safe write's with ExifTool 13.59 (T92); since T272 (ADR 0007 §9.7, Q21 and Q22) the safe write
+//! makes one call and no restart:
 //!
 //! - **The digest pass** (§5.2, §9.2): measured with ExifTool 13.59 in T92, `-IPTCDigest=new` in
-//!   the same call as an IIM write stores an out-of-date checksum in a TIFF or DNG, so the safe
-//!   write runs a second call `-IPTCDigest=new -overwrite_original <copy>`. For each file (a JPEG
-//!   is the control) one copy is written by the one call alone and one the way the safe write
-//!   writes it (the same call, then the digest pass); each copy's checksum is read by a new
+//!   the same call as an IIM write stored an out-of-date checksum in a TIFF or DNG, so the safe
+//!   write ran a second call `-IPTCDigest=new -overwrite_original <copy>`. For each file (a JPEG
+//!   is the control) one copy is written by the one call alone and one as the safe write wrote it
+//!   with 13.59 (the same call, then the digest pass); each copy's checksum is read by a new
 //!   ExifTool process that has written nothing, and the digest pass is timed.
-//! - **The TIFF restart** (§9.3): measured in T92, after a process has written the checksum to a
-//!   TIFF whose Photoshop block holds a checksum followed by an `AgHg` resource, that process reads
-//!   the block of every such TIFF wrongly until it ends. For each TIFF a process P writes one copy
-//!   the way the safe write does, then P and a new process Q each take the snapshot of a second,
-//!   untouched copy; the two snapshots are compared without the `System` group. Then P's
+//! - **The TIFF restart** (§9.3): measured with 13.59 in T92, after a process had written the
+//!   checksum to a TIFF whose Photoshop block holds a checksum followed by an `AgHg` resource, that
+//!   process read the block of every such TIFF wrongly until it ended, so the safe write restarted
+//!   ExifTool. For each TIFF a process P writes one copy as the safe write wrote it with 13.59,
+//!   then P and a new process Q each take the snapshot of a second, untouched copy; the two
+//!   snapshots are compared without the `System` group. Then P's
 //!   [`ExifTool::restart`] is timed; it includes ending the old process (up to 2 s, `Drop`). It
 //!   returns once the new process is started, so the restart is also timed up to the new
 //!   process's first answer (`-ver`).
@@ -33,7 +36,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -204,9 +207,9 @@ fn run(options: &Options) -> Result<(), String> {
             true,
         ),
     };
+    refuse_source_folders(&work, &options.files)?;
     fs::create_dir_all(&work)
         .map_err(|e| format!("The work folder {} cannot be made: {e}", work.display()))?;
-    refuse_source_folders(&work, &options.files)?;
     println!("Work folder: {}", work.display());
 
     let source = exiftool_source();
@@ -264,8 +267,7 @@ fn refuse_used_folder(work: &Path) -> Result<(), String> {
 /// Refuses a work folder that is the folder of one of the files given, or inside it: the program
 /// never writes where the sources are.
 fn refuse_source_folders(work: &Path, files: &[PathBuf]) -> Result<(), String> {
-    let work = fs::canonicalize(work)
-        .map_err(|e| format!("The work folder {} cannot be found: {e}", work.display()))?;
+    let work = planned_path(work)?;
     for file in files {
         let folder = match file.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -280,6 +282,44 @@ fn refuse_source_folders(work: &Path, files: &[PathBuf]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The real path `work` has or will have when it is made: its nearest existing ancestor (or
+/// itself) canonicalized, and the missing rest of the path appended. A missing part that holds
+/// `..` is refused, since it cannot be resolved before it exists.
+fn planned_path(work: &Path) -> Result<PathBuf, String> {
+    let mut error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    for ancestor in work.ancestors() {
+        // The last ancestor of a relative path is empty: the current folder. An empty `work` is
+        // no folder at all and stays an error.
+        let existing = if ancestor.as_os_str().is_empty() && !work.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match fs::canonicalize(existing) {
+            Ok(mut path) => {
+                let missing = work.strip_prefix(ancestor).map_err(|e| {
+                    format!("The work folder {} cannot be found: {e}", work.display())
+                })?;
+                for component in missing.components() {
+                    if component == Component::ParentDir {
+                        return Err(format!(
+                            "The work folder {} cannot be checked; choose a folder without `..`.",
+                            work.display()
+                        ));
+                    }
+                    path.push(component);
+                }
+                return Ok(path);
+            }
+            Err(e) => error = e,
+        }
+    }
+    Err(format!(
+        "The work folder {} cannot be found: {error}",
+        work.display()
+    ))
 }
 
 /// Where ExifTool comes from: `PW_EXIFTOOL_PL` through `perl`, or what `ExifTool::start` finds.

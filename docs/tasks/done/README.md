@@ -405,3 +405,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T400](T400-u19-labels-centred-in-rows.md) | ADR 0017 U19: labels centred beside a field or a button |
 | [T397](T397-u19-inspector-label-value-rows.md) | ADR 0017 U19 (c): the inspector's label and value on one row |
 | [T398](T398-u19-library-icons.md) | ADR 0017 U19 (d): icons for folders and drives in the library |
+| [T393](T393-examples-leftovers.md) | Three leftovers in the measuring examples |

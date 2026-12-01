@@ -35,7 +35,7 @@
 //! its work folder, which it deletes afterwards.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -173,9 +173,9 @@ fn run(options: &Options) -> Result<(), String> {
             true,
         ),
     };
+    refuse_source_folders(&work, &options.files)?;
     fs::create_dir_all(&work)
         .map_err(|e| format!("The work folder {} cannot be made: {e}", work.display()))?;
-    refuse_source_folders(&work, &options.files)?;
     println!("Work folder: {}", work.display());
     if !libraw_c::AVAILABLE {
         println!("LibRaw's C API is Windows only here: its steps are left out.");
@@ -240,8 +240,7 @@ fn refuse_used_folder(work: &Path) -> Result<(), String> {
 /// Refuses a work folder that is the folder of one of the files to measure: the program never
 /// writes where the sources are.
 fn refuse_source_folders(work: &Path, files: &[PathBuf]) -> Result<(), String> {
-    let work = fs::canonicalize(work)
-        .map_err(|e| format!("The work folder {} cannot be found: {e}", work.display()))?;
+    let work = planned_path(work)?;
     for file in files {
         let folder = match file.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -256,6 +255,44 @@ fn refuse_source_folders(work: &Path, files: &[PathBuf]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The real path `work` has or will have when it is made: its nearest existing ancestor (or
+/// itself) canonicalized, and the missing rest of the path appended. A missing part that holds
+/// `..` is refused, since it cannot be resolved before it exists.
+fn planned_path(work: &Path) -> Result<PathBuf, String> {
+    let mut error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    for ancestor in work.ancestors() {
+        // The last ancestor of a relative path is empty: the current folder. An empty `work` is
+        // no folder at all and stays an error.
+        let existing = if ancestor.as_os_str().is_empty() && !work.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match fs::canonicalize(existing) {
+            Ok(mut path) => {
+                let missing = work.strip_prefix(ancestor).map_err(|e| {
+                    format!("The work folder {} cannot be found: {e}", work.display())
+                })?;
+                for component in missing.components() {
+                    if component == Component::ParentDir {
+                        return Err(format!(
+                            "The work folder {} cannot be checked; choose a folder without `..`.",
+                            work.display()
+                        ));
+                    }
+                    path.push(component);
+                }
+                return Ok(path);
+            }
+            Err(e) => error = e,
+        }
+    }
+    Err(format!(
+        "The work folder {} cannot be found: {error}",
+        work.display()
+    ))
 }
 
 /// Starts ExifTool and prints how long it took to start and answer.
