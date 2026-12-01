@@ -862,21 +862,16 @@ impl MetadataCache {
     }
 
     fn complete_capture_reread(&mut self, path: PathBuf, time: Option<String>) {
-        if self.images.contains_key(&path) {
-            if let Some(time) = time {
-                self.capture_times.insert(path.clone(), time);
-                self.push_capture_read(&path);
-            } else {
-                self.capture_unread(&[path]);
-            }
+        if let Some(time) = time {
+            self.capture_times.insert(path.clone(), time);
+            self.push_capture_read(&path);
+        } else {
+            self.capture_unread(&[path]);
         }
     }
 
     fn send_capture_rereads(&mut self, worker: &mut impl MetadataSubmit) {
         while let Some(path) = self.pending_capture_rereads.pop_front() {
-            if !self.images.contains_key(&path) {
-                continue;
-            }
             match worker.read_ratings(vec![path.clone()]) {
                 Ok(id) => {
                     self.capture_rereads.insert(id, path);
@@ -1602,7 +1597,7 @@ impl MetadataCache {
             path: path.clone(),
             succeeded,
         });
-        if let Some(new) = update.filter(|_| self.images.contains_key(&path)) {
+        if let Some(new) = update {
             if let Some(time) = &new {
                 self.capture_times.insert(path.clone(), time.clone());
                 self.push_capture_read(&path);
@@ -6642,7 +6637,7 @@ pub(crate) mod tests {
     const CAPTURE_TIME: &str = "2026:11:29 10:00:00";
     const SHIFTED_TIME: &str = "2026:11:29 11:00:00+01:00";
 
-    fn capture_change() -> CaptureTimeChange {
+    pub(crate) fn capture_change() -> CaptureTimeChange {
         CaptureTimeChange {
             expected: CAPTURE_TIME.into(),
             shift_seconds: 3600,
@@ -6650,7 +6645,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn capture_written_report() -> CaptureTimeReport {
+    pub(crate) fn capture_written_report() -> CaptureTimeReport {
         CaptureTimeReport::Written {
             old: CAPTURE_TIME.into(),
             new: SHIFTED_TIME.into(),
@@ -6659,7 +6654,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn queue_capture_answer(
+    pub(crate) fn queue_capture_answer(
         worker: &mut FakeSubmit,
         index: usize,
         result: Result<CaptureTimeReport, WriteError>,
@@ -7081,7 +7076,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_another_folder_keeps_capture_outcomes_without_publishing_old_paths() {
+    fn opening_another_folder_keeps_capture_outcomes_and_publishes_old_paths() {
         let (a, b, c) = batch_images();
         let mut worker = FakeSubmit::new([Ok(7), Ok(8)]);
         let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
@@ -7091,8 +7086,10 @@ pub(crate) mod tests {
             vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
             &mut worker
         ));
-        cache.begin_load(vec![c.clone()], &mut worker).unwrap();
-        cache.prune(|path| path == c);
+        cache.begin_load(vec![c], &mut worker).unwrap();
+        worker.read_responses.push_back(Ok(9));
+        assert!(!cache.has_image(&a));
+        assert!(!cache.has_image(&b));
         assert!(cache.is_pending(&a));
         assert!(cache.is_pending(&b));
         queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
@@ -7108,17 +7105,146 @@ pub(crate) mod tests {
                     CaptureOutcome::Answered(capture_written_report())
                 ),
                 (
-                    b,
+                    b.clone(),
                     capture_change(),
                     CaptureOutcome::Failed(WriteError::Locked)
                 ),
             ]
         );
+        assert_eq!(cache.xmp_capture_time(&a), Some(SHIFTED_TIME));
+        assert_eq!(
+            cache.take_capture_reads(),
+            [(a.clone(), Some(SHIFTED_TIME.into()))]
+        );
+        assert_eq!(
+            cache.take_capture_answers(),
+            [
+                CaptureAnswer {
+                    path: a,
+                    new: Some(SHIFTED_TIME.into())
+                },
+                CaptureAnswer {
+                    path: b.clone(),
+                    new: None
+                },
+            ]
+        );
+        assert_eq!(worker.read_attempts.len(), 3);
+        assert_eq!(worker.read_attempts.last(), Some(&vec![b.clone()]));
+        assert!(cache.capture_rereads_pending());
+        answer_capture_read(&mut cache, &mut worker, 9, &b);
+        assert_eq!(cache.take_capture_reads(), [(b, Some(CAPTURE_TIME.into()))]);
+        assert!(!cache.capture_rereads_pending());
+    }
+
+    #[test]
+    fn sent_and_queued_capture_rereads_complete_after_opening_another_folder() {
+        let (a, b, c) = batch_images();
+        let mut worker = FakeSubmit::new([Ok(7)]);
+        let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
+        assert!(cache.start_capture_batch(
+            vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
+            &mut worker
+        ));
+        queue_capture_answer(&mut worker, 0, Err(WriteError::Locked));
+        queue_capture_answer(&mut worker, 1, Err(WriteError::Locked));
+        worker
+            .read_responses
+            .extend([Ok(8), Err(SubmitError::QueueFull)]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(
+            &worker.read_attempts[1..],
+            &[vec![a.clone()], vec![b.clone()]]
+        );
+
+        worker.read_responses.push_back(Ok(9));
+        cache.begin_load(vec![c], &mut worker).unwrap();
+        worker.read_responses.push_back(Ok(10));
+        answer_capture_read(&mut cache, &mut worker, 8, &a);
+        assert_eq!(cache.take_capture_reads(), [(a, Some(CAPTURE_TIME.into()))]);
+        assert_eq!(worker.read_attempts.len(), 5);
+        assert_eq!(worker.read_attempts.last(), Some(&vec![b.clone()]));
+        assert!(cache.capture_rereads_pending());
+        assert!(answer_read(&mut cache, &mut worker, 10, Err("read failed".into())).is_empty());
+        assert_eq!(cache.take_capture_reads(), [(b, None)]);
+        assert!(!cache.capture_rereads_pending());
+    }
+
+    #[test]
+    fn capture_answers_after_pruning_are_kept_until_the_next_prune() {
+        let (a, b, c) = batch_images();
+        let mut worker = FakeSubmit::new([Ok(7), Ok(8), Ok(9)]);
+        let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
+        answer_capture_read(&mut cache, &mut worker, 7, &a);
+        assert!(cache.start_capture_batch(
+            vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
+            &mut worker
+        ));
+        cache.begin_load(vec![c.clone()], &mut worker).unwrap();
+        cache.prune(|path| path == c);
         assert_eq!(cache.xmp_capture_time(&a), None);
         assert!(cache.take_capture_reads().is_empty());
-        assert!(cache.take_capture_answers().is_empty());
+
+        queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
+        queue_capture_answer(&mut worker, 1, Err(WriteError::Locked));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(
+            cache.take_capture_batch_done().unwrap().outcomes,
+            [
+                (
+                    a.clone(),
+                    capture_change(),
+                    CaptureOutcome::Answered(capture_written_report())
+                ),
+                (
+                    b.clone(),
+                    capture_change(),
+                    CaptureOutcome::Failed(WriteError::Locked)
+                ),
+            ]
+        );
+        assert!(cache.capture_rereads_pending());
+        answer_capture_read(&mut cache, &mut worker, 9, &b);
         assert!(!cache.capture_rereads_pending());
-        assert_eq!(worker.read_attempts.len(), 2);
+        assert_eq!(cache.xmp_capture_time(&a), Some(SHIFTED_TIME));
+        assert_eq!(cache.xmp_capture_time(&b), Some(CAPTURE_TIME));
+
+        cache.prune(|path| path == c);
+        assert_eq!(cache.xmp_capture_time(&a), None);
+        assert_eq!(cache.xmp_capture_time(&b), None);
+        assert!(cache.take_capture_reads().is_empty());
+    }
+
+    #[test]
+    fn deleting_other_tabs_paths_cancels_sent_and_queued_capture_rereads() {
+        let (a, b, c) = batch_images();
+        let mut worker = FakeSubmit::new([Ok(7)]);
+        let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
+        assert!(cache.start_capture_batch(
+            vec![(a.clone(), capture_change()), (b.clone(), capture_change())],
+            &mut worker
+        ));
+        queue_capture_answer(&mut worker, 0, Err(WriteError::Locked));
+        queue_capture_answer(&mut worker, 1, Err(WriteError::Locked));
+        worker
+            .read_responses
+            .extend([Ok(8), Err(SubmitError::QueueFull)]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.capture_rereads_pending());
+        assert_eq!(
+            &worker.read_attempts[1..],
+            &[vec![a.clone()], vec![b.clone()]]
+        );
+
+        worker.read_responses.push_back(Ok(9));
+        cache.begin_load(vec![c], &mut worker).unwrap();
+        cache.forget_deleted(&[a.clone(), b.clone()]);
+        assert!(!cache.capture_rereads_pending());
+        worker.read_responses.push_back(Ok(10));
+        answer_capture_read(&mut cache, &mut worker, 8, &a);
+        assert_eq!(worker.read_attempts.len(), 4);
+        assert!(cache.take_capture_reads().is_empty());
+        assert!(!cache.capture_rereads_pending());
     }
 
     #[test]

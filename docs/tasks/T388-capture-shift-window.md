@@ -1,4 +1,4 @@
-# T388. ADR 0020 C5: the Adjust Capture Time window and its menu item — Blocked: waits for T390
+# T388. ADR 0020 C5: the Adjust Capture Time window and its menu item — Open
 
 - **Why:** ADR 0020 C5-Q1–C5-Q6 and C5-Q12 (§3.5, the owner, 2026-12-01), with C4's logic
   (`capture_shift.rs`, T384) and texts (`capture_time_text.rs`, T385). This task adds Image ▸
@@ -166,3 +166,4 @@
 | 2026-12-01 | Blocked | Chain review (in T386's log): the menu item and Apply wait for `capture_rereads_in_flight` (T387); the menu item needs a non-empty `key_targets()`; a dropped reader answer sets no arrival flag; dead-code attributes removed (point 10); an independent review of the diff before approval |
 | 2026-12-01 | Blocked | T387 Done; waits for T390 (the answers for images of a tab that is not active, found in T387's review) |
 | 2026-12-01 | Blocked | T390's chain review: frames while the batch or its rereads run (point 12); `metadata.rs` on the list for point 10's attributes only |
+| 2026-12-01 | Open | T390 Done |

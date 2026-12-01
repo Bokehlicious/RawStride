@@ -89,8 +89,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T390](T390-capture-answers-other-tab.md) | ADR 0020 C5: the capture-time answers for images of another tab | Open | Opus |
-| [T388](T388-capture-shift-window.md) | ADR 0020 C5: the Adjust Capture Time window and its menu item | Blocked: waits for T390 | Opus |
+| [T388](T388-capture-shift-window.md) | ADR 0020 C5: the Adjust Capture Time window and its menu item | Open | Opus |
 | [T389](T389-capture-shift-summary.md) | ADR 0020 C5: the capture-time batch's status line, summary and Try Again | Blocked: waits for T388 | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
 

@@ -19831,6 +19831,94 @@ mod tests {
         }
 
         #[test]
+        fn capture_batch_resorts_the_inactive_tab_and_keeps_its_current_image() {
+            use crate::metadata::{
+                MetadataCache,
+                tests::{FakeSubmit, capture_change, capture_written_report, queue_capture_answer},
+            };
+            use pw_metadata::WorkerEvent;
+
+            let folder = std::env::temp_dir().join("pw-loupe-capture-shoot");
+            let first = folder.join("a.jpg");
+            let second = folder.join("b.jpg");
+            let files = vec![first.clone(), second.clone()];
+            let mut tabs = Tabs::default();
+            tabs.open_in_active(folder, files.clone(), 0);
+            let change = capture_change();
+            tabs.record_capture(&first, CaptureTime::parse(&change.expected), None);
+            tabs.record_capture(&second, CaptureTime::parse("2026:11:29 10:30:00"), None);
+            tabs.record_xmp_captures(None, vec![(first.clone(), None), (second.clone(), None)]);
+            tabs.follow_sort(CAPTURE, true, &|_| None, &|_| None);
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.sorted, Some(CAPTURE));
+            assert_eq!(tab.files, files);
+            assert_eq!(tab.files[tab.current], first);
+
+            let mut metadata = MetadataCache::default();
+            let mut worker = FakeSubmit::new([Ok(41), Ok(42)]);
+            metadata.begin_load(files, &mut worker).unwrap();
+            worker.events.push_back(WorkerEvent::RatingsRead {
+                id: 41,
+                result: Ok(HashMap::new()),
+                orientations: HashMap::new(),
+                capture_times: HashMap::new(),
+            });
+            assert!(metadata.poll(&mut worker).is_empty());
+            deliver_capture_reads(&mut tabs, &mut metadata);
+            assert!(metadata.start_capture_batch(vec![(first.clone(), change)], &mut worker));
+
+            let other = std::env::temp_dir().join("pw-loupe-capture-other");
+            let other_files = vec![other.join("c.jpg")];
+            tabs.open_new(other.clone(), other_files.clone(), 0);
+            metadata.begin_load(other_files, &mut worker).unwrap();
+            assert!(!metadata.has_image(&first));
+            queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
+            assert!(metadata.poll(&mut worker).is_empty());
+            deliver_capture_reads(&mut tabs, &mut metadata);
+            let shifted = CaptureTime::parse("2026:11:29 11:00:00+01:00").unwrap();
+            assert_eq!(tabs.tabs()[0].capture.get(&first), Some(&shifted));
+
+            let paths = capture_reread_paths(tabs.tabs(), None, &metadata.take_capture_answers());
+            assert_eq!(paths, HashSet::from([first.clone()]));
+            let mut reads = EmbeddedCaptureReads::default();
+            for path in paths {
+                assert!(reads.requested(path, true, true).is_none());
+            }
+            let mut kept = None;
+            let mut sort_due = false;
+            finish_capture_sort(
+                &mut tabs,
+                CAPTURE,
+                &mut kept,
+                &mut sort_due,
+                metadata.take_capture_batch_done(),
+                reads.rereads_in_flight(metadata.capture_rereads_pending()),
+            );
+            assert!(sort_due);
+            assert_eq!(kept.as_ref().unwrap().total, 1);
+            assert_eq!(tabs.tabs()[0].files, [first.clone(), second.clone()]);
+
+            assert!(reads.accept(&first));
+            tabs.record_capture(&first, CaptureTime::parse("2026:11:29 11:00:00"), None);
+            finish_capture_sort(
+                &mut tabs,
+                CAPTURE,
+                &mut kept,
+                &mut sort_due,
+                None,
+                reads.rereads_in_flight(metadata.capture_rereads_pending()),
+            );
+            assert!(!sort_due);
+            tabs.follow_sort(CAPTURE, true, &|_| None, &|_| None);
+
+            assert_eq!(tabs.active().unwrap().folder.as_ref(), Some(&other));
+            let tab = &tabs.tabs()[0];
+            assert_eq!(tab.sorted, Some(CAPTURE));
+            assert_eq!(tab.files, [second, first.clone()]);
+            assert_eq!(tab.files[tab.current], first);
+        }
+
+        #[test]
         fn stopped_capture_reader_clears_the_reread_and_records_no_time() {
             let path = PathBuf::from("a.jpg");
             let mut reads = EmbeddedCaptureReads::default();
