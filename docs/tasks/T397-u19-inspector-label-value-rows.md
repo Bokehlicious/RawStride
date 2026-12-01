@@ -1,0 +1,64 @@
+# T397. ADR 0017 U19 (c): the inspector's label and value on one row — Blocked
+
+- **Why:** ADR 0017 §6.9, U19-Q7 and U19-Q9 (the owner, 2026-12-01, from the reviewer's sketch).
+  Today the Info section and the Metadata section's values put each label above its value, so a
+  short value takes two rows. A grid of two columns, label left and value right, makes the
+  sections shorter and easier to scan. The third of four tasks (T395 → T396 → T397 → T398).
+- **What the reviewer checked (2026-12-01, a code read before T395; line numbers will move a
+  little):**
+  - `crates/pw-loupe/src/main.rs`: `draw_exif_rows(ui, shown: &ExifShown<'_>)` (about line
+    16081) writes, per row, `exif_label(row.label)` as a weak wrapping label, then `row.value` as
+    a wrapping label with `row.tooltip` as hover text, then `ui.add_space(PANEL_ROW_SPACING)`
+    (6.0, line 221). It is called by the inspector's Info section (about line 15888) and the
+    preview's right column's Info section (about line 8000). A state text (loading, error, no
+    values, `exif_state_text`) is one wrapping label.
+  - `draw_inspector_metadata` (about line 16101): the heading `PanelText::Values` (strong), then
+    per `panel.values` row `row.label` weak and `row.value` normal, each wrapping, then the
+    spacing; then the conflicts (warning colour, each value with its origin, the rule in
+    italics) and the notices, each after a separator.
+- **Crates:** `pw-loupe`. **Files:** `crates/pw-loupe/src/main.rs`,
+  `crates/pw-loupe/src/shell.rs` (the pure width function), `docs/test-inventory.md` (rule 12),
+  and this task's own file (status and log).
+- **Model:** Sonnet — one layer, two code files, the functions and the layout named, the tests
+  given, no design left.
+- **What:**
+  1. **The width rule** (`shell.rs`, plain Rust): `pub const LABEL_VALUE_MIN_WIDTH: f32 = 240.0;`
+     and `pub fn label_column_width(column_width: f32, widest_label: f32) -> Option<f32>`:
+     `None` when `column_width < LABEL_VALUE_MIN_WIDTH` (today's label above value), otherwise
+     `Some(widest_label.min(column_width * 0.4))`.
+  2. **One drawing function** (`main.rs`): `fn draw_label_value_rows<'a>(ui: &mut egui::Ui,
+     rows: &[(&'a str, &'a str, Option<&'a str>)])` (label, value, tooltip). It measures every
+     label in the body font (`layout_no_wrap`), takes `label_column_width(ui.available_width(),
+     widest)`, and:
+     - with `Some(width)`: each row is one horizontal row aligned to its top: the label in the
+       weak text colour, wrapping inside `width`; the item spacing; then the value, wrapping
+       inside the rest of the column, with its tooltip when it has one. Every row's value starts
+       at the same x, so the values form a column. Rows are separated by `PANEL_ROW_SPACING` as
+       today;
+     - with `None`: exactly today's drawing (label above value, the same spacing).
+     The rows keep their order. No row is dropped or shortened.
+  3. **`draw_exif_rows`** draws its rows through `draw_label_value_rows` (`exif_label(row.label)`,
+     `row.value`, `row.tooltip`); its state texts stay as they are. Both callers (the inspector
+     and the preview's right column) get the new layout through it.
+  4. **`draw_inspector_metadata`** draws `panel.values` through `draw_label_value_rows` (no
+     tooltip). The heading, the conflicts and the notices keep today's layout (they are
+     sentences, not label and value; U19-Q7).
+- **Tests to add** (`shell.rs`'s tests):
+  - `label_column_width_falls_back_below_240_points`: 239.9 gives `None`, 240.0 gives `Some`;
+  - `label_column_width_is_the_widest_label_up_to_40_percent`: (300.0, 80.0) gives
+    `Some(80.0)`, (300.0, 200.0) gives `Some(120.0)`, (240.0, 96.0) gives `Some(96.0)`.
+  - The drawing is checked in the owner's short look.
+- **Not in this task:** the metadata window's own form; the Histogram, Zoom and Clipping
+  sections; the camera data section; any text or label (no text changes); `CHANGELOG.md`.
+- **Rules:** `docs/tasks/README.md` rules 1–13 (no layout assumes a fixed text width: the
+  values wrap in their column).
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.
+  The owner's short look: the inspector and the preview's right column, wide and narrow (below
+  240 points), with a long value (a lens name, a path) and a value with a tooltip, in both
+  themes.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-01 | Blocked | Added after U19's questions (ADR 0017 §6.9). Waits for T396, then its cold read |
