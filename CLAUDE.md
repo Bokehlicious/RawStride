@@ -21,10 +21,17 @@ contributor follows `CONTRIBUTING.md` and `AGENTS.md` §2's first point instead 
 - Ask before changing a file the owner has not asked about.
 
 ## 3. Shell Scripts
-- An edit or helper script longer than a few lines is written with the Write tool to the session
-  scratchpad and run as `python <path>`; never sent inline as a heredoc or `python -c`, which
-  breaks on quoting in this environment.
+- Code is never passed inline through a shell, on the first attempt as well as after a failure.
+  Forbidden forms: a Bash heredoc (`<<'EOF'`), a PowerShell here-string (`@'…'@`), `python -c`,
+  `node -e`, and any command line that contains a quoted multi-line string or nested quotes. They
+  break on quoting in this environment, and "it is only a few lines" is not an exception.
+- Anything that is not a single plain command is done in two steps: (1) write the script with the
+  Write tool to the scratchpad directory named in the session's environment block, with its full
+  absolute path; (2) run it as `python <that path>` (or `powershell -File <path>`), passing
+  arguments on the command line.
 - A handful of exact replacements in one file is done with the Edit tool, not a script.
+- Before sending a Bash or PowerShell call that contains `<<`, `@'`, `python -c` or a long quoted
+  string, stop and use the two steps above instead.
 
 ## 4. Large Files
 - A document over about 20 kB is not read whole. Find the part needed first (`grep -n '^## '` for
