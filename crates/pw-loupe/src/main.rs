@@ -73,12 +73,12 @@ use pw_loupe::{
     COLLAPSED_WIDTH, ColumnState, Command, ExternalProgram, MAX_EXTERNAL_PROGRAMS, MENUS,
     MenuEntry, MenuItem, Palette, RatingKey, STATUS_TEXT_SIZE, SettingsPage, SettingsText,
     ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where,
-    WindowRect, apply_text_sizes, clamp_column_width, column_width_range, command_text,
-    exiftool_message, external_program_limit_text, fallback_text, font_definitions, image_area,
-    image_context_entries, key_action_width, key_text, mark_colour_name, menu_text, no_images_text,
-    open_error_text, palette, path_resolution_error_text, prune_error_text, recovery_text,
-    rect_on_a_screen, settings_save_error_text, settings_text, shell_text, start_window,
-    status_line_text, submenu_text, theme_text, tidied_programs, visuals,
+    WindowRect, apply_text_sizes, band_title_font, clamp_column_width, column_width_range,
+    command_text, exiftool_message, external_program_limit_text, fallback_text, font_definitions,
+    image_area, image_context_entries, key_action_width, key_text, mark_colour_name, menu_text,
+    no_images_text, open_error_text, palette, path_resolution_error_text, prune_error_text,
+    recovery_text, rect_on_a_screen, settings_save_error_text, settings_text, shell_text,
+    start_window, status_line_text, submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
     CaptureLeftOut, CaptureSummaryText, CaptureWindow, CaptureWindowText, ReadyShift,
@@ -145,8 +145,7 @@ use pw_loupe::{
     restore_preview_defaults, save_key_map, settings_card, settings_menu_width,
     settings_window_size, take_key_press,
 };
-#[cfg(debug_assertions)]
-use pw_loupe::{LabValues, apply_shapes, set as set_style_lab, values_text};
+use pw_loupe::{LabValues, apply_shapes};
 use pw_loupe::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
@@ -167,6 +166,8 @@ use pw_loupe::{
 };
 use pw_loupe::{current as style_lab_current, image_area_from};
 use pw_loupe::{reading_metadata_text, unreadable_images_text};
+#[cfg(debug_assertions)]
+use pw_loupe::{set as set_style_lab, values_text};
 use pw_metadata::edit::{Edit, EditOptions};
 use pw_metadata::iim::Fallback;
 use pw_metadata::journal::Journal;
@@ -640,6 +641,7 @@ fn draw_style_lab(ctx: &egui::Context) {
                     text,
                     weak_text,
                     border,
+                    field_border,
                     accent,
                     selection,
                     selection_text,
@@ -656,6 +658,7 @@ fn draw_style_lab(ctx: &egui::Context) {
                     ("text", text),
                     ("weak_text", weak_text),
                     ("border", border),
+                    ("field_border", field_border),
                     ("accent", accent),
                     ("selection", selection),
                     ("selection_text", selection_text),
@@ -2673,7 +2676,9 @@ impl Loupe {
                             {
                                 ui.push_id(index, |ui| {
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.text_edit_singleline(&mut program.name);
+                                        with_field_border(ui, |ui| {
+                                            ui.text_edit_singleline(&mut program.name)
+                                        });
                                         let up =
                                             egui::Button::new(settings_text(SettingsText::MoveUp));
                                         if ui.add_enabled(index > 0, up).clicked() {
@@ -4358,7 +4363,7 @@ impl Loupe {
                 ui.add_enabled_ui(!running && !reading_template, |ui| {
                     ui.label(import_text(ImportText::Source));
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut form.source);
+                        with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.source));
                         if ui.button(import_text(ImportText::Choose)).clicked()
                             && let Some(path) = pick_folder(
                                 import_text(ImportText::ChooseSource),
@@ -4383,7 +4388,7 @@ impl Loupe {
                     ui.add_space(8.0);
                     ui.label(import_text(ImportText::Destination));
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut form.dest);
+                        with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.dest));
                         if ui.button(import_text(ImportText::Choose)).clicked()
                             && let Some(path) = pick_folder(
                                 import_text(ImportText::ChooseDestination),
@@ -4398,10 +4403,14 @@ impl Loupe {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut form.backup_on, import_text(ImportText::Backup));
+                        with_field_border(ui, |ui| {
+                            ui.checkbox(&mut form.backup_on, import_text(ImportText::Backup))
+                        });
                         ui.add_enabled_ui(form.backup_on, |ui| {
                             ui.horizontal(|ui| {
-                                ui.text_edit_singleline(&mut form.backup);
+                                with_field_border(ui, |ui| {
+                                    ui.text_edit_singleline(&mut form.backup)
+                                });
                                 if ui.button(import_text(ImportText::Choose)).clicked()
                                     && let Some(path) = pick_folder(
                                         import_text(ImportText::ChooseBackup),
@@ -4420,14 +4429,14 @@ impl Loupe {
 
                     ui.add_space(8.0);
                     ui.label(import_text(ImportText::FolderTemplate));
-                    ui.text_edit_singleline(&mut form.folder);
+                    with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.folder));
                     if let Some(message) = field_error(&state, Field::Folder) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
 
                     ui.add_space(8.0);
                     ui.label(import_text(ImportText::NameTemplate));
-                    ui.text_edit_singleline(&mut form.name);
+                    with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.name));
                     if let Some(message) = field_error(&state, Field::Name) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
@@ -4435,7 +4444,7 @@ impl Loupe {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(import_text(ImportText::Job));
-                        ui.text_edit_singleline(&mut form.job);
+                        with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.job));
                         ui.label(import_text(ImportText::FirstNumber));
                         ui.add(egui::DragValue::new(&mut form.first_seq).range(0..=999_999));
                     });
@@ -4492,8 +4501,12 @@ impl Loupe {
                         }
                     });
 
-                    ui.checkbox(&mut form.eject, import_text(ImportText::Eject));
-                    ui.checkbox(&mut form.incremental, import_text(ImportText::Incremental));
+                    with_field_border(ui, |ui| {
+                        ui.checkbox(&mut form.eject, import_text(ImportText::Eject))
+                    });
+                    with_field_border(ui, |ui| {
+                        ui.checkbox(&mut form.incremental, import_text(ImportText::Incremental))
+                    });
 
                     ui.horizontal(|ui| {
                         ui.label(import_text(ImportText::Preview));
@@ -8013,12 +8026,13 @@ impl Loupe {
                                                 }
                                             }
                                         });
-                                        if ui
-                                            .checkbox(
+                                        if with_field_border(ui, |ui| {
+                                            ui.checkbox(
                                                 &mut anchor_at_pointer,
                                                 zoom_at_pointer.as_str(),
                                             )
-                                            .changed()
+                                        })
+                                        .changed()
                                         {
                                             actions.push(Action::ToggleAnchor);
                                         }
@@ -8030,7 +8044,10 @@ impl Loupe {
                                             .zip(clip_clicked.iter_mut())
                                             .zip(&clip_texts)
                                         {
-                                            *clicked = ui.checkbox(on, text.as_str()).changed();
+                                            *clicked = with_field_border(ui, |ui| {
+                                                ui.checkbox(on, text.as_str())
+                                            })
+                                            .changed();
                                         }
                                         if let Some(text) = clipping_state {
                                             ui.add(egui::Label::new(text).wrap());
@@ -10428,12 +10445,13 @@ impl Loupe {
         let counts_stars = matches!(filter.stars, StarFilter::Stars(_));
         ui.add_enabled_ui(counts_stars, |ui| {
             for condition in STAR_CONDITIONS {
-                if ui
-                    .radio(
+                if with_field_border(ui, |ui| {
+                    ui.radio(
                         filter.condition == condition,
                         star_condition_text(condition),
                     )
-                    .clicked()
+                })
+                .clicked()
                 {
                     chosen = Some(Filter {
                         condition,
@@ -10444,18 +10462,20 @@ impl Loupe {
         });
         ui.separator();
         for stars in STAR_FILTERS {
-            if ui
-                .radio(filter.stars == stars, star_filter_text(stars))
-                .clicked()
+            if with_field_border(ui, |ui| {
+                ui.radio(filter.stars == stars, star_filter_text(stars))
+            })
+            .clicked()
             {
                 chosen = Some(Filter { stars, ..filter });
             }
         }
         ui.separator();
         let all = LabelFilter::all();
-        if ui
-            .radio(filter.label.is_all(), label_filter_text(&all))
-            .clicked()
+        if with_field_border(ui, |ui| {
+            ui.radio(filter.label.is_all(), label_filter_text(&all))
+        })
+        .clicked()
         {
             chosen = Some(Filter {
                 label: all,
@@ -10464,8 +10484,7 @@ impl Loupe {
         }
         for choice in LABEL_CHOICES {
             let mut ticked = filter.label.contains(choice);
-            if ui
-                .checkbox(&mut ticked, label_choice_text(choice))
+            if with_field_border(ui, |ui| ui.checkbox(&mut ticked, label_choice_text(choice)))
                 .changed()
             {
                 let mut label = filter.label;
@@ -10479,12 +10498,14 @@ impl Loupe {
     /// The search box of the command bar (S3-Q1, S3-Q9): the delayed apply, Enter, Escape, the
     /// focus asked for by Ctrl+F, and the accent outline while the tab's search is active.
     fn draw_search_box(&mut self, ui: &mut egui::Ui, accent: egui::Color32) {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut self.search_edit)
-                .id_salt("quick-search")
-                .desired_width(160.0)
-                .hint_text(shell_text(ShellText::SearchHint)),
-        );
+        let response = with_field_border(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search_edit)
+                    .id_salt("quick-search")
+                    .desired_width(160.0)
+                    .hint_text(shell_text(ShellText::SearchHint)),
+            )
+        });
         if !ui.is_enabled() {
             return;
         }
@@ -12233,15 +12254,17 @@ fn draw_general_settings(ui: &mut egui::Ui, chosen: &mut Settings, suffixes: &mu
         let label = ui.add(egui::Label::new(settings_text(
             SettingsText::CompanionSuffixes,
         )));
-        ui.text_edit_singleline(suffixes).labelled_by(label.id);
+        with_field_border(ui, |ui| ui.text_edit_singleline(suffixes)).labelled_by(label.id);
         ui.end_row();
     });
     draw_settings_note(ui, SettingsText::CompanionSuffixesNote);
     ui.add_space(PANEL_ROW_SPACING);
-    ui.checkbox(
-        &mut chosen.create_iim,
-        settings_text(SettingsText::CreateIim),
-    );
+    with_field_border(ui, |ui| {
+        ui.checkbox(
+            &mut chosen.create_iim,
+            settings_text(SettingsText::CreateIim),
+        )
+    });
     draw_settings_note(ui, SettingsText::CreateIimNote);
 }
 
@@ -12310,7 +12333,9 @@ fn draw_shadows_section(ui: &mut egui::Ui, amount: &mut u8) {
 fn draw_exposure_section(ui: &mut egui::Ui, at_start: &mut bool) {
     draw_settings_note(ui, SettingsText::ExposureNote);
     ui.add_space(PANEL_ROW_SPACING);
-    ui.checkbox(at_start, settings_text(SettingsText::AutoExposureAtStart));
+    with_field_border(ui, |ui| {
+        ui.checkbox(at_start, settings_text(SettingsText::AutoExposureAtStart))
+    });
 }
 
 /// The Marks section of Marks and Histogram (ADR 0027 §4.7, T357).
@@ -12383,7 +12408,7 @@ fn draw_histogram_section(ui: &mut egui::Ui, scale: &mut HistogramScale) {
                 (HistogramScale::Standard, SettingsText::HistogramStandard),
                 (HistogramScale::Ev, SettingsText::HistogramEv),
             ] {
-                ui.radio_value(scale, value, settings_text(text))
+                with_field_border(ui, |ui| ui.radio_value(scale, value, settings_text(text)))
                     .labelled_by(label.id);
             }
         });
@@ -12439,7 +12464,7 @@ fn draw_layout_rows(ui: &mut egui::Ui, layout: &EditorLayout) -> Vec<LayoutClick
                 }
                 let mut checked = shown;
                 let heading = editor_text(&EditorText::SectionHeading(section));
-                if ui.checkbox(&mut checked, heading).changed() {
+                if with_field_border(ui, |ui| ui.checkbox(&mut checked, heading)).changed() {
                     clicks.push(LayoutClick::SectionShown(section, checked));
                 }
             });
@@ -12455,7 +12480,11 @@ fn draw_layout_rows(ui: &mut egui::Ui, layout: &EditorLayout) -> Vec<LayoutClick
                                     clicks.push(LayoutClick::ItemUp(item));
                                 }
                                 let mut checked = item_shown;
-                                if ui.checkbox(&mut checked, item.label()).changed() {
+                                if with_field_border(ui, |ui| {
+                                    ui.checkbox(&mut checked, item.label())
+                                })
+                                .changed()
+                                {
                                     clicks.push(LayoutClick::ItemShown(item, checked));
                                 }
                             });
@@ -12490,7 +12519,7 @@ struct KeyColumns {
     buttons: f32,
     /// The space between two columns; the drag line stands in the middle of the first.
     gap: f32,
-    /// The height of a row.
+    /// The height of a row ([`button_row_height`]: Change and Clear fit in it).
     row_height: f32,
 }
 
@@ -12560,7 +12589,7 @@ fn key_columns(ui: &egui::Ui, map: &KeyMap, width: f32, page_width: f32) -> KeyC
         texts,
         buttons,
         gap: spacing.item_spacing.x * 2.0,
-        row_height: spacing.interact_size.y,
+        row_height: button_row_height(ui),
     };
     columns.action = key_action_width(width, page_width, columns.keys_width());
     columns
@@ -12839,9 +12868,10 @@ fn draw_window_form(
                         value: value.value.clone(),
                         origin: value.origin.clone(),
                     });
-                    if ui
-                        .radio(conflict.chosen == Some(value_index), text)
-                        .clicked()
+                    if with_field_border(ui, |ui| {
+                        ui.radio(conflict.chosen == Some(value_index), text)
+                    })
+                    .clicked()
                     {
                         choice = Some((conflict_index, value_index));
                     }
@@ -13067,7 +13097,7 @@ fn draw_window_field(
     }
     if field.check_box() && read_only.is_none() {
         let mut checked = form.checked(field);
-        let response = ui.checkbox(&mut checked, field.label());
+        let response = with_field_border(ui, |ui| ui.checkbox(&mut checked, field.label()));
         if response.changed() {
             form.set_checked(field, checked);
         }
@@ -13098,7 +13128,7 @@ fn draw_window_field(
                     } else {
                         egui::TextEdit::singleline(text)
                     };
-                    ui.add(edit.desired_width(f32::INFINITY));
+                    with_field_border(ui, |ui| ui.add(edit.desired_width(f32::INFINITY)));
                 }
             }
         }
@@ -13171,9 +13201,9 @@ fn draw_values_field(
     }
     let open = values.list.is_some_and(|list| list.field == field);
     let mut toggle = false;
-    // One row as high as a text box: a right-to-left layout alone would take the rest of the
-    // section's height (the owner's hand check of T141).
-    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    // One row as high as a text box and its "▼" button (T395): a right-to-left layout alone would
+    // take the rest of the section's height (the owner's hand check of T141).
+    let row = egui::vec2(ui.available_width(), button_row_height(ui));
     ui.allocate_ui_with_layout(
         row,
         egui::Layout::right_to_left(egui::Align::Center),
@@ -13182,11 +13212,13 @@ fn draw_values_field(
                 .on_hover_text(editor_text(&EditorText::ValuesTooltip))
                 .clicked();
             if let Some(text) = form.text_mut(field) {
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .id(id)
-                        .desired_width(f32::INFINITY),
-                );
+                with_field_border(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .id(id)
+                            .desired_width(f32::INFINITY),
+                    )
+                });
             }
         },
     );
@@ -13253,10 +13285,27 @@ fn draw_values_field(
     }
 }
 
-/// The "▼" button of a field with values (U12a-Q5): a square button with a downward triangle
-/// painted on it, as the default fonts have no "▼" glyph (the owner's hand check of T141).
+/// The height of a row that holds a button or a one-line text field (ADR 0017 U19-Q4, T395): the
+/// button text's height, rounded to a whole pixel as egui's text layout does, and the button
+/// padding above and below it, at least egui's own row height.
+fn button_row_height(ui: &egui::Ui) -> f32 {
+    use egui::emath::GuiRounding as _;
+
+    let spacing = ui.spacing();
+    let text = ui
+        .text_style_height(&egui::TextStyle::Button)
+        .round_to_pixels(ui.pixels_per_point());
+    spacing
+        .interact_size
+        .y
+        .max(text + 2.0 * spacing.button_padding.y)
+}
+
+/// The "▼" button of a field with values (U12a-Q5): a square button as high as its field (T395)
+/// with a downward triangle painted on it, as the default fonts have no "▼" glyph (the owner's
+/// hand check of T141).
 fn values_button(ui: &mut egui::Ui) -> egui::Response {
-    let side = ui.spacing().interact_size.y;
+    let side = button_row_height(ui);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
@@ -13425,11 +13474,13 @@ fn draw_list_field(
     let entries = form.list_choice_entries(list, entry, field);
     if entries.is_empty() {
         if let Some(text) = form.list_text_mut(list, entry, field) {
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .id_salt(("list-field", field))
-                    .desired_width(f32::INFINITY),
-            );
+            with_field_border(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id_salt(("list-field", field))
+                        .desired_width(f32::INFINITY),
+                )
+            });
         }
         let error_color = ui.visuals().error_fg_color;
         let error = form.list_error(list, entry, field);
@@ -13569,8 +13620,7 @@ fn draw_template_item(
 ) {
     ui.horizontal_wrapped(|ui| {
         let mut checked = form.checked(item);
-        let check = ui
-            .add(egui::Checkbox::without_text(&mut checked))
+        let check = with_field_border(ui, |ui| ui.add(egui::Checkbox::without_text(&mut checked)))
             .on_hover_text(template_text(&TemplateText::CheckHover));
         if check.changed() {
             form.set_checked(item, checked);
@@ -13583,9 +13633,10 @@ fn draw_template_item(
         }
         if item.has_add_box() {
             let mut added = form.added(item);
-            let add = ui
-                .checkbox(&mut added, template_text(&TemplateText::AddLabel))
-                .on_hover_text(template_text(&TemplateText::AddHover));
+            let add = with_field_border(ui, |ui| {
+                ui.checkbox(&mut added, template_text(&TemplateText::AddLabel))
+            })
+            .on_hover_text(template_text(&TemplateText::AddHover));
             if add.changed() {
                 form.set_added(item, added);
             }
@@ -13594,7 +13645,7 @@ fn draw_template_item(
             && field.check_box()
         {
             let mut on = form.form().checked(field);
-            if ui.add(egui::Checkbox::without_text(&mut on)).changed() {
+            if with_field_border(ui, |ui| ui.add(egui::Checkbox::without_text(&mut on))).changed() {
                 form.form_mut().set_checked(field, on);
             }
         }
@@ -13610,11 +13661,13 @@ fn draw_template_item(
                 .form_mut()
                 .list_text_mut(EditorForm::LOCATION_CREATED, 0, sub)
             {
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .id_salt(("template-location", sub))
-                        .desired_width(f32::INFINITY),
-                );
+                with_field_border(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .id_salt(("template-location", sub))
+                            .desired_width(f32::INFINITY),
+                    )
+                });
             }
         }
         TemplateItem::List(list) => {
@@ -13660,10 +13713,12 @@ fn draw_template_field(
         } else {
             egui::TextEdit::singleline(text)
         };
-        ui.add(
-            edit.id_salt(("template-field", field))
-                .desired_width(f32::INFINITY),
-        );
+        with_field_border(ui, |ui| {
+            ui.add(
+                edit.id_salt(("template-field", field))
+                    .desired_width(f32::INFINITY),
+            )
+        });
     }
 }
 
@@ -13706,9 +13761,10 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
     let mut inputs = window.inputs().clone();
     for group in window.groups() {
         let mut ticked = !inputs.unticked.contains(&group.key);
-        if ui
-            .checkbox(&mut ticked, camera_group_text(&group.key, group.count))
-            .changed()
+        if with_field_border(ui, |ui| {
+            ui.checkbox(&mut ticked, camera_group_text(&group.key, group.count))
+        })
+        .changed()
         {
             if ticked {
                 inputs.unticked.retain(|key| key != &group.key);
@@ -13718,22 +13774,28 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
         }
     }
     ui.horizontal_wrapped(|ui| {
-        ui.radio_value(
-            &mut inputs.use_known_time,
-            false,
-            capture_window_text(Text::Shift),
-        );
-        ui.radio_value(
-            &mut inputs.use_known_time,
-            true,
-            capture_window_text(Text::KnownTime),
-        );
+        with_field_border(ui, |ui| {
+            ui.radio_value(
+                &mut inputs.use_known_time,
+                false,
+                capture_window_text(Text::Shift),
+            )
+        });
+        with_field_border(ui, |ui| {
+            ui.radio_value(
+                &mut inputs.use_known_time,
+                true,
+                capture_window_text(Text::KnownTime),
+            )
+        });
     });
     if inputs.use_known_time {
         ui.horizontal_wrapped(|ui| {
             let label = ui.label(capture_window_text(Text::KnownTime));
-            ui.add(egui::TextEdit::singleline(&mut inputs.known_time).desired_width(170.0))
-                .labelled_by(label.id);
+            with_field_border(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut inputs.known_time).desired_width(170.0))
+            })
+            .labelled_by(label.id);
             if window.reference_block().is_none() && parse_known_time(&inputs.known_time).is_none()
             {
                 ui.label(known_time_error_text());
@@ -13741,16 +13803,20 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
         });
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.radio_value(
-                &mut inputs.backwards,
-                false,
-                capture_window_text(Text::Forwards),
-            );
-            ui.radio_value(
-                &mut inputs.backwards,
-                true,
-                capture_window_text(Text::Backwards),
-            );
+            with_field_border(ui, |ui| {
+                ui.radio_value(
+                    &mut inputs.backwards,
+                    false,
+                    capture_window_text(Text::Forwards),
+                )
+            });
+            with_field_border(ui, |ui| {
+                ui.radio_value(
+                    &mut inputs.backwards,
+                    true,
+                    capture_window_text(Text::Backwards),
+                )
+            });
         });
         for (field, text) in inputs.shift_fields.iter_mut().zip([
             Text::Days,
@@ -13760,8 +13826,10 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
         ]) {
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label(capture_window_text(text));
-                ui.add(egui::TextEdit::singleline(field).desired_width(85.0))
-                    .labelled_by(label.id);
+                with_field_border(ui, |ui| {
+                    ui.add(egui::TextEdit::singleline(field).desired_width(85.0))
+                })
+                .labelled_by(label.id);
                 if parse_shift_field(field).is_none() {
                     ui.label(shift_field_error_text());
                 }
@@ -13775,11 +13843,13 @@ fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
     }
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(capture_window_text(Text::Zone));
-        ui.add(
-            egui::TextEdit::singleline(&mut inputs.zone)
-                .desired_width(170.0)
-                .hint_text(capture_window_text(Text::ZoneHint)),
-        )
+        with_field_border(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut inputs.zone)
+                    .desired_width(170.0)
+                    .hint_text(capture_window_text(Text::ZoneHint)),
+            )
+        })
         .labelled_by(label.id);
         if let Err(error) = parse_zone(&inputs.zone) {
             ui.label(zone_error_text(&error));
@@ -14011,11 +14081,13 @@ fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) -> bool {
 fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) {
     let field = row.field();
     let edit = |ui: &mut egui::Ui, text: &mut String, width| {
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .desired_width(width)
-                .hint_text(value_hint(field).unwrap_or_default()),
-        );
+        with_field_border(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(width)
+                    .hint_text(value_hint(field).unwrap_or_default()),
+            )
+        });
     };
     match row.kind() {
         ConditionKind::Contains
@@ -14040,7 +14112,7 @@ fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) {
                     .picks()
                     .iter()
                     .any(|pick| pick.eq_ignore_ascii_case(value));
-                if ui.checkbox(&mut picked, value).changed() {
+                if with_field_border(ui, |ui| ui.checkbox(&mut picked, value)).changed() {
                     row.toggle_pick(value);
                 }
             }
@@ -14057,9 +14129,10 @@ fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) {
                         .max_height(120.0)
                         .show(ui, |ui| {
                             for (value, count, mut picked) in entries {
-                                if ui
-                                    .checkbox(&mut picked, value_count_text(&value, count))
-                                    .changed()
+                                if with_field_border(ui, |ui| {
+                                    ui.checkbox(&mut picked, value_count_text(&value, count))
+                                })
+                                .changed()
                                 {
                                     row.toggle_pick(&value);
                                 }
@@ -14690,9 +14763,10 @@ fn label_combo(
                 }
                 for choice in LABEL_CHOICES {
                     let mut ticked = chosen.contains(choice);
-                    if ui
-                        .checkbox(&mut ticked, label_choice_text(choice))
-                        .changed()
+                    if with_field_border(ui, |ui| {
+                        ui.checkbox(&mut ticked, label_choice_text(choice))
+                    })
+                    .changed()
                     {
                         chosen.toggle(choice);
                     }
@@ -15226,6 +15300,27 @@ fn library_focus_outline(
     focused
 }
 
+/// Runs `add` with the frame of a text field, a check box or a radio button at rest in the
+/// `field_border` of the theme `ui` draws in (ADR 0017 U19-Q3, T395), and puts the old stroke
+/// back. A stroke of no width, as egui's menu style has, is drawn 1.0 wide. No child `Ui`, so
+/// the layout does not move.
+fn with_field_border<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let theme = if ui.visuals().dark_mode {
+        Theme::Dark
+    } else {
+        Theme::Light
+    };
+    let before = ui.visuals().widgets.inactive.bg_stroke;
+    let stroke = &mut ui.visuals_mut().widgets.inactive.bg_stroke;
+    stroke.color = palette(theme).field_border;
+    if stroke.width == 0.0 {
+        stroke.width = 1.0;
+    }
+    let result = add(ui);
+    ui.visuals_mut().widgets.inactive.bg_stroke = before;
+    result
+}
+
 struct BandResponse {
     toggled: bool,
     item: Option<BandItem>,
@@ -15276,7 +15371,7 @@ fn draw_library_band(
         rect.left_center() + egui::vec2(6.0, 0.0),
         egui::Align2::LEFT_CENTER,
         band_title(title),
-        font.clone(),
+        band_title_font(font.size),
         text_colour,
     );
     painter.text(
@@ -15952,12 +16047,14 @@ fn draw_camera_data(
                         .max_rect(search_rect)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                let search = search_ui.add(
-                    egui::TextEdit::singleline(&mut view.search)
-                        .id_salt(search_id)
-                        .hint_text(camera_data_text(&CameraDataText::SearchHint))
-                        .desired_width(f32::INFINITY),
-                );
+                let search = with_field_border(&mut search_ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut view.search)
+                            .id_salt(search_id)
+                            .hint_text(camera_data_text(&CameraDataText::SearchHint))
+                            .desired_width(f32::INFINITY),
+                    )
+                });
                 if ui.is_enabled() && (search.has_focus() || search.lost_focus()) {
                     // Escape can clear focus before drawing, and Enter can clear it in TextEdit.
                     let (enter, escape) = ui.input(|input| {
@@ -16735,14 +16832,17 @@ fn run(options: Options) -> Result<(), String> {
         WINDOW_TITLE,
         native,
         Box::new(move |cc| {
-            // The fonts (Hack last for the arrows, T155), both themes and the text sizes before
-            // the first frame (ADR 0017 §2.5, T109).
+            // The fonts (Hack last for the arrows, T155), both themes, the text sizes, and the
+            // corners and spacing (U19-Q4, T395) before the first frame (ADR 0017 §2.5, T109).
             cc.egui_ctx.set_fonts(font_definitions());
             cc.egui_ctx
                 .set_visuals_of(egui::Theme::Dark, visuals(Theme::Dark));
             cc.egui_ctx
                 .set_visuals_of(egui::Theme::Light, visuals(Theme::Light));
             cc.egui_ctx.all_styles_mut(apply_text_sizes);
+            let shapes = LabValues::default();
+            cc.egui_ctx
+                .all_styles_mut(|style| apply_shapes(style, &shapes));
             cc.egui_ctx.set_theme(egui_theme(settings.shell.theme));
             // egui's own keys off (ADR 0017 U8-Q13, T280): Ctrl+Q does not quit, and Ctrl+plus,
             // Ctrl+minus and Ctrl+0 do not scale the window (Ctrl+0 is only No Label).
@@ -19386,6 +19486,85 @@ mod tests {
         set_text(&mut bad_date, EditorField::Headline, "Kväll");
         set_text(&mut bad_date, EditorField::DateCreated, "igår");
         assert!(!apply_allowed(&bad_date, Path::new("a.jpg"), &marked));
+    }
+
+    // --- rows as high as their buttons, the fields' frame (ADR 0017 U19, T395) ---
+
+    /// What `measure` gives in a `Ui` with the program's fonts, text sizes, corners and spacing
+    /// (T395). The fonts are set one frame before.
+    fn measured<R>(mut measure: impl FnMut(&mut egui::Ui) -> R) -> R {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(super::font_definitions());
+        ctx.all_styles_mut(|style| {
+            super::apply_text_sizes(style);
+            super::apply_shapes(style, &super::LabValues::default());
+        });
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+        let mut result = None;
+        ctx.run_ui(Default::default(), |ui| result = Some(measure(ui)))
+            .drop_without_applying_deltas();
+        result.expect("the frame was drawn")
+    }
+
+    #[test]
+    fn button_row_height_is_the_height_of_a_button_and_a_field() {
+        let (row, interact, heights) = measured(|ui| {
+            let button = ui.button("Change").rect;
+            let field = ui.text_edit_singleline(&mut String::from("text")).rect;
+            let arrow = super::values_button(ui).rect;
+            (
+                super::button_row_height(ui),
+                ui.spacing().interact_size.y,
+                [
+                    button.height(),
+                    field.height(),
+                    arrow.width(),
+                    arrow.height(),
+                ],
+            )
+        });
+        for height in heights {
+            assert!(
+                (height - row).abs() <= 0.5,
+                "{height} beside a row of {row}"
+            );
+            assert!(height > interact, "{height} is not above {interact}");
+        }
+        assert!(row > interact, "{row} is not above {interact}");
+    }
+
+    #[test]
+    fn key_columns_rows_hold_their_buttons() {
+        let (row, button) = measured(|ui| {
+            let columns = super::key_columns(ui, &super::KeyMap::default(), 220.0, 800.0);
+            (columns.row_height, ui.button("Change").rect.height())
+        });
+        assert!(row >= button, "a button of {button} in a row of {row}");
+    }
+
+    #[test]
+    fn with_field_border_shows_a_frame_in_a_menu_and_puts_the_stroke_back() {
+        use egui::Stroke;
+
+        for theme in super::THEMES {
+            let border = super::palette(theme).field_border;
+            measured(|ui| {
+                let inactive = |ui: &egui::Ui| ui.visuals().widgets.inactive.bg_stroke;
+                *ui.visuals_mut() = super::visuals(theme);
+                egui::containers::menu::menu_style(ui.style_mut());
+                assert_eq!(inactive(ui), Stroke::NONE);
+                let inside = super::with_field_border(ui, |ui| inactive(ui));
+                assert_eq!(inside, Stroke::new(1.0, border), "{theme:?}");
+                assert_eq!(inactive(ui), Stroke::NONE, "{theme:?}");
+
+                let wide = Stroke::new(1.5, Color32::RED);
+                ui.visuals_mut().widgets.inactive.bg_stroke = wide;
+                let inside = super::with_field_border(ui, |ui| inactive(ui));
+                assert_eq!(inside, Stroke::new(1.5, border), "{theme:?}");
+                assert_eq!(inactive(ui), wide, "{theme:?}");
+            });
+        }
     }
 
     // --- no user-visible string literal in the drawing code (T116, rule 13) ---

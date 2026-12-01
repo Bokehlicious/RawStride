@@ -1,8 +1,8 @@
 //! The Style Lab (ADR 0017 §6.8, U18, T378): colours, shapes and spacing tried while the program
 //! runs, in a debug build only. Nothing is saved; the chosen values are copied as text.
 //!
-//! A release build has only the value types, [`palette_from`], [`image_area_from`] and a
-//! [`current`] that is always `None`.
+//! A release build has only the value types, [`apply_shapes`] (the shapes and spacing the program
+//! ships, U19-Q4), [`palette_from`], [`image_area_from`] and a [`current`] that is always `None`.
 
 use egui::{Vec2, vec2};
 
@@ -38,11 +38,11 @@ impl Default for LabValues {
             dark: palette_today(Theme::Dark),
             light: palette_today(Theme::Light),
             image: ImageAreaColours::today(),
-            corner_radius: 6,
+            corner_radius: 4,
             border_width: 1.0,
             marked_width: 2.0,
-            item_spacing: vec2(8.0, 3.0),
-            button_padding: vec2(8.0, 2.0),
+            item_spacing: vec2(8.0, 6.0),
+            button_padding: vec2(10.0, 5.0),
         }
     }
 }
@@ -64,7 +64,6 @@ pub fn image_area_from(lab: Option<&LabValues>) -> ImageAreaColours {
 /// The lab's corner radius, border width and spacing set in `style`. Only the four widget
 /// states' radius and border, the separators' border width and the two spacings; the colours
 /// come through [`palette_from`].
-#[cfg(debug_assertions)]
 pub fn apply_shapes(style: &mut egui::Style, lab: &LabValues) {
     let widgets = &mut style.visuals.widgets;
     for state in [
@@ -96,6 +95,7 @@ pub fn values_text(lab: &LabValues) -> String {
             ("text", palette.text),
             ("weak_text", palette.weak_text),
             ("border", palette.border),
+            ("field_border", palette.field_border),
             ("accent", palette.accent),
             ("selection", palette.selection),
             ("selection_text", palette.selection_text),
@@ -195,7 +195,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
     fn apply_shapes_sets_the_widget_states_and_spacing() {
         let mut style = egui::Style::default();
         let noninteractive_radius = style.visuals.widgets.noninteractive.corner_radius;
@@ -219,7 +218,26 @@ mod tests {
         assert_eq!(widgets.noninteractive.bg_stroke.width, 0.0);
         assert_eq!(widgets.noninteractive.corner_radius, noninteractive_radius);
         assert_eq!(style.spacing.item_spacing, vec2(12.0, 6.0));
-        assert_eq!(style.spacing.button_padding, vec2(8.0, 2.0));
+        assert_eq!(style.spacing.button_padding, vec2(10.0, 5.0));
+    }
+
+    /// The shapes and spacing the program ships, in a release build too (U19-Q4, T395).
+    #[test]
+    fn apply_shapes_with_the_default_gives_the_new_look() {
+        let mut style = egui::Style::default();
+        apply_shapes(&mut style, &LabValues::default());
+        let widgets = &style.visuals.widgets;
+        for state in [
+            &widgets.inactive,
+            &widgets.hovered,
+            &widgets.active,
+            &widgets.open,
+        ] {
+            assert_eq!(state.corner_radius, egui::CornerRadius::same(4));
+            assert_eq!(state.bg_stroke.width, 1.0);
+        }
+        assert_eq!(style.spacing.item_spacing, vec2(8.0, 6.0));
+        assert_eq!(style.spacing.button_padding, vec2(10.0, 5.0));
     }
 
     #[test]
@@ -227,16 +245,19 @@ mod tests {
     fn values_text_writes_every_value_as_rust() {
         let text = values_text(&LabValues::default());
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 37);
-        assert!(lines.contains(&"dark.panel: grey(0x26)"));
+        assert_eq!(lines.len(), 39);
+        assert!(lines.contains(&"dark.panel: grey(0x1b)"));
+        assert!(lines.contains(&"dark.field_border: grey(0x70)"));
+        assert!(lines.contains(&"light.field_border: grey(0x8a)"));
+        assert!(lines.contains(&"image.background: grey(0x14)"));
         assert!(lines.contains(&"light.accent: Color32::from_rgb(0x1f, 0x5f, 0xc8)"));
         assert!(lines.contains(&"image.cell: grey(0x40)"));
         assert!(lines.contains(
             &"image.marked_fill: Color32::from_rgba_premultiplied(0x0f, 0x1c, 0x33, 0x33)"
         ));
-        assert!(lines.contains(&"corner_radius: 6"));
-        assert!(lines.contains(&"item_spacing: vec2(8.0, 3.0)"));
-        assert_eq!(lines.first(), Some(&"dark.panel: grey(0x26)"));
-        assert_eq!(lines.last(), Some(&"button_padding: vec2(8.0, 2.0)"));
+        assert!(lines.contains(&"corner_radius: 4"));
+        assert!(lines.contains(&"item_spacing: vec2(8.0, 6.0)"));
+        assert_eq!(lines.first(), Some(&"dark.panel: grey(0x1b)"));
+        assert_eq!(lines.last(), Some(&"button_padding: vec2(10.0, 5.0)"));
     }
 }

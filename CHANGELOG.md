@@ -47,6 +47,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Changed
 
+- A fresher look: a darker dark theme, softer borders in both themes, smaller corners, more space
+  between rows and in buttons, and bolder section titles. Text fields, check boxes and radio
+  buttons keep a clearly visible frame.
 - The date variables and the Date Created suggestion now use the capture time in the image's XMP
   (for a RAW file, in its sidecar) when there is one, instead of the camera's Exif time.
 - Sort by capture time and the filter's Capture Date also use the capture time in the image's XMP

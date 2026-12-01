@@ -383,8 +383,10 @@ pub struct Palette {
     pub active: Color32,
     pub text: Color32,
     pub weak_text: Color32,
-    /// Widget borders and separators.
+    /// The soft borders of buttons, drop-downs, lists, separators, windows and cards (U19-Q3).
     pub border: Color32,
+    /// The frame of text fields, check boxes and radio buttons (U19-Q3, T395).
+    pub field_border: Color32,
     /// Frames of marked and active controls, the focus outline and links. (The contact sheet's
     /// marked cells use [`image_area::MARKED`], the same in both themes.)
     pub accent: Color32,
@@ -409,15 +411,16 @@ pub fn palette(theme: Theme) -> Palette {
 pub(crate) fn palette_today(theme: Theme) -> Palette {
     match theme {
         Theme::Dark => Palette {
-            panel: grey(0x26),
-            card: grey(0x2e),
-            extreme: grey(0x1a),
-            inactive: grey(0x3a),
-            hovered: grey(0x46),
-            active: grey(0x52),
+            panel: grey(0x1b),
+            card: grey(0x23),
+            extreme: grey(0x12),
+            inactive: grey(0x2c),
+            hovered: grey(0x36),
+            active: grey(0x40),
             text: grey(0xe6),
             weak_text: grey(0xa8),
-            border: grey(0x78),
+            border: grey(0x3c),
+            field_border: grey(0x70),
             accent: Color32::from_rgb(0x4c, 0x8d, 0xff),
             selection: Color32::from_rgb(0x2a, 0x5d, 0xb0),
             selection_text: grey(0xff),
@@ -433,7 +436,8 @@ pub(crate) fn palette_today(theme: Theme) -> Palette {
             active: grey(0xc8),
             text: grey(0x1e),
             weak_text: grey(0x5a),
-            border: grey(0x8a),
+            border: grey(0xd8),
+            field_border: grey(0x8a),
             accent: Color32::from_rgb(0x1f, 0x5f, 0xc8),
             selection: Color32::from_rgb(0x1f, 0x5f, 0xc8),
             selection_text: grey(0xff),
@@ -457,7 +461,7 @@ pub mod image_area {
     use egui::Color32;
 
     /// The background of the contact sheet and the loupe.
-    pub const BACKGROUND: Color32 = Color32::from_gray(0x20);
+    pub const BACKGROUND: Color32 = Color32::from_gray(0x14);
     /// The square behind a thumbnail.
     pub const CELL: Color32 = Color32::from_gray(0x40);
     /// Text drawn on the background or a cell (file names, "ingen förhandsvisning", the loupe's
@@ -526,7 +530,8 @@ pub const SMALL_TEXT_SIZE: f32 = 11.0;
 pub const HEADING_TEXT_SIZE: f32 = 16.0;
 pub const STATUS_TEXT_SIZE: f32 = 13.0;
 
-/// The text sizes of [`BODY_TEXT_SIZE`] and its siblings set in `style` (spacing stays egui's).
+/// The text sizes of [`BODY_TEXT_SIZE`] and its siblings set in `style` (the spacing is
+/// [`crate::style_lab::apply_shapes`]'s).
 pub fn apply_text_sizes(style: &mut egui::Style) {
     use egui::{FontFamily, FontId, TextStyle};
     let sizes = [
@@ -547,19 +552,29 @@ pub fn apply_text_sizes(style: &mut egui::Style) {
     }
 }
 
+/// The font and the family of the band titles ([`band_title_font`]).
+const BAND_TITLE_FONT: &str = "Inter-SemiBold";
+
 /// Use Inter for normal text (ADR 0017 U16-Q6, T362).
 ///
 /// Inter takes Ubuntu-Light's place in each family. Ubuntu-Light stays in the font data.
 /// Proportional uses Inter, egui-icons and Hack in that order. Monospace uses Hack, Inter
 /// and egui-icons. Any missing family is left absent. `Hack` stays last in normal text for the
 /// characters the others lack, such as the arrows `↔ → ↑ ↓` before Inter (owner, 2026-11-16,
-/// T155).
+/// T155). The band titles' family ([`band_title_font`], U19-Q5, T395) is Inter SemiBold with the
+/// proportional family's fallbacks after Inter.
 pub fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "Inter".to_owned(),
         Arc::new(egui::FontData::from_static(include_bytes!(
             "../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        BAND_TITLE_FONT.to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-SemiBold.ttf"
         ))),
     );
     for name in fonts.families.values_mut().flatten() {
@@ -569,8 +584,20 @@ pub fn font_definitions() -> egui::FontDefinitions {
     }
     if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         list.push("Hack".to_owned());
+        let fallbacks = list.iter().filter(|name| *name != "Inter").cloned();
+        let titles = std::iter::once(BAND_TITLE_FONT.to_owned())
+            .chain(fallbacks)
+            .collect();
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(BAND_TITLE_FONT.into()), titles);
     }
     fonts
+}
+
+/// The font of a band's title (ADR 0017 U19-Q5, T395): Inter SemiBold at `size` points.
+pub fn band_title_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(BAND_TITLE_FONT.into()))
 }
 
 /// The egui visuals of `theme`, built from its [`palette`].
@@ -697,9 +724,9 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
         ("accent on a card", p.accent, p.card),
         ("accent in a field", p.accent, p.extreme),
         ("accent on a button", p.accent, p.inactive),
-        ("border on panel", p.border, p.panel),
-        ("border on a card", p.border, p.card),
-        ("border around a field", p.border, p.extreme),
+        ("field border on panel", p.field_border, p.panel),
+        ("field border on a card", p.field_border, p.card),
+        ("field border around a field", p.field_border, p.extreme),
         (
             "marked cell frame on the contact sheet",
             image_area::MARKED,
@@ -1546,6 +1573,7 @@ mod tests {
                 p.text,
                 p.weak_text,
                 p.border,
+                p.field_border,
                 image_area::BACKGROUND,
                 image_area::CELL,
                 image_area::TEXT,
@@ -1560,7 +1588,7 @@ mod tests {
 
     #[test]
     fn settings_card_uses_the_theme_and_section_frame_dimensions() {
-        for (theme, fill) in [(Theme::Dark, grey(0x2e)), (Theme::Light, grey(0xfa))] {
+        for (theme, fill) in [(Theme::Dark, grey(0x23)), (Theme::Light, grey(0xfa))] {
             let palette = palette(theme);
             let frame = settings_card(&palette);
             assert_eq!(palette.card, fill);
@@ -1580,7 +1608,42 @@ mod tests {
             assert!(text.contains(&("weak text on a card", p.weak_text, p.card)));
             let non_text = non_text_pairs(theme);
             assert!(non_text.contains(&("accent on a card", p.accent, p.card)));
-            assert!(non_text.contains(&("border on a card", p.border, p.card)));
+            assert!(non_text.contains(&("field border on a card", p.field_border, p.card)));
+        }
+    }
+
+    /// The owner's values from the Style Lab (ADR 0017 U19-Q1–U19-Q3, T395).
+    #[test]
+    fn the_dark_palette_has_the_owners_lab_values() {
+        let dark = palette_today(Theme::Dark);
+        assert_eq!(dark.panel, grey(0x1b));
+        assert_eq!(dark.card, grey(0x23));
+        assert_eq!(dark.extreme, grey(0x12));
+        assert_eq!(dark.inactive, grey(0x2c));
+        assert_eq!(dark.hovered, grey(0x36));
+        assert_eq!(dark.active, grey(0x40));
+        assert_eq!(dark.border, grey(0x3c));
+        assert_eq!(dark.field_border, grey(0x70));
+        let light = palette_today(Theme::Light);
+        assert_eq!(light.border, grey(0xd8));
+        assert_eq!(light.field_border, grey(0x8a));
+        assert_eq!(image_area::BACKGROUND, Color32::from_gray(0x14));
+    }
+
+    #[test]
+    fn field_border_reaches_3_to_1_on_panel_card_and_field_in_both_themes() {
+        for theme in THEMES {
+            let p = palette(theme);
+            let pairs = non_text_pairs(theme);
+            for pair in [
+                ("field border on panel", p.field_border, p.panel),
+                ("field border on a card", p.field_border, p.card),
+                ("field border around a field", p.field_border, p.extreme),
+            ] {
+                assert!(pairs.contains(&pair), "{theme:?}: {} is missing", pair.0);
+                assert!(contrast_ratio(pair.1, pair.2) >= NON_TEXT_CONTRAST);
+            }
+            assert!(pairs.iter().all(|(_, colour, _)| *colour != p.border));
         }
     }
 
@@ -2857,6 +2920,24 @@ mod tests {
         assert!(fonts.font_data.contains_key("Ubuntu-Light"));
         for name in fonts.families.values().flatten() {
             assert_ne!(name, "Ubuntu-Light");
+            assert!(fonts.font_data.contains_key(name), "missing font: {name}");
+        }
+    }
+
+    /// The band titles' font (ADR 0017 U19-Q5, T395).
+    #[test]
+    fn the_band_title_font_is_inter_semibold() {
+        let fonts = font_definitions();
+        let family = egui::FontFamily::Name("Inter-SemiBold".into());
+        assert!(fonts.font_data.contains_key("Inter-SemiBold"));
+        assert_eq!(
+            fonts.families[&family],
+            ["Inter-SemiBold", "egui-icons", "Hack"]
+        );
+        let font = band_title_font(11.0);
+        assert_eq!(font.size, 11.0);
+        assert_eq!(font.family, family);
+        for name in fonts.families.values().flatten() {
             assert!(fonts.font_data.contains_key(name), "missing font: {name}");
         }
     }

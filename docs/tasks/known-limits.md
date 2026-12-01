@@ -527,6 +527,15 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
+## The interface's look (ADR 0017 U19)
+
+- *A check box's frame on its own fill* (T395's cold read, 2026-12-01): `field_border` is 2.8:1 in
+  the dark theme and 2.6:1 in the light one on `inactive`; U19-Q3 asks for 3:1 on the panel, the
+  card and a field, which it reaches. A task only if it is seen in use.
+- *The Style Lab's border width 0.0* (T395, 2026-12-01): text fields, check boxes and radio buttons
+  keep a frame of 1.0, as in a menu; a fractional padding makes the key table's rows up to about a
+  point off. Only in a debug build.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

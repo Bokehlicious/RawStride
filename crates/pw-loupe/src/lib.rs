@@ -197,11 +197,11 @@ pub use shell::{
     NON_TEXT_CONTRAST, OPEN_IN_KEY, Palette, REPOSITORY, SETTINGS_WINDOW_MIN, STATUS_TEXT_SIZE,
     SettingsPage, StartWindow, SubmenuKind, TEMPLATE_COLUMN_MIN_WIDTH, TEMPLATE_WINDOW_MIN,
     TEXT_CONTRAST, THEMES, Theme, UNKNOWN_COMMIT, VERSION, Where, apply_text_sizes,
-    clamp_column_width, column_width_range, companion_suffixes_field, contrast_ratio,
-    font_definitions, image_area, image_context_entries, key_action_width, menu_items, menu_key,
-    metadata_window_size, non_text_pairs, palette, rect_on_a_screen, restore_marks_defaults,
-    restore_preview_defaults, settings_card, settings_menu_width, settings_window_size,
-    start_window, take_key_press, template_window_size, text_pairs, visuals,
+    band_title_font, clamp_column_width, column_width_range, companion_suffixes_field,
+    contrast_ratio, font_definitions, image_area, image_context_entries, key_action_width,
+    menu_items, menu_key, metadata_window_size, non_text_pairs, palette, rect_on_a_screen,
+    restore_marks_defaults, restore_preview_defaults, settings_card, settings_menu_width,
+    settings_window_size, start_window, take_key_press, template_window_size, text_pairs, visuals,
 };
 pub use shell_text::{
     AboutText, KeyPageGroup, SettingsText, ShellText, about_text, command_text, exiftool_message,
@@ -217,9 +217,9 @@ pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
     insert_position, key_known, modified_time, read_order,
 };
-pub use style_lab::{LabValues, current, image_area_from, palette_from};
+pub use style_lab::{LabValues, apply_shapes, current, image_area_from, palette_from};
 #[cfg(debug_assertions)]
-pub use style_lab::{apply_shapes, set, values_text};
+pub use style_lab::{set, values_text};
 pub use tabs::{SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_folder};
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks, pending_writes,
