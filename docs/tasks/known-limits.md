@@ -535,6 +535,15 @@ only if it is seen in use.)
 - *The Style Lab's border width 0.0* (T395, 2026-12-01): text fields, check boxes and radio buttons
   keep a frame of 1.0, as in a menu; a fractional padding makes the key table's rows up to about a
   point off. Only in a debug build.
+- *A slider's value box* (T400's cold read, 2026-12-01, from the code, not measured): egui's `Slider`
+  makes its own row of 20 points, so since T395 its value box of 27 stands about 3.5 points low in
+  Settings' grids and in the command bar (the thumbnail size, where the bar's first line grows as
+  much). A task only if it is seen in use; one way is `show_value(false)` and a `DragValue` of its
+  own.
+- *A label over several lines before a button, and the filter's value list* (T400's cold read,
+  2026-12-01): a wrapped template name in the import dialog stands about 5 points above a button
+  after its last line (as before U19), and the value list's first check box stands above the
+  centre of the drop-downs beside it. A task only if it is seen in use.
 
 ## LibRaw (`pw-libraw`)
 

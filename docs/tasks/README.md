@@ -93,13 +93,15 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 |---|---|---|---|
 | [T393](T393-examples-leftovers.md) | Three leftovers in the measuring examples | Open | Opus |
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) | Open | Opus |
-| [T396](T396-u19-contact-sheet-cells.md) | ADR 0017 U19 (b): the contact sheet's cells, their frames and the cell under the pointer | Blocked | Sonnet |
+| [T396](T396-u19-contact-sheet-cells.md) | ADR 0017 U19 (b): the contact sheet's cells, their frames and the cell under the pointer | Open | Sonnet |
 | [T397](T397-u19-inspector-label-value-rows.md) | ADR 0017 U19 (c): the inspector's label and value on one row | Blocked | Sonnet |
 | [T398](T398-u19-library-icons.md) | ADR 0017 U19 (d): icons for folders and drives in the library | Blocked | Opus |
+| [T399](T399-u19-menu-frame-under-pointer.md) | ADR 0017 U19: the frame of a menu's check boxes under the pointer | Open | Sonnet |
+| [T400](T400-u19-labels-centred-in-rows.md) | ADR 0017 U19: labels centred beside a field or a button | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T399 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T401 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
