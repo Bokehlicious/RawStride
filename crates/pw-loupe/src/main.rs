@@ -671,6 +671,7 @@ fn draw_style_lab(ctx: &egui::Context) {
             let image_area::ImageAreaColours {
                 background,
                 cell,
+                cell_hovered,
                 marked,
                 marked_fill,
             } = &mut values.image;
@@ -680,6 +681,7 @@ fn draw_style_lab(ctx: &egui::Context) {
                 [
                     ("background", background),
                     ("cell", cell),
+                    ("cell_hovered", cell_hovered),
                     ("marked", marked),
                     ("marked_fill", marked_fill),
                 ],
@@ -5280,6 +5282,16 @@ impl Loupe {
                         egui::pos2(cell_rect.min.x, cell_rect.max.y - GRID_LABEL_HEIGHT),
                         cell_rect.max,
                     );
+                    // Made before the cell is painted, so the cell under the pointer can be
+                    // lighter (ADR 0017 U19-Q9, T396); it paints nothing.
+                    let response = ui.interact(
+                        cell_rect,
+                        ui.make_persistent_id(("grid-cell", index)),
+                        egui::Sense::click(),
+                    );
+                    let hovered = context_menu
+                        && response.contains_pointer()
+                        && !egui::Popup::is_any_open(ui.ctx());
                     paint_cell(
                         &painter,
                         CellRects {
@@ -5291,15 +5303,11 @@ impl Loupe {
                         shown_rating(&self.metadata, cwd.as_deref(), path),
                         tab.selection.is_marked(index),
                         index == tab.current,
+                        hovered,
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         &image,
                         marked_width,
-                    );
-                    let response = ui.interact(
-                        cell_rect,
-                        ui.make_persistent_id(("grid-cell", index)),
-                        egui::Sense::click(),
                     );
                     if response.double_clicked() && !after_button_click {
                         // The first click of the pair already made this image current.
@@ -8270,6 +8278,7 @@ impl Loupe {
                     shown_rating(&self.metadata, cwd.as_deref(), path),
                     *marked,
                     index == current,
+                    false,
                     self.thumb_grid.state(index),
                     self.thumb_textures.get(&index),
                     &image,
@@ -14920,10 +14929,11 @@ fn paint_magnifier_symbol(painter: &egui::Painter, rect: egui::Rect) {
 }
 
 /// One thumbnail cell of the contact sheet or the filmstrip (ADR 0011, ADR 0013, ADR 0014 §5.1):
-/// the faint fill of a marked cell, the thumbnail fitted into the image area (aspect kept), or the
-/// error of a failed one, the dimming of a rejected image, the label bar (label pill, stars, file
-/// name), then the frames: a marked cell has its outline outside the cell, the current cell
-/// inside, so a current marked cell shows both (owner, 2026-11-13).
+/// the faint fill of a marked cell, the square behind the thumbnail (lighter in the cell under the
+/// pointer), the thumbnail fitted into the image area (aspect kept), or the error of a failed one,
+/// the dimming of a rejected image, the label bar (label pill, stars, file name), then the frames:
+/// a marked cell has its outline outside the cell, the current cell inside, so a current marked
+/// cell shows both (owner, 2026-11-13).
 #[allow(clippy::too_many_arguments)] // one cell, with everything it shows
 fn paint_cell(
     painter: &egui::Painter,
@@ -14932,6 +14942,7 @@ fn paint_cell(
     rating: Option<&Rating>,
     marked: bool,
     current: bool,
+    hovered: bool,
     state: CellState,
     texture: Option<&egui::TextureHandle>,
     colours: &image_area::ImageAreaColours,
@@ -14945,7 +14956,12 @@ fn paint_cell(
     if marked {
         painter.rect_filled(cell_rect, 0.0, colours.marked_fill);
     }
-    painter.rect_filled(image_rect, 0.0, colours.cell);
+    let square = if hovered {
+        colours.cell_hovered
+    } else {
+        colours.cell
+    };
+    painter.rect_filled(image_rect, 0.0, square);
     match state {
         CellState::Ready => {
             if let Some(texture) = texture {

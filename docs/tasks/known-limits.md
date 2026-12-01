@@ -544,6 +544,12 @@ only if it is seen in use.)
   2026-12-01): a wrapped template name in the import dialog stands about 5 points above a button
   after its last line (as before U19), and the value list's first check box stands above the
   centre of the drop-downs beside it. A task only if it is seen in use.
+- *The cell under the pointer* (T396, 2026-12-01): as for the thumbnail buttons, egui reaches 5
+  points into the gaps, and the light is a frame late when the sheet scrolls under a still
+  pointer. A task only if it is seen in use.
+- *A rejected cell's text* (T396's cold read, 2026-12-01): dimmed with its square it is 3.7:1,
+  and 3.5:1 under the pointer (3.2:1 before U19), below 4.5:1; it has no contrast pair. A task
+  only if it is seen in use.
 
 ## LibRaw (`pw-libraw`)
 

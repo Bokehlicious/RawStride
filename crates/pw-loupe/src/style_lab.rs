@@ -40,7 +40,7 @@ impl Default for LabValues {
             image: ImageAreaColours::today(),
             corner_radius: 4,
             border_width: 1.0,
-            marked_width: 2.0,
+            marked_width: 3.0,
             item_spacing: vec2(8.0, 6.0),
             button_padding: vec2(10.0, 5.0),
         }
@@ -110,6 +110,7 @@ pub fn values_text(lab: &LabValues) -> String {
     for (field, colour) in [
         ("background", image.background),
         ("cell", image.cell),
+        ("cell_hovered", image.cell_hovered),
         ("marked", image.marked),
         ("marked_fill", image.marked_fill),
     ] {
@@ -245,13 +246,14 @@ mod tests {
     fn values_text_writes_every_value_as_rust() {
         let text = values_text(&LabValues::default());
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 39);
+        assert_eq!(lines.len(), 40);
         assert!(lines.contains(&"dark.panel: grey(0x1b)"));
         assert!(lines.contains(&"dark.field_border: grey(0x70)"));
         assert!(lines.contains(&"light.field_border: grey(0x8a)"));
         assert!(lines.contains(&"image.background: grey(0x14)"));
         assert!(lines.contains(&"light.accent: Color32::from_rgb(0x1f, 0x5f, 0xc8)"));
-        assert!(lines.contains(&"image.cell: grey(0x40)"));
+        assert!(lines.contains(&"image.cell: grey(0x26)"));
+        assert!(lines.contains(&"image.cell_hovered: grey(0x32)"));
         assert!(lines.contains(
             &"image.marked_fill: Color32::from_rgba_premultiplied(0x0f, 0x1c, 0x33, 0x33)"
         ));

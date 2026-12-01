@@ -463,7 +463,9 @@ pub mod image_area {
     /// The background of the contact sheet and the loupe.
     pub const BACKGROUND: Color32 = Color32::from_gray(0x14);
     /// The square behind a thumbnail.
-    pub const CELL: Color32 = Color32::from_gray(0x40);
+    pub const CELL: Color32 = Color32::from_gray(0x26);
+    /// The square behind the thumbnail of the cell under the pointer (ADR 0017 U19-Q9).
+    pub const CELL_HOVERED: Color32 = Color32::from_gray(0x32);
     /// Text drawn on the background or a cell (file names, "ingen förhandsvisning", the loupe's
     /// centre texts).
     pub const TEXT: Color32 = Color32::from_gray(0xbe);
@@ -481,17 +483,19 @@ pub mod image_area {
     pub struct ImageAreaColours {
         pub background: Color32,
         pub cell: Color32,
+        pub cell_hovered: Color32,
         pub marked: Color32,
         pub marked_fill: Color32,
     }
 
     impl ImageAreaColours {
-        /// The colours as the program ships them: [`BACKGROUND`], [`CELL`], [`MARKED`] and
-        /// [`MARKED_FILL`].
+        /// The colours as the program ships them: [`BACKGROUND`], [`CELL`], [`CELL_HOVERED`],
+        /// [`MARKED`] and [`MARKED_FILL`].
         pub const fn today() -> Self {
             Self {
                 background: BACKGROUND,
                 cell: CELL,
+                cell_hovered: CELL_HOVERED,
                 marked: MARKED,
                 marked_fill: MARKED_FILL,
             }
@@ -700,6 +704,11 @@ pub fn text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
             image_area::TEXT,
             image_area::CELL,
         ),
+        (
+            "text on a thumbnail cell under the pointer",
+            image_area::TEXT,
+            image_area::CELL_HOVERED,
+        ),
         // The dimmed mark on the plate of the preview's row of adjustment marks (T314): the plate
         // is black at about two thirds over the image, so the text is held against black.
         (
@@ -719,6 +728,7 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
     let disc = image_area::THUMB_BUTTON_DISC;
     let hovered = image_area::THUMB_BUTTON_DISC_HOVERED;
     let (white, black, cell) = (Color32::WHITE, Color32::BLACK, image_area::CELL);
+    let cell_hovered = image_area::CELL_HOVERED;
     vec![
         ("accent on panel", p.accent, p.panel),
         ("accent on a card", p.accent, p.card),
@@ -732,9 +742,20 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
             image_area::MARKED,
             image_area::BACKGROUND,
         ),
+        // The current cell's inner frame crosses the square behind the thumbnail (T396).
+        (
+            "current cell frame on a thumbnail cell",
+            image_area::MARKED,
+            cell,
+        ),
+        (
+            "current cell frame on a thumbnail cell under the pointer",
+            image_area::MARKED,
+            cell_hovered,
+        ),
         // The buttons on a thumbnail (ADR 0017 §2.8, U15-Q6, T245): the symbol on its disc over
-        // a white image, a black image and the empty cell, and the disc itself on a white image.
-        // On a black image the dark disc cannot stand out (1:1); the light symbol does.
+        // a white image, a black image, the empty cell and the empty cell under the pointer, and
+        // the disc itself on a white image. On a black image the dark disc cannot stand out (1:1); the light symbol does.
         (
             "thumbnail button symbol on its disc over a white image",
             symbol,
@@ -751,6 +772,11 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
             over(disc, cell),
         ),
         (
+            "thumbnail button symbol on its disc over the empty cell under the pointer",
+            symbol,
+            over(disc, cell_hovered),
+        ),
+        (
             "thumbnail button symbol on its hovered disc over a white image",
             symbol,
             over(hovered, white),
@@ -764,6 +790,11 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
             "thumbnail button symbol on its hovered disc over the empty cell",
             symbol,
             over(hovered, cell),
+        ),
+        (
+            "thumbnail button symbol on its hovered disc over the empty cell under the pointer",
+            symbol,
+            over(hovered, cell_hovered),
         ),
         (
             "thumbnail button disc on a white image",
@@ -1576,6 +1607,7 @@ mod tests {
                 p.field_border,
                 image_area::BACKGROUND,
                 image_area::CELL,
+                image_area::CELL_HOVERED,
                 image_area::TEXT,
             ] {
                 assert!(
@@ -1628,6 +1660,56 @@ mod tests {
         assert_eq!(light.border, grey(0xd8));
         assert_eq!(light.field_border, grey(0x8a));
         assert_eq!(image_area::BACKGROUND, Color32::from_gray(0x14));
+    }
+
+    /// The softer square, the cell under the pointer and the wider frames (ADR 0017 U19-Q6 and
+    /// U19-Q9, T396).
+    #[test]
+    fn the_cell_and_the_cell_under_the_pointer_have_the_owners_values() {
+        assert_eq!(image_area::CELL, Color32::from_gray(0x26));
+        assert_eq!(image_area::CELL_HOVERED, Color32::from_gray(0x32));
+        assert_eq!(
+            image_area::ImageAreaColours::today().cell_hovered,
+            image_area::CELL_HOVERED
+        );
+        assert_eq!(crate::style_lab::LabValues::default().marked_width, 3.0);
+    }
+
+    #[test]
+    fn the_cell_pairs_are_in_the_contrast_pairs_of_both_themes() {
+        let (text, marked) = (image_area::TEXT, image_area::MARKED);
+        let (cell, cell_hovered) = (image_area::CELL, image_area::CELL_HOVERED);
+        let symbol = image_area::THUMB_BUTTON_SYMBOL;
+        let disc = image_area::THUMB_BUTTON_DISC;
+        let hovered = image_area::THUMB_BUTTON_DISC_HOVERED;
+        for theme in THEMES {
+            assert!(text_pairs(theme).contains(&(
+                "text on a thumbnail cell under the pointer",
+                text,
+                cell_hovered
+            )));
+            let non_text = non_text_pairs(theme);
+            for pair in [
+                (
+                    "thumbnail button symbol on its disc over the empty cell under the pointer",
+                    symbol,
+                    over(disc, cell_hovered),
+                ),
+                (
+                    "thumbnail button symbol on its hovered disc over the empty cell under the pointer",
+                    symbol,
+                    over(hovered, cell_hovered),
+                ),
+                ("current cell frame on a thumbnail cell", marked, cell),
+                (
+                    "current cell frame on a thumbnail cell under the pointer",
+                    marked,
+                    cell_hovered,
+                ),
+            ] {
+                assert!(non_text.contains(&pair), "{theme:?}: {} is missing", pair.0);
+            }
+        }
     }
 
     #[test]
