@@ -665,35 +665,35 @@ only if it is seen in use.)
 
 ## Correcting the capture time (ADR 0020)
 
-- *Two bodies of the same model without an Exif serial number* (ADR 0020 C1-Q1, owner
+- *Two bodies of the same model without an Exif serial number* (**accepted for good, 2026-12-01**; ADR 0020 C1-Q1, owner
   2026-11-29): `pw-raw` reads only Exif BodySerialNumber and DNG CameraSerialNumber, not the
   maker notes, so two Sony, Panasonic, Olympus/OM or Ricoh bodies of the same model are one
   camera in Info, the filter and C4's grouping. A task only if it is seen in use.
-- *One body as two cameras* (ADR 0020 C1-Q4, owner 2026-11-29): a body that writes its serial
+- *One body as two cameras* (**accepted for good, 2026-12-01**; ADR 0020 C1-Q4, owner 2026-11-29): a body that writes its serial
   number in one file type and not in another (for example RAW and not JPEG) is two values in
-  the filter's Camera list. Taken up again by C4's grouping by camera.
-- *An unreadable-date notice that mixes XMP and Exif* (T375's review, owner 2026-11-30): when
+  the filter's Camera list.
+- *An unreadable-date notice that mixes XMP and Exif* (**accepted for good, 2026-12-01**; T375's review, owner 2026-11-30): when
   the XMP time has no sub-seconds or no zone and the Exif field used in its place (C2-Q7) is
   malformed, Date Created gets no suggestion, and the notice shows the XMP time joined with the
   bad Exif text as read from Exif, also for a file without an Exif DateTimeOriginal. A task only
   if it is seen in use.
-- *An XMP capture time written as a list* (T375's review, owner 2026-11-30): in a malformed XMP
+- *An XMP capture time written as a list* (**accepted for good, 2026-12-01**; T375's review, owner 2026-11-30): in a malformed XMP
   where `exif:DateTimeOriginal` is an array, the folder read takes the time, while the date
   variables and the Date Created suggestion keep the Exif time, so after T376 and T377 the sort
   and Info can differ from `{date}`. A task only if it is seen in use.
-- *IIM Digital Creation Date* (ADR 0020 C3-Q10, owner 2026-11-30): a correction of the capture
+- *IIM Digital Creation Date* (**accepted for good, 2026-12-01**; ADR 0020 C3-Q10, owner 2026-11-30): a correction of the capture
   time leaves 2:62 and 2:63 (seen in TIFF files from Photoshop) as they are. A task only if it
   is seen in use.
 - *A shift batch cut off* (ADR 0020 C3-Q15, owner 2026-11-30): after a crash in the middle of a
   batch some images are shifted and some are not; marking them all and shifting again shifts the
   done ones twice. A task only if it is seen in use.
-- *Two RAWs sharing a sidecar* (ADR 0020 C3-Q16, owner 2026-11-30): of two RAWs with the same
+- *Two RAWs sharing a sidecar* (**accepted for good, 2026-12-01**; ADR 0020 C3-Q16, owner 2026-11-30): of two RAWs with the same
   basename, `read_folder_values` gives the sidecar's time (and rating) to only one, while
   `read.rs` reads it for both. C4 leaves both out of a shift. A task only if it is seen in use.
-- *Shifting back is not always an undo* (ADR 0020 §2.7, C3-Q17, owner 2026-11-30): for example a
+- *Shifting back is not always an undo* (**accepted for good, 2026-12-01**; ADR 0020 §2.7, C3-Q17, owner 2026-11-30): for example a
   Date Created the user had already set to the right time is moved by the shift back. A task only
   if it is seen in use.
-- *A shown time that cannot be shifted* (T381, owner 2026-11-30): a DNG whose only time is in its
+- *A shown time that cannot be shifted* (**accepted for good, 2026-12-01**; T381, owner 2026-11-30): a DNG whose only time is in its
   preview's Exif shows a time, and the write answers `NoCaptureTime`; the same for a malformed
   Exif time. An `exif:DateTimeOriginal` written as a list or with a qualifier is refused, as
   `Changed` or as unsupported. A task only if it is seen in use.
@@ -704,70 +704,71 @@ only if it is seen in use.)
   with `rdf:value` alone, or with a qualifier of the rdf namespace or with a non-ASCII name, reads
   as an ordinary text. A shift writes the new time beside the old one, without a warning. Taken up
   if `verify.rs` gets a check of the number of values.
-- *An XMP time without seconds* (ADR 0020 C3-Q22, owner 2026-11-30): a shift gives the Exif time
+- *An XMP time without seconds* (**accepted for good, 2026-12-01**; ADR 0020 C3-Q22, owner 2026-11-30): a shift gives the Exif time
   its `:00`, and shifting back does not restore Exif's seconds; in a RAW's sidecar it gets `:00`
   and Exif's sub-seconds. A task only if it is seen in use.
 - *XMP `exifEX:OffsetTimeOriginal`* (ADR 0020 C3-Q23, owner 2026-11-30): neither read nor written,
   so it keeps its zone when another is given. A task of its own if it is seen in use.
-- *A moved image shifted, then the move undone* (T387's review, owner 2026-12-01): a tab keeps the
+- *A moved image shifted, then the move undone* (**accepted for good, 2026-12-01**; T387's review, owner 2026-12-01): a tab keeps the
   embedded times of files that left it, so an image moved out, shifted in its new folder and
   brought back by Undo may keep its old embedded time in the first tab until its folder is opened
   again. A task only if it is seen in use.
-- *An old capture order in a tab not shown* (T390's chain review, owner 2026-12-01): a tab sorted by
+- *An old capture order in a tab not shown* (**accepted for good, 2026-12-01**; T390's chain review, owner 2026-12-01): a tab sorted by
   capture time is not shown, and Rating is chosen before the shift's batch ends; when Capture Time
   is chosen again, the tab keeps its old order until Capture Time is chosen once more. A task only
   if it is seen in use.
-- *An old time in Adjust Capture Time while its read runs* (T388's review, owner 2026-12-01): a tab
+- *An old time in Adjust Capture Time while its read runs* (**accepted for good, 2026-12-01**; T388's review, owner 2026-12-01): a tab
   keeps its XMP capture times while Reload Folder or a tab change reads them again. The window
   opened before that read answers shows and keeps the old time; the write's check refuses the image
   ("changed since it was shown"), so no wrong time is written. A task only if it is seen in use.
-- *Many left-out images in Adjust Capture Time* (T388's review, owner 2026-12-01): the images left
+- *Many left-out images in Adjust Capture Time* (**accepted for good, 2026-12-01**; T388's review, owner 2026-12-01): the images left
   out for a shared sidecar or an out-of-range date are listed by name without a limit and drawn
   every frame, so thousands of them may make the window slow (not measured). The summary after the
   batch draws all its lines every frame in the same way (T389). A task only if it is seen in use.
-- *A summary replaced by the next one* (T389's review, owner 2026-12-01): a summary that waited
+- *A summary replaced by the next one* (**accepted for good, 2026-12-01**; T389's review, owner 2026-12-01): a summary that waited
   behind the Adjust Capture Time window while a new batch was started there, or is shown while that
   batch runs, is replaced if that batch also ends in a summary, and the first one's Try Again is
   gone. A task only if it is seen in use.
-- *A move or delete waiting for a long shift batch* (T386–T389's chain review, owner 2026-12-01): a
+- *A move or delete waiting for a long shift batch* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): a
   move or delete of an image whose row is late in the batch waits until that row is written. A task
   only if it is seen in use.
-- *A relative tab path after a shift* (T386–T389's chain review, owner 2026-12-01): when the current
+- *A relative tab path after a shift* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): when the current
   directory cannot be read, a tab with relative paths is not matched with the answers; an image's
   embedded time is read again when its folder is opened again, not on F5. A task only if it is seen
   in use.
-- *An embedded read of a tab closed and opened again* (T386–T389's chain review, owner 2026-12-01):
+- *An embedded read of a tab closed and opened again* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01):
   a read begun before the write, whose tab is closed and opened again before it answers, can give
   the old time. A task only if it is seen in use.
-- *A read for each failed row* (T390's chain review, owner 2026-12-01): each row that was not written
+- *A read for each failed row* (**accepted for good, 2026-12-01**; T390's chain review, owner 2026-12-01): each row that was not written
   is read again once, also after its tab is closed. A task only if it is seen in use.
-- *A failed reread after a shift* (T386–T389's chain review, owner 2026-12-01): it takes the tab's XMP
+- *A failed reread after a shift* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): it takes the tab's XMP
   time of the image away until the folder is read again. A task only if it is seen in use.
-- *"Press F5" for a time already read again* (T386–T389's chain review, owner 2026-12-01): the
+- *"Press F5" for a time already read again* (**accepted for good, 2026-12-01**; T386–T389's chain review, owner 2026-12-01): the
   summary's line for a `Changed` image asks for F5, though its times are read again after the answer.
   A task only if it is seen in use.
-- *Undo Move during a shift batch* (C5's independent review, owner 2026-12-01): it does not wait for
+- *Undo Move during a shift batch* (**accepted for good, 2026-12-01**; C5's independent review, owner 2026-12-01): it does not wait for
   the images' rows not yet written, as a move and a delete do; those rows then fail because the file
   is gone from its path, and Try Again fails too. Nothing wrong is written; the same holds for a
   rating not yet written. A task only if it is seen in use.
 - *An image already shifted, with a time zone given* (C5's independent review, owner 2026-12-01): when
   the file already holds the shifted time from elsewhere, it counts as written (C5-Q10), though the
   given zone was not written. A task only if it is seen in use.
-- *Many waiting moves or deletes during a long batch* (C5's independent review, owner 2026-12-01): each
+- *Many waiting moves or deletes during a long batch* (**accepted for good, 2026-12-01**; C5's independent review, owner 2026-12-01): each
   looks through the batch's rows every frame (not measured). A task only if it is seen in use.
-- *A camera unknown after a failed read* (C5's independent review, owner 2026-12-01; the race itself not
+- *A camera unknown after a failed read* (**accepted for good, 2026-12-01**; C5's independent review, owner 2026-12-01; the race itself not
   verified): an embedded read that fails for a moment, for example while a safe write has renamed the
   file away, can put the image in "Unknown camera" in Adjust Capture Time until F5; the window shows
   the group. Info's reread after a shift can in the same way show an error until another image has
   been current or F5. A task only if it is seen in use.
-- *"(corrected)" for a moment after a refused image* (T391's cold read, owner 2026-12-01): when another
+- *"(corrected)" for a moment after a refused image* (**accepted for good, 2026-12-01**; T391's cold read, owner 2026-12-01): when another
   program changed the file, Info's read can come before the XMP reread, which waits behind the
   queued writes; until it comes the row can show the old XMP time. A task only if it is seen in use.
-- *The capture-time batch's speed* (T392, owner 2026-12-01; not measured): at most 6 of its writes and
+- *The capture-time batch's speed* (**accepted for good, 2026-12-01**; T392, owner 2026-12-01; not measured): at most 6 of its writes and
   rereads are unanswered, and the next rows are sent when the answers are taken, every 100 ms when
   nothing else draws the window; so at most about 60 images per second, and a write process can be
-  idle for a moment. A task only if it is seen in use.
-- *More than 6 for a while* (T392, owner 2026-12-01): rereads that a full queue refused do not count,
+  idle for a moment. The owner approved C5's hand check, with a long batch on its list, on 2026-12-01.
+  A task only if it is seen in use.
+- *More than 6 for a while* (**accepted for good, 2026-12-01**; T392, owner 2026-12-01): rereads that a full queue refused do not count,
   so the batch fills up to 6 and they are sent on top of it later; the room in the queue can then be
   used up for a while. A task only if it is seen in use.
 
