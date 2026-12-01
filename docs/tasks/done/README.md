@@ -394,4 +394,5 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T386](T386-capture-shift-batch.md) | ADR 0020 C5: the capture-time batch in the metadata cache |
 | [T387](T387-capture-shift-kept-times.md) | ADR 0020 C5: the shell's kept times after a capture-time write |
 | [T388](T388-capture-shift-window.md) | ADR 0020 C5: the Adjust Capture Time window and its menu item |
+| [T389](T389-capture-shift-summary.md) | ADR 0020 C5: the capture-time batch's status line, summary and Try Again |
 | [T390](T390-capture-answers-other-tab.md) | ADR 0020 C5: the capture-time answers for images of another tab |

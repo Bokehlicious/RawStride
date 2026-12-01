@@ -81,12 +81,13 @@ use pw_loupe::{
     status_line_text, submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
-    CaptureLeftOut, CaptureWindow, CaptureWindowText, ReadyShift, SHIFT_LIST_LIMIT, ShiftImage,
-    camera_group_text, capture_window_text, date_created_rule_text, image_files_changed_text,
-    known_time_block_text, known_time_error_text, more_rows_text, no_time_count_text,
-    out_of_range_text, parse_known_time, parse_shift_field, parse_zone, reading_capture_times_text,
-    shared_sidecar_text, shift_count_text, shift_field_error_text, shift_parts, shift_row_text,
-    shift_text, unchosen_partners_text, unsupported_count_text, zone_error_text,
+    CaptureLeftOut, CaptureSummaryText, CaptureWindow, CaptureWindowText, ReadyShift,
+    SHIFT_LIST_LIMIT, ShiftImage, camera_group_text, capture_summary_text, capture_window_text,
+    capturing_text, date_created_rule_text, image_files_changed_text, known_time_block_text,
+    known_time_error_text, more_rows_text, no_time_count_text, out_of_range_text, parse_known_time,
+    parse_shift_field, parse_zone, reading_capture_times_text, shared_sidecar_text,
+    shift_count_text, shift_field_error_text, shift_parts, shift_row_text, shift_text,
+    unchosen_partners_text, unsupported_count_text, zone_error_text,
 };
 use pw_loupe::{
     CaptureRead, CaptureReader, SORT_KEYS, SortFollow, SortKey, SortOrder, modified_time,
@@ -182,11 +183,15 @@ use pw_viewcore::{
 
 mod camera_data;
 mod camera_data_text;
+mod capture_summary;
 mod focus_point;
 mod inspector;
 mod inspector_text;
 mod metadata;
 
+use capture_summary::{
+    CaptureEnd, CaptureSummary, apply_to_marked_enabled, capture_end, summary_waits_for_delete,
+};
 use focus_point::{FocusAnswer, FocusShape, focus_shape};
 
 /// The contact sheet's and the loupe's background: the same neutral dark grey in both themes
@@ -1913,12 +1918,18 @@ struct Loupe {
     capture_reads: EmbeddedCaptureReads,
     capture_read_arrived: bool,
     capture_window: Option<CaptureDialog>,
-    // T389 shows these exclusions in the batch summary.
-    #[allow(dead_code)]
+    /// The images the capture-time window left out of the running batch, taken at its end
+    /// (ADR 0020 C5-Q9).
     capture_left_out: Option<CaptureLeftOut>,
-    // T389 shows the most recent batch result.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The capture-time batch's result, kept by the sort and taken for its status line or
+    /// summary in the same frame (C5-Q9, T389).
     capture_done: Option<CaptureBatchDone>,
+    /// The summary of the last capture-time batch that needs one (C5-Q9, T389), shown when no
+    /// other dialog is open; `capture_summary_focus` puts the focus on OK when it first appears,
+    /// and the ids of its buttons let Enter press the focused one.
+    capture_summary: Option<CaptureSummary>,
+    capture_summary_focus: bool,
+    capture_summary_buttons: Vec<egui::Id>,
     capture_sort_due: bool,
     /// The tab paths of the filter read in flight (ADR 0022 S2), kept as the tab spells them so
     /// they are released even if the working directory changes.
@@ -5302,6 +5313,9 @@ impl Loupe {
             if let Some(applying) = self.template_batch_status() {
                 parts.push(applying);
             }
+            if let Some(capturing) = self.capture_batch_status() {
+                parts.push(capturing);
+            }
             if let Some(sorting) = self.sort_status() {
                 parts.push(sorting);
             }
@@ -5716,15 +5730,25 @@ impl Loupe {
         let has_form = matches!(window.body, WindowBody::Form(_));
         // "Apply to {n} Marked" with two or more marked, enabled when `apply_allowed` (the
         // window's image is marked, no field errors, something to write to the other images), no
-        // write runs and no question is asked (U12c-Q2).
+        // write runs and no question is asked (U12c-Q2). Greyed, with a tooltip, while a
+        // capture-time batch holds the batch slot (T389 point 5).
         let marked_count = window.marked.len();
-        let can_apply = !locked
-            && !asking
-            && !template_waiting
-            && match &window.body {
-                WindowBody::Form(state) => apply_allowed(&state.form, &window.path, &window.marked),
-                WindowBody::Loading | WindowBody::ReadError(_) => false,
-            };
+        let capture_progress = self.metadata.capture_batch_progress();
+        let can_apply = apply_to_marked_enabled(
+            !locked
+                && !asking
+                && !template_waiting
+                && match &window.body {
+                    WindowBody::Form(state) => {
+                        apply_allowed(&state.form, &window.path, &window.marked)
+                    }
+                    WindowBody::Loading | WindowBody::ReadError(_) => false,
+                },
+            capture_progress,
+        );
+        let apply_tooltip = capture_progress
+            .is_some()
+            .then(|| capture_summary_text(CaptureSummaryText::WaitForWrites));
         let mut apply = false;
         let mut apply_answer = None;
         // No move while the read, a write or the template thread runs, nor at the first or last
@@ -5954,16 +5978,17 @@ impl Loupe {
                                 )
                                 .clicked();
                             if marked_count > 1 {
-                                apply |= ui
-                                    .add_enabled(
-                                        can_apply,
-                                        egui::Button::new(editor_text(
-                                            &EditorText::ApplyToMarked {
-                                                images: marked_count,
-                                            },
-                                        )),
-                                    )
-                                    .clicked();
+                                let button = ui.add_enabled(
+                                    can_apply,
+                                    egui::Button::new(editor_text(&EditorText::ApplyToMarked {
+                                        images: marked_count,
+                                    })),
+                                );
+                                let button = match apply_tooltip {
+                                    Some(tooltip) => button.on_disabled_hover_text(tooltip),
+                                    None => button,
+                                };
+                                apply |= button.clicked();
                             }
                             // Until the read is back, or when it failed, no "OK".
                             if has_form {
@@ -6779,10 +6804,12 @@ impl Loupe {
 
     /// Whether a dialog other than the confirmation of a delete is open: the metadata window, the
     /// template window (T293), the filter and capture-time windows, the settings window, a shown import
-    /// dialog, or the question of "Open in {name}" (its step `Confirming`, T202). The
-    /// confirmation waits while one is (T189).
+    /// dialog, the question of "Open in {name}" (its step `Confirming`, T202), or the summary of
+    /// a capture-time batch (T389) unless it waits for a confirmation already drawn. The
+    /// confirmation waits while one is (T189); the two never wait for each other.
     fn other_dialog_open(&self) -> bool {
-        self.metadata_window.is_some()
+        (self.capture_summary.is_some() && !self.capture_summary_waits())
+            || self.metadata_window.is_some()
             || self.template_window.is_some()
             || self.filter_window.is_some()
             || self.capture_window.is_some()
@@ -8940,6 +8967,9 @@ impl Loupe {
         }
         self.delete = DeleteStep::Confirming(plan);
         self.delete_focus_cancel = true;
+        // Set again when this confirmation is drawn; an earlier delete's id must not count as
+        // drawn for the capture-time summary (T389).
+        self.delete_button = None;
     }
 
     /// The prepare's answers of Delete Rejected Images that are still rejected, with the partners
@@ -9827,6 +9857,151 @@ impl Loupe {
         }
     }
 
+    /// The status line's part while a capture-time batch runs (ADR 0020 C5-Q6, T389): "Changing
+    /// capture times {i} of {n} …"; `None` otherwise.
+    fn capture_batch_status(&self) -> Option<String> {
+        self.metadata
+            .capture_batch_progress()
+            .map(|(current, total)| capturing_text(current, total))
+    }
+
+    /// The end of a capture-time batch (C5-Q9, T389), taken every frame after the sort kept it
+    /// (`follow_sort`), also while another window is open: the status line alone, or the written
+    /// count and the summary window, which replaces one still shown. The left-out images go
+    /// with it.
+    fn finish_capture_batch(&mut self, ctx: &egui::Context) {
+        let Some(done) = self.capture_done.take() else {
+            return;
+        };
+        let left_out = self.capture_left_out.take();
+        match capture_end(done, left_out) {
+            CaptureEnd::Changed(text) => self.message = Some(text),
+            CaptureEnd::Summary { message, summary } => {
+                self.message = Some(message);
+                self.capture_summary = Some(summary);
+                self.capture_summary_focus = true;
+            }
+        }
+        // The status line was drawn earlier in this frame; the next one shows the message.
+        ctx.request_repaint();
+    }
+
+    /// Whether the capture-time summary waits for a delete confirmation already drawn
+    /// (C5-Q9, T389): of the two, the one shown first stays. `delete_button` is set when the
+    /// confirmation is drawn and cleared when a new one begins.
+    fn capture_summary_waits(&self) -> bool {
+        summary_waits_for_delete(
+            self.capture_summary.is_some(),
+            matches!(self.delete, DeleteStep::Confirming(_)),
+            self.delete_button.is_some(),
+        )
+    }
+
+    /// Whether the capture-time summary is shown this frame (C5-Q9, T389): there is one, it does
+    /// not wait for a delete confirmation already drawn, and none of the other dialogs
+    /// (`other_dialog_open`, written out without the summary itself) is open. A delete
+    /// confirmation not yet drawn waits for it.
+    fn capture_summary_shown(&self) -> bool {
+        self.capture_summary.is_some()
+            && !self.capture_summary_waits()
+            && self.metadata_window.is_none()
+            && self.template_window.is_none()
+            && self.filter_window.is_none()
+            && self.capture_window.is_none()
+            && self.settings_window.is_none()
+            && !(self.import_dialog.is_some() && !self.import_hidden)
+            && !matches!(self.open, OpenStep::Confirming(_))
+    }
+
+    /// The summary of a capture-time batch (C5-Q9, C5-Q10, T389), an `egui::Modal` as the
+    /// confirmation of a delete: the written count, the lines of the images that need naming
+    /// (refused and failed ones in the error colour), the already right count and the left-out
+    /// images, scrolling when long; "Try Again" while an image failed with an error, greyed while
+    /// a batch runs, and "OK", focused when the window first appears. Escape, a click outside or
+    /// OK closes it; Try Again closes it once its batch has started.
+    fn draw_capture_summary(&mut self, ctx: &egui::Context) {
+        if !self.capture_summary_shown() {
+            return;
+        }
+        let Some(summary) = &self.capture_summary else {
+            return;
+        };
+        let lines = summary.lines.clone();
+        let can_retry = !summary.retry.is_empty();
+        let batch_running = self.metadata.batch_running();
+        let focus_ok = std::mem::take(&mut self.capture_summary_focus);
+        let screen = ctx.content_rect();
+        let modal = egui::Modal::new(egui::Id::unique("capture-time-summary")).show(ctx, |ui| {
+            ui.set_max_width((screen.width() * 0.9).min(540.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.heading(capture_summary_text(CaptureSummaryText::Title));
+            ui.add_space(PANEL_ROW_SPACING);
+            egui::ScrollArea::vertical()
+                .max_height(screen.height() * 0.6)
+                .show(ui, |ui| {
+                    for line in lines {
+                        if line.error {
+                            ui.colored_label(ui.visuals().error_fg_color, line.text);
+                        } else {
+                            ui.label(line.text);
+                        }
+                    }
+                });
+            ui.add_space(PANEL_ROW_SPACING);
+            ui.horizontal_wrapped(|ui| {
+                let retry = can_retry.then(|| {
+                    let button = ui
+                        .push_id("capture-time-summary-retry", |ui| {
+                            ui.add_enabled(
+                                !batch_running,
+                                egui::Button::new(capture_summary_text(
+                                    CaptureSummaryText::TryAgain,
+                                )),
+                            )
+                        })
+                        .inner
+                        .on_disabled_hover_text(capture_summary_text(
+                            CaptureSummaryText::WaitForWrites,
+                        ));
+                    (button.id, button.clicked())
+                });
+                let ok = ui
+                    .push_id("capture-time-summary-ok", |ui| {
+                        ui.button(capture_summary_text(CaptureSummaryText::Ok))
+                    })
+                    .inner;
+                if focus_ok {
+                    ok.request_focus();
+                }
+                (retry, ok.id, ok.clicked())
+            })
+            .inner
+        });
+        let (retry, ok_id, ok) = modal.inner;
+        self.capture_summary_buttons = std::iter::once(ok_id)
+            .chain(retry.map(|(id, _)| id))
+            .collect();
+        if retry.is_some_and(|(_, clicked)| clicked) {
+            let rows = self
+                .capture_summary
+                .as_ref()
+                .map(|summary| summary.retry.clone())
+                .unwrap_or_default();
+            // The failed images only, each with the change and path it was sent with; the new
+            // batch has no left-out images. Refused, the window stays open.
+            if self
+                .metadata
+                .start_capture_batch(rows, &mut self.metadata_worker)
+            {
+                self.capture_left_out = None;
+                self.capture_summary = None;
+            }
+            ctx.request_repaint();
+        } else if ok || modal.should_close() {
+            self.capture_summary = None;
+        }
+    }
+
     /// A rating item of the Bild menu: `rate`, with the contact sheet scrolled as after its key.
     fn rate_from_menu(&mut self, action: RatingKey) {
         let (scroll, moves) = self.rate(action);
@@ -10690,6 +10865,7 @@ impl Loupe {
             && self.capture_window.is_none()
             && !matches!(self.delete, DeleteStep::Confirming(_))
             && !matches!(self.open, OpenStep::Confirming(_))
+            && self.capture_summary.is_none()
         {
             if self.in_preview() {
                 self.switch_mode(ViewMode::Grid);
@@ -10811,6 +10987,19 @@ impl Loupe {
                     .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
                 if key == egui::Key::Escape || (key == egui::Key::Enter && !open_focused) {
                     self.open_cancelled();
+                }
+                continue;
+            }
+            // The summary of a capture-time batch takes every key while it is shown (T389), as the
+            // delete's confirmation: Escape closes it, Enter presses the focused button (egui
+            // clicks it) or closes it when neither has the focus, every other key does nothing.
+            if self.capture_summary_shown() {
+                let button_focused = self
+                    .capture_summary_buttons
+                    .iter()
+                    .any(|id| ctx.memory(|memory| memory.has_focus(*id)));
+                if key == egui::Key::Escape || (key == egui::Key::Enter && !button_focused) {
+                    self.capture_summary = None;
                 }
                 continue;
             }
@@ -10996,6 +11185,7 @@ impl Loupe {
                 && self.capture_window.is_none()
                 && !self.delete_window_shown()
                 && !self.open_window_shown()
+                && !self.capture_summary_shown()
                 && pointer.is_some_and(|pointer| rect.contains(pointer))
             {
                 self.wheel_notches += wheel;
@@ -11275,6 +11465,9 @@ impl Loupe {
         }
         if let Some(applying) = self.template_batch_status() {
             parts.push(applying);
+        }
+        if let Some(capturing) = self.capture_batch_status() {
+            parts.push(capturing);
         }
         if let Some(sorting) = self.sort_status() {
             parts.push(sorting);
@@ -15906,6 +16099,10 @@ impl eframe::App for Loupe {
                 .show(ui, |ui| self.draw(ui, &mut commands));
             self.image_area = Some(central.response.rect);
         }
+        // A capture-time batch's end (T389): after `draw`, where the sort kept it this frame, and
+        // before any window is drawn, so neither Apply nor Try Again can start a batch over the
+        // ended one's left-out images, and the summary is drawn in this frame.
+        self.finish_capture_batch(&ctx);
         self.draw_import_dialog(&ctx);
         self.draw_settings_window(&ctx);
         self.draw_about_window(&ctx);
@@ -15915,6 +16112,7 @@ impl eframe::App for Loupe {
         self.draw_capture_window(&ctx);
         self.draw_delete_window(&ctx);
         self.draw_open_window(&ctx);
+        self.draw_capture_summary(&ctx);
         if !commands.is_empty() {
             for command in commands {
                 self.run_command(&ctx, command);
@@ -16439,6 +16637,9 @@ fn run(options: Options) -> Result<(), String> {
                 capture_window: None,
                 capture_left_out: None,
                 capture_done: None,
+                capture_summary: None,
+                capture_summary_focus: false,
+                capture_summary_buttons: Vec::new(),
                 capture_sort_due: false,
                 filter_read_paths: Vec::new(),
                 exif_arrived: false,

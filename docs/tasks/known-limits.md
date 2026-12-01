@@ -723,8 +723,29 @@ only if it is seen in use.)
   ("changed since it was shown"), so no wrong time is written. A task only if it is seen in use.
 - *Many left-out images in Adjust Capture Time* (T388's review, owner 2026-12-01): the images left
   out for a shared sidecar or an out-of-range date are listed by name without a limit and drawn
-  every frame, so thousands of them may make the window slow (not measured). A task only if it is
-  seen in use.
+  every frame, so thousands of them may make the window slow (not measured). The summary after the
+  batch draws all its lines every frame in the same way (T389). A task only if it is seen in use.
+- *A summary replaced by the next one* (T389's review, owner 2026-12-01): a summary that waited
+  behind the Adjust Capture Time window while a new batch was started there, or is shown while that
+  batch runs, is replaced if that batch also ends in a summary, and the first one's Try Again is
+  gone. A task only if it is seen in use.
+- *A move or delete waiting for a long shift batch* (T386–T389's chain review, owner 2026-12-01): a
+  move or delete of an image whose row is late in the batch waits until that row is written. A task
+  only if it is seen in use.
+- *A relative tab path after a shift* (T386–T389's chain review, owner 2026-12-01): when the current
+  directory cannot be read, a tab with relative paths is not matched with the answers; an image's
+  embedded time is read again when its folder is opened again, not on F5. A task only if it is seen
+  in use.
+- *An embedded read of a tab closed and opened again* (T386–T389's chain review, owner 2026-12-01):
+  a read begun before the write, whose tab is closed and opened again before it answers, can give
+  the old time. A task only if it is seen in use.
+- *A read for each failed row* (T390's chain review, owner 2026-12-01): each row that was not written
+  is read again once, also after its tab is closed. A task only if it is seen in use.
+- *A failed reread after a shift* (T386–T389's chain review, owner 2026-12-01): it takes the tab's XMP
+  time of the image away until the folder is read again. A task only if it is seen in use.
+- *"Press F5" for a time already read again* (T386–T389's chain review, owner 2026-12-01): the
+  summary's line for a `Changed` image asks for F5, though its times are read again after the answer.
+  A task only if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 

@@ -326,6 +326,60 @@ pub fn capture_notice_text(notice: &WriteNotice) -> String {
     }
 }
 
+/// The status line's part while a capture-time batch runs (C5-Q6).
+pub fn capturing_text(current: usize, total: usize) -> String {
+    format!("Changing capture times {current} of {total} …")
+}
+
+/// The status line when every image was written with nothing to name (C5-Q9).
+pub fn capture_changed_text(images: usize) -> String {
+    match images {
+        1 => "Capture time changed for 1 image".to_owned(),
+        n => format!("Capture time changed for {n} images"),
+    }
+}
+
+/// How many of the batch's images were written (C5-Q9): the status line and the summary's first
+/// line.
+pub fn capture_written_count_text(written: usize, total: usize) -> String {
+    match total {
+        1 => format!("{written} of 1 image changed"),
+        n => format!("{written} of {n} images changed"),
+    }
+}
+
+/// How many images already had the asked-for time (C5-Q9).
+pub fn already_right_text(images: usize) -> String {
+    match images {
+        1 => "1 image was already right".to_owned(),
+        n => format!("{n} images were already right"),
+    }
+}
+
+/// A notice of one written image in the summary (C5-Q9, ADR 0020 §4 point 2).
+pub fn capture_notice_line_text(name: &str, notice: &WriteNotice) -> String {
+    format!("{name}: {notice}", notice = capture_notice_text(notice))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureSummaryText {
+    Title,
+    TryAgain,
+    Ok,
+    /// The tooltip of a button greyed while other metadata writes run (C5-Q10).
+    WaitForWrites,
+}
+
+/// The summary window's title, buttons and tooltip (C5-Q9, C5-Q10, C5-Q12).
+pub fn capture_summary_text(text: CaptureSummaryText) -> &'static str {
+    match text {
+        CaptureSummaryText::Title => "Capture Times Changed",
+        CaptureSummaryText::TryAgain => "Try Again",
+        CaptureSummaryText::Ok => "OK",
+        CaptureSummaryText::WaitForWrites => "Wait until the other metadata writes are done",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -747,6 +801,53 @@ mod tests {
             ),
         ] {
             assert_eq!(capture_notice_text(&notice), expected);
+        }
+    }
+
+    #[test]
+    fn batch_progress_and_end_texts_count_singular_and_plural() {
+        assert_eq!(capturing_text(1, 1), "Changing capture times 1 of 1 …");
+        assert_eq!(capturing_text(2, 5), "Changing capture times 2 of 5 …");
+        assert_eq!(capture_changed_text(1), "Capture time changed for 1 image");
+        assert_eq!(capture_changed_text(4), "Capture time changed for 4 images");
+        assert_eq!(capture_written_count_text(0, 1), "0 of 1 image changed");
+        assert_eq!(capture_written_count_text(1, 1), "1 of 1 image changed");
+        assert_eq!(capture_written_count_text(3, 5), "3 of 5 images changed");
+        assert_eq!(already_right_text(1), "1 image was already right");
+        assert_eq!(already_right_text(2), "2 images were already right");
+    }
+
+    #[test]
+    fn summary_notice_lines_name_the_file_and_the_notice() {
+        assert_eq!(
+            capture_notice_line_text("a.jpg", &WriteNotice::DigestNotWritten),
+            "a.jpg: No new IIM checksum was written, because IIM and XMP still differ"
+        );
+        assert_eq!(
+            capture_notice_line_text(
+                "b.ARW",
+                &WriteNotice::Truncated {
+                    property: "Iptc4xmpCore:Location".into()
+                }
+            ),
+            "b.ARW: Sublocation was truncated in IIM; XMP has the whole text"
+        );
+    }
+
+    #[test]
+    fn summary_window_labels() {
+        use super::{CaptureSummaryText::*, capture_summary_text};
+
+        for (text, expected) in [
+            (Title, "Capture Times Changed"),
+            (TryAgain, "Try Again"),
+            (Ok, "OK"),
+            (
+                WaitForWrites,
+                "Wait until the other metadata writes are done",
+            ),
+        ] {
+            assert_eq!(capture_summary_text(text), expected);
         }
     }
 }

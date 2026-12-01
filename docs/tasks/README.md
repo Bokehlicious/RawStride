@@ -89,7 +89,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T389](T389-capture-shift-summary.md) | ADR 0020 C5: the capture-time batch's status line, summary and Try Again | Open | Opus |
 | [T378](T378-style-lab-debug-window.md) | ADR 0017 U18: the Style Lab, a window in the debug build only | Blocked: waits for ADR 0020 C5 | Opus |
 
 ## Writing a task (owner and reviewer)

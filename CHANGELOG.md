@@ -39,6 +39,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Info, in the inspector and the preview, shows the camera's Serial Number after Camera when the
   file has one, and the filter's Camera tells two bodies of the same model apart by the number in
   parentheses, for example "FUJIFILM X-T30 (9BQ04387)".
+- Image ▸ Adjust Capture Time… corrects the capture time of the chosen images, for one camera or
+  several: by a shift, or from the known time of the current image, with an optional time zone. A
+  list shows the old and new times before anything is written, the changes run in the background,
+  and a summary names the images that were not changed, with Try Again for those that failed. It
+  needs ExifTool.
 
 ### Changed
 

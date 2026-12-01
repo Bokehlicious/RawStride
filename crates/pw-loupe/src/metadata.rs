@@ -387,8 +387,6 @@ impl CaptureOutcome {
 }
 
 pub(crate) struct CaptureBatchDone {
-    // T389 uses the total in the summary.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub total: usize,
     pub outcomes: Vec<(PathBuf, CaptureTimeChange, CaptureOutcome)>,
 }
