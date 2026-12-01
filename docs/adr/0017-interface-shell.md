@@ -881,6 +881,42 @@ build only, so a user never sees it.
 literals in its own window function, not texts under `docs/tasks/README.md` rule 13, since the
 window is never in a release build.
 
+### 6.9 Questions of step U19 (U19-Q1–U19-Q4 and U19-Q6's values chosen by the owner in the Style Lab, 2026-12-01; U19-Q5, U19-Q7–U19-Q9 and U19-Q6's cell under the pointer awaiting the owner)
+
+Written after U18's hand check (2026-12-01), from §6.8's six changes. A value the Style Lab can
+set is given as the lab's Copy Values writes it (`dark.panel: grey(0x1b)`); today's value follows
+in brackets. What the lab cannot show (new drawing: a cell under the pointer, a bolder font, the
+inspector's grid, icons) is marked **sketch first**: the reviewer shows a sketch before that
+question is answered (§6.8). Every colour was checked against the palette's contrast pairs
+(`text_pairs`, `non_text_pairs`: text 4.5:1, borders of fields and the accent 3:1).
+
+**The owner, 2026-12-01, in the Style Lab:** the reviewer's proposals were set in the lab
+(`cargo run`, Ctrl+Shift+F12) and the owner adjusted them by eye; the values below are the
+owner's, from the lab's Copy Values. The owner found the new look "quite OK" in egui, so U19 is
+built in egui and ADR 0034's Slint test (P0) is not done before it. The owner did not like the
+cell almost gone into the background (the reviewer's first proposal, `image.cell: grey(0x1c)`):
+the thumbnails' squares must show. The owner's soft borders do not reach 3:1, so the owner chose
+to split them (U19-Q3).
+
+Edge cases (`docs/tasks/README.md`): one image or a batch, the import, a file without a value and
+a write that fails do not apply: U19 changes only how the program's own parts are drawn, never
+an image's pixels, a file or `settings.txt` (no key added, moved or renamed). The image area keeps
+one look in both themes (U1-Q4). A thumbnail without a preview, a failed one and a rejected
+(dimmed) one keep their texts and dimming on the new cell, and their text meets 4.5:1 on it.
+Nothing new can go wrong for the user.
+
+| # | Question | Proposal |
+|---|---|---|
+| U19-Q1 | The dark theme's surfaces | *Chosen by the owner in the lab, 2026-12-01.* A darker program: `image.background: grey(0x14)` (0x20), `dark.panel: grey(0x1b)` (0x26), `dark.card: grey(0x23)` (0x2e), `dark.extreme: grey(0x12)` (0x1a; fields and the bands). Text, weak text, warning, error and the accent as a link all keep 4.5:1 on them (the link 5.4:1 on the panel). The light theme's surfaces stay as they are |
+| U19-Q2 | The dark theme's buttons | *Chosen by the owner in the lab, 2026-12-01.* `dark.inactive: grey(0x2c)` (0x3a), `dark.hovered: grey(0x36)` (0x46), `dark.active: grey(0x40)` (0x52). Text on them keeps 4.5:1. Text, weak text, accent, selection, warning and error stay as they are in both themes |
+| U19-Q3 | Borders: soft, and 3:1 on fields | *Decided by the owner, 2026-12-01.* The palette's `border` becomes the owner's soft border, `dark.border: grey(0x3c)` (0x78), `light.border: grey(0xd8)` (0x8a), on buttons, drop-downs, lists, separators, windows and the Settings cards; these are known by their text and fill, so the soft border has no contrast pair. A new palette field **`field_border`** frames the controls whose border is the only thing that shows where they are: **text fields, check boxes and radio buttons**, at 3:1 on the panel, the card and a field: `dark.field_border: grey(0x70)` (0x6d is the least that reaches it), `light.field_border: grey(0x8a)` (today's border; 0x8c is the most). The 3:1 pairs of `non_text_pairs` move from `border` to `field_border`. egui draws a text field's and a check box's frame with the same widget stroke as a button, so the task sets `field_border` where those are drawn (or through one shared helper), not by a second global style; the hover and pressed states keep their accent border and the keyboard focus outline is unchanged. The Style Lab gets `field_border` in both themes (39 lines from Copy Values). §6.8's (3) and (6), buttons without a border at rest in the two bars, are dropped: the owner kept a soft border at `border_width: 1.0` |
+| U19-Q4 | Corners and spacing | *Chosen by the owner in the lab, 2026-12-01.* `corner_radius: 4` (6), the same as the Settings cards; `item_spacing: vec2(8.0, 6.0)` (8.0, 3.0), `button_padding: vec2(10.0, 5.0)` (8.0, 2.0). Applies to the whole program; the hand check goes through every window (Settings, the metadata window, the shift window, the dialogs), since rows grow by about 3 points and buttons by about 6 |
+| U19-Q5 | The bands' weight (**sketch first**) | The band titles (U17-Q1, U17-Q10: the library, the inspector and the preview's right column) in **Inter SemiBold**, at the size they have today; every other text stays Inter Regular. One more bundled font file, `Inter-SemiBold.ttf` (about 0.3 MB), from the same family and under the same SIL Open Font License 1.1 as Inter Regular, approved under U16-Q6 and checked against `GPL-3.0-or-later` with the owner (ADR 0002; GR10); its licence text is the same file `Inter-LICENSE.txt`. The band's fill stays the palette's `extreme` (U19-Q1). Not proposed: egui's `strong()` (only a lighter colour) or drawing a text twice (blurred edges) |
+| U19-Q6 | The contact sheet's cells | *Values chosen by the owner in the lab, 2026-12-01.* The square behind each thumbnail stays, softer: `image.cell: grey(0x26)` (0x40) on the background `grey(0x14)` (U19-Q1); file names and the no-preview and error texts on it 8.1:1. A marked cell's frame is wider, `marked_width: 3.0` (2.0), and the current cell's inner frame too; the marked frame keeps 5.8:1 on the background. `image.marked_fill` stays as it is. The stars and the colour label stay as today; the compare's frames stay 2.0 (T378). **Proposed, sketch first, new drawing:** the cell under the pointer is drawn in `grey(0x32)`, a step lighter than `cell`, so the sheet answers the pointer; text on it 6.9:1 |
+| U19-Q7 | The inspector's layout (**sketch first**) | In the Info section (the inspector and the preview's right column, both `draw_exif_rows`) and the Metadata section's values, **label and value on one row**: a grid of two columns, the label in the weak text colour on the left, as wide as the longest label but at most 40 % of the column, the value on the right, wrapping inside its own column. When the column is narrower than about 240 points, a row falls back to today's label above value. A value's tooltip stays. The Metadata section's conflicts (warning colour, each value with its origin) and its notices keep today's layout, since they are sentences, not label and value. The rows keep their order |
+| U19-Q8 | The icons (**sketch first**) | **Drawn by RawStride's own code** (shapes in egui's painter, U17-Q5), not a font: no file, no licence check, and the shapes scale sharply at 100 % and 200 %. A font of icons would need a file and ADR 0002's check, and its icons would not be RawStride's own (`docs/clean-room.md`). The icons: a folder, a fixed drive, a removable drive or card, a network drive and an optical drive, in the library tree, Favorites and Recent (U17-Q3's rows). One colour, the weak text grey, dimmed with the row; the owner may choose a muted yellow for folders instead (U17-Q5). The computer (This PC) and the Desktop come with U17-Q4, which stays postponed with U17-Q6 and U17-Q7. The command bar keeps text buttons |
+| U19-Q9 | Order and tasks | Four tasks in `pw-loupe`, one after the other, as §6.8 proposes: **(a)** U19-Q1–Q5 (`shell.rs`, the bars in `main.rs`, the font file); **(b)** U19-Q6 (`paint_cell` and its callers); **(c)** U19-Q7 (`draw_exif_rows`, `draw_inspector_metadata`); **(d)** U19-Q8 (the icons, tested to draw inside their square at 100 % and 200 %). In (a) and (b) the Style Lab's defaults follow the new values (`LabValues::default()`'s corner radius, border width, marked width and spacing are written out there, not read from `palette_today`), so the lab and Reset start from the new look; the contrast pairs are updated (U19-Q3) and keep their limits, 4.5:1 and 3:1. The owner takes a short look after each task, and U19's hand check, in both themes, after (d). No `latency.ps1` (no image is drawn differently). Each task's Done adds a line to `CHANGELOG.md` (Changed) |
+
 ## 7. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown, `latency.ps1`.
