@@ -8,6 +8,41 @@ use pw_metadata::write_plan::WriteNotice;
 use crate::capture_shift::{CameraKey, KnownTimeBlock, SerialPart, ShiftParts, ZoneError};
 use crate::info_panel::{Language, property_label};
 
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureWindowText {
+    Title,
+    Shift,
+    KnownTime,
+    Forwards,
+    Backwards,
+    Days,
+    Hours,
+    Minutes,
+    Seconds,
+    Zone,
+    ZoneHint,
+    Apply,
+    Cancel,
+}
+
+pub fn capture_window_text(text: CaptureWindowText) -> &'static str {
+    match text {
+        CaptureWindowText::Title => "Adjust Capture Time",
+        CaptureWindowText::Shift => "Shift",
+        CaptureWindowText::KnownTime => "Known time",
+        CaptureWindowText::Forwards => "Forwards",
+        CaptureWindowText::Backwards => "Backwards",
+        CaptureWindowText::Days => "Days",
+        CaptureWindowText::Hours => "Hours",
+        CaptureWindowText::Minutes => "Minutes",
+        CaptureWindowText::Seconds => "Seconds",
+        CaptureWindowText::Zone => "Time zone",
+        CaptureWindowText::ZoneHint => "for example +02:00",
+        CaptureWindowText::Apply => "Apply",
+        CaptureWindowText::Cancel => "Cancel",
+    }
+}
+
 /// A local time in Exif form as the window shows it; any other text as it is.
 pub fn shown_time_text(exif_local: &str) -> String {
     let shape = b"0000:00:00 00:00:00";
@@ -293,6 +328,29 @@ pub fn capture_notice_text(notice: &WriteNotice) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_window_labels() {
+        use super::{CaptureWindowText::*, capture_window_text};
+
+        for (text, expected) in [
+            (Title, "Adjust Capture Time"),
+            (Shift, "Shift"),
+            (KnownTime, "Known time"),
+            (Forwards, "Forwards"),
+            (Backwards, "Backwards"),
+            (Days, "Days"),
+            (Hours, "Hours"),
+            (Minutes, "Minutes"),
+            (Seconds, "Seconds"),
+            (Zone, "Time zone"),
+            (ZoneHint, "for example +02:00"),
+            (Apply, "Apply"),
+            (Cancel, "Cancel"),
+        ] {
+            assert_eq!(capture_window_text(text), expected);
+        }
+    }
+
     use std::path::PathBuf;
 
     use pw_metadata::safe_write::Stage;

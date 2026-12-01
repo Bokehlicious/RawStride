@@ -807,6 +807,9 @@ pub enum Command {
     /// The target images turned 90° clockwise (Image ▸ Rotate Right, Ctrl+→; ADR 0024 §2.1, O-Q1,
     /// T237).
     RotateRight,
+    /// The capture time of the target images corrected in a window (Image ▸ Adjust Capture Time…;
+    /// ADR 0020 C5-Q1, T388).
+    AdjustCaptureTime,
     ToggleMode,
     /// The target images and their companion files sent to the Recycle Bin after a confirmation
     /// (Image ▸ Delete to Recycle Bin, Delete; ADR 0018 §2.1, B4, T189).
@@ -1226,6 +1229,7 @@ pub const MENUS: &[Menu] = &[
             MenuEntry::Separator,
             item(Command::RotateLeft, ctrl(Key::ArrowLeft)),
             item(Command::RotateRight, ctrl(Key::ArrowRight)),
+            item(Command::AdjustCaptureTime, None),
             MenuEntry::Separator,
             item(Command::ToggleMode, plain(Key::R)),
             MenuEntry::Separator,
@@ -2168,12 +2172,12 @@ mod tests {
     /// before the separator above RAW ↔ JPEG. The rotate items act in both views and are not in
     /// the right-click menu (ADR 0024 §2.1, O-Q1, T237).
     #[test]
-    fn the_image_menu_begins_with_rating_and_label_then_the_rotate_items() {
+    fn the_image_menu_begins_with_rating_and_label_then_rotate_and_capture_time() {
         let Some(image) = MENUS.iter().find(|menu| menu.kind == MenuKind::Image) else {
             panic!("there is an Image menu");
         };
         assert_eq!(
-            image.entries.get(..10),
+            image.entries.get(..11),
             Some(
                 &[
                     MenuEntry::Submenu(SubmenuKind::Rating, RATING_ITEMS),
@@ -2184,6 +2188,7 @@ mod tests {
                     MenuEntry::Separator,
                     item(Command::RotateLeft, ctrl(Key::ArrowLeft)),
                     item(Command::RotateRight, ctrl(Key::ArrowRight)),
+                    item(Command::AdjustCaptureTime, None),
                     MenuEntry::Separator,
                     item(Command::ToggleMode, plain(Key::R)),
                 ][..]
@@ -2191,12 +2196,17 @@ mod tests {
         );
         assert_eq!(Command::RotateLeft.acts_in(), Where::Both);
         assert_eq!(Command::RotateRight.acts_in(), Where::Both);
+        assert_eq!(Command::AdjustCaptureTime.acts_in(), Where::Both);
+        assert_eq!(
+            crate::KeyAction::of_command(Command::AdjustCaptureTime),
+            None
+        );
         for entry in IMAGE_CONTEXT_MENU {
             if let MenuEntry::Item(menu_item) = entry {
                 assert!(
                     !matches!(
                         menu_item.command,
-                        Command::RotateLeft | Command::RotateRight
+                        Command::RotateLeft | Command::RotateRight | Command::AdjustCaptureTime
                     ),
                     "{menu_item:?} is in the right-click menu"
                 );

@@ -1458,8 +1458,6 @@ impl MetadataCache {
         self.editor.batch.is_some() || self.capture_batch.is_some()
     }
 
-    // T388 starts the batch from the Adjust Capture Time window.
-    #[cfg_attr(not(test), allow(dead_code))]
     /// Sends these absolute paths and fixed capture-time changes in the given order, as the
     /// worker's queue takes them. The editor's single write can run alongside this batch.
     pub fn start_capture_batch(
@@ -1487,7 +1485,6 @@ impl MetadataCache {
     }
 
     // T389 shows this progress in the status line.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn capture_batch_progress(&self) -> Option<(usize, usize)> {
         self.capture_batch.as_ref().map(|batch| {
             let total = batch.rows.len();

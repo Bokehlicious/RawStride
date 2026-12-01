@@ -1,4 +1,4 @@
-# T389. ADR 0020 C5: the capture-time batch's status line, summary and Try Again — Blocked: waits for T388
+# T389. ADR 0020 C5: the capture-time batch's status line, summary and Try Again — Open
 
 - **Why:** ADR 0020 C5-Q6, C5-Q9, C5-Q10 and C5-Q12 (§3.5, the owner, 2026-12-01), C-Q10 and §2.7.
   While T386's batch runs the status line shows its progress; when it ends, the user gets either one
@@ -113,3 +113,4 @@
 | 2026-12-01 | Blocked | Cold read: `capture_summary.rs` is a binary module (`metadata.rs`'s types are not in the library), `lib.rs` taken off the list; T386's outcome keeps the report, so `capture_report_text` takes it directly; the notice line, the status texts and the tooltip named as functions; the status line's two places named; the summary is a modal with its own key branch, in `other_dialog_open`, shown when no other dialog is; Try Again greyed while a batch runs, stays open on refusal; `capture_left_out` (T388) taken with `capture_done`; file names defined |
 | 2026-12-01 | Blocked | Chain review (in T386's log): "Apply to All Marked" greyed while a capture batch runs (point 5, test 5); the frame order after T387 and the dead-code attributes removed (point 6) |
 | 2026-12-01 | Blocked | T390's chain review: `metadata.rs` on the list for point 6's attribute only; `capture_batch_progress`'s attribute is removed in T388 |
+| 2026-12-01 | Open | T388 Done; the change-log line for C5 is written at this task's Done |

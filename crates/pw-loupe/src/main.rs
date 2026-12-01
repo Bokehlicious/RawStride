@@ -81,6 +81,14 @@ use pw_loupe::{
     status_line_text, submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
+    CaptureLeftOut, CaptureWindow, CaptureWindowText, ReadyShift, SHIFT_LIST_LIMIT, ShiftImage,
+    camera_group_text, capture_window_text, date_created_rule_text, image_files_changed_text,
+    known_time_block_text, known_time_error_text, more_rows_text, no_time_count_text,
+    out_of_range_text, parse_known_time, parse_shift_field, parse_zone, reading_capture_times_text,
+    shared_sidecar_text, shift_count_text, shift_field_error_text, shift_parts, shift_row_text,
+    shift_text, unchosen_partners_text, unsupported_count_text, zone_error_text,
+};
+use pw_loupe::{
     CaptureRead, CaptureReader, SORT_KEYS, SortFollow, SortKey, SortOrder, modified_time,
     read_order, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
     sorting_text,
@@ -461,6 +469,58 @@ struct FilterWindowState {
     index: usize,
     folder: Option<PathBuf>,
     escape: bool,
+}
+
+struct CaptureDialog {
+    window: CaptureWindow,
+    index: usize,
+    folder: Option<PathBuf>,
+    focus_cancel: bool,
+    escape: bool,
+}
+
+impl CaptureDialog {
+    fn tab_matches(&self, tabs: &Tabs) -> bool {
+        tabs.active_index() == self.index
+            && tabs.active().is_some_and(|tab| tab.folder == self.folder)
+    }
+
+    fn refresh(&mut self, tab: &Tab) {
+        let listed: HashSet<_> = tab.files.iter().map(PathBuf::as_path).collect();
+        self.window.refresh(&tab.files, |path| {
+            if !listed.contains(path) {
+                return None;
+            }
+            let camera = tab.filter_values.camera(path);
+            let (make, model, serial_number) = camera.unwrap_or_default();
+            Some(ShiftImage {
+                path: path.to_owned(),
+                // The camera can be gone while the embedded time is kept (Reload Folder).
+                read: tab.capture.is_read(path) && camera.is_some(),
+                time: tab.capture.get(path).cloned(),
+                make: make.map(str::to_owned),
+                model: model.map(str::to_owned),
+                serial_number: serial_number.map(str::to_owned),
+            })
+        });
+    }
+}
+
+/// The images of `chosen` to ask the capture reader for when the capture-time window opens: the
+/// embedded time not read or the camera not kept, except those in flight (T388).
+fn capture_window_requests(
+    tab: &Tab,
+    chosen: &[PathBuf],
+    in_flight: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    chosen
+        .iter()
+        .filter(|path| {
+            !in_flight.contains(*path)
+                && (!tab.capture.embedded_read(path) || tab.filter_values.camera(path).is_none())
+        })
+        .cloned()
+        .collect()
 }
 
 /// Whether the filter window opens (an active tab, no dialog), and whether the preview goes back
@@ -1851,6 +1911,11 @@ struct Loupe {
     /// answer has not come back.
     capture_reader: CaptureReader,
     capture_reads: EmbeddedCaptureReads,
+    capture_read_arrived: bool,
+    capture_window: Option<CaptureDialog>,
+    // T389 shows these exclusions in the batch summary.
+    #[allow(dead_code)]
+    capture_left_out: Option<CaptureLeftOut>,
     // T389 shows the most recent batch result.
     #[cfg_attr(not(test), allow(dead_code))]
     capture_done: Option<CaptureBatchDone>,
@@ -3034,6 +3099,7 @@ impl Loupe {
     fn record_capture(&mut self, read: CaptureRead) {
         self.tabs
             .record_capture(&read.path, read.time, read.exif.as_ref());
+        self.capture_read_arrived = true;
         self.exif_arrived |= self.tabs.active().is_some_and(|tab| {
             tab.meta_filter.needs(Group::Exif) && tab.files.contains(&read.path)
         });
@@ -3041,7 +3107,10 @@ impl Loupe {
 
     /// Delivers XMP capture reads from the metadata worker to sorting and filtering (ADR 0020 C2).
     fn follow_capture_reads(&mut self) {
-        self.exif_arrived |= deliver_capture_reads(&mut self.tabs, &mut self.metadata);
+        if let Some(exif_needed) = deliver_capture_reads(&mut self.tabs, &mut self.metadata) {
+            self.exif_arrived |= exif_needed;
+            self.capture_read_arrived = true;
+        }
     }
 
     fn follow_capture_answers(&mut self) {
@@ -3055,8 +3124,6 @@ impl Loupe {
         }
     }
 
-    // T388 also uses this to gate the menu item and Apply.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn capture_rereads_in_flight(&self) -> bool {
         self.capture_reads
             .rereads_in_flight(self.metadata.capture_rereads_pending())
@@ -3655,6 +3722,8 @@ impl Loupe {
     fn follow_relisted_active(&mut self, relisted: &Relisted) -> Option<String> {
         let mut error = None;
         if !relisted.gone.is_empty() {
+            // A vanished image may never get an XMP answer. It now counts as read without a time.
+            self.capture_read_arrived = true;
             match resolve_paths(&relisted.gone) {
                 Ok(gone) => self.metadata.forget_deleted(&gone),
                 Err(text) => error = Some(text),
@@ -6701,7 +6770,7 @@ impl Loupe {
     }
 
     /// Whether a dialog holds the program: the metadata window (modal, D16), the template window
-    /// (modal, T293), the filter window (modal, T344), the settings window, a shown import
+    /// (modal, T293), the filter and capture-time windows, the settings window, a shown import
     /// dialog, the question of "Open in {name}" above 100 images (T202), or the confirmation of a
     /// delete (T189), the last two also while they wait for another dialog to close.
     fn dialog_open(&self) -> bool {
@@ -6709,13 +6778,14 @@ impl Loupe {
     }
 
     /// Whether a dialog other than the confirmation of a delete is open: the metadata window, the
-    /// template window (T293), the filter window (T344), the settings window, a shown import
+    /// template window (T293), the filter and capture-time windows, the settings window, a shown import
     /// dialog, or the question of "Open in {name}" (its step `Confirming`, T202). The
     /// confirmation waits while one is (T189).
     fn other_dialog_open(&self) -> bool {
         self.metadata_window.is_some()
             || self.template_window.is_some()
             || self.filter_window.is_some()
+            || self.capture_window.is_some()
             || self.settings_window.is_some()
             || (self.import_dialog.is_some() && !self.import_hidden)
             || matches!(self.open, OpenStep::Confirming(_))
@@ -6723,7 +6793,7 @@ impl Loupe {
 
     /// Whether the question of "Open in {name}" is shown this frame (ADR 0019 §2.5, T202): the
     /// step is `Confirming` and neither the metadata window, the template window (T293), the
-    /// filter window (T344), the settings window nor a shown import dialog is open. Written out
+    /// filter or capture-time window, the settings window nor a shown import dialog is open. Written out
     /// on its own: `other_dialog_open` is true while the
     /// question itself is `Confirming`. Unlike the delete's, it does not depend on the active tab
     /// (the request holds its own paths).
@@ -6732,6 +6802,7 @@ impl Loupe {
             && self.metadata_window.is_none()
             && self.template_window.is_none()
             && self.filter_window.is_none()
+            && self.capture_window.is_none()
             && self.settings_window.is_none()
             && !(self.import_dialog.is_some() && !self.import_hidden)
     }
@@ -8363,6 +8434,8 @@ impl Loupe {
             }
             active |= is_active;
         }
+        // An image moved or deleted counts as read for the capture-time window.
+        self.capture_read_arrived |= active;
         (active, errors)
     }
 
@@ -8425,7 +8498,7 @@ impl Loupe {
                     },
                     None => None,
                 };
-                relist_tab(
+                let relisted = relist_tab(
                     tab,
                     listed,
                     tab_current.as_deref(),
@@ -8435,6 +8508,7 @@ impl Loupe {
                     &rating_of,
                     &modified_time,
                 );
+                self.capture_read_arrived |= is_active(folder) && !relisted.gone.is_empty();
             }
         }
         (active, errors)
@@ -9273,6 +9347,125 @@ impl Loupe {
         self.scroll_request = self.tabs.active().and_then(Tab::position);
     }
 
+    fn capture_batch_available(&self) -> bool {
+        !self.metadata.batch_running() && !self.capture_rereads_in_flight()
+    }
+
+    fn open_capture_window(&mut self) {
+        let paths = self.key_targets();
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let Some(reference) = tab.files.get(tab.current) else {
+            return;
+        };
+        let wanted = capture_window_requests(tab, &paths, &self.capture_reads.capture_in_flight);
+        let mut dialog = CaptureDialog {
+            window: CaptureWindow::new(paths, reference.clone()),
+            index: self.tabs.active_index(),
+            folder: tab.folder.clone(),
+            focus_cancel: true,
+            escape: false,
+        };
+        self.capture_read_arrived = false;
+        self.request_captures(wanted);
+        if let Some(tab) = self.tabs.active() {
+            dialog.refresh(tab);
+        }
+        self.capture_window = Some(dialog);
+    }
+
+    fn draw_capture_window(&mut self, ctx: &egui::Context) {
+        use CaptureWindowText as Text;
+
+        let arrived = std::mem::take(&mut self.capture_read_arrived);
+        let batch_available = self.capture_batch_available();
+        let Some(dialog) = &mut self.capture_window else {
+            return;
+        };
+        let Some(tab) = self
+            .tabs
+            .active()
+            .filter(|_| dialog.tab_matches(&self.tabs))
+        else {
+            self.capture_window = None;
+            return;
+        };
+        if arrived && dialog.window.reading().is_some() {
+            dialog.refresh(tab);
+        }
+        let reading = dialog.window.reading();
+        if reading.is_some() {
+            ctx.request_repaint_after(CAPTURE_POLL_INTERVAL);
+        }
+        let focus_cancel = std::mem::take(&mut dialog.focus_cancel);
+        let screen = ctx.content_rect();
+        let modal = egui::Modal::new(egui::Id::unique("capture-time-adjustment")).show(ctx, |ui| {
+            ui.set_max_width((screen.width() * 0.9).min(540.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.heading(capture_window_text(Text::Title));
+            if let Some((read, total)) = reading {
+                ui.label(reading_capture_times_text(read, total));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(screen.height() * 0.75)
+                    .show(ui, |ui| {
+                        draw_capture_inputs(ui, &mut dialog.window);
+                        if let Some(plan) = dialog.window.preview() {
+                            draw_capture_plan(ui, plan);
+                        }
+                    });
+            }
+            ui.add_space(PANEL_ROW_SPACING);
+            ui.horizontal_wrapped(|ui| {
+                let apply = reading.is_none()
+                    && ui
+                        .add_enabled(
+                            batch_available && dialog.window.can_apply(),
+                            egui::Button::new(capture_window_text(Text::Apply)),
+                        )
+                        .clicked();
+                // A fixed id: Apply, shown when the reads are done, would change an automatic one
+                // and the button would lose the focus.
+                let cancel = ui
+                    .scope_builder(
+                        egui::UiBuilder::new().scope_id(egui::Id::unique("capture-time-cancel")),
+                        |ui| ui.button(capture_window_text(Text::Cancel)),
+                    )
+                    .inner;
+                if focus_cancel {
+                    cancel.request_focus();
+                }
+                (apply, cancel.clicked())
+            })
+            .inner
+        });
+        let (apply, cancel) = modal.inner;
+        let dismiss = modal.should_close();
+        if dialog.escape || cancel || dismiss {
+            self.capture_window = None;
+        } else if apply && let Some(mut submission) = dialog.window.apply() {
+            match std::env::current_dir() {
+                Ok(cwd) => {
+                    for (path, _) in &mut submission.rows {
+                        *path = resolve_path(&cwd, path);
+                    }
+                    if self
+                        .metadata
+                        .start_capture_batch(submission.rows, &mut self.metadata_worker)
+                    {
+                        self.capture_left_out = Some(submission.left_out);
+                        self.capture_window = None;
+                    }
+                }
+                Err(error) => {
+                    self.message = Some(path_resolution_error_text(&error.to_string()));
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
     /// Whether a menu item can be chosen now (a disabled item is shown, not hidden).
     fn command_enabled(&self, command: Command) -> bool {
         let tab = self.tabs.active();
@@ -9298,6 +9491,9 @@ impl Loupe {
             | Command::ClearLabel
             | Command::RotateLeft
             | Command::RotateRight => tab.is_some_and(|tab| tab.position().is_some()),
+            Command::AdjustCaptureTime => {
+                self.capture_batch_available() && !self.key_targets().is_empty()
+            }
             // Greyed while the setting is off (U9-Q6, T174).
             Command::MovePicked => {
                 self.settings.shell.move_to_subfolders
@@ -9428,6 +9624,7 @@ impl Loupe {
             Command::ClearLabel => self.rate_from_menu(RatingKey::ClearLabel),
             Command::RotateLeft => self.rotate(ctx, false),
             Command::RotateRight => self.rotate(ctx, true),
+            Command::AdjustCaptureTime => self.open_capture_window(),
             Command::ToggleMode => self.act(Action::ToggleMode, None),
             Command::DeleteToRecycleBin => self.delete_images(),
             Command::DeleteRejected => self.delete_rejected(),
@@ -10303,7 +10500,11 @@ impl Loupe {
                         )
                     })
                 });
-                if pointer_in_column && !ctx.egui_wants_keyboard_input() && reload_pressed {
+                if self.capture_window.is_none()
+                    && pointer_in_column
+                    && !ctx.egui_wants_keyboard_input()
+                    && reload_pressed
+                {
                     library_actions.push(LibraryAction::Refresh);
                     // The central area is drawn after this column: its key loop leaves this F5
                     // to the library (T242).
@@ -10486,6 +10687,7 @@ impl Loupe {
         if let Some(path) = dropped
             && self.metadata_window.is_none()
             && self.filter_window.is_none()
+            && self.capture_window.is_none()
             && !matches!(self.delete, DeleteStep::Confirming(_))
             && !matches!(self.open, OpenStep::Confirming(_))
         {
@@ -10573,6 +10775,13 @@ impl Loupe {
         let mut start_import = false;
         let search_took_key = std::mem::take(&mut self.search_took_key);
         for (key, ctrl, shift, alt, repeat) in key_actions {
+            if let Some(window) = &mut self.capture_window {
+                if key == egui::Key::Escape {
+                    window.escape = true;
+                }
+                // The widgets take their own keys; none go to the tab or image.
+                continue;
+            }
             if let Some(window) = &mut self.filter_window {
                 // An open combo box takes Escape through egui's popup handling.
                 if key == egui::Key::Escape && !ctrl && !alt && !egui::Popup::is_any_open(&ctx) {
@@ -10782,9 +10991,9 @@ impl Loupe {
                     .sum();
                 (wheel, input.pointer.hover_pos())
             });
-            // Not behind the metadata window, the confirmation of a delete (T189 point 4) or the
-            // question of "Open in {name}" (T202).
+            // These dialogs also block the raw wheel events, which bypass egui's modal layer.
             if self.metadata_window.is_none()
+                && self.capture_window.is_none()
                 && !self.delete_window_shown()
                 && !self.open_window_shown()
                 && pointer.is_some_and(|pointer| rect.contains(pointer))
@@ -13115,6 +13324,135 @@ fn draw_choice_list(ui: &mut egui::Ui, form: &mut EditorForm, field: EditorField
     }
 }
 
+fn draw_capture_inputs(ui: &mut egui::Ui, window: &mut CaptureWindow) {
+    use CaptureWindowText as Text;
+
+    let mut inputs = window.inputs().clone();
+    for group in window.groups() {
+        let mut ticked = !inputs.unticked.contains(&group.key);
+        if ui
+            .checkbox(&mut ticked, camera_group_text(&group.key, group.count))
+            .changed()
+        {
+            if ticked {
+                inputs.unticked.retain(|key| key != &group.key);
+            } else {
+                inputs.unticked.push(group.key.clone());
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(
+            &mut inputs.use_known_time,
+            false,
+            capture_window_text(Text::Shift),
+        );
+        ui.radio_value(
+            &mut inputs.use_known_time,
+            true,
+            capture_window_text(Text::KnownTime),
+        );
+    });
+    if inputs.use_known_time {
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(capture_window_text(Text::KnownTime));
+            ui.add(egui::TextEdit::singleline(&mut inputs.known_time).desired_width(170.0))
+                .labelled_by(label.id);
+            if window.reference_block().is_none() && parse_known_time(&inputs.known_time).is_none()
+            {
+                ui.label(known_time_error_text());
+            }
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(
+                &mut inputs.backwards,
+                false,
+                capture_window_text(Text::Forwards),
+            );
+            ui.radio_value(
+                &mut inputs.backwards,
+                true,
+                capture_window_text(Text::Backwards),
+            );
+        });
+        for (field, text) in inputs.shift_fields.iter_mut().zip([
+            Text::Days,
+            Text::Hours,
+            Text::Minutes,
+            Text::Seconds,
+        ]) {
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(capture_window_text(text));
+                ui.add(egui::TextEdit::singleline(field).desired_width(85.0))
+                    .labelled_by(label.id);
+                if parse_shift_field(field).is_none() {
+                    ui.label(shift_field_error_text());
+                }
+            });
+        }
+    }
+    if let Some(block) = window.reference_block() {
+        ui.label(known_time_block_text(block));
+    } else if let Some(shift) = window.shift() {
+        ui.label(shift_text(&shift_parts(shift)));
+    }
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(capture_window_text(Text::Zone));
+        ui.add(
+            egui::TextEdit::singleline(&mut inputs.zone)
+                .desired_width(170.0)
+                .hint_text(capture_window_text(Text::ZoneHint)),
+        )
+        .labelled_by(label.id);
+        if let Err(error) = parse_zone(&inputs.zone) {
+            ui.label(zone_error_text(&error));
+        }
+    });
+    if window.update_inputs(inputs) {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn draw_capture_plan(ui: &mut egui::Ui, plan: &ReadyShift) {
+    ui.add_space(PANEL_ROW_SPACING);
+    for row in plan.rows.iter().take(SHIFT_LIST_LIMIT) {
+        ui.label(shift_row_text(
+            &image_name(&row.path),
+            row.old.as_str(),
+            row.new.as_str(),
+            row.change.zone_minutes,
+        ));
+    }
+    if plan.rows.len() > SHIFT_LIST_LIMIT {
+        ui.label(more_rows_text(plan.rows.len() - SHIFT_LIST_LIMIT));
+    }
+    if plan.no_time > 0 {
+        ui.label(no_time_count_text(plan.no_time));
+    }
+    if plan.unsupported > 0 {
+        ui.label(unsupported_count_text(plan.unsupported));
+    }
+    for path in &plan.shared_sidecar {
+        ui.label(shared_sidecar_text(&image_name(path)));
+    }
+    for path in &plan.out_of_range {
+        ui.label(out_of_range_text(&image_name(path)));
+    }
+    ui.label(shift_count_text(
+        plan.rows.len(),
+        plan.sidecars,
+        plan.image_files,
+    ));
+    if plan.image_files > 0 {
+        ui.label(image_files_changed_text());
+    }
+    ui.label(date_created_rule_text());
+    if plan.unchosen_partners > 0 {
+        ui.label(unchosen_partners_text(plan.unchosen_partners));
+    }
+}
+
 /// One path as `resolve_paths` resolves it: a relative path is taken from `cwd`, an absolute one
 /// stays as it is.
 fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
@@ -13634,18 +13972,21 @@ fn disk_change_text(relisted: &Relisted) -> Option<String> {
     }
 }
 
-fn deliver_capture_reads(tabs: &mut Tabs, metadata: &mut MetadataCache) -> bool {
+/// Returns whether the active filter needs updating, or `None` if no reads arrived.
+fn deliver_capture_reads(tabs: &mut Tabs, metadata: &mut MetadataCache) -> Option<bool> {
     let reads = metadata.take_capture_reads();
     if reads.is_empty() {
-        return false;
+        return None;
     }
     let cwd = std::env::current_dir().ok();
-    tabs.record_xmp_captures(
-        cwd.as_deref(),
-        reads
-            .into_iter()
-            .map(|(path, time)| (path, time.as_deref().and_then(CaptureTime::parse)))
-            .collect(),
+    Some(
+        tabs.record_xmp_captures(
+            cwd.as_deref(),
+            reads
+                .into_iter()
+                .map(|(path, time)| (path, time.as_deref().and_then(CaptureTime::parse)))
+                .collect(),
+        ),
     )
 }
 
@@ -15571,6 +15912,7 @@ impl eframe::App for Loupe {
         self.draw_metadata_window(&ctx);
         self.draw_template_window(&ctx);
         self.draw_filter_window(&ctx);
+        self.draw_capture_window(&ctx);
         self.draw_delete_window(&ctx);
         self.draw_open_window(&ctx);
         if !commands.is_empty() {
@@ -15592,6 +15934,9 @@ impl eframe::App for Loupe {
         // without a mouse move (T303).
         self.finish_template_batch();
         if self.metadata.template_batch_progress().is_some() {
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
+        if self.metadata.capture_batch_progress().is_some() || self.capture_rereads_in_flight() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         // A tab opened, closed or cleared this frame is watched or ended at once (T248).
@@ -16090,6 +16435,9 @@ fn run(options: Options) -> Result<(), String> {
                 histograms,
                 capture_reader: CaptureReader::start(),
                 capture_reads: EmbeddedCaptureReads::default(),
+                capture_read_arrived: false,
+                capture_window: None,
+                capture_left_out: None,
                 capture_done: None,
                 capture_sort_due: false,
                 filter_read_paths: Vec::new(),
@@ -17692,6 +18040,149 @@ mod tests {
                 error: true,
             });
             assert_eq!(window.status, EditorStatus::Batch(expected));
+        }
+    }
+
+    // --- The capture-time window's reads (ADR 0020 C5-Q2, C5-Q3, T388) ---
+
+    mod capture_window {
+        use super::super::{CaptureDialog, capture_window_requests};
+        use pw_loupe::filter_values::ExifSummary;
+        use pw_loupe::{CameraKey, CaptureTime, CaptureWindow, SerialPart, Tabs};
+        use std::collections::HashSet;
+        use std::path::{Path, PathBuf};
+
+        fn camera(serial: &str) -> ExifSummary {
+            ExifSummary {
+                make: Some("Maker".into()),
+                model: Some("Model".into()),
+                serial_number: Some(serial.into()),
+                ..Default::default()
+            }
+        }
+
+        fn record(tabs: &mut Tabs, path: &Path, exif: Option<&ExifSummary>) {
+            tabs.record_capture(path, CaptureTime::parse("2026:12:01 10:00:00"), exif);
+        }
+
+        fn refresh(dialog: &mut CaptureDialog, tabs: &Tabs) {
+            dialog.refresh(tabs.active().unwrap());
+        }
+
+        /// A tab with both reads recorded for every file, and a window on all of them.
+        fn opened(cameras: &[ExifSummary]) -> (Tabs, Vec<PathBuf>, CaptureDialog) {
+            let folder = std::env::temp_dir().join("pw-loupe-t388");
+            let files: Vec<_> = (0..cameras.len())
+                .map(|index| folder.join(format!("{index}.JPG")))
+                .collect();
+            let mut tabs = Tabs::default();
+            tabs.open_in_active(folder.clone(), files.clone(), 0);
+            for (path, exif) in files.iter().zip(cameras) {
+                record(&mut tabs, path, Some(exif));
+            }
+            let xmp = files.iter().map(|path| (path.clone(), None)).collect();
+            tabs.record_xmp_captures(None, xmp);
+            let dialog = CaptureDialog {
+                window: CaptureWindow::new(files.clone(), files[0].clone()),
+                index: tabs.active_index(),
+                folder: Some(folder),
+                focus_cancel: false,
+                escape: false,
+            };
+            (tabs, files, dialog)
+        }
+
+        fn groups(dialog: &CaptureDialog) -> Vec<(Option<&str>, SerialPart, usize)> {
+            dialog
+                .window
+                .groups()
+                .iter()
+                .map(|group| {
+                    let CameraKey { camera, serial } = &group.key;
+                    (camera.as_deref(), serial.clone(), group.count)
+                })
+                .collect()
+        }
+
+        fn number(serial: &str) -> SerialPart {
+            SerialPart::Number(serial.into())
+        }
+
+        #[test]
+        fn after_a_reload_the_window_waits_for_every_camera() {
+            let cameras = [camera("1"), camera("2"), camera("1")];
+            let (mut tabs, files, mut dialog) = opened(&cameras);
+            let none = HashSet::new();
+            assert!(capture_window_requests(tabs.active().unwrap(), &files, &none).is_empty());
+
+            // As Reload Folder: the capture times are kept, the cameras are not.
+            tabs.active_mut().unwrap().filter_values.clear();
+            let tab = tabs.active().unwrap();
+            assert!(files.iter().all(|path| tab.capture.is_read(path)));
+            assert_eq!(capture_window_requests(tab, &files, &none), files);
+            let in_flight = HashSet::from([files[1].clone()]);
+            assert_eq!(
+                capture_window_requests(tab, &files, &in_flight),
+                [files[0].clone(), files[2].clone()]
+            );
+            refresh(&mut dialog, &tabs);
+            assert_eq!(dialog.window.reading(), Some((0, 3)));
+
+            for (index, (path, exif)) in files.iter().zip(&cameras).enumerate() {
+                assert_eq!(dialog.window.reading(), Some((index, 3)));
+                record(&mut tabs, path, Some(exif));
+                refresh(&mut dialog, &tabs);
+            }
+            assert_eq!(dialog.window.reading(), None);
+            assert_eq!(
+                groups(&dialog),
+                [
+                    (Some("Maker Model"), number("1"), 2),
+                    (Some("Maker Model"), number("2"), 1),
+                ]
+            );
+        }
+
+        #[test]
+        fn an_image_that_left_and_came_back_is_asked_for_and_joins_its_own_camera() {
+            let cameras = [camera("1"), camera("2")];
+            let (mut tabs, files, mut dialog) = opened(&cameras);
+            let tab = tabs.active_mut().unwrap();
+            assert!(tab.replace_files(vec![files[0].clone()], None, true, &|_| None));
+            assert!(tab.replace_files(files.clone(), None, true, &|_| None));
+            assert!(tab.capture.is_read(&files[1]));
+            assert_eq!(
+                capture_window_requests(tab, &files, &HashSet::new()),
+                [files[1].clone()]
+            );
+            refresh(&mut dialog, &tabs);
+            assert_eq!(dialog.window.reading(), Some((1, 2)));
+            record(&mut tabs, &files[1], Some(&cameras[1]));
+            refresh(&mut dialog, &tabs);
+            assert_eq!(
+                groups(&dialog),
+                [
+                    (Some("Maker Model"), number("1"), 1),
+                    (Some("Maker Model"), number("2"), 1),
+                ]
+            );
+        }
+
+        #[test]
+        fn an_image_whose_read_failed_is_ready_as_an_unknown_camera() {
+            let (mut tabs, files, mut dialog) = opened(&[camera("1"), camera("2")]);
+            record(&mut tabs, &files[1], None);
+            let tab = tabs.active().unwrap();
+            assert!(capture_window_requests(tab, &files, &HashSet::new()).is_empty());
+            refresh(&mut dialog, &tabs);
+            assert_eq!(dialog.window.reading(), None);
+            assert_eq!(
+                groups(&dialog),
+                [
+                    (Some("Maker Model"), SerialPart::Any, 1),
+                    (None, SerialPart::Any, 1),
+                ]
+            );
         }
     }
 
@@ -19864,7 +20355,7 @@ mod tests {
                 capture_times: HashMap::new(),
             });
             assert!(metadata.poll(&mut worker).is_empty());
-            deliver_capture_reads(&mut tabs, &mut metadata);
+            let _ = deliver_capture_reads(&mut tabs, &mut metadata);
             assert!(metadata.start_capture_batch(vec![(first.clone(), change)], &mut worker));
 
             let other = std::env::temp_dir().join("pw-loupe-capture-other");
@@ -19874,7 +20365,8 @@ mod tests {
             assert!(!metadata.has_image(&first));
             queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
             assert!(metadata.poll(&mut worker).is_empty());
-            deliver_capture_reads(&mut tabs, &mut metadata);
+            assert_eq!(deliver_capture_reads(&mut tabs, &mut metadata), Some(false));
+            assert_eq!(deliver_capture_reads(&mut tabs, &mut metadata), None);
             let shifted = CaptureTime::parse("2026:11:29 11:00:00+01:00").unwrap();
             assert_eq!(tabs.tabs()[0].capture.get(&first), Some(&shifted));
 
@@ -19966,7 +20458,7 @@ mod tests {
             });
             assert!(metadata.poll(&mut worker).is_empty());
             tabs.record_capture(&path, None, Some(&exif));
-            deliver_capture_reads(&mut tabs, &mut metadata);
+            let _ = deliver_capture_reads(&mut tabs, &mut metadata);
             let tab = tabs.active_mut().unwrap();
             assert!(
                 tab.filter_values
@@ -19993,7 +20485,7 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
-            deliver_capture_reads(&mut tabs, &mut metadata);
+            let _ = deliver_capture_reads(&mut tabs, &mut metadata);
 
             let image = tabs.active().unwrap().filter_values.values(&path).unwrap();
             assert!(image.is_read(Group::Exif));

@@ -717,6 +717,14 @@ only if it is seen in use.)
   capture time is not shown, and Rating is chosen before the shift's batch ends; when Capture Time
   is chosen again, the tab keeps its old order until Capture Time is chosen once more. A task only
   if it is seen in use.
+- *An old time in Adjust Capture Time while its read runs* (T388's review, owner 2026-12-01): a tab
+  keeps its XMP capture times while Reload Folder or a tab change reads them again. The window
+  opened before that read answers shows and keeps the old time; the write's check refuses the image
+  ("changed since it was shown"), so no wrong time is written. A task only if it is seen in use.
+- *Many left-out images in Adjust Capture Time* (T388's review, owner 2026-12-01): the images left
+  out for a shared sidecar or an out-of-range date are listed by name without a limit and drawn
+  every frame, so thousands of them may make the window slow (not measured). A task only if it is
+  seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 

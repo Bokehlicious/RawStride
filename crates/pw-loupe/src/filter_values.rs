@@ -307,6 +307,20 @@ impl TabValues {
     pub fn values(&self, path: &Path) -> Option<&ImageValues> {
         self.entries.get(path).map(|e| &e.image)
     }
+    /// The make, model and serial number from the embedded read; `None` without a summary. A
+    /// failed read is a summary without values.
+    pub fn camera(&self, path: &Path) -> Option<(Option<&str>, Option<&str>, Option<&str>)> {
+        self.entries
+            .get(path)
+            .and_then(|entry| entry.embedded.as_ref())
+            .map(|exif| {
+                (
+                    exif.make.as_deref(),
+                    exif.model.as_deref(),
+                    exif.serial_number.as_deref(),
+                )
+            })
+    }
     /// Records an inspection, including a failed one. Exif is published after both reads
     /// (ADR 0020 C2).
     pub fn record_exif(&mut self, path: &Path, summary: Option<&ExifSummary>) {

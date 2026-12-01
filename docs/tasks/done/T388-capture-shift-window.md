@@ -1,4 +1,4 @@
-# T388. ADR 0020 C5: the Adjust Capture Time window and its menu item — Open
+# T388. ADR 0020 C5: the Adjust Capture Time window and its menu item — Done
 
 - **Why:** ADR 0020 C5-Q1–C5-Q6 and C5-Q12 (§3.5, the owner, 2026-12-01), with C4's logic
   (`capture_shift.rs`, T384) and texts (`capture_time_text.rs`, T385). This task adds Image ▸
@@ -136,6 +136,22 @@
       `capture_batch_progress()` is `Some` or `capture_rereads_in_flight()` is true a frame is asked
       for after `WINDOW_POLL_INTERVAL`, beside `finish_template_batch` in the frame (as for the
       template batch), so the batch and its rereads go on without a mouse move.
+  13. **The camera's read** (added by the reviewer at the review, 2026-12-01; it adds to points 2 and
+      3). The embedded time is kept in `tab.capture` and the camera in `tab.filter_values`, and the
+      second can be gone while the first is kept: Reload Folder clears the filter values
+      (`reload_active_tab`), and a file that leaves the list and comes back loses its own
+      (`keep_unread_listed`). Opening therefore asks for a chosen image when its embedded time is
+      not read **or** its filter values have no embedded summary (as `exif_wanted` tests), except
+      those in flight; and `CaptureDialog::refresh` counts a listed image as read only when
+      `tab.capture.is_read` is true **and** the embedded summary is there. The getter in
+      `filter_values.rs` tells "no summary" from a summary without make and model (a failed read is
+      a summary). Make the choice of paths a function of its own, so it is tested without a window.
+  14. A way's own fields only (the owner, 2026-12-01, ADR 0020 C5-Q4): point 6's "no field is in
+      error" means the fields of the chosen way and the time zone. The code already does this;
+      test 9 is added.
+  15. In `metadata.rs` the comment "T388 starts the batch …" above `start_capture_batch` is also
+      removed (an exception to point 10). In `docs/test-inventory.md` the total on line 4 and its
+      list of tasks are brought up to date.
 - **Tests to add:**
   1. `shell.rs`: the Image menu has Adjust Capture Time after Rotate Right, no key, not in the
      right-click menu, acting in both views.
@@ -149,6 +165,18 @@
   5. `capture_window.rs`: Apply gives the rows with their tab paths and their own `expected`, and
      the left-out images; a field in error or `nothing_to_change` gives no Apply.
   6. `capture_time_text.rs`: each new text.
+  7. `main.rs` (point 13): a tab with two cameras, both reads recorded for every image, then
+     `filter_values.clear()` (as Reload Folder): the function gives every chosen image, less one in
+     flight; after `CaptureDialog::refresh` the window is still reading; after `record_capture` with
+     each camera it is ready with the two groups and each one's count. The same for one image that
+     left `files` and came back (`retain`): only that image is asked for, and it ends in its own
+     camera's group. An image whose read failed (no summary values) is ready as "Unknown camera".
+     The make, model and serial number each reach their own field of the `CameraKey`.
+  8. `capture_window.rs`: two images of two cameras, the known time changed, and only the reference
+     blocked, once because its camera is unticked and once because it has no time, while the other
+     image could be shifted: `can_apply` is false and `apply` gives `None`.
+  9. `capture_window.rs` (point 14): an error in a Shift field does not stop Apply in Known time, nor
+     an error in the known time in Shift; a zone error stops both.
 - **Not in this task:** the batch (T386), the kept times after the answers (T387), the summary, Try
   Again and the status line while the batch runs (T389).
 - **Rules:** `docs/tasks/README.md` rules 1–13; ADR 0020 §4 point 3; no `.unwrap()`, `.expect()` or
@@ -167,3 +195,7 @@
 | 2026-12-01 | Blocked | T387 Done; waits for T390 (the answers for images of a tab that is not active, found in T387's review) |
 | 2026-12-01 | Blocked | T390's chain review: frames while the batch or its rereads run (point 12); `metadata.rs` on the list for point 10's attributes only |
 | 2026-12-01 | Open | T390 Done |
+| 2026-12-01 | Ready for review | Points 1–12 and the tests done, started in one session and reviewed and finished in another. Fixed in the second: Cancel has a fixed id, so it keeps the focus when Apply appears after the reading; the window is fixed only when every image is read, also an unsupported one (`plan_shift` waits only for the writable ones; meanwhile "Reading capture times" counts all the images); a move or delete finishing behind the window also sets the arrival flag. Beyond the task's text: the arrival flag is also set when images leave the active tab (a relist); the wheel over the image and Reload Folder's key over the library column are blocked while the window is open; in a way, only its own fields' errors stop Apply. Not tested by a test: the drawing, the focus and keys in `main.rs` (by the hand check). The comments "T388 …" / "T389 …" above `start_capture_batch` and `capture_batch_progress` in `metadata.rs` are left (point 10). `check.ps1` all OK: fmt, personal data, cargo audit, test, clippy OK. Mode: ordinary; PW_TESTDATA: set; Tested state: HEAD 7a3fb874fc9b916015a96dde75be55205d973c55; files 1e98e2275bce998aabcecc548ec9eec284c18e35b738987046d45f9961897629; unchanged during the run. The ignored run was not done (not needed by the task) |
+| 2026-12-01 | Open | Reviewed and sent back (the owner's yes the same day). The reviewer's `.\tools\check.ps1`: all OK, 3223 passed, 0 failed, 122 ignored, `Mode: ordinary`, `PW_TESTDATA: set`, the same `HEAD` and `files` as the row above. The independent review of the diff found (confirmed by the reviewer in the code, not run): after F5, or for a file that left the list and came back, the window takes every such image as read without its camera, so it is in "Unknown camera" and can be shifted with the wrong group; nothing in the write stops it. The task's point 2 had the gap: points 13–15 and tests 7–9 added. Left: points 13 and 15 and tests 7–9; the rest of the code was found as written, no existing test weakened. The log's other additions are accepted. Known limits added (`known-limits.md`): an old XMP time while its read runs, long lists of left-out images. After the fix the changed parts are reviewed again |
+| 2026-12-01 | Ready for review | Points 13 and 15 and tests 7–9 done (14 needed only test 9). `TabValues::camera` gives `None` without a summary; `capture_window_requests` (`main.rs`) chooses the paths; `CaptureDialog::refresh` counts a listed image as read only with its summary. New tests: three in `main.rs` (a reload, an image that left and came back, a failed read), two in `capture_window.rs` (a blocked reference; only the chosen way's fields and the zone). `metadata.rs`: the "T388 starts …" comment removed. `test-inventory.md`: the total and its list of tasks. `check.ps1` all OK: fmt, personal data, cargo audit, test, clippy OK; 3228 passed, 0 failed, 122 ignored. Mode: ordinary; PW_TESTDATA: set; Tested state: HEAD 7a3fb874fc9b916015a96dde75be55205d973c55; files 1821136877407722dc436fbc9732d9770b379ed64a4b1caaadad61c01138d17d; unchanged during the run. The ignored run was not done |
+| 2026-12-01 | Done | The changed parts reviewed again, no code change by the reviewer; the owner's yes the same day. Points 13 and 15 and tests 7–9 done as written. Seven temporary changes in the new parts (the camera not asked for, the reads in flight asked for again, the camera not waited for, make and model swapped, a shift made although the reference is blocked, a hidden field's error stopping the plan, a zone error ignored) each made at least one of this task's tests fail; the files were restored (`files` equal to the row above). The independent review read the version before the fix; the fix was reviewed by the reviewer. The reviewer's `.\tools\check.ps1`: all OK, 3228 passed, 0 failed, 122 ignored, `Mode: ordinary`, `PW_TESTDATA: set`, the same `HEAD` and `files` as the row above. No ignored run (none added, the safe write untouched). Not tested by a test: the drawing, the focus and the keys in `main.rs`, which are the hand check's. Leftovers: the two limits are in `known-limits.md`; the change-log line is written at T389's Done (C5-Q13). The hand check of C5 follows T389 |
