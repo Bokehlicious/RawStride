@@ -1,4 +1,4 @@
-# T388. ADR 0020 C5: the Adjust Capture Time window and its menu item — Blocked: waits for T387
+# T388. ADR 0020 C5: the Adjust Capture Time window and its menu item — Blocked: waits for T390
 
 - **Why:** ADR 0020 C5-Q1–C5-Q6 and C5-Q12 (§3.5, the owner, 2026-12-01), with C4's logic
   (`capture_shift.rs`, T384) and texts (`capture_time_text.rs`, T385). This task adds Image ▸
@@ -158,3 +158,4 @@
 | 2026-12-01 | Blocked | Added (ADR 0020 C5-Q1–C5-Q13, §3.5); waits for T387 |
 | 2026-12-01 | Blocked | Cold read: keys are not blocked by `other_dialog_open`, so the key loop gets a branch and the drop guard and `open_window_shown` name the window; the chosen images by `key_targets()` (shown order); `request_captures` filtered by the caller; an arrival flag named; `tab_files` fixed with the images; the tab by index and folder; Apply's paths resolved in `main.rs` (binary), the left-out type and field named; `should_close` and Enter as the delete confirmation; Apply greyed while a batch runs; the Known-time field's start and the reference plan's zone fixed; `shift_row_text` formats the times itself; `command_text`'s line corrected; only Forwards and Backwards new in the glossary |
 | 2026-12-01 | Blocked | Chain review (in T386's log): the menu item and Apply wait for `capture_rereads_in_flight` (T387); the menu item needs a non-empty `key_targets()`; a dropped reader answer sets no arrival flag; dead-code attributes removed (point 10); an independent review of the diff before approval |
+| 2026-12-01 | Blocked | T387 Done; waits for T390 (the answers for images of a tab that is not active, found in T387's review) |

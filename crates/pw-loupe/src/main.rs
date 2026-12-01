@@ -20,8 +20,8 @@ use eframe::egui;
 use inspector::{ExifInspector, ExifReader, ExifShown, exif_state_text};
 use inspector_text::{InspectorText, exif_label, inspector_text};
 use metadata::{
-    BatchSummary, DeleteAnswer, EditorEvent, InspectorState, MetadataCache, MetadataSubmit,
-    MoveAnswer, StatusLine,
+    BatchSummary, CaptureAnswer, CaptureBatchDone, DeleteAnswer, EditorEvent, InspectorState,
+    MetadataCache, MetadataSubmit, MoveAnswer, StatusLine,
 };
 use pw_imagecheck::RawImageCheck;
 use pw_loupe::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
@@ -30,7 +30,7 @@ use pw_loupe::filter_text::{
     BetweenPart, FilterText, between_parts, condition_text, field_label, filter_button_text,
     filter_text, group_label, missing_text, value_count_text, value_hint,
 };
-use pw_loupe::filter_values::{ExifSummary, SearchCounts};
+use pw_loupe::filter_values::SearchCounts;
 use pw_loupe::filter_window::{DraftRow, FilterDraft, list_entries};
 use pw_loupe::focus::FocusCache;
 use pw_loupe::library::{
@@ -81,8 +81,9 @@ use pw_loupe::{
     status_line_text, submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
-    CaptureReader, SORT_KEYS, SortFollow, SortKey, SortOrder, modified_time, read_order,
-    sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text, sorting_text,
+    CaptureRead, CaptureReader, SORT_KEYS, SortFollow, SortKey, SortOrder, modified_time,
+    read_order, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
+    sorting_text,
 };
 use pw_loupe::{CaptureTime, SavedLibrary};
 use pw_loupe::{ClippingText, clipping_state_text, clipping_text};
@@ -1849,7 +1850,11 @@ struct Loupe {
     /// The capture-time reader of the sort (ADR 0017 U14-Q4, T138) and the files asked for whose
     /// answer has not come back.
     capture_reader: CaptureReader,
-    capture_in_flight: HashSet<PathBuf>,
+    capture_reads: EmbeddedCaptureReads,
+    // T389 shows the most recent batch result.
+    #[cfg_attr(not(test), allow(dead_code))]
+    capture_done: Option<CaptureBatchDone>,
+    capture_sort_due: bool,
     /// The tab paths of the filter read in flight (ADR 0022 S2), kept as the tab spells them so
     /// they are released even if the working directory changes.
     filter_read_paths: Vec<PathBuf>,
@@ -2961,9 +2966,19 @@ impl Loupe {
     /// every tab whose keys are all read. A frame is asked for while reads are on their way.
     fn follow_sort(&mut self, ctx: &egui::Context) {
         while let Some(read) = self.capture_reader.try_recv() {
-            self.capture_in_flight.remove(&read.path);
-            self.record_capture(&read.path, read.time, read.exif.as_ref());
+            if self.capture_reads.accept(&read.path) {
+                self.record_capture(read);
+            }
         }
+        let rereads_pending = self.capture_rereads_in_flight();
+        finish_capture_sort(
+            &mut self.tabs,
+            self.settings.shell.sort,
+            &mut self.capture_done,
+            &mut self.capture_sort_due,
+            self.metadata.take_capture_batch_done(),
+            rereads_pending,
+        );
         if self.settings.shell.sort.key == SortKey::Capture {
             self.request_capture_times();
         }
@@ -2976,7 +2991,8 @@ impl Loupe {
                 self.active_changed(false);
             }
         }
-        if !self.capture_in_flight.is_empty()
+        if self.capture_sort_due
+            || !self.capture_reads.capture_in_flight.is_empty()
             || self
                 .tabs
                 .active()
@@ -2992,37 +3008,58 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let wanted = capture_requests(tab, self.settings.shell.sort, &self.capture_in_flight);
+        let wanted = capture_requests(
+            tab,
+            self.settings.shell.sort,
+            &self.capture_reads.capture_in_flight,
+        );
         self.request_captures(wanted);
     }
 
     fn request_captures(&mut self, wanted: Vec<PathBuf>) {
         for path in wanted {
-            if self.capture_reader.request(path.clone()) {
-                self.capture_in_flight.insert(path);
-            } else {
-                self.record_capture(&path, None, None);
-            }
+            self.request_capture(path, false);
+        }
+    }
+
+    fn request_capture(&mut self, path: PathBuf, reread: bool) {
+        let sent = self.capture_reader.request(path.clone());
+        if let Some(read) = self.capture_reads.requested(path, reread, sent) {
+            self.record_capture(read);
         }
     }
 
     /// Records a capture read's answer and notes it for the refilter when the active tab's filter
     /// needs Exif (T344 point 4a).
-    fn record_capture(
-        &mut self,
-        path: &Path,
-        time: Option<CaptureTime>,
-        exif: Option<&ExifSummary>,
-    ) {
-        self.tabs.record_capture(path, time, exif);
+    fn record_capture(&mut self, read: CaptureRead) {
+        self.tabs
+            .record_capture(&read.path, read.time, read.exif.as_ref());
         self.exif_arrived |= self.tabs.active().is_some_and(|tab| {
-            tab.meta_filter.needs(Group::Exif) && tab.files.iter().any(|file| file == path)
+            tab.meta_filter.needs(Group::Exif) && tab.files.contains(&read.path)
         });
     }
 
     /// Delivers XMP capture reads from the metadata worker to sorting and filtering (ADR 0020 C2).
     fn follow_capture_reads(&mut self) {
         self.exif_arrived |= deliver_capture_reads(&mut self.tabs, &mut self.metadata);
+    }
+
+    fn follow_capture_answers(&mut self) {
+        let answers = self.metadata.take_capture_answers();
+        if answers.is_empty() {
+            return;
+        }
+        let cwd = std::env::current_dir().ok();
+        for path in capture_reread_paths(self.tabs.tabs(), cwd.as_deref(), &answers) {
+            self.request_capture(path, true);
+        }
+    }
+
+    // T388 also uses this to gate the menu item and Apply.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn capture_rereads_in_flight(&self) -> bool {
+        self.capture_reads
+            .rereads_in_flight(self.metadata.capture_rereads_pending())
     }
 
     /// Follows ADR 0022's reads for the active tab: what its applied filter needs (S2, S3) and
@@ -3092,12 +3129,12 @@ impl Loupe {
         });
         if let Some(paths) = order(exif) {
             let mut wanted = tab.filter_values.exif_wanted(paths);
-            wanted.retain(|p| !self.capture_in_flight.contains(p));
+            wanted.retain(|p| !self.capture_reads.capture_in_flight.contains(p));
             self.request_captures(wanted);
             if self.exif_arrived {
                 ctx.request_repaint();
             }
-            if !self.capture_in_flight.is_empty() {
+            if !self.capture_reads.capture_in_flight.is_empty() {
                 ctx.request_repaint_after(CAPTURE_POLL_INTERVAL);
             }
         }
@@ -10371,6 +10408,7 @@ impl Loupe {
         // thumbnails (T232, T237).
         self.follow_orientations();
         self.follow_capture_reads();
+        self.follow_capture_answers();
         // A kept histogram follows RawStride's own metadata writes of its file (U7c-Q7, T145).
         // RawStride's own write of a file another program added renews its stamp, so the write
         // does not make its thumbnail anew; a cell read while the safe write had renamed the
@@ -13611,6 +13649,98 @@ fn deliver_capture_reads(tabs: &mut Tabs, metadata: &mut MetadataCache) -> bool 
     )
 }
 
+/// Matches the worker's absolute paths to the spellings used by the tab reader.
+fn capture_reread_paths(
+    tabs: &[Tab],
+    cwd: Option<&Path>,
+    answers: &[CaptureAnswer],
+) -> HashSet<PathBuf> {
+    let reread: HashSet<&Path> = answers
+        .iter()
+        .filter(|answer| answer.new.is_none() || !pw_metadata::supports_sidecar(&answer.path))
+        .map(|answer| answer.path.as_path())
+        .collect();
+    if reread.is_empty() {
+        return HashSet::new();
+    }
+    tabs.iter()
+        .flat_map(|tab| &tab.files)
+        .filter(|file| {
+            reread.contains(file.as_path())
+                || (!file.is_absolute()
+                    && cwd.is_some_and(|cwd| reread.contains(resolve_path(cwd, file).as_path())))
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Default)]
+struct EmbeddedCaptureReads {
+    capture_in_flight: HashSet<PathBuf>,
+    /// Once a newer read is queued, all earlier outstanding answers for that path are stale.
+    discard: HashMap<PathBuf, usize>,
+    capture_reasked: HashSet<PathBuf>,
+}
+
+impl EmbeddedCaptureReads {
+    fn rereads_in_flight(&self, xmp_pending: bool) -> bool {
+        xmp_pending || !self.capture_reasked.is_empty()
+    }
+
+    fn requested(&mut self, path: PathBuf, reread: bool, sent: bool) -> Option<CaptureRead> {
+        if !sent {
+            self.capture_in_flight.remove(&path);
+            self.discard.remove(&path);
+            self.capture_reasked.remove(&path);
+            return Some(CaptureRead {
+                path,
+                time: None,
+                exif: None,
+            });
+        }
+        if reread {
+            self.capture_reasked.insert(path.clone());
+        }
+        if !self.capture_in_flight.insert(path.clone()) {
+            *self.discard.entry(path).or_default() += 1;
+        }
+        None
+    }
+
+    fn accept(&mut self, path: &Path) -> bool {
+        if let Some(earlier) = self.discard.get_mut(path) {
+            *earlier -= 1;
+            if *earlier == 0 {
+                self.discard.remove(path);
+            }
+            return false;
+        }
+        self.capture_reasked.remove(path);
+        self.capture_in_flight.remove(path)
+    }
+}
+
+/// Keep the latest result and apply its sort once both kinds of rereads have finished.
+fn finish_capture_sort(
+    tabs: &mut Tabs,
+    order: SortOrder,
+    kept: &mut Option<CaptureBatchDone>,
+    sort_due: &mut bool,
+    done: Option<CaptureBatchDone>,
+    rereads_pending: bool,
+) {
+    if let Some(done) = done {
+        *kept = Some(done);
+        *sort_due = true;
+    }
+    if *sort_due && !rereads_pending {
+        *sort_due = false;
+        if order.key == SortKey::Capture {
+            tabs.forget_sort();
+        }
+    }
+}
+
 /// Whether the active capture sort still waits for a read. Once sorted, only the files waiting
 /// to be placed need another frame (ADR 0020 C2).
 fn capture_sort_waiting(tab: &Tab, order: SortOrder) -> bool {
@@ -15959,7 +16089,9 @@ fn run(options: Options) -> Result<(), String> {
                 histogram_reader: HistogramReader::start(backend, histogram_reads),
                 histograms,
                 capture_reader: CaptureReader::start(),
-                capture_in_flight: HashSet::new(),
+                capture_reads: EmbeddedCaptureReads::default(),
+                capture_done: None,
+                capture_sort_due: false,
                 filter_read_paths: Vec::new(),
                 exif_arrived: false,
                 orientation_reader: EmbeddedOrientationReader::start(),
@@ -16153,13 +16285,13 @@ mod tests {
 
     mod search {
         use super::super::{
-            ExifSummary, FilterMenuChoice, FilterWindowState, LabelFilter, ReadScope, SearchCounts,
-            StarFilter, Tabs, filter_read_changed, filter_read_scopes, filter_window_opening,
+            FilterMenuChoice, FilterWindowState, LabelFilter, ReadScope, SearchCounts, StarFilter,
+            Tabs, filter_read_changed, filter_read_scopes, filter_window_opening,
             filter_window_tab_matches, fixed_image_key, search_apply_due, search_counts,
             set_tab_rows, set_tab_search, value_list_progress_text,
         };
         use egui::Key;
-        use pw_loupe::filter_values::TabValues;
+        use pw_loupe::filter_values::{ExifSummary, TabValues};
         use pw_loupe::filter_window::FilterDraft;
         use pw_loupe::meta_filter::{Condition, ConditionKind, Field, Filter, Group, Row};
         use pw_loupe::{KeyChord, KeyView, LabelChoice, StarCondition};
@@ -18993,14 +19125,17 @@ mod tests {
 
     mod reload_folder {
         use super::super::{
-            AnchorStep, GRID_SPACING, GridView, PlacedTabs, anchor_step, capture_requests,
-            capture_sort_waiting, deliver_capture_reads, disk_change_text, disk_listing_held,
-            grid_note, leave_out_waiting, list_into_tab, opened_during_import, placed_tabs,
-            preview_must_leave, relist_tab, reload_enabled, reload_tab, resolve_paths,
+            AnchorStep, EmbeddedCaptureReads, GRID_SPACING, GridView, PlacedTabs, anchor_step,
+            capture_requests, capture_reread_paths, capture_sort_waiting, deliver_capture_reads,
+            disk_change_text, disk_listing_held, finish_capture_sort, grid_note, leave_out_waiting,
+            list_into_tab, opened_during_import, placed_tabs, preview_must_leave, relist_tab,
+            reload_enabled, reload_tab, resolve_paths,
         };
+        use crate::metadata::{CaptureAnswer, CaptureBatchDone};
         use pw_loupe::{
-            ImportTabs, Relisted, SortKey, SortOrder, Tab, Tabs, ViewMode, anchored_offset,
-            folder_changed_text, folder_gone_text, list_folder, removed_by_another_program_text,
+            CaptureTime, ImportTabs, Relisted, SortFollow, SortKey, SortOrder, Tab, Tabs, ViewMode,
+            anchored_offset, folder_changed_text, folder_gone_text, list_folder,
+            removed_by_another_program_text,
         };
         use std::collections::{HashMap, HashSet};
         use std::path::{Path, PathBuf};
@@ -19534,6 +19669,186 @@ mod tests {
             tab.files.push(PathBuf::from("b.jpg"));
             assert!(capture_sort_waiting(&tab, CAPTURE));
             assert!(!capture_sort_waiting(&tab, NAME));
+        }
+
+        #[test]
+        fn capture_answers_reread_written_embedded_files_and_all_uncertain_files() {
+            let cwd = std::env::temp_dir();
+            let jpg = PathBuf::from("a.jpg");
+            let raw = PathBuf::from("b.arw");
+            let tab = Tab {
+                files: vec![jpg.clone(), raw.clone()],
+                ..Tab::default()
+            };
+            let paths = |new: Option<&str>, file| CaptureAnswer {
+                path: cwd.join(file),
+                new: new.map(str::to_owned),
+            };
+            let tabs = &[tab];
+            let time = Some("2026:12:01 10:00:00");
+            let written = [paths(time, &jpg), paths(time, &raw)];
+            assert_eq!(
+                capture_reread_paths(tabs, Some(&cwd), &written),
+                HashSet::from([jpg.clone()])
+            );
+            assert!(capture_reread_paths(tabs, None, &written).is_empty());
+            let uncertain = [paths(None, &jpg), paths(None, &raw)];
+            assert_eq!(
+                capture_reread_paths(tabs, Some(&cwd), &uncertain),
+                HashSet::from([jpg, raw])
+            );
+        }
+
+        #[test]
+        fn capture_answers_match_relative_and_absolute_paths_in_different_tabs() {
+            let cwd = std::env::temp_dir();
+            let relative = PathBuf::from("shoot/a.jpg");
+            let absolute = cwd.join(&relative);
+            let mut tabs = Tabs::default();
+            tabs.open_in_active(cwd.clone(), vec![relative.clone()], 0);
+            tabs.open_new(cwd.join("shoot"), vec![absolute.clone()], 0);
+            let answers = [CaptureAnswer {
+                path: absolute.clone(),
+                new: Some("2026:12:01 10:00:00".into()),
+            }];
+            assert_eq!(
+                capture_reread_paths(tabs.tabs(), Some(&cwd), &answers),
+                HashSet::from([relative, absolute])
+            );
+        }
+
+        #[test]
+        fn capture_reread_discards_every_older_answer_and_records_the_latest() {
+            let path = PathBuf::from("a.jpg");
+            let mut reads = EmbeddedCaptureReads::default();
+            let mut tabs = Tabs::default();
+            tabs.open_in_active(std::env::temp_dir(), vec![path.clone()], 0);
+            assert!(reads.requested(path.clone(), false, true).is_none());
+            assert!(reads.requested(path.clone(), true, true).is_none());
+            assert_eq!(reads.discard.get(&path), Some(&1));
+            assert!(reads.requested(path.clone(), true, true).is_none());
+            assert_eq!(reads.discard.get(&path), Some(&2));
+
+            for time in ["2026:12:01 10:00:00", "2026:12:01 11:00:00"] {
+                if reads.accept(&path) {
+                    tabs.record_capture(&path, CaptureTime::parse(time), None);
+                }
+                assert!(!tabs.active().unwrap().capture.embedded_read(&path));
+                assert!(reads.capture_in_flight.contains(&path));
+                assert!(reads.rereads_in_flight(false));
+            }
+            let time = CaptureTime::parse("2026:12:01 12:00:00").unwrap();
+            assert!(reads.accept(&path));
+            tabs.record_capture(&path, Some(time.clone()), None);
+            assert_eq!(tabs.active().unwrap().capture.get(&path), Some(&time));
+            assert!(!reads.capture_in_flight.contains(&path));
+            assert!(!reads.rereads_in_flight(false));
+        }
+
+        #[test]
+        fn capture_batch_resorts_once_after_both_rereads_and_keeps_the_current_image() {
+            let first = PathBuf::from("a.jpg");
+            let second = PathBuf::from("b.jpg");
+            let files = vec![first.clone(), second.clone()];
+            for order in [CAPTURE, NAME] {
+                let mut tabs = Tabs::default();
+                let cwd = std::env::temp_dir();
+                tabs.open_in_active(cwd.clone(), files.clone(), 0);
+                tabs.open_behind(cwd.join("other"), files.clone());
+                for (file, time) in [
+                    (&first, "2026:12:01 10:00:00"),
+                    (&second, "2026:12:01 11:00:00"),
+                ] {
+                    tabs.record_capture(file, CaptureTime::parse(time), None);
+                }
+                tabs.record_xmp_captures(
+                    None,
+                    files.iter().cloned().map(|path| (path, None)).collect(),
+                );
+                tabs.follow_sort(order, true, &|_| None, &|_| None);
+                let mut kept = None;
+                let mut sort_due = false;
+                let mut reads = EmbeddedCaptureReads::default();
+                finish_capture_sort(&mut tabs, order, &mut kept, &mut sort_due, None, false);
+                assert_eq!(tabs.active().unwrap().sorted, Some(order));
+                assert!(kept.is_none());
+
+                let done = CaptureBatchDone {
+                    total: 1,
+                    outcomes: Vec::new(),
+                };
+                finish_capture_sort(
+                    &mut tabs,
+                    order,
+                    &mut kept,
+                    &mut sort_due,
+                    Some(done),
+                    reads.rereads_in_flight(true),
+                );
+                assert!(sort_due);
+                assert_eq!(kept.as_ref().unwrap().total, 1);
+                assert_eq!(tabs.active().unwrap().sorted, Some(order));
+
+                assert!(reads.requested(first.clone(), true, true).is_none());
+                finish_capture_sort(
+                    &mut tabs,
+                    order,
+                    &mut kept,
+                    &mut sort_due,
+                    None,
+                    reads.rereads_in_flight(false),
+                );
+                assert!(sort_due);
+                assert_eq!(tabs.active().unwrap().sorted, Some(order));
+
+                assert!(reads.accept(&first));
+                tabs.record_capture(&first, CaptureTime::parse("2026:12:01 12:00:00"), None);
+                finish_capture_sort(
+                    &mut tabs,
+                    order,
+                    &mut kept,
+                    &mut sort_due,
+                    None,
+                    reads.rereads_in_flight(false),
+                );
+                assert!(!sort_due);
+                let active_change = tabs.follow_sort(order, true, &|_| None, &|_| None);
+                if order == CAPTURE {
+                    assert_eq!(active_change, SortFollow::Reordered { moved: true });
+                    for tab in tabs.tabs() {
+                        assert_eq!(tab.files, [second.clone(), first.clone()]);
+                    }
+                } else {
+                    assert_eq!(active_change, SortFollow::Sorted);
+                    assert_eq!(tabs.active().unwrap().files, files);
+                }
+                let tab = tabs.active().unwrap();
+                assert_eq!(tab.files[tab.current], first);
+                assert_eq!(kept.as_ref().unwrap().total, 1);
+                finish_capture_sort(&mut tabs, order, &mut kept, &mut sort_due, None, false);
+                assert_eq!(tabs.active().unwrap().sorted, Some(order));
+            }
+        }
+
+        #[test]
+        fn stopped_capture_reader_clears_the_reread_and_records_no_time() {
+            let path = PathBuf::from("a.jpg");
+            let mut reads = EmbeddedCaptureReads::default();
+            let mut tabs = Tabs::default();
+            tabs.open_in_active(std::env::temp_dir(), vec![path.clone()], 0);
+            tabs.record_capture(&path, CaptureTime::parse("2026:12:01 10:00:00"), None);
+            assert!(reads.requested(path.clone(), false, true).is_none());
+            assert!(reads.requested(path.clone(), true, true).is_none());
+            let missing = reads.requested(path.clone(), true, false).unwrap();
+            assert_eq!(missing.path, path);
+            tabs.record_capture(&missing.path, missing.time, missing.exif.as_ref());
+            assert!(!reads.capture_in_flight.contains(&path));
+            assert!(!reads.discard.contains_key(&path));
+            assert!(!reads.rereads_in_flight(false));
+            assert!(!reads.accept(&path));
+            let kept = &tabs.active().unwrap().capture;
+            assert!(kept.embedded_read(&path));
+            assert_eq!(kept.get(&path), None);
         }
 
         #[test]

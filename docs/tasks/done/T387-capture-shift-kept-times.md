@@ -1,4 +1,4 @@
-# T387. ADR 0020 C5: the shell's kept times after a capture-time write — Open
+# T387. ADR 0020 C5: the shell's kept times after a capture-time write — Done
 
 - **Why:** ADR 0020 C5-Q8 (§3.5, the owner, 2026-12-01) and C2-Q9. After T386 the metadata cache
   keeps the XMP capture time in step with each answer, and the tabs get it through
@@ -86,8 +86,8 @@
 - **Not in this task:** the cache's batch, its XMP times and its rereads (T386); the window and the
   menu item (T388); showing the summary, Try Again and the status line (T389). No new text. When
   the current directory cannot be read, a relative tab path is not matched (as
-  `deliver_capture_reads` today) and its embedded time is not read again until F5: a known limit,
-  recorded at C5's end.
+  `deliver_capture_reads` today) and its embedded time is not read again until its folder is opened
+  again: a known limit, recorded at C5's end.
 - **Rules:** `docs/tasks/README.md` rules 1–13; ADR 0020 §4 point 3 (from the write layer only
   T386's types; `pw_metadata::supports_sidecar`, which `capture_shift.rs` already uses, is
   allowed); no `.unwrap()`, `.expect()` or unchecked indexing outside tests.
@@ -101,3 +101,5 @@
 | 2026-12-01 | Blocked | Cold read: the order is global, so the batch's end calls `forget_sort()` as `set_sort` does (no per-tab helper; `tabs.rs` taken off the list); the sort waits for T386's rereads (`capture_rereads_pending`) and the embedded rereads, so it does not use old times; a stopped reader clears the path and its count; drop counts per tab path, one per read in flight; `capture_done` allowed as dead code until T389; `supports_sidecar` named in the rules |
 | 2026-12-01 | Blocked | Chain review (in T386's log): the asked paths kept in `capture_reasked`, and `capture_rereads_in_flight` given to T388 (point 4); T386's dead-code attributes removed for the items used here (point 5); an unreadable current directory named as a known limit |
 | 2026-12-01 | Open | T386 Done; cold read and chain review done above |
+| 2026-12-01 | Ready for review | The shell rereads embedded times under the tab paths, drops stale reads, keeps the batch result and sorts by capture time once both kinds of rereads finish. Five new tests passed. The owner approved removing three obsolete attributes in `metadata.rs` for point 5. `Mode: ordinary`. `PW_TESTDATA: set`. At start and end, `Tested state: HEAD 69978acc15401ca59f50d6976e2aa8ae194bd6df` and `Tested state: files dce3f62d3200c5fa44b41872a0d22ef8aa037eefdaf2dcd8c938c46aa8b77f8a`. `Tested state: unchanged during the run`. `cargo fmt --all --check: OK`, `personal data: OK`, `cargo audit: OK`, `cargo test --workspace: OK`, `cargo clippy --workspace --all-targets: OK`. |
+| 2026-12-01 | Done | Reviewed: every point and all five tests done as written; `HEAD` and `files` equalled the row above. `metadata.rs`, missing from the file list, was changed only by removing the three attributes point 5 names (confirmed by the owner). The calls in `follow_capture_answers` and `follow_sort` were read; they have no test of their own. No extra review (one crate, two code files). The reviewer's `.	ools\check.ps1`: all OK, 3213 passed, 0 failed, 122 ignored; `Mode: ordinary`; `PW_TESTDATA: set`; `Tested state: HEAD 69978acc15401ca59f50d6976e2aa8ae194bd6df`; `Tested state: files dce3f62d3200c5fa44b41872a0d22ef8aa037eefdaf2dcd8c938c46aa8b77f8a`; `Tested state: unchanged during the run`. No code warnings (only "hard linking files in the incremental compilation cache failed", the machine). No ignored run (none added, the safe write untouched). Found in the review: an answer for an image of a tab that is not the active one is dropped by the cache (T386 point 4), so its times and sort stay old (T390, before T388; ADR 0020 C5-Q8 made clear). "Until F5" in "Not in this task" was wrong (F5 does not read the embedded time again) and is corrected with the owner's yes. Known limits written: the reader's thread dying, an undone move. Nits, not changed: the dead-code attribute of `capture_rereads_in_flight` is not needed (T388 removes it); `EmbeddedCaptureReads` and `capture_sort_due` have no doc comment. No change-log line (nothing a user sees before T388) |

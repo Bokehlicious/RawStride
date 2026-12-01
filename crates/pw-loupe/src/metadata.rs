@@ -393,8 +393,6 @@ pub(crate) struct CaptureBatchDone {
     pub outcomes: Vec<(PathBuf, CaptureTimeChange, CaptureOutcome)>,
 }
 
-// T387 uses these answers to update the tabs' kept times.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CaptureAnswer {
     pub path: PathBuf,
@@ -859,8 +857,6 @@ impl MetadataCache {
         self.capture_reads.push((path.to_owned(), time));
     }
 
-    // T387 waits for the rereads before sorting again.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn capture_rereads_pending(&self) -> bool {
         !self.pending_capture_rereads.is_empty() || !self.capture_rereads.is_empty()
     }
@@ -1509,8 +1505,6 @@ impl MetadataCache {
         self.capture_batch_done.take()
     }
 
-    // T387 uses these answers to update the tabs' kept times.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take_capture_answers(&mut self) -> Vec<CaptureAnswer> {
         std::mem::take(&mut self.capture_answers)
     }

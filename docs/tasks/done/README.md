@@ -392,3 +392,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T384](T384-capture-shift-logic.md) | ADR 0020 C4a: the capture-time shift's plain logic in the shell |
 | [T385](T385-capture-shift-texts.md) | ADR 0020 C4b: the capture-time shift's texts and glossary |
 | [T386](T386-capture-shift-batch.md) | ADR 0020 C5: the capture-time batch in the metadata cache |
+| [T387](T387-capture-shift-kept-times.md) | ADR 0020 C5: the shell's kept times after a capture-time write |

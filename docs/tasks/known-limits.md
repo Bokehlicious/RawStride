@@ -709,6 +709,10 @@ only if it is seen in use.)
   and Exif's sub-seconds. A task only if it is seen in use.
 - *XMP `exifEX:OffsetTimeOriginal`* (ADR 0020 C3-Q23, owner 2026-11-30): neither read nor written,
   so it keeps its zone when another is given. A task of its own if it is seen in use.
+- *A moved image shifted, then the move undone* (T387's review, owner 2026-12-01): a tab keeps the
+  embedded times of files that left it, so an image moved out, shifted in its new folder and
+  brought back by Undo may keep its old embedded time in the first tab until its folder is opened
+  again. A task only if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 
@@ -761,7 +765,9 @@ only if it is seen in use.)
 - *The capture reader's thread dying* (T345 chain review, owner 2026-11-26):
   `CaptureReader::try_recv` (`sort.rs`) does not tell a disconnected channel from an empty one, so if its thread dies the
   files asked for stay unknown, "Reading metadata {i} of {n} …" never ends and the sort by
-  capture time waits. Older than S4. A task only if it is seen in use.
+  capture time waits. Older than S4. A shift's rereads wait too (T387, owner 2026-12-01): only the
+  file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
+  Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
 ## All Camera Data (ADR 0023 A2)
 
