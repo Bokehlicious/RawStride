@@ -214,6 +214,21 @@ pub fn key_action_width(width: f32, page_width: f32, keys_width: f32) -> f32 {
     width.clamp(KEY_ACTION_WIDTH_MIN, max)
 }
 
+/// The narrowest column, in points, that shows a label and its value on one row (ADR 0017 U19-Q7,
+/// T397).
+pub const LABEL_VALUE_MIN_WIDTH: f32 = 240.0;
+
+/// The width of the labels beside their values in a column `column_width` points wide (ADR 0017
+/// U19-Q7, T397): the widest label, at most 40 % of the column; `None` when the column is narrower
+/// than [`LABEL_VALUE_MIN_WIDTH`], where each label stands above its value.
+pub fn label_column_width(column_width: f32, widest_label: f32) -> Option<f32> {
+    if column_width < LABEL_VALUE_MIN_WIDTH {
+        None
+    } else {
+        Some(widest_label.min(column_width * 0.4))
+    }
+}
+
 /// The Settings window's smallest size in points, title bar included (ADR 0017 U8-Q14, T283).
 pub const SETTINGS_WINDOW_MIN: egui::Vec2 = egui::vec2(600.0, 360.0);
 /// The size in points the Settings window opens with in a large program window (U8-Q14, T283).
@@ -3215,6 +3230,19 @@ mod tests {
             map.keys(KeyAction::Fit),
             [Some(q), Some(KeyChord { ctrl: true, ..q })]
         );
+    }
+
+    #[test]
+    fn label_column_width_falls_back_below_240_points() {
+        assert_eq!(label_column_width(239.9, 80.0), None);
+        assert!(label_column_width(240.0, 80.0).is_some());
+    }
+
+    #[test]
+    fn label_column_width_is_the_widest_label_up_to_40_percent() {
+        assert_eq!(label_column_width(300.0, 80.0), Some(80.0));
+        assert_eq!(label_column_width(300.0, 200.0), Some(120.0));
+        assert_eq!(label_column_width(240.0, 200.0), Some(96.0));
     }
 
     /// The field Companion File Suffixes is written as `settings.txt` writes the list and read

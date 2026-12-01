@@ -199,9 +199,10 @@ pub use shell::{
     TEXT_CONTRAST, THEMES, Theme, UNKNOWN_COMMIT, VERSION, Where, apply_text_sizes,
     band_title_font, clamp_column_width, column_width_range, companion_suffixes_field,
     contrast_ratio, font_definitions, image_area, image_context_entries, key_action_width,
-    menu_items, menu_key, metadata_window_size, non_text_pairs, palette, rect_on_a_screen,
-    restore_marks_defaults, restore_preview_defaults, settings_card, settings_menu_width,
-    settings_window_size, start_window, take_key_press, template_window_size, text_pairs, visuals,
+    label_column_width, menu_items, menu_key, metadata_window_size, non_text_pairs, palette,
+    rect_on_a_screen, restore_marks_defaults, restore_preview_defaults, settings_card,
+    settings_menu_width, settings_window_size, start_window, take_key_press, template_window_size,
+    text_pairs, visuals,
 };
 pub use shell_text::{
     AboutText, KeyPageGroup, SettingsText, ShellText, about_text, command_text, exiftool_message,

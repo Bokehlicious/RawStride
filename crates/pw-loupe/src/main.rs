@@ -75,10 +75,11 @@ use pw_loupe::{
     ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where,
     WindowRect, apply_text_sizes, band_title_font, clamp_column_width, column_width_range,
     command_text, exiftool_message, external_program_limit_text, fallback_text, font_definitions,
-    image_area, image_context_entries, key_action_width, key_text, mark_colour_name, menu_text,
-    no_images_text, open_error_text, palette, path_resolution_error_text, prune_error_text,
-    recovery_text, rect_on_a_screen, settings_save_error_text, settings_text, shell_text,
-    start_window, status_line_text, submenu_text, theme_text, tidied_programs, visuals,
+    image_area, image_context_entries, key_action_width, key_text, label_column_width,
+    mark_colour_name, menu_text, no_images_text, open_error_text, palette,
+    path_resolution_error_text, prune_error_text, recovery_text, rect_on_a_screen,
+    settings_save_error_text, settings_text, shell_text, start_window, status_line_text,
+    submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
     CaptureLeftOut, CaptureSummaryText, CaptureWindow, CaptureWindowText, ReadyShift,
@@ -16215,27 +16216,85 @@ fn draw_histogram(ui: &mut egui::Ui, panel: &HistogramPanel) {
     ui.add(egui::Label::new(view.deep_shadows.as_str()).wrap());
 }
 
-/// The Info section: the Exif rows (label, value), or the text of loading, an error or no values.
+/// Rows of (label, value, tooltip): the weak label and its value on one row, the values in one
+/// column, or the label above its value when the column is narrow (`label_column_width`; ADR 0017
+/// U19-Q7, T397). Both wrap. Returns each row's label's and value's rects.
+fn draw_label_value_rows<'a>(
+    ui: &mut egui::Ui,
+    rows: &[(&'a str, &'a str, Option<&'a str>)],
+) -> Vec<[egui::Rect; 2]> {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let widest = rows.iter().fold(0.0_f32, |widest, (label, _, _)| {
+        let galley = ui.painter().layout_no_wrap(
+            (*label).to_owned(),
+            font.clone(),
+            egui::Color32::PLACEHOLDER,
+        );
+        widest.max(galley.size().x)
+    });
+    let label_width = label_column_width(ui.available_width(), widest);
+    let draw_label = |ui: &mut egui::Ui, label: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(label).weak()).wrap())
+            .rect
+    };
+    let draw_value = |ui: &mut egui::Ui, value: &str, tooltip: Option<&str>| {
+        let response = ui.add(egui::Label::new(value).wrap());
+        let rect = response.rect;
+        if let Some(tooltip) = tooltip {
+            response.on_hover_text(tooltip);
+        }
+        rect
+    };
+    let mut rects = Vec::with_capacity(rows.len());
+    for &(label, value, tooltip) in rows {
+        let row = match label_width {
+            Some(width) => {
+                ui.horizontal_top(|ui| {
+                    let column = egui::Layout::top_down(egui::Align::Min);
+                    let label = ui
+                        .allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+                            ui.set_min_width(width);
+                            draw_label(ui, label)
+                        })
+                        .inner;
+                    [label, draw_value(ui, value, tooltip)]
+                })
+                .inner
+            }
+            None => [draw_label(ui, label), draw_value(ui, value, tooltip)],
+        };
+        rects.push(row);
+        ui.add_space(PANEL_ROW_SPACING);
+    }
+    rects
+}
+
+/// The Info section: the Exif rows (label and value on one row, or the label above when the column
+/// is narrow; ADR 0017 U19-Q7, T397), or the text of loading, an error or no values.
 fn draw_exif_rows(ui: &mut egui::Ui, shown: &ExifShown<'_>) {
     if let Some(text) = exif_state_text(shown) {
         ui.add(egui::Label::new(text).wrap());
         return;
     }
     if let ExifShown::Rows(rows) = shown {
-        for row in *rows {
-            ui.add(egui::Label::new(egui::RichText::new(exif_label(row.label)).weak()).wrap());
-            let value = ui.add(egui::Label::new(row.value.as_str()).wrap());
-            if let Some(tooltip) = &row.tooltip {
-                value.on_hover_text(tooltip.as_str());
-            }
-            ui.add_space(PANEL_ROW_SPACING);
-        }
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    exif_label(row.label),
+                    row.value.as_str(),
+                    row.tooltip.as_deref(),
+                )
+            })
+            .collect();
+        draw_label_value_rows(ui, &rows);
     }
 }
 
 /// The Metadata section, as the metadata window shows the values (T103's panel, D16): the values
-/// without an origin line (T114), the conflicts (open and decided, each value with its origin) in
-/// the warning colour and the notices, each of the last two only when there are any; read-only.
+/// without an origin line (T114), label and value on one row, or the label above when the column
+/// is narrow (ADR 0017 U19-Q7, T397), the conflicts (open and decided, each value with its origin)
+/// in the warning colour and the notices, each of the last two only when there are any; read-only.
 fn draw_inspector_metadata(ui: &mut egui::Ui, path: &Path, metadata: &MetadataCache) {
     let read = match metadata.inspector_state(path) {
         InspectorState::Unsupported => {
@@ -16263,12 +16322,13 @@ fn draw_inspector_metadata(ui: &mut egui::Ui, path: &Path, metadata: &MetadataCa
         ui,
         egui::RichText::new(panel_text(&PanelText::Values)).strong(),
     );
-    for row in &panel.values {
-        // Grey label, normal value, as the Info section's rows (owner, 2026-11-29, T363's hand check).
-        wrapped(ui, egui::RichText::new(&row.label).weak());
-        wrapped(ui, egui::RichText::new(&row.value));
-        ui.add_space(PANEL_ROW_SPACING);
-    }
+    // Grey label, normal value, as the Info section's rows (owner, 2026-11-29, T363's hand check).
+    let values: Vec<(&str, &str, Option<&str>)> = panel
+        .values
+        .iter()
+        .map(|row| (row.label.as_str(), row.value.as_str(), None))
+        .collect();
+    draw_label_value_rows(ui, &values);
 
     if !panel.conflicts.is_empty() {
         ui.separator();
@@ -19645,6 +19705,82 @@ mod tests {
             })
         });
         assert_centred("in add_enabled_ui", &centres);
+    }
+
+    /// The rows of T397's tests: a short row, a long label and a long value.
+    const LABEL_VALUE_ROWS: [(&str, &str, Option<&str>); 3] = [
+        ("ISO", "100", None),
+        ("A label that is about forty letters long", "0", None),
+        (
+            "Lens",
+            "A value with many words that is about eighty letters long so that it has to wrap",
+            None,
+        ),
+    ];
+
+    /// The rects of `rows` drawn `width` points wide, the `Ui`'s left and its item spacing.
+    fn label_value_rects(
+        width: f32,
+        rows: &[(&str, &str, Option<&str>)],
+    ) -> (Vec<[Rect; 2]>, f32, egui::Vec2) {
+        measured(|ui| {
+            ui.set_max_width(width);
+            let left = ui.max_rect().left();
+            let rects = super::draw_label_value_rows(ui, rows);
+            (rects, left, ui.spacing().item_spacing)
+        })
+    }
+
+    /// `actual` is `expected` within 0.5 points (T397).
+    fn assert_near(what: &str, actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= 0.5,
+            "{what}: {actual}, not {expected}"
+        );
+    }
+
+    #[test]
+    fn label_value_rows_put_values_in_one_column() {
+        let (rects, left, spacing) = label_value_rects(300.0, &LABEL_VALUE_ROWS);
+        assert_eq!(rects.len(), LABEL_VALUE_ROWS.len());
+        for [label, value] in &rects {
+            assert_near("value's left", value.left(), left + 120.0 + spacing.x);
+            assert!(label.right() <= left + 120.0 + 0.5, "{label:?}");
+            assert!(value.right() <= left + 300.0 + 0.5, "{value:?}");
+            assert_near("tops", label.top(), value.top());
+        }
+        let [short, long_label, long_value] = [rects[0], rects[1], rects[2]];
+        assert!(long_label[0].height() > short[0].height() + 0.5);
+        assert!(long_value[1].height() > short[1].height() + 0.5);
+        for pair in rects.windows(2) {
+            let bottom = pair[0][0].bottom().max(pair[0][1].bottom());
+            assert_near(
+                "next row's top",
+                pair[1][0].top(),
+                bottom + spacing.y + super::PANEL_ROW_SPACING,
+            );
+        }
+    }
+
+    #[test]
+    fn label_value_rows_use_the_widest_label() {
+        let (rects, left, spacing) =
+            label_value_rects(300.0, &[("ISO", "100", None), ("Lens", "x", None)]);
+        assert_eq!(rects.len(), 2);
+        let widest = rects[0][0].width().max(rects[1][0].width());
+        for [_, value] in &rects {
+            assert_near("value's left", value.left(), left + widest + spacing.x);
+        }
+    }
+
+    #[test]
+    fn label_value_rows_put_the_label_above_below_240_points() {
+        let (rects, _, spacing) = label_value_rects(239.0, &LABEL_VALUE_ROWS);
+        assert_eq!(rects.len(), LABEL_VALUE_ROWS.len());
+        for [label, value] in &rects {
+            assert_near("value's left", value.left(), label.left());
+            assert_near("value's top", value.top(), label.bottom() + spacing.y);
+        }
     }
 
     #[test]
