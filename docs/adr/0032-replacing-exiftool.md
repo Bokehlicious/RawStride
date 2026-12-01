@@ -84,26 +84,26 @@ when every step before is done and hand-checked.
 
 | # | Step | Result |
 |---|---|---|
-| X0 | A survey: every ExifTool call (its arguments, its answer, who reads it), in a document | No code; the list the trait is made from |
-| X1 | Golden files and `MetadataBackend` around ExifTool | Same behaviour, a seam |
-| X2 | XMP sidecar write in Rust (a round-trip XML engine), atomic write | Sidecars without ExifTool |
-| X3 | XMP sidecar and standard-tag read in Rust | Read without ExifTool for the usual cases |
-| X4 | Focus point per maker (Sony first, as W9a; the rest as W9b–W9f) | Same results as ExifTool, kept by tests |
-| X5 | The all-camera-data decision (Q-E6) carried out | Either a curated list in Rust, or ExifTool optional |
-| X6 | IIM writer and embedded JPEG | JPEG without ExifTool |
-| X7 | Embedded TIFF and DNG | TIFF and DNG without ExifTool |
-| X8 | The safe write's verification without ExifTool | `ImageDataHash` of RawStride's own |
-| X9 | A trial period with both; then ExifTool removed from the package | Smaller package, no Perl |
+| H0 | A survey: every ExifTool call (its arguments, its answer, who reads it), in a document | No code; the list the trait is made from |
+| H1 | Golden files and `MetadataBackend` around ExifTool | Same behaviour, a seam |
+| H2 | XMP sidecar write in Rust (a round-trip XML engine), atomic write | Sidecars without ExifTool |
+| H3 | XMP sidecar and standard-tag read in Rust | Read without ExifTool for the usual cases |
+| H4 | Focus point per maker (Sony first, as W9a; the rest as W9b–W9f) | Same results as ExifTool, kept by tests |
+| H5 | The all-camera-data decision (Q-E6) carried out | Either a curated list in Rust, or ExifTool optional |
+| H6 | IIM writer and embedded JPEG | JPEG without ExifTool |
+| H7 | Embedded TIFF and DNG | TIFF and DNG without ExifTool |
+| H8 | The safe write's verification without ExifTool | `ImageDataHash` of RawStride's own |
+| H9 | A trial period with both; then ExifTool removed from the package | Smaller package, no Perl |
 
-Order and the number of tasks are proposals (about 15–18 tasks in all); the order inside X2–X8 is
+Order and the number of tasks are proposals (about 15–18 tasks in all); the order inside H2–H8 is
 the owner's.
 
 ## 5. Questions
 
 | # | Question | Proposal |
 |---|---|---|
-| Q-E1 | **Order:** read first or write first? | X1–X3 first (sidecars), embedded writing last (X6–X8). Sidecars are small, easy to test and the smallest write |
-| Q-E2 | **The seam:** a trait at the metadata worker's request level, or at each ExifTool call? | The worker's requests (`pw-metadata::worker`), not the arguments. Edge: `pw-ingest` and `pw-loupe` also start ExifTool themselves (`import_worker`, `template_io`); X0 lists them, and they move behind the same trait |
+| Q-E1 | **Order:** read first or write first? | H1–H3 first (sidecars), embedded writing last (H6–H8). Sidecars are small, easy to test and the smallest write |
+| Q-E2 | **The seam:** a trait at the metadata worker's request level, or at each ExifTool call? | The worker's requests (`pw-metadata::worker`), not the arguments. Edge: `pw-ingest` and `pw-loupe` also start ExifTool themselves (`import_worker`, `template_io`); H0 lists them, and they move behind the same trait |
 | Q-E3 | **Golden files:** which files? | Small **synthetic** files made by a script (a public repository must not hold the owner's photos); compared by **content** (the listing's tags and values), never byte for byte, since ExifTool writes a version and times. Real files stay in `PW_TESTDATA` tests as today |
 | Q-E4 | **The XML engine for XMP:** the `quick-xml` crate (a new dependency, MIT) or own code? | `quick-xml`, subject to the owner's approval and the licence check (AGENTS §3 and §8). Edges: UTF-8 with or without a BOM and UTF-16 sidecars; an `xpacket` wrapper and its padding; foreign nodes, prefixes and `rdf:about` kept as they are; the rules of ADR 0007 (a list with a qualifier is not written, Lang Alt keeps other languages); an atomic write (`.xmp.tmp` then rename) that keeps the sidecar's name case |
 | Q-E5 | **Standard-tag reading:** `kamadak-exif`, or `pw-raw`'s own readers? | `pw-raw`'s own, extended. `kamadak-exif` reads only IFD0 and IFD1 and does not know SubIFDs or RW2 (ADR 0003); it could serve JPEG and TIFF only, but two readers are worse than one |
@@ -125,6 +125,6 @@ the owner's.
   found only on real files; the owner's own test images and the golden files cover the owner's
   cameras only.
 - **An ExifTool-specific result** (a value's text, a date's format) may differ from RawStride's
-  own; the places that show such text are listed in X0.
+  own; the places that show such text are listed in H0.
 - **Not placed:** where in the plan this ADR goes is the owner's decision. The earliest sensible
-  place is after the steps that are open now; it comes before any Linux build (ADR 0034 P3).
+  place is after the steps that are open now; it comes before any Linux build (ADR 0034 Z3).

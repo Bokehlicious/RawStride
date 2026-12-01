@@ -97,4 +97,4 @@
 - Whether LibRaw is replaced at all: only Y0 can say. The ADR is useful as a plan even if the
   answer is "only the DNG check", or "not on Windows".
 - **Where it goes in the plan:** the owner's decision. Y0 can be done at any time, since it
-  changes no code; Y1 onward belongs after ADR 0032's X1 or independent of it.
+  changes no code; Y1 onward belongs after ADR 0032's H1 or independent of it.

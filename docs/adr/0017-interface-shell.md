@@ -893,7 +893,7 @@ question is answered (§6.8). Every colour was checked against the palette's con
 **The owner, 2026-12-01, in the Style Lab:** the reviewer's proposals were set in the lab
 (`cargo run`, Ctrl+Shift+F12) and the owner adjusted them by eye; the values below are the
 owner's, from the lab's Copy Values. The owner found the new look "quite OK" in egui, so U19 is
-built in egui and ADR 0034's Slint test (P0) is not done before it. The owner did not like the
+built in egui and ADR 0034's Slint test (Z0) is not done before it. The owner did not like the
 cell almost gone into the background (the reviewer's first proposal, `image.cell: grey(0x1c)`):
 the thumbnails' squares must show. The owner's soft borders do not reach 3:1, so the owner chose
 to split them (U19-Q3).

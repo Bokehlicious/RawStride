@@ -22,9 +22,9 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   (Rejected, stars, colour), metadata if it is not too hard, and a **simple edit of a single RAW
   image in the field, shared at once as a JPEG** (the engine of ADR 0033, or a
   ready-made open-source one, is the candidate). Notes from the discussion: the cull uses the embedded JPEG, not a RAW
-  decode; ratings and the template go to XMP sidecars (needs ADR 0032 X2–X3); embedded writing
+  decode; ratings and the template go to XMP sidecars (needs ADR 0032 H2–H3); embedded writing
   in JPEG, TIFF and DNG is left out; a JPEG made for sharing is a new file, so ADR 0007 §9's risks
-  do not apply to it (it needs a JPEG writer, ADR 0032 X6); file access on Android (an all-files
+  do not apply to it (it needs a JPEG writer, ADR 0032 H6); file access on Android (an all-files
   permission or the system's document access) decides whether import is possible and how fast;
   the interface must be designed for touch, with no hover, right-click or shortcuts, and is a
   separate small app over the same core (technology to choose: Slint, egui, Compose or Qt; a

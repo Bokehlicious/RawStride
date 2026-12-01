@@ -1,7 +1,7 @@
 # ADR 0034: Linux, and the choice of interface technology
 
 - Status: **proposed** (the owner's ideas, 2026-11-30). Nothing is decided or built by this ADR.
-  Its first steps are a map and an optional measurement (P0, P1); no rewrite of the interface is
+  Its first steps are a map and an optional measurement (Z0, Z1); no rewrite of the interface is
   proposed. Not placed in the plan (§5).
 - Date: 2026-11-30
 - Android: **taken out of this ADR by the owner on 2026-11-30** ("to think about in peace"). The
@@ -11,7 +11,7 @@
   - `docs/GUI_REQUIREMENTS.md` (the interface is pure Rust with eframe + egui, owner decision
     2026-11-07) and ADR 0009 (the egui migration): changed only if §3's choice says so;
   - ADR 0017 (the interface shell), ADR 0021 (renaming and moving) and ADR 0025 (exporting): the
-    steps that still build new screens in egui, and so the time limit of this ADR (§4, Q-P5);
+    steps that still build new screens in egui, and so the time limit of this ADR (§4, Q-Z5);
   - ADR 0032 (replacing ExifTool) and ADR 0033 (replacing LibRaw): they make the core easier to
     build and package on Linux;
   - ADR 0016 (colour management), ADR 0018 (the Recycle Bin), ADR 0019 (open in another program),
@@ -33,7 +33,7 @@
 
 ## 2. Linux
 
-- **Windows-specific code today** (to be listed in P1): the Recycle Bin (ADR 0018), `windows-sys`
+- **Windows-specific code today** (to be listed in Z1): the Recycle Bin (ADR 0018), `windows-sys`
   calls, "Open in another program" and "Show in Explorer" (ADR 0019), the drives in the library
   (ADR 0017), the monitor's colour profile (ADR 0016), the folder watcher (ADR 0026), the Windows
   paths and the `FlushFileBuffers` of the safe write, the installer and the portable zip (ADR
@@ -62,27 +62,27 @@ today's versions.
 (zoom in tiles, colour management, histogram, marks) must be shown to work in it.
 
 **The reviewer's lean (not a decision):** keep egui, finish the look with ADR 0017 U16–U19, and
-make a Slint measurement (P0) only if the owner still wants a different look after the Style
+make a Slint measurement (Z0) only if the owner still wants a different look after the Style
 Lab.
 
 ## 4. Steps and questions (proposed)
 
 | # | Step | Result |
 |---|---|---|
-| P0 | **Optional:** a small Slint test (a large image with zoom and pan, latency, a text field) next to the same in egui | An analysis document; the owner decides |
-| P1 | A **map of `pw-loupe`** (what is logic, what is interface, what is mixed in `main.rs`) and the list of Windows-specific code (§2) | A document; no code |
-| P2 | **Move logic** out of `pw-loupe` into crates without egui, a module at a time (only if a new interface or Linux needs it) | A smaller `pw-loupe` |
-| P3 | **Linux:** build the core and the egui app on Linux; replace the Windows-specific parts behind traits (trash, open, colour profile, drives) | A Linux build for other users |
+| Z0 | **Optional:** a small Slint test (a large image with zoom and pan, latency, a text field) next to the same in egui | An analysis document; the owner decides |
+| Z1 | A **map of `pw-loupe`** (what is logic, what is interface, what is mixed in `main.rs`) and the list of Windows-specific code (§2) | A document; no code |
+| Z2 | **Move logic** out of `pw-loupe` into crates without egui, a module at a time (only if a new interface or Linux needs it) | A smaller `pw-loupe` |
+| Z3 | **Linux:** build the core and the egui app on Linux; replace the Windows-specific parts behind traits (trash, open, colour profile, drives) | A Linux build for other users |
 
 | # | Question | Proposal |
 |---|---|---|
-| Q-P1 | **Is the whole interface rewritten?** | No. The owner may change this after P0, not before there are figures |
-| Q-P2 | **Linux scope** | The same features as Windows with the Windows-specific parts replaced; an AppImage or a Flatpak at first |
-| Q-P3 | **Moving logic out of `pw-loupe` (P2)** | Gradual, only when a step needs it; a number of lines is not a goal. A module that uses egui types in its interface is split, not copied |
-| Q-P4 | **A new dependency for P0** (Slint) | Needs the owner's approval before it is installed (AGENTS §3); the test lives in `tools/`, not in the shipped crates |
-| Q-P5 | **The time limit:** every new egui screen (ADR 0021, ADR 0025 and others) makes a later change dearer | If the owner wants P0, it is done before ADR 0021 and ADR 0025; otherwise they are built in egui |
-| Q-P6 | **The look of the Windows interface** | Stays the work of ADR 0017 U16–U19; not decided here |
-| Q-P7 | **Documents:** `GUI_REQUIREMENTS.md` §6, ADR 0009 and the README | Change only if a technology is chosen, by the reviewer |
+| Q-Z1 | **Is the whole interface rewritten?** | No. The owner may change this after Z0, not before there are figures |
+| Q-Z2 | **Linux scope** | The same features as Windows with the Windows-specific parts replaced; an AppImage or a Flatpak at first |
+| Q-Z3 | **Moving logic out of `pw-loupe` (Z2)** | Gradual, only when a step needs it; a number of lines is not a goal. A module that uses egui types in its interface is split, not copied |
+| Q-Z4 | **A new dependency for Z0** (Slint) | Needs the owner's approval before it is installed (AGENTS §3); the test lives in `tools/`, not in the shipped crates |
+| Q-Z5 | **The time limit:** every new egui screen (ADR 0021, ADR 0025 and others) makes a later change dearer | If the owner wants Z0, it is done before ADR 0021 and ADR 0025; otherwise they are built in egui |
+| Q-Z6 | **The look of the Windows interface** | Stays the work of ADR 0017 U16–U19; not decided here |
+| Q-Z7 | **Documents:** `GUI_REQUIREMENTS.md` §6, ADR 0009 and the README | Change only if a technology is chosen, by the reviewer |
 
 ## 5. Not decided
 
