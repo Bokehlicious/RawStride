@@ -3,11 +3,12 @@
 - **Why:** ADR 0020 C5-Q6, C5-Q9, C5-Q10 and C5-Q12 (§3.5, the owner, 2026-12-01), C-Q10 and §2.7.
   While T386's batch runs the status line shows its progress; when it ends, the user gets either one
   status line or a summary window, with "Try Again" for the images that failed with an error. This
-  is the chain's last task; the owner's hand check of C5 follows it. Chain T386 → T387 → T388 →
-  T389.
+  is the chain's last task; the owner's hand check of C5 follows it. Chain T386 → T387 → T390 →
+  T388 → T389.
 - **Crates:** `pw-loupe`. **Files:** `crates/pw-loupe/src/capture_summary.rs` (new, a module of
   the **binary**, declared `mod capture_summary;` in `main.rs` beside `mod metadata;`: the
-  summary's lines and the retry rows, no egui), `crates/pw-loupe/src/main.rs` (the module, the
+  summary's lines and the retry rows, no egui), `crates/pw-loupe/src/metadata.rs` (only
+  the dead-code attribute point 6 names), `crates/pw-loupe/src/main.rs` (the module, the
   status line, drawing the summary, Try Again), `crates/pw-loupe/src/capture_time_text.rs` (the new
   texts), `docs/glossary.md`, `docs/test-inventory.md` (rule 12), and this task's own file (status
   and log).
@@ -73,7 +74,7 @@
      `window.written`, so nothing would happen without a word. While `capture_batch_progress()` is
      `Some`, the metadata window's "Apply to All Marked" is greyed with point 4's tooltip.
   6. Point 2's step runs after T387's step in the same frame (which fills `capture_done`). Remove T386's
-     dead-code attributes of `capture_batch_progress` and `CaptureBatchDone::total`, T387's of
+     dead-code attribute of `CaptureBatchDone::total` (`capture_batch_progress`'s went in T388), T387's of
      `capture_done` and T388's of `capture_left_out`.
   7. **The logic in `capture_summary.rs`:** from `CaptureBatchDone` and the left-out images, the
      choice between status line and window, the window's lines in order with their error mark
@@ -95,7 +96,7 @@
   4. `capture_time_text.rs`: each new text, singular and plural.
   5. `main.rs` (or `capture_summary.rs`, whichever holds the rule): "Apply to All Marked" is greyed
      while a capture batch runs and not otherwise.
-- **Not in this task:** anything in `pw-metadata` or `metadata.rs` (T386); the kept times (T387);
+- **Not in this task:** anything in `pw-metadata` or `metadata.rs` (T386) beyond point 6; the kept times (T387);
   the window (T388).
 - **Rules:** `docs/tasks/README.md` rules 1–13; ADR 0020 §4 points 1–3 (no write engine's name or
   raw error text in a line shown); no `.unwrap()`, `.expect()` or unchecked indexing outside tests.
@@ -111,3 +112,4 @@
 | 2026-12-01 | Blocked | Added (ADR 0020 C5-Q1–C5-Q13, §3.5); waits for T388 |
 | 2026-12-01 | Blocked | Cold read: `capture_summary.rs` is a binary module (`metadata.rs`'s types are not in the library), `lib.rs` taken off the list; T386's outcome keeps the report, so `capture_report_text` takes it directly; the notice line, the status texts and the tooltip named as functions; the status line's two places named; the summary is a modal with its own key branch, in `other_dialog_open`, shown when no other dialog is; Try Again greyed while a batch runs, stays open on refusal; `capture_left_out` (T388) taken with `capture_done`; file names defined |
 | 2026-12-01 | Blocked | Chain review (in T386's log): "Apply to All Marked" greyed while a capture batch runs (point 5, test 5); the frame order after T387 and the dead-code attributes removed (point 6) |
+| 2026-12-01 | Blocked | T390's chain review: `metadata.rs` on the list for point 6's attribute only; `capture_batch_progress`'s attribute is removed in T388 |

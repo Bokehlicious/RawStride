@@ -4,10 +4,11 @@
   (`capture_shift.rs`, T384) and texts (`capture_time_text.rs`, T385). This task adds Image ▸
   "Adjust Capture Time…", the modal window that gathers the chosen images, waits for their capture
   times, lets the user give a shift or a known time and a zone, shows C4's list and sentences, and on
-  Apply starts T386's batch. Chain T386 → T387 → T388 → T389.
+  Apply starts T386's batch. Chain T386 → T387 → T390 → T388 → T389.
 - **Crates:** `pw-loupe`. **Files:** `crates/pw-loupe/src/capture_window.rs` (new, a library
   module: the window's state and logic, no egui, no file access), `crates/pw-loupe/src/lib.rs` (the
   module and its exports), `crates/pw-loupe/src/main.rs` (gathering, drawing, keys, Apply),
+  `crates/pw-loupe/src/metadata.rs` (only the dead-code attributes point 10 names),
   `crates/pw-loupe/src/shell.rs` (the command and the menu), `crates/pw-loupe/src/shell_text.rs`
   (the command's text), `crates/pw-loupe/src/capture_time_text.rs` (the window's new texts),
   `crates/pw-loupe/src/filter_values.rs` (only a getter for an image's make, model and serial
@@ -125,11 +126,16 @@
   9. **The window's logic in `capture_window.rs`:** the state (images, files, reading or fixed,
      fields, way, ticks, the kept plan) and the functions that change it, so points 3–5 and 8 are
      tested without a window. `main.rs` only gathers the values, draws and sends.
-  10. Remove the dead-code attributes of the items this task begins to use (`start_capture_batch`
-      from T386, `capture_rereads_in_flight` from T387).
+  10. Remove the dead-code attributes of the items this task begins to use (`start_capture_batch` and
+      `capture_batch_progress` from T386, `capture_rereads_in_flight` from T387); in `metadata.rs`
+      nothing else is changed.
   11. **Texts** (rule 13): every new text of the window (title, ways, directions, field labels, the
       zone's hint, Apply, Cancel) by a function in `capture_time_text.rs`; Forwards and Backwards in
       `docs/glossary.md` beside the other capture-time terms (C5-Q12).
+  12. **Frames while the batch runs.** The metadata worker does not wake the window, so while
+      `capture_batch_progress()` is `Some` or `capture_rereads_in_flight()` is true a frame is asked
+      for after `WINDOW_POLL_INTERVAL`, beside `finish_template_batch` in the frame (as for the
+      template batch), so the batch and its rereads go on without a mouse move.
 - **Tests to add:**
   1. `shell.rs`: the Image menu has Adjust Capture Time after Rotate Right, no key, not in the
      right-click menu, acting in both views.
@@ -159,3 +165,4 @@
 | 2026-12-01 | Blocked | Cold read: keys are not blocked by `other_dialog_open`, so the key loop gets a branch and the drop guard and `open_window_shown` name the window; the chosen images by `key_targets()` (shown order); `request_captures` filtered by the caller; an arrival flag named; `tab_files` fixed with the images; the tab by index and folder; Apply's paths resolved in `main.rs` (binary), the left-out type and field named; `should_close` and Enter as the delete confirmation; Apply greyed while a batch runs; the Known-time field's start and the reference plan's zone fixed; `shift_row_text` formats the times itself; `command_text`'s line corrected; only Forwards and Backwards new in the glossary |
 | 2026-12-01 | Blocked | Chain review (in T386's log): the menu item and Apply wait for `capture_rereads_in_flight` (T387); the menu item needs a non-empty `key_targets()`; a dropped reader answer sets no arrival flag; dead-code attributes removed (point 10); an independent review of the diff before approval |
 | 2026-12-01 | Blocked | T387 Done; waits for T390 (the answers for images of a tab that is not active, found in T387's review) |
+| 2026-12-01 | Blocked | T390's chain review: frames while the batch or its rereads run (point 12); `metadata.rs` on the list for point 10's attributes only |

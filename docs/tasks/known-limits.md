@@ -713,6 +713,10 @@ only if it is seen in use.)
   embedded times of files that left it, so an image moved out, shifted in its new folder and
   brought back by Undo may keep its old embedded time in the first tab until its folder is opened
   again. A task only if it is seen in use.
+- *An old capture order in a tab not shown* (T390's chain review, owner 2026-12-01): a tab sorted by
+  capture time is not shown, and Rating is chosen before the shift's batch ends; when Capture Time
+  is chosen again, the tab keeps its old order until Capture Time is chosen once more. A task only
+  if it is seen in use.
 
 ## Filter on text and metadata (ADR 0022)
 
