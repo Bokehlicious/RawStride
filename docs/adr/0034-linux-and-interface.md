@@ -53,11 +53,27 @@
   (ADR 0017), the monitor's colour profile (ADR 0016), the folder watcher (ADR 0026), the Windows
   paths and the `FlushFileBuffers` of the safe write, the installer and the portable zip (ADR
   0031), the `vcomp140.dll`.
+- **The map (Z1, T402, 2026-12-02;
+  [`docs/analyses/2026-12-02-windows-code-map.md`](../analyses/2026-12-02-windows-code-map.md))
+  corrects the list above:** "Open in another program" is plain `std::process` and works off
+  Windows; only its program picker's `exe` filter and the command-line limit are Windows' own. The
+  safe write's flush is `File::sync_all` on every platform; what is Windows only is `ReplaceFileW`,
+  `MoveFileExW` and the checks of free space, read-only volume and locks, and they also carry the
+  moves to `_rejected`/`_picked` and the journal's recovery. "The Windows paths" are
+  `LOCALAPPDATA`, read in five places; without it nothing is saved and no write is made. The list
+  lacked the eject, the local time (UTC off Windows), the saved window place, the template
+  config's 8.3 path, the names compared without regard to case on every platform, and
+  libjpeg-turbo through vcpkg beside LibRaw. Four parts stop a Linux build today: the toolchain's
+  target, `eframe` and `rfd` without a Linux feature, the two vcpkg build scripts, and `pwlr.cpp`'s
+  `wchar_t` path. 234 of 3,406 tests run only on Windows. The map's size estimate for Z3 is about
+  3–4 weeks (a hypothesis).
 - **The build:** LibRaw through vcpkg and the C++ shim, and ExifTool (Perl) as a shipped program,
   are the heavy parts (ADR 0032 and ADR 0033 remove them).
 - **Packaging:** an AppImage or a Flatpak.
 - **The interface:** egui and Slint both run on Linux; the choice of interface does not decide
-  Linux.
+  Linux. egui as this workspace configures it does not compile on Linux until `eframe` gets `x11`
+  or `wayland` and `rfd` gets `xdg-portal` or `gtk3` (the map, rows 8–9; the owner approves the
+  features).
 
 ## 3. The interface technologies
 
@@ -102,6 +118,8 @@ Lab.
 | Q-Z9 | **Z2 for the catalog** (from the map, 2026-12-02; open) | The map's proposal (b): `meta_filter`, `filter`, `filter_values` and `CaptureTime` (about 1,320 lines) to a crate that `pw-loupe` and `pw-catalog` both use; needed before ADR 0030 K5, before K1 only if its schema takes `meta_filter::Field`. Includes whether `camera_with_serial_text` (a stored value, not a sentence) may leave the text module (README rule 13) |
 | Q-Z10 | **Splitting `main.rs`** (from the map, 2026-12-02; open) | The map's proposal (c): eleven steps, each a task with no change in behaviour; step 0 (the literal check reads every file of the program) **must** come first, or moved code is silently unchecked. None is needed before ADR 0032 or ADR 0030; each could be done when a step touches its area |
 | Q-Z11 | **What stays** (from the map, 2026-12-02; open) | The map's proposal (d): `struct Loupe`, the frame and the commands; the module group around `shell.rs` while `KeyChord` and `Palette` hold egui types; `editor.rs` and `template_form.rs`; the program's own modules unless ADR 0030 K4 or ADR 0032 H1 needs them |
+| Q-Z12 | **A Linux CI job before Z3** (from the Windows map, 2026-12-02; open) | The map's "compiles" inferences (I-1) are confirmed only by a build on Linux; a job on `ubuntu-latest` needs the owner (a new runner and, for the program, the `eframe` and `rfd` features) |
+| Q-Z13 | **Decisions before Z3's tasks** (from the Windows map, 2026-12-02; open) | What `is_locked` means on Unix (advisory locks only; ADR 0007), and the trash and what a "card" is on Linux (ADR 0018), are decided before any task of the Unix file operations or the trash is written |
 
 ## 5. Not decided
 
