@@ -7,6 +7,9 @@
 - **Decided by the owner, 2026-12-01** (the rest stays proposed): **H0 (the survey) comes** after
   ADR 0034 Z1 and before ADR 0029 P1 (step plan, order 6b). It changes no code. H1–H9 wait for
   the owner's decision on its result.
+- **Added at the owner's request, 2026-12-02** (proposals, not decided): Q-E10 is decided before
+  H3; Q-E15 (limits and panics in the Rust reader); the support list of ADR 0033 Q-R15 also covers
+  the reading here.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -120,11 +123,12 @@ the owner's.
 | Q-E7 | **Focus point:** one parser per maker, kept to the tags needed (Sony, Panasonic, Fujifilm, Olympus/OM, Canon, Ricoh)? | Yes, as ADR 0027 W9 plans; each parser is checked against ExifTool's answer on the owner's files before ExifTool is dropped. Edge: Sony's maker note can be enciphered in parts; only the plain tags are read |
 | Q-E8 | **Embedded writing:** how, and is the safe write of ADR 0007 §9 kept? | JPEG: segment edits (`img-parts` is a candidate, a new dependency), an IIM builder of our own (the IPTC checksum included). TIFF and DNG: write the new XMP and IPTC data at the end of the file and move only the IFD that points to it, so that image data and maker notes are not touched; the file grows at each write. Edges: BigTIFF; DNG's embedded preview offsets (ADR 0004 §3 measured that a rewrite can move them); an IFD without room for one more entry; a Photoshop block with a checksum (ADR 0007 §9.7); XMP over 64 kB in a JPEG (extended XMP). **The safe write is kept** (temporary copy, verify, atomic replace, journal), but the verification can no longer use ExifTool's hash (Q-E9) |
 | Q-E9 | **Verification without ExifTool:** how is "the image data is unchanged" proved? | A SHA-256 of the image data of RawStride's own per format (JPEG scan data, TIFF and DNG strips and tiles), taken before and after, plus the structural re-read by the new reader. ExifTool remains in the **test** suite as an independent check (`-validate`, a full listing compared) |
-| Q-E10 | **Fuzzing** (`cargo-fuzz`, nightly Rust) | Only with the owner's approval of the tool (AGENTS §3: no toolchain without approval); until then property tests and the damaged files of `pw-imagecheck` |
+| Q-E10 | **Fuzzing** (`cargo-fuzz`, nightly Rust) | Only with the owner's approval of the tool (AGENTS §3: no toolchain without approval); until then property tests and the damaged files of `pw-imagecheck`. **When (added 2026-12-02):** the owner decides before H3, the first step in which RawStride's own code reads what ExifTool reads today, so that the readers are fuzzed from the start and not afterwards |
 | Q-E11 | **The trial period** before ExifTool leaves the package | One release in which both backends run (the new one writes, ExifTool checks), and a setting or a hidden switch to go back; the owner decides its length and when ExifTool is removed |
 | Q-E12 | **Formats:** which files does RawStride write metadata to today? | The same ones and no new ones: sidecar for RAW, embedded for DNG, JPEG and TIFF (ADR 0004). A new format is its own decision |
 | Q-E13 | **Speed:** is it a goal of this ADR? | **No.** It is a backlog item of its own (the import's speed); this ADR only keeps it possible (threads in one process instead of four ExifTool processes) |
 | Q-E14 | **The text of the documents:** ADR 0001, ADR 0002 §2.5, ADR 0007 §9 and the notices change when each step is done, by the reviewer | Yes, at each step's Done |
+| Q-E15 | **A damaged or hostile file** (added 2026-12-02): today ExifTool reads it in a process of its own, so a crash there does not stop RawStride. What replaces that isolation? | (1) **Limits** checked before any allocation or loop: the number of IFD entries, an IFD chain that loops (each offset visited once), a maker note's or an XMP packet's size, and the depth of nested XML; a file over a limit is read as far as it is sound, with a warning. (2) **A panic is caught** where the reader is called (as `write_pool.rs` does today), although AGENTS §3 still forbids panic paths. (3) Fuzzing as Q-E10. The same for the writers (H6–H8): a file the reader refuses is never written to |
 
 ## 6. Risks and what is not decided
 

@@ -92,7 +92,14 @@ From the repository root:
 
 ## Making a release
 
-A release is built by CI on a pushed tag, not on a developer's machine (ADR 0031 RL6, RL7):
+A release is built by CI on a pushed tag, not on a developer's machine (ADR 0031 RL6, RL7).
+
+**Before a release** (the owner, 2026-12-02): the native parts that read untrusted files are
+checked for security fixes, since nothing updates them by itself. ExifTool (`third_party/README.md`
+and `docs/building.md` name the tested version) against the newest version on exiftool.org;
+LibRaw and libjpeg-turbo against the versions that vcpkg's `builtin-baseline` in `vcpkg.json`
+gives, and against each project's list of releases and published vulnerabilities. A security fix
+in any of them is taken in, and tested, before the release.
 
 1. The `[Unreleased]` section of [`CHANGELOG.md`](../CHANGELOG.md) is renamed to
    `[<version>] - <date>`, with an empty `[Unreleased]` above it.
