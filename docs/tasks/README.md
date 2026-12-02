@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T406](T406-raw-engine-bench-tool.md) | A tool that measures rawler against LibRaw | Open | Opus |
 | [T407](T407-raw-engine-measurement.md) | The measurement of rawler against LibRaw on the owner's files (an analysis) | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)

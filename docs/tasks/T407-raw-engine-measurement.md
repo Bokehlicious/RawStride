@@ -1,4 +1,4 @@
-# T407. The measurement of rawler against LibRaw on the owner's files (an analysis) — Blocked: waits for T406
+# T407. The measurement of rawler against LibRaw on the owner's files (an analysis) — Blocked: waits for its cold read
 
 - **Why:** ADR 0033 Y0 (owner, 2026-12-01; step plan order 6b), last task of the chain
   T405 → T406 → T407: the result the owner decides on ADR 0032–0034 from. Speed, memory, the
@@ -76,3 +76,4 @@
 |---|---|---|
 | 2026-12-02 | Blocked | Added by the reviewer. Waits for T406, then its cold read |
 | 2026-12-02 | Blocked | T406's cold read changed what the tool gives (owner's decisions in ADR 0033's header): `rawler`'s half size and region as step-cost rows only, the Markesteijn step's time alone, the comparison also linear, `max_gap_ms` for the stop, LibRaw's levels, crops and matrices `n/a`. Points 5–6 and the matrix comparison (Q-R11) are brought in line at T407's cold read |
+| 2026-12-02 | Blocked | T406 done. Waits for its cold read. To take up there: the tool's README (`tools/raw-engine-bench/README.md`) names the columns and configurations to align points 5–6 with; T406's trial run found `rawler-full` about 7 % brighter than LibRaw in all three channels on `TN005701.ARW` after both tone curves were undone (linear mean ratio 1.071–1.072; RAF and DNG within 0.6 %), for the analysis to explain (levels, white point or exposure) |

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/rea-probe", "tools/preview-bench", "tools/raw-decode-bench"]
+members = ["crates/*", "tools/rea-probe", "tools/preview-bench", "tools/raw-decode-bench", "tools/raw-engine-bench"]
 
 [workspace.package]
 version = "0.9.0"

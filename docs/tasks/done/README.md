@@ -412,3 +412,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T403](T403-pan-view-of-the-whole-image.md) | A pan view of the whole image when it fits in twice the visible region |
 | [T404](T404-survey-of-exiftool-calls.md) | A survey of every ExifTool call (an analysis) |
 | [T405](T405-rawler-licence-and-dependencies.md) | rawler: its licence, its dependencies and what it offers (an analysis) |
+| [T406](T406-raw-engine-bench-tool.md) | A tool that measures rawler against LibRaw |

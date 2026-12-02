@@ -26,6 +26,13 @@
   come and after both tone curves are undone (linear), so a curve difference is told apart from
   colour and levels (Q-R11); (4) the stop is measured in Y0 as the time between the points where
   a stop could be checked (after the read, the unpack, the demosaic, the colour step) (Q-R8).
+- **Decided by the owner, 2026-12-02 (at T406's review):** `Cargo.lock` may also hold the six
+  crate versions cargo adds beyond Q-R10's list, none of them built on Windows (MIT OR
+  Apache-2.0): `addr2line` 0.27.1, `gimli` 0.34.0 and `object` 0.40.0 (through `backtrace`),
+  `iana-time-zone` 0.1.65, `iana-time-zone-haiku` 0.1.2 and `android_system_properties` 0.1.6
+  (through `chrono`); and the lock's new resolution drops `libloading` 0.7.4 and `winapi` 0.3.9
+  with its two `-gnu` crates (Linux only: `dlib` now uses the `libloading` 0.8.9 already locked).
+  No separate workspace for the tool.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2 point 2 (LibRaw under LGPL-2.1,
