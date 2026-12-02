@@ -9,6 +9,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Fixed
+
+- Between 50 % and 100 %, an image only somewhat larger than the screen (for example a small TIFF)
+  now drags smoothly after its first drag or after the view has stood still for a second, instead
+  of standing still at every drag until the mouse pauses.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added

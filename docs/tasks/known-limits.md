@@ -403,7 +403,9 @@ only if it is seen in use.)
   dragged since it became current (ADR 0027 §4.3, owner 2026-11-25). The first drag on an image
   keeps the last drawn view still until the drag pauses and the new views arrive; the drags after
   it run on the pan view, reduced by the same filter, so nothing moves when the exact view
-  replaces it. A drag that leaves the pan view keeps the last drawn view still the same way.
+  replaces it. A drag that leaves the pan view keeps the last drawn view still the same way. An
+  image no larger than twice the visible region gets a pan view of the whole image (T403), so it
+  drags like a larger one after its first drag or after standing still.
 - *A drag and a step at once between 50 % and 100 %* (T326, accepted with the owner's choice A,
   2026-11-25): the pan view's render, once started, is not cancelled by a step, so the next image
   can wait for it (at 51.2 % nearly a whole-image render). Backlog: "A render that a step

@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T403](T403-pan-view-of-the-whole-image.md) | A pan view of the whole image when it fits in twice the visible region | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

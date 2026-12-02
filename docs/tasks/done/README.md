@@ -409,3 +409,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T401](T401-map-of-pw-loupe.md) | A map of `pw-loupe` (an analysis) |
 | [T402](T402-map-of-windows-code.md) | A map of the Windows-specific code (an analysis) |
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) |
+| [T403](T403-pan-view-of-the-whole-image.md) | A pan view of the whole image when it fits in twice the visible region |

@@ -1827,8 +1827,8 @@ impl<S> State<S> {
     /// The pan view of `key` (ADR 0027 §4.3, owner 2026-11-25): when the shown requirement is a
     /// scaled view (a scale between 50 % and 100 %), a scaled view at the shown scale over
     /// [`PAN_VIEW_SIZE`] times the visible region, in the place of the 100 % ring. The flag says
-    /// whether it is of any use: it is not when its region is the whole image or the shown view's
-    /// own region (the shown view then serves every pan). `None` where the ring applies.
+    /// whether it is of any use: it is not when its region is the shown view's own region (the
+    /// shown view then serves every pan). `None` where the ring applies.
     fn pan_view(&self, key: Key) -> Option<(Req, bool)> {
         let size = *self.sizes.get(&key)?;
         let shown = self.req(key, Want::Shown)?;
@@ -1844,7 +1844,7 @@ impl<S> State<S> {
             size,
             geometry::visible(size, self.view_px, scale / PAN_VIEW_KEEP, self.centre),
         );
-        let useful = region != geometry::whole(size) && region != shown.job.region;
+        let useful = region != shown.job.region;
         let job = JobView {
             region,
             ..shown.job
@@ -8443,6 +8443,37 @@ mod tests {
         // a 75 % view of a part of the image does want one
         s.view_px = VIEW;
         assert!(s.wanted(true).contains(&(k(10), Want::Ring)));
+    }
+
+    /// Image 10 at 75 % in a view where twice the visible region (2133×1600) covers the whole
+    /// image and the fit view (40 %) is a reduced view, after a drag.
+    fn dragged_with_whole_image_pan_view() -> State<u32> {
+        let mut s = state(1024);
+        with_session(&mut s, 10);
+        s.dragged = true;
+        s.view_px = [1600, 1200];
+        s.zoom = Zoom::Scale(0.75);
+        s
+    }
+
+    #[test]
+    fn a_pan_view_of_the_whole_image_is_wanted_when_the_image_fits_in_twice_the_visible_region() {
+        let s = dragged_with_whole_image_pan_view();
+        let w = s.wanted(true);
+        assert!(w.contains(&(k(10), Want::Ring)), "{w:?}");
+        let region = s.req(k(10), Want::Ring).map(|r| r.job.region);
+        assert_eq!(region, Some(geometry::whole(SIZE)));
+    }
+
+    #[test]
+    fn a_drag_inside_a_whole_image_pan_view_plans_no_scaled_render() {
+        let mut s = dragged_with_whole_image_pan_view();
+        let pan = s.accept(&out(&s, 10, Want::Ring), 100);
+        assert!(pan.is_some());
+        // 200 image pixels to the right, still within the image
+        s.centre[0] += 200.0 / f64::from(SIZE.w);
+        assert!(scaled_renders(&s).is_empty(), "{:?}", s.plan());
+        assert_eq!(s.frame(s.view_px).draw.map(|d| d.id), pan);
     }
 
     #[test]
