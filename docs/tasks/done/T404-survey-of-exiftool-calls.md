@@ -1,4 +1,4 @@
-# T404. A survey of every ExifTool call (an analysis) — Open
+# T404. A survey of every ExifTool call (an analysis) — Done
 
 - **Why:** ADR 0032 H0 (owner, 2026-12-01; step plan order 6b). The owner decides on H1–H9 from
   it, and H1's `MetadataBackend` trait is made from its list. This task changes no code.
@@ -88,3 +88,5 @@
 |---|---|---|
 | 2026-12-02 | Blocked | Added by the reviewer. Waits for its cold read |
 | 2026-12-02 | Open | Cold read: doable as written, the named code and sections exist except "ADR 0004 §3" (now "Decision" 2–3 and "Verification"); added: ADR 0002 §2.5, the packaging files that do not name ExifTool, `main.rs` as a user and its literal texts, what reaches `execute`, one-shot runs and `tools/preview-bench` under point 5, the two fakes and programs missing on purpose, the existing seams in `pw-loupe`, the `pw-ingest` statements for point 8; the Crates line matches the workspace |
+| 2026-12-02 | Ready for review | `docs/analyses/2026-12-02-exiftool-calls.md` written (points 1–8; calls C0–C15; 203 tests need a real ExifTool, 27 of them ignored; 13 corrections to ADR 0032 §1–§5; other findings: the import's single ExifTool process is never replaced when broken, the template thread checks no version, a stale `-overwrite_original` comment in `main.rs`). No code changed. `.\tools\check.ps1`: fmt, personal data, cargo audit, tests, clippy all OK. `Mode: ordinary`; `PW_TESTDATA: set`; `Tested state: HEAD f4bce8f9c0051370c26890d9b0c47f8bf682da3b`, `files e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`, unchanged during the run |
+| 2026-12-02 | Done | Reviewed: the calls, their arguments, the process owners, the test counts' sums and the corrections to ADR 0032 checked against the code (the split of each test module into real, fake and missing was not recounted test by test). One figure corrected by the reviewer: the pw-metadata tests' own `execute` calls are 41, not 80. `.\tools\check.ps1` all OK. Leftovers: `known-limits.md` (Metadata and the safe write); the proposals and ADR corrections wait for the owner (`plans/adr-0018-0025-steps.md`, H0's row). No CHANGELOG line (a document) |

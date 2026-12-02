@@ -70,6 +70,14 @@ dropped is removed; git history and `done/` keep it.
   owner 2026-12-01): `WRITE_PROCESSES` in `pw-loupe`'s `main.rs` is four (owner, 2026-11-22); a
   memory card, a network share and a hard disk were not measured. A task if a user needs fewer or
   the owner asks.
+- **ExifTool leftovers found by the survey** (T404, 2026-12-02;
+  `docs/analyses/2026-12-02-exiftool-calls.md`): (1) the import's single ExifTool process is never
+  replaced once broken (only with one write process, which the app does not use); (2) the template
+  thread checks no version, so a template is saved with an ExifTool older than 13.64; (3) a doc
+  comment at `disk_listing_held` in `pw-loupe`'s `main.rs` still names `-overwrite_original`;
+  (4) ADR 0007 §9.1 point 3 gives the listing as `-a -G1 -s`, not the snapshot's arguments;
+  (5) the `pw-loupe` tests do not support `PW_EXIFTOOL_PL` (`docs/TESTING.md` §4.5). A task for
+  (1) or (2) only if seen in use; (1) is also taken up by ADR 0032 H1 if H1 is made.
 
 ## Delete to the Recycle Bin
 

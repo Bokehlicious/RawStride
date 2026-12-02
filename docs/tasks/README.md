@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T404](T404-survey-of-exiftool-calls.md) | A survey of every ExifTool call (ADR 0032 H0) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
