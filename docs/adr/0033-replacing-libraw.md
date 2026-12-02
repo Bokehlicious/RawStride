@@ -9,9 +9,12 @@
   compatible (Q-R10); not to the shipped crates.
 - **Added at the owner's request, 2026-12-02** (proposals, not decided): security as a reason
   (§1), Q-R14 (limits, panics and fuzzing) and Q-R15 (which cameras RawStride promises).
+- **Corrected by the reviewer, 2026-12-02, at the owner's request:** Q-R10's licence check comes
+  before Y0's tool, as the owner's decision of 2026-12-01 says (it said "before Y1"); the reference
+  to ADR 0002 for LibRaw's licence is §2 point 2 (it said "§2.4").
 - Date: 2026-11-30
 - Related:
-  - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2.4 (LibRaw under LGPL-2.1,
+  - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2 point 2 (LibRaw under LGPL-2.1,
     linked statically): both would change in part;
   - ADR 0006 (the RAW rendering pipeline): the decode, the region render, the stop, the memory
     figures; `docs/analyses/2026-11-04-m2-libraw-decode.md`;
@@ -90,10 +93,10 @@
 | Q-R7 | **Threads:** OpenMP is replaced by what? | `rayon` or own threads; measured in Y0 (ADR 0006's four-decoders finding must still hold) |
 | Q-R8 | **Stop:** the RAW call that can be stopped (ADR 0027 W5, T327) | A Rust engine can be stopped between rows or tiles; checked in Y0 against the 220–350 ms of LibRaw's stop |
 | Q-R9 | **The JPEG decoder (Y4):** libjpeg-turbo (C, vcpkg, 15–20 % faster, multithreaded) or zune-jpeg (pure Rust, single-threaded)? | Measured again; for Linux (and a possible Android) the pure Rust one removes a native build, for Windows the speed may decide. The two can differ per platform only if the owner accepts that |
-| Q-R10 | **Licences:** `rawler` is LGPL-2.1, as LibRaw; is that compatible with `GPL-3.0-or-later` (AGENTS §8)? | Checked before Y1, for the crate and every crate it brings, with the owner's approval of each new dependency (AGENTS §3) |
+| Q-R10 | **Licences:** `rawler` is LGPL-2.1, as LibRaw; is that compatible with `GPL-3.0-or-later` (AGENTS §8)? | Checked before `rawler` is added to Y0's tool (the owner's decision of 2026-12-01; T405), for the crate and every crate it brings, with the owner's approval of each new dependency (AGENTS §3) |
 | Q-R11 | **Colour:** ADR 0016's chain starts from LibRaw's output | The camera matrices and white balance of the Rust engine are compared with LibRaw's in Y0; a difference is a colour regression and is shown to the owner |
 | Q-R12 | **The trial period** (Y5) | One release with both and a switch, as in ADR 0032 Q-E11; its length is the owner's |
-| Q-R13 | **Documents:** ADR 0001, ADR 0002 §2.4, ADR 0006, `docs/libraw-build.md` and the notices change at each step's Done | Yes, by the reviewer |
+| Q-R13 | **Documents:** ADR 0001, ADR 0002 §2 point 2, ADR 0006, `docs/libraw-build.md` and the notices change at each step's Done | Yes, by the reviewer |
 | Q-R14 | **A damaged or hostile file** (added 2026-12-02): how does the Rust engine stay robust? | (1) **Limits** checked before any allocation: image width and height, the number of tiles and strips, and the size of a buffer the file asks for, each with a ceiling taken from the largest real file plus a margin; a file over a limit is refused with a clear text. (2) **A panic is caught** where the engine is called (as `pw-libraw`'s stop does today), so one file cannot stop the program, although AGENTS §3 still forbids panic paths. (3) **Fuzzing** (ADR 0032 Q-E10) is decided before Y2, not after it; until then property tests and `pw-imagecheck`'s damaged copies |
 | Q-R15 | **Which cameras does RawStride promise?** (added 2026-12-02) With LibRaw almost every camera works untested; with a Rust engine in practice only the tested ones do | A **support list** in the documentation (maker, model, file variant), made from Y0's result; a camera that is not on it is refused with a clear text (Q-R4). The test data before Y0: the owner's files from earlier cameras in `PW_TESTDATA`, a series from the Sony A1 in every RAW compression (uncompressed, lossless L/M/S, compressed) and in APS-C mode, and freely licensed sample files from raw.pixls.us for the formats the owner has none of (Canon CR3, Nikon NEF, compressed RAF, DNG 1.7); none of them in the repository (ADR 0032 Q-E3). **Gathered 2026-12-02** in the folder `RAW-models` of the test data, with a manifest of each file's source: 11 makers, among them Panasonic RW2 version 5 and Pentax PEF and DNG. **A known gap (the owner, 2026-12-02):** no DNG whose RAW data is compressed with JPEG XL (DNG 1.7); the one DNG 1.7 file is a demosaiced Lightroom result. It is skipped for Y0: LibRaw as RawStride builds it is not known to decode such data (unchecked), import and culling use the embedded preview, and a JPEG XL decoder in Rust would be a new dependency. The support list names the gap, and a test file is made when such files are wanted |
 
