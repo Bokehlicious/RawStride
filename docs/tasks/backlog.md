@@ -156,6 +156,20 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Technical work
 
+- **Large TIFF files that stutter when dragged between 50 % and 100 % in RAW mode** (T394,
+  2026-12-02; waits for the owner's checks). T394's analysis
+  (`docs/analyses/2026-12-02-pw-viewcore-tiff-drag.md`) found the cause for the small TIFFs (C1,
+  task T403) but only two hypotheses for the large ones: C2, the RAW neighbours' shown views
+  follow the centre and LibRaw re-renders them at every step of a drag; C3, a ProPhoto TIFF's open
+  and a second whole-file decode for its statistics keep its session busy for seconds. The owner's
+  checks (analysis §2) decide: `TN002683.tif` at 75 % in JPEG mode right after opening the folder
+  (C1); `TN006967.tif` reached forward from `TN006658.tif` in RAW mode, and the CPU in Task Manager
+  during a drag of `TN006025.tif` in each mode (C2); a large TIFF in JPEG mode first after a fresh
+  open, and a drag again after 10 s standing still in RAW mode (C3). Then a task: F2 (no
+  centre-following neighbour views during a drag, `state.rs` only) for C2, or the TIFF statistics
+  from one decode (`pw-tiff`, `native.rs`) for C3. Best done after T403, so the small TIFFs no
+  longer blur the result.
+
 - **The speed of an import of thousands of images with metadata** (owner, 2026-11-30, in the
   discussion of ADR 0032–0034; picked up when the owner chooses). The owner sometimes imports
   thousands of images that get the template in the same pass. What is known:
