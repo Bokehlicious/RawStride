@@ -75,3 +75,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-02 | Blocked | Added by the reviewer. Waits for T406, then its cold read |
+| 2026-12-02 | Blocked | T406's cold read changed what the tool gives (owner's decisions in ADR 0033's header): `rawler`'s half size and region as step-cost rows only, the Markesteijn step's time alone, the comparison also linear, `max_gap_ms` for the stop, LibRaw's levels, crops and matrices `n/a`. Points 5–6 and the matrix comparison (Q-R11) are brought in line at T407's cold read |

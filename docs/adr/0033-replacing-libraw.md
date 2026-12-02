@@ -17,6 +17,15 @@
   versions listed in `docs/analyses/2026-12-02-rawler-dependencies.md` ("Follow-up", point 7),
   `chrono`'s "unmaintained" warning (RUSTSEC-2026-0543) and the five new build scripts included.
   Not to the shipped crates; that is decided again at Y1.
+- **Decided by the owner, 2026-12-02 (Y0's measurement, at T406's cold read):** (1) half size and
+  region in `rawler` are measured as the cost of the demosaic step only (the 2×2 superpixel and
+  PPG on a region, Bayer), marked as such, since `RawDevelop` offers neither and the colour step
+  would be RawStride's own code; (2) X-Trans: the full development with `rawler`'s own bilinear
+  demosaic, plus the time of the Markesteijn demosaic step alone (no image); a full Markesteijn
+  development is left to T407 or Y3 (Q-R5); (3) the comparison is made both on the images as they
+  come and after both tone curves are undone (linear), so a curve difference is told apart from
+  colour and levels (Q-R11); (4) the stop is measured in Y0 as the time between the points where
+  a stop could be checked (after the read, the unpack, the demosaic, the colour step) (Q-R8).
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2 point 2 (LibRaw under LGPL-2.1,
