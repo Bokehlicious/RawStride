@@ -411,3 +411,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) |
 | [T403](T403-pan-view-of-the-whole-image.md) | A pan view of the whole image when it fits in twice the visible region |
 | [T404](T404-survey-of-exiftool-calls.md) | A survey of every ExifTool call (an analysis) |
+| [T405](T405-rawler-licence-and-dependencies.md) | rawler: its licence, its dependencies and what it offers (an analysis) |

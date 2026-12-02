@@ -1,4 +1,4 @@
-# T406. A tool that measures rawler against LibRaw — Blocked: waits for T405 and the owner's approval of its crates
+# T406. A tool that measures rawler against LibRaw — Blocked: waits for its cold read
 
 - **Why:** ADR 0033 Y0 (owner, 2026-12-01; step plan order 6b), second task of the chain
   T405 → T406 → T407. T407 measures `rawler` against LibRaw on the owner's files; this task makes
@@ -95,3 +95,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-02 | Blocked | Added by the reviewer. Waits for T405 and the owner's approval of its crates, then its cold read |
+| 2026-12-02 | Blocked | T405 done. **The owner approved, 2026-12-02** (ADR 0033 header): `rawler` 0.8.0 with no features (`default-features = false`; `rawdb` off) and the 54 new crate versions of `docs/analyses/2026-12-02-rawler-dependencies.md`, "Follow-up", point 7, `chrono`'s audit warning included. `png` and a direct `rayon` were not on that list. Waits for its cold read |
