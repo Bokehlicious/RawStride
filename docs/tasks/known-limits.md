@@ -597,6 +597,12 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   as the app runs it. Since T275 the app leaves LibRaw out for a DNG whose original has an
   image data hash. To be corrected when those examples are next changed.
 
+## The test inventory (`docs/test-inventory.md`)
+
+- **`pw-loupe`'s count is 2 short** (T401's map, 2026-12-02): the inventory says 1,838 tests;
+  `crates/pw-loupe` has 1,840 `#[test]` lines (1,839 in `src`, 1 in `tests/exe_resources.rs`).
+  Not looked into; corrected by the next task that updates `pw-loupe`'s row.
+
 ## Old prototypes
 
 - **The Tauri prototypes' lock files** (T224, 2026-11-20, as T207 accepted the prototypes' broken

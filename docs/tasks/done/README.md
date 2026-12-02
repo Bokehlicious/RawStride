@@ -406,3 +406,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T397](T397-u19-inspector-label-value-rows.md) | ADR 0017 U19 (c): the inspector's label and value on one row |
 | [T398](T398-u19-library-icons.md) | ADR 0017 U19 (d): icons for folders and drives in the library |
 | [T393](T393-examples-leftovers.md) | Three leftovers in the measuring examples |
+| [T401](T401-map-of-pw-loupe.md) | A map of `pw-loupe` (an analysis) |

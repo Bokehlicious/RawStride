@@ -35,6 +35,16 @@
   egui. These figures are a first count (2026-11-30), not a map.
   Counted again on 2026-12-01: about 102,000 lines in `src`, `tests` and `build.rs`, `main.rs`
   21,782 (about 17,200 of them before its test module). Z1 gives the figures to use.
+- **The map (Z1, T401, 2026-12-02;
+  [`docs/analyses/2026-12-02-pw-loupe-map.md`](../analyses/2026-12-02-pw-loupe-map.md)) corrects
+  the first count:** `src` holds 63 files with 101,497 lines (48,397 before their tests), 65 files
+  and 101,859 lines with `build.rs` and `tests/exe_resources.rs`. 49 files (64,022 lines, 24,767
+  before their tests) have no egui in their non-test code, but only 23 of them (14,806 lines) are
+  free of egui with everything they use: `metadata.rs`, `tabs.rs`, `library.rs`, `histogram.rs`
+  and `import_worker.rs` reach egui types through other modules, and `metadata.rs` is in the
+  program, not the library. `main.rs` has 21,782 lines (17,176 before its test module) and the
+  words `egui` and `eframe` 936 times; the 770 of the first count could not be reproduced. The
+  "376 tasks" are not a figure of the map.
 
 ## 2. Linux
 
@@ -88,6 +98,10 @@ Lab.
 | Q-Z5 | **The time limit:** every new egui screen (ADR 0021, ADR 0025 and others) makes a later change dearer | If the owner wants Z0, it is done before ADR 0021 and ADR 0025; otherwise they are built in egui |
 | Q-Z6 | **The look of the Windows interface** | Stays the work of ADR 0017 U16–U19; not decided here |
 | Q-Z7 | **Documents:** `GUI_REQUIREMENTS.md` §6, ADR 0009 and the README | Change only if a technology is chosen, by the reviewer |
+| Q-Z8 | **Z2 for ADR 0032 H1** (from the map, 2026-12-02; open) | The map's proposal (a): `template_io.rs` could move to `pw-metadata` as it is, before or after H1, not needed for it (also an input to ADR 0032 §4's place of the template files); `import_worker.rs` stays in `pw-loupe` for H1, and a later move first takes `rating_key_action` to `lib.rs` and `editor.rs`'s write texts to a module of their own |
+| Q-Z9 | **Z2 for the catalog** (from the map, 2026-12-02; open) | The map's proposal (b): `meta_filter`, `filter`, `filter_values` and `CaptureTime` (about 1,320 lines) to a crate that `pw-loupe` and `pw-catalog` both use; needed before ADR 0030 K5, before K1 only if its schema takes `meta_filter::Field`. Includes whether `camera_with_serial_text` (a stored value, not a sentence) may leave the text module (README rule 13) |
+| Q-Z10 | **Splitting `main.rs`** (from the map, 2026-12-02; open) | The map's proposal (c): eleven steps, each a task with no change in behaviour; step 0 (the literal check reads every file of the program) **must** come first, or moved code is silently unchecked. None is needed before ADR 0032 or ADR 0030; each could be done when a step touches its area |
+| Q-Z11 | **What stays** (from the map, 2026-12-02; open) | The map's proposal (d): `struct Loupe`, the frame and the commands; the module group around `shell.rs` while `KeyChord` and `Palette` hold egui types; `editor.rs` and `template_form.rs`; the program's own modules unless ADR 0030 K4 or ADR 0032 H1 needs them |
 
 ## 5. Not decided
 

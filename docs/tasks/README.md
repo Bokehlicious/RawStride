@@ -92,8 +92,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status | Model |
 |---|---|---|---|
 | [T394](T394-tiff-drag-stutter-analysis.md) | Why TIFF files stutter when dragged between 50 % and 100 % (an analysis) | Open | Opus |
-| [T401](T401-map-of-pw-loupe.md) | A map of `pw-loupe` (an analysis) | Open | Opus |
-| [T402](T402-map-of-windows-code.md) | A map of the Windows-specific code (an analysis) | Blocked: waits for T401 and its cold read | Opus |
+| [T402](T402-map-of-windows-code.md) | A map of the Windows-specific code (an analysis) | Blocked: waits for its cold read | Opus |
 
 ## Writing a task (owner and reviewer)
 
