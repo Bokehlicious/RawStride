@@ -33,6 +33,9 @@
   (through `chrono`); and the lock's new resolution drops `libloading` 0.7.4 and `winapi` 0.3.9
   with its two `-gnu` crates (Linux only: `dlib` now uses the `libloading` 0.8.9 already locked).
   No separate workspace for the tool.
+- **Decided by the owner, 2026-12-02 (at T407's cold read):** the camera matrices (Q-R11) are not
+  measured in Y0 (neither tool gives them); they are a gap for Y3, with a full Markesteijn
+  development (Q-R5).
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2 point 2 (LibRaw under LGPL-2.1,
