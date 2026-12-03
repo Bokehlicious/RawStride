@@ -1,4 +1,4 @@
-# T418. Editor profiles: reading the export's `xmpMM:PreservedFileName` — Blocked
+# T418. Editor profiles: reading the export's `xmpMM:PreservedFileName` — Open
 
 - **Why:** ADR 0029 step P4 (`docs/adr/0029-editor-profiles.md` §2.2, §2.3.2, P-Q26). An
   export is confirmed by its `xmpMM:PreservedFileName`. The value of an export in the image's
@@ -143,3 +143,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P4, second of T417 → T418 → T419 → T420 → T421). Waits for T417, its cold read and the chain review |
 | 2026-12-03 | Blocked | Cold read: doable with the named files; every anchor checked (14 test literals in `metadata.rs`, two in `main.rs`, one full destructuring in `worker.rs`'s tests). Fixed: the failure hook is `fail_loading` (also reached from `drain`), not `fail_read`; `prune` drops subfolder exports' entries and their pending paths (asked again by T420); one request per parent folder, since the answer is keyed by file name; `begin` leaves the export reads alone; a tab file still `Loading` is not read twice; `preserved_changed` only on a real change; the answer arm and a late answer after `prune` defined; absolute paths from the caller; the disconnect test through `drain`; `Preserved`'s derives and import. Opus kept |
+| 2026-12-03 | Open | T417 Done (35adf9a); `Preserved` is in `pw_loupe`'s re-export list. Anchors rechecked: the line numbers in **What** and the two `main.rs` literals are unchanged; `image_with_sidecar` is at `sidecar.rs` line 75. Cold read and chain review done (T417's log) |
