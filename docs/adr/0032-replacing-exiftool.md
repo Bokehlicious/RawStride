@@ -1,9 +1,9 @@
 # ADR 0032: Replacing ExifTool with Rust code
 
-- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is built or installed by
-  this ADR; every question in §5 waits for the owner. When accepted, each step in §4 becomes its
-  own task chain, with its own approval and commit. Only H0 is
-  placed in `plans/adr-0018-0025-steps.md`; the owner places the rest (§6).
+- Status: **accepted by the owner, 2026-12-03**, except Q-E6's list (before H5) and Q-E10
+  (before H3); see the decisions below. Each step in §4 becomes its own task chain, with its own
+  approval and commit; H1–H9 are placed in `plans/adr-0018-0025-steps.md` (orders 10a and 11b).
+  Before that **proposed** (the owner's idea, 2026-11-30).
 - **Decided by the owner, 2026-12-01** (the rest stays proposed): **H0 (the survey) comes** after
   ADR 0034 Z1 and before ADR 0029 P1 (step plan, order 6b). It changes no code. H1–H9 wait for
   the owner's decision on its result.
@@ -35,8 +35,10 @@
     priority. W9b–W9f (Panasonic, Fujifilm, Olympus/OM System, Canon, Ricoh) are no longer steps
     of ADR 0027 but part of H4, written in Rust from the start. H4 also moves W9a's read to Rust.
     If the owner misses Panasonic's focus point before H4, the owner moves it forward.
-  - **Still open:** Q-E6's list; Q-E10 (before H3); where H1–H9 go in the step plan (the owner
-    left it to the reviewer's proposal, made after the questions of ADR 0033 and ADR 0034).
+  - **The place in the step plan:** H1 in order 10a, after ADR 0029 and before ADR 0030, so the
+    catalog reads and writes through the seam; H2–H9 in order 11b, after ADR 0030 and
+    ADR 0028 and before ADR 0021 and ADR 0025. The template files are step **H3b**, after H3.
+  - **Still open, decided later:** Q-E6's list (before H5) and Q-E10 (before H3).
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -144,6 +146,7 @@ when every step before is done and hand-checked.
 | H1 | Golden files and `MetadataBackend` around ExifTool | Same behaviour, a seam |
 | H2 | XMP sidecar write in Rust (a round-trip XML engine), atomic write | Sidecars without ExifTool |
 | H3 | XMP sidecar and standard-tag read in Rust | Read without ExifTool for the usual cases |
+| H3b | The template files on H2's and H3's XMP engine (owner, 2026-12-03; H0's proposal below) | Templates without the Perl config |
 | H4 | Focus point per maker: W9a's read (Sony) moved to Rust, and Panasonic, Fujifilm, Olympus/OM System, Canon and Ricoh (formerly ADR 0027 W9b–W9f) made in Rust (owner, 2026-12-03) | Same results as ExifTool, kept by tests |
 | H5 | The all-camera-data decision (Q-E6) carried out | Either a curated list in Rust, or ExifTool optional |
 | H6 | IIM writer and embedded JPEG | JPEG without ExifTool |

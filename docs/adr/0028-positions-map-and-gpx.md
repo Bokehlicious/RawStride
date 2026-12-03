@@ -6,7 +6,9 @@
   approved by the owner in its step after ADR 0002's licence check. Nothing is built or
   installed by this ADR; the steps in §5 are placed in
   [the step plan](../tasks/plans/adr-0018-0025-steps.md) as order 12, and each becomes its own
-  task, with its own approval and commit.
+  task, with its own approval and commit. **Moved by the owner, 2026-12-03:** to order 11a, right
+  after ADR 0030 and before ADR 0032 H2–H9; its writes go through ADR 0032 H1's seam, and H2
+  takes the `exif:GPS*` fields over with the rest of the sidecar.
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,

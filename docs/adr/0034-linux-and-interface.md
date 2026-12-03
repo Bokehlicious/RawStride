@@ -1,11 +1,20 @@
 # ADR 0034: Linux, and the choice of interface technology
 
-- Status: **proposed** (the owner's ideas, 2026-11-30). Nothing is built by this ADR.
+- Status: **accepted by the owner, 2026-12-03:** Z1 done, Z2 as needed, Z0 dropped, Z3 parked
+  (below). Before that **proposed** (the owner's ideas, 2026-11-30). Nothing is built by this ADR.
   Its first steps are a map and an optional measurement (Z0, Z1); no rewrite of the interface is
   proposed. Only Z1 is placed in the plan (§5).
 - **Decided by the owner, 2026-12-01** (the rest stays proposed): **Z1 (the map) comes first**,
   before ADR 0032 H0, ADR 0033 Y0 and ADR 0029 P1 (step plan, order 6b); and Z2's scope is wider
   (§4, Z2 and Q-Z3).
+- **Decided by the owner, 2026-12-03 (after order 6b):**
+  - **Z0 is dropped:** no Slint test. Q-Z1 stands (the interface is not rewritten), Q-Z4 falls
+    away, and ADR 0021 and ADR 0025 are built in egui (Q-Z5). Q-Z6 and Q-Z7 as proposed.
+  - **Z3 (Linux) is parked** until there is interest from other users (backlog, "Linux and macOS
+    ports"); Q-Z2, Q-Z12 and Q-Z13 wait with it.
+  - **Q-Z8–Q-Z11 as proposed:** each move is made when a step needs it; `template_io.rs` with
+    ADR 0032 H3b; the filter crate before ADR 0030 K5; `main.rs` split area by area, its step 0
+    first.
 - Date: 2026-11-30
 - Android: **taken out of this ADR by the owner on 2026-11-30** ("to think about in peace"). The
   notes made so far are kept in `docs/tasks/backlog.md` ("An Android version"); nothing here
