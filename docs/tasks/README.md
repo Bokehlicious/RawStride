@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T409](T409-editor-profile-patterns.md) | Editor profiles: the name pattern and the profile as data | Open | Sonnet |
-| [T410](T410-editor-profile-in-settings.md) | Editor profiles: kept on the program's line in `settings.txt` | Blocked: waits for T409 | Sonnet |
+| [T410](T410-editor-profile-in-settings.md) | Editor profiles: kept on the program's line in `settings.txt` | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

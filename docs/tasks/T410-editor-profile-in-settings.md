@@ -1,4 +1,4 @@
-# T410. Editor profiles: kept on the program's line in `settings.txt` — Blocked: waits for T409
+# T410. Editor profiles: kept on the program's line in `settings.txt` — Open
 
 - **Why:** ADR 0029 step P1 (`docs/adr/0029-editor-profiles.md` §2.1.1, P-Q2, P-Q8, P-Q15). Each
   program in the "Open in" list may carry an editor profile (T409's `EditorProfile`). This task
@@ -112,3 +112,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P1, after T409). Waits for T409 and its cold read |
 | 2026-12-03 | Blocked | Cold read: the bad-line problem text is kept as it is (an existing test checks it; the task had changed it); `parse_external_program`'s new signature and the round-trip check named; a sixth program and a bad name or path give only their one problem; `EditorProfile` imported in `main.rs`; `external.rs`'s four test constructions and its import named; `,` refused in a suffix (fixed in T409). Sonnet kept: no design choice left after the fixes. Waits for T409 |
+| 2026-12-03 | Open | T409 Done; its `NamePattern`, `EditorProfile`, `dxo_photolab_profile` and `companion_suffix` are as this task uses them (`parse` refuses `|`, so a rule never breaks the line's fields) |

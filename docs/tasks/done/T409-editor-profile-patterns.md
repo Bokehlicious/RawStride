@@ -1,4 +1,4 @@
-# T409. Editor profiles: the name pattern and the profile as data — Open
+# T409. Editor profiles: the name pattern and the profile as data — Done
 
 - **Why:** ADR 0029 step P1 (`docs/adr/0029-editor-profiles.md` §2.1, §2.1.1, P-Q1, P-Q8,
   P-Q14, P-Q15). An editor profile tells which files an editing program leaves beside an image,
@@ -99,3 +99,5 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P1, with T410). Waits for its cold read |
 | 2026-12-03 | Open | Cold read: the `PatternError` variants were unnamed and the rules overlapped (`{BASE}.{EXT}` was both an unknown placeholder and the image's own name); now seven named variants checked in a fixed order, each test input with its variant. Added: the public fields of `NamePattern`; `fill` in one pass (an image may hold `{ext}` in its name) and its edge cases; trailing spaces and dots and control characters refused; `,` refused in a suffix (from T410's cold read); reserved names and a case-only self-match noted for P3; the `test-inventory.md` row. Sonnet kept: no design choice left after the fixes |
+| 2026-12-03 | Ready for review | Added name patterns, the editor profile and the shipped DxO PhotoLab rules, with five tests. All check steps OK outside the sandbox (3301 passed, 122 ignored, 0 failed). `Mode: ordinary`<br>`PW_TESTDATA: set`<br>Start and end:<br>`Tested state: HEAD fd6702cd929bf650140556b2b158e59a14f53313`<br>`Tested state: files 1d61f76c0f6454dd64f0914464be01e2c558c054219ea75d17268343f0aa0b34`<br>`Tested state: unchanged during the run` |
+| 2026-12-03 | Done | Reviewed: points 1–9 and every listed test are there; `parse` runs the seven checks in the stated order (extra test inputs check the order), `fill` fills in one pass from the left, `companion_suffix` follows `settings::parse_companion_suffixes` plus `,` and the braces, no panic paths outside tests, no file access. The reviewer's `.\tools\check.ps1` all OK: 3301 passed, 0 failed, 122 ignored; no clippy warning (only the incremental cache's hard-link notes); `Mode: ordinary`, same `Tested state` as above, unchanged during the run. No change log line (nothing a user sees). Leftovers: Windows' reserved names and the case-only self-match go to P3's row in `plans/adr-0018-0025-steps.md`. T410 set Open |

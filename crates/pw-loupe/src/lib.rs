@@ -14,6 +14,7 @@ mod deletes;
 mod deletes_text;
 mod editor;
 mod editor_layout;
+mod editor_profile;
 mod external;
 mod external_text;
 mod field_values;
@@ -96,6 +97,7 @@ pub use editor::{
     RatingButton, WriteReason, apply_confirmation, editor_text, notice_text, write_reason_text,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
+pub use editor_profile::{EditorProfile, NamePattern, PatternError, dxo_photolab_profile};
 pub use external::{
     COMMAND_LINE_LIMIT, MANY_IMAGES, OpenPlan, OpenRequest, OpenStep, StartError,
     command_line_length, explorer_select_argument, images_that_fit, plan_open, show_in_explorer,
