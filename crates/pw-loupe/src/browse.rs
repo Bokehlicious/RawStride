@@ -154,6 +154,9 @@ impl Tab {
 
     /// Shows every file when neither filter is active. Otherwise shows files that pass the
     /// star and label filter and match the metadata filter, plus the temporary `keep` image.
+    /// Exports hidden under their original are never shown or marked, even with `keep` or
+    /// while ratings load (ADR 0029 P-Q29, T420). Counts and commands such as Select All,
+    /// filtering, sorting, Delete, moves and Open in use the shown images and their marks.
     /// The next refilter without `keep`, including after a read chunk, drops that exception.
     /// An active star and label filter shows nothing while ratings load, even with `keep` (Q7).
     /// Hidden files lose their marks when they fail either filter (§2.8). Marks are preserved
@@ -169,10 +172,28 @@ impl Tab {
     ) -> bool {
         let stars_active = self.filter.is_active();
         let metadata_active = self.meta_filter.is_active();
-        let candidates = self.star_label_list(ratings_ready, rating_of);
+        let mut candidates = self.star_label_list(ratings_ready, rating_of);
         let new_visible = if stars_active && !ratings_ready {
+            if !self.exports_hidden.is_empty() {
+                let keep_marks: Vec<_> = self
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, path)| {
+                        (!self.exports_hidden.contains(path)).then_some(index)
+                    })
+                    .collect();
+                self.selection.retain_visible(&keep_marks);
+            }
             candidates
         } else if !stars_active && !metadata_active {
+            if !self.exports_hidden.is_empty() {
+                candidates.retain(|&index| {
+                    self.files
+                        .get(index)
+                        .is_some_and(|path| !self.exports_hidden.contains(path))
+                });
+            }
             self.selection.retain_visible(&candidates);
             candidates
         } else {
@@ -182,6 +203,9 @@ impl Tab {
             let mut kept_marks = Vec::new();
             for (index, path) in self.files.iter().enumerate() {
                 let passes_stars = candidates.next_if_eq(&index).is_some();
+                if self.exports_hidden.contains(path) {
+                    continue;
+                }
                 let outcome = if !passes_stars {
                     Outcome::NoMatch
                 } else if metadata_active {
@@ -215,8 +239,9 @@ impl Tab {
     /// image. Images that no longer match leave `visible` at once; if the current image left, the
     /// nearest following visible image becomes current (the last visible one if none follows;
     /// unchanged when nothing is visible, §2.3); marked images that left are unmarked, the others
-    /// stay marked (while an active filter waits for the ratings nothing is shown and every mark
-    /// stays, as `refilter` says). Returns whether `visible` changed.
+    /// stay marked (while an active filter waits for the ratings nothing is shown and marks on
+    /// files outside the hidden exports stay, as `refilter` says). Returns whether `visible`
+    /// changed.
     pub fn rated(
         &mut self,
         ratings_ready: bool,
@@ -838,6 +863,49 @@ mod tests {
             Some(pos) => position_text(pos, tab.visible.len(), tab.files.len()),
             None => no_match_text(tab.files.len()),
         }
+    }
+
+    #[test]
+    fn hiding_an_export_without_a_filter_drops_its_mark_and_moves_current() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        t.current = 1;
+        t.selection.all(&[1, 2]);
+        t.exports_hidden.insert(name(1));
+
+        assert!(t.refilter(true, &of(&ratings), None));
+        assert_eq!(t.visible, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(t.current, 2);
+        assert_eq!(t.selection.marked_in(&[1, 2]), [2]);
+    }
+
+    #[test]
+    fn hidden_exports_are_omitted_under_a_star_filter_even_with_keep() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        t.filter = filter(StarFilter::Stars(3), LabelFilter::default());
+        t.selection.all(&[1, 2]);
+        t.exports_hidden.insert(name(1));
+
+        assert!(t.star_label_list(true, &of(&ratings)).contains(&1));
+        assert!(t.refilter(true, &of(&ratings), None));
+        assert!(!t.visible.contains(&1));
+        assert!(!t.selection.is_marked(1));
+        assert!(!t.refilter(true, &of(&ratings), Some(1)));
+        assert!(!t.visible.contains(&1));
+    }
+
+    #[test]
+    fn hiding_an_export_while_ratings_load_drops_only_its_mark() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        t.filter = filter(StarFilter::Stars(3), LabelFilter::default());
+        t.selection.all(&[1, 2]);
+        t.exports_hidden.insert(name(1));
+
+        assert!(t.refilter(false, &of(&ratings), Some(1)));
+        assert!(t.visible.is_empty());
+        assert_eq!(t.selection.marked_in(&[1, 2]), [2]);
     }
 
     fn read_title(tab: &mut Tab, index: usize, title: &str) {

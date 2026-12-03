@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::SystemTime;
 
@@ -38,6 +38,10 @@ pub struct Tab {
     /// (a rating key removes the images that stop matching at once, §2.2) and the moves of
     /// `browse.rs`, never by drawing.
     pub visible: Vec<usize>,
+    /// Exports hidden under their original, keyed like `files` (ADR 0029 §2.3.2, P-Q27, T420).
+    /// Only the shell sets this in `update_hidden_exports`. An inactive tab keeps its last set
+    /// until it becomes active again.
+    pub exports_hidden: HashSet<PathBuf>,
     /// The sort order `files` are in (ADR 0017 U14, T138); `None` until one has been applied
     /// since the folder was opened. The order is applied only when it differs from the chosen one
     /// (U14-Q5), so a rating, a write or a new read never moves an image.
@@ -89,12 +93,18 @@ impl Tab {
             .checked_sub(1)
             .map_or(0, |last| pos.min(last));
         self.mode = ViewMode::Grid;
+        self.exports_hidden.clear();
         // Without a filter every file is shown; no rating is needed for that.
         self.refilter(true, &|_| None, None);
     }
 
     fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// The number of files available to show before filtering.
+    pub fn shown_total(&self) -> usize {
+        self.files.len().saturating_sub(self.exports_hidden.len())
     }
 
     /// Applies `order` once when the files are not in it yet (U14-Q4, U14-Q5): when its keys are
@@ -643,6 +653,30 @@ mod tests {
         (0..count)
             .map(|index| PathBuf::from(format!("{prefix}-{index}.arw")))
             .collect()
+    }
+
+    #[test]
+    fn shown_total_excludes_hidden_exports() {
+        let mut tab = Tab::default();
+        tab.open(PathBuf::from("shoot"), files("shoot", 3), 0);
+        tab.exports_hidden.insert(tab.files[1].clone());
+
+        assert_eq!(tab.shown_total(), 2);
+    }
+
+    #[test]
+    fn opening_a_folder_clears_the_hidden_exports_before_refiltering() {
+        let folder = PathBuf::from("shoot");
+        let files = files("shoot", 3);
+        let mut tab = Tab::default();
+        tab.open(folder.clone(), files.clone(), 0);
+        tab.exports_hidden.insert(files[1].clone());
+
+        tab.open(folder, files, 1);
+
+        assert!(tab.exports_hidden.is_empty());
+        assert_eq!(tab.visible, [0, 1, 2]);
+        assert_eq!(tab.current, 1);
     }
 
     #[test]

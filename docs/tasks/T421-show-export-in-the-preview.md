@@ -7,8 +7,8 @@
   `latency.ps1` follow it.
 - **Crates:** `pw-loupe`. **Files:** `crates/pw-loupe/src/main.rs`,
   `crates/pw-loupe/src/loupe_text.rs`, `crates/pw-loupe/src/lib.rs` (the two new texts added to the
-  `pub use loupe_text::{…}` list, about line 160), `docs/glossary.md`,
-  `docs/test-inventory.md`.
+  `pub use loupe_text::{…}` list, about line 160), `crates/pw-loupe/src/metadata.rs` (point 10
+  only), `docs/glossary.md`, `docs/test-inventory.md`.
 - **Model:** Opus — the preview's view core and the compare's second core follow a state that
   changes with steps, the watcher and the metadata answers (the README's state case), and the
   cold read found contradictions with the code.
@@ -113,6 +113,11 @@
   9. **Free functions for the tests** (`main.rs`): `fn shown_paths(paths: Vec<PathBuf>,
      export_of: impl FnMut(&Path) -> Option<PathBuf>) -> Vec<PathBuf>` and `fn
      export_path(original: &Path, relative: &Path) -> PathBuf`.
+  10. **A leftover of T420** (`metadata.rs`): the four
+     `#[cfg_attr(not(test), allow(dead_code))] // Used by T420.` lines (about lines 778, 785, 840
+     and 849, on `request_export_values`, `read_values_again`, `preserved` and
+     `take_preserved_changed`) are removed: T420 uses those functions. Nothing else in
+     `metadata.rs` is changed.
 - **Tests to add:**
   - `loupe_text.rs`: both texts, the first with `IMG_1_DxO.jpg` and with
     `Path::new("Exports").join("IMG_1.jpg")`.
@@ -186,3 +191,4 @@
 | 2026-12-03 | Blocked | Added (ADR 0029 P4, last of T417 → T418 → T419 → T420 → T421). Waits for T420, its cold read and the chain review |
 | 2026-12-03 | Blocked | Cold read: rewritten from its findings. Added: the rating badge on the image (current and held side) stays on the original through `ImageAreaShown::rating_path`; the preview column's Histogram compares with the shown path, so it shows the export's; the core's list kept in `shown_files` and given again only when it differs (a repeated `set_files` restarts the full render's wait); the borrow order when the list is built; `shown_export` returns the relative name for the status line; the status part's place and only with a frame; `hold_in_second_core` becomes `&mut self` and re-sends a locked view; `switch_mode` turns Show Export off; a tab switch in the preview keeps it on. Accepted and named for `known-limits.md`: an export rewritten under the same name keeps its old pixels, duplicate paths with Show Exports as Own Images, a turn not seen on the export, R on a JPEG export. The preview draws no menu bar, so Show Export is reached by its key there. Hand check: points 8–10 sharpened and added to. Opus kept |
 | 2026-12-03 | Blocked | Chain review (T417's log): the export list built once per folder and only while Show Export is on; a third `latency.ps1` run. The owner answered P-Q33 as proposed: a folder opened on an export, or the setting turned off on an export, makes its original current (hand checks 1 and 4) |
+| 2026-12-03 | Blocked | T420 Done: point 10 added (its four `allow(dead_code) // Used by T420` lines in `metadata.rs`, which T420 could not touch), with `metadata.rs` in the file list for that point only. T420's `editor_files_index` returns `(usize, bool)` (the index and whether the names were read anew), not `Option<usize>`: point 2 uses its index |

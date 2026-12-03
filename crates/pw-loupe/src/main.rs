@@ -112,8 +112,8 @@ use pw_loupe::{
     refuse_unrejected_partners, rejected_images, same_path,
 };
 use pw_loupe::{
-    EditMarks, EditorFiles, ProfileMatch, edit_marks, edit_marks_hover_text, image_matches,
-    read_editor_files, same_absolute_folder,
+    EditMarks, EditorFiles, Preserved, ProfileMatch, confirmed_matches, edit_marks,
+    edit_marks_hover_text, hidden_exports, image_matches, read_editor_files, same_absolute_folder,
 };
 use pw_loupe::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
 use pw_loupe::{
@@ -2283,6 +2283,8 @@ struct Loupe {
     /// The names in each open tab's folder, read on first use and forgotten when the folder
     /// may have changed (ADR 0029 §2.3.1, T415).
     editor_files: Vec<(PathBuf, EditorFiles)>,
+    /// The active tab's hidden exports need updating (T420).
+    exports_stale: bool,
     /// The drive (`"E:"`) an import started with "Eject" will eject, while that import runs: no
     /// folder on it is watched, so no watch keeps the card busy (T248).
     ejecting_drive: Option<String>,
@@ -2934,6 +2936,7 @@ impl Loupe {
             self.save_settings_window(chosen);
             // The editor profiles may have changed (T415).
             self.editor_files.clear();
+            self.exports_stale = true;
             self.folder_watcher
                 .set_suffixes(watched_suffixes(&self.settings.external_programs));
             if let Some(map) = keys {
@@ -3581,6 +3584,7 @@ impl Loupe {
     /// The added files' stamps are kept (T254): the stamp taken before a file's first request
     /// stays the one to compare with, also when it is answered from the kept cache.
     fn active_changed(&mut self, scroll: bool) {
+        self.exports_stale = true;
         let files = self
             .tabs
             .active()
@@ -3883,6 +3887,28 @@ impl Loupe {
 
     fn forget_editor_files(&mut self, folder: &Path) {
         without_folder(&mut self.editor_files, folder);
+        self.exports_stale = true;
+    }
+
+    /// Cache index and whether the folder names were read anew.
+    fn editor_files_index(&mut self, folder: &Path) -> (usize, bool) {
+        let folder = if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        };
+        let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        if let Some(index) = self
+            .editor_files
+            .iter()
+            .position(|(known, _)| same_absolute_folder(known, &absolute))
+        {
+            return (index, false);
+        }
+        let files = read_editor_files(folder, &self.settings.external_programs);
+        let index = self.editor_files.len();
+        self.editor_files.push((absolute, files));
+        (index, true)
     }
 
     fn image_edits(&mut self, path: &Path) -> Vec<ProfileMatch> {
@@ -3895,24 +3921,116 @@ impl Loupe {
         ) else {
             return Vec::new();
         };
-        let folder = if folder.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            folder
+        let (index, _) = self.editor_files_index(folder);
+        let Some((_, files)) = self.editor_files.get(index) else {
+            return Vec::new();
         };
-        let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
-        let programs = &self.settings.external_programs;
-        if let Some((_, files)) = self
-            .editor_files
-            .iter()
-            .find(|(known, _)| same_absolute_folder(known, &absolute))
-        {
-            return image_matches(name, programs, files);
+        let matches = image_matches(name, &self.settings.external_programs, files);
+        let cwd = if matches.iter().any(|matched| matched.export.is_some()) {
+            std::env::current_dir().ok()
+        } else {
+            None
+        };
+        let metadata = &self.metadata;
+        confirmed_matches(matches, name, |found| {
+            metadata.preserved(&export_key(path, &found.relative, cwd.as_deref()))
+        })
+    }
+
+    /// Updates the active tab's hidden exports and requests preserved names for its exports
+    /// (ADR 0029 §2.3.2, P-Q27, P-Q28, T420).
+    fn update_hidden_exports(&mut self) {
+        let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) else {
+            return;
+        };
+        let mut hidden = HashMap::new();
+        let mut export_reads = Vec::new();
+        let mut reread = false;
+        if self.profiles_active() {
+            let (index, read_anew) = self.editor_files_index(&folder);
+            reread = read_anew;
+            let (Some(tab), Some((_, files))) = (self.tabs.active(), self.editor_files.get(index))
+            else {
+                return;
+            };
+            let cwd = std::env::current_dir().ok();
+            let cwd = cwd.as_deref();
+            let programs = &self.settings.external_programs;
+            let named_files: Vec<_> = tab
+                .files
+                .iter()
+                .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
+                .collect();
+            let resolved: HashMap<_, _> = named_files
+                .iter()
+                .map(|(name, path)| (name.to_lowercase(), metadata_key(path, cwd)))
+                .collect();
+            let folder_export_key = |name: &str| {
+                resolved
+                    .get(&name.to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| metadata_key(&folder.join(name), cwd))
+            };
+            if !self.settings.shell.exports_as_images {
+                let names: Vec<_> = named_files.iter().map(|(name, _)| name.as_str()).collect();
+                hidden = hidden_exports(&names, programs, files, |name| {
+                    self.metadata.preserved(&folder_export_key(name))
+                });
+            }
+            for (name, path) in &named_files {
+                for export in image_matches(name, programs, files)
+                    .into_iter()
+                    .filter_map(|matched| matched.export)
+                {
+                    if export.relative.components().count() > 1 {
+                        export_reads.push(export_key(path, &export.relative, cwd));
+                    } else if reread
+                        && let Some(name) =
+                            export.relative.file_name().and_then(|name| name.to_str())
+                    {
+                        let key = folder_export_key(name);
+                        if self.metadata.preserved(&key) == Preserved::Absent {
+                            export_reads.push(key);
+                        }
+                    }
+                }
+            }
         }
-        let files = read_editor_files(folder, programs);
-        let matches = image_matches(name, programs, &files);
-        self.editor_files.push((absolute, files));
-        matches
+        if reread {
+            self.metadata
+                .read_values_again(export_reads, &mut self.metadata_worker);
+        } else if !export_reads.is_empty() {
+            self.metadata
+                .request_export_values(export_reads, &mut self.metadata_worker);
+        }
+
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let hidden_files = hidden_tab_files(&tab.files, &hidden);
+        if hidden_files == tab.exports_hidden {
+            return;
+        }
+        tab.exports_hidden = hidden_files;
+        let original = original_index(&tab.files, tab.current, &hidden);
+        if let Some(index) = original {
+            tab.current = index;
+        }
+        let keep = original.or_else(|| tab.position().map(|_| tab.current));
+        self.refilter_active(keep);
+        self.loupe_follows_visible();
+        if let Some(tab) = self.tabs.active().filter(|tab| tab.mode == ViewMode::Grid) {
+            self.scroll_request = tab.position();
+        }
+    }
+
+    fn follow_hidden_exports(&mut self) {
+        if self.metadata.take_preserved_changed() {
+            self.exports_stale = true;
+        }
+        if std::mem::take(&mut self.exports_stale) {
+            self.update_hidden_exports();
+        }
     }
 
     /// Notes the folder watcher's events on the tabs they concern (T248): `Changed` and `Started`
@@ -4932,6 +5050,7 @@ impl Loupe {
     /// their `folder_reloaded`. Returns false when the reads could not begin (the error is in the
     /// status line).
     fn load_tab(&mut self, reload: bool) -> bool {
+        self.exports_stale = true;
         // A folder opened (or opened again) or another tab: the order is applied now when its keys
         // need nothing read (U14-Q5), so the thumbnails below are asked for in it. The ratings
         // of this tab are not read yet; a rating or capture-time order follows in `follow_sort`.
@@ -5631,7 +5750,11 @@ impl Loupe {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                let mut parts = vec![position_text(position, tab.visible.len(), tab.files.len())];
+                let mut parts = vec![position_text(
+                    position,
+                    tab.visible.len(),
+                    tab.shown_total(),
+                )];
                 if let Some(marked) = marked_text(tab.selection.count()) {
                     parts.push(marked);
                 }
@@ -5698,7 +5821,7 @@ impl Loupe {
                 return READING_RATINGS_TEXT.to_string();
             }
         }
-        reading_metadata.map_or_else(|| no_match_text(tab.files.len()), str::to_owned)
+        reading_metadata.map_or_else(|| no_match_text(tab.shown_total()), str::to_owned)
     }
 
     fn tab_action(&mut self, action: TabAction) {
@@ -7730,6 +7853,7 @@ impl Loupe {
     fn toggle_exports_as_images(&mut self) {
         let shell = &mut self.settings.shell;
         shell.exports_as_images = !shell.exports_as_images;
+        self.exports_stale = true;
     }
 
     fn toggle_show_export(&mut self) {
@@ -7868,7 +7992,7 @@ impl Loupe {
 
     /// Closes the compare by itself (U6-Q11), checked every frame: when the preview is no longer
     /// shown, when the active tab's index or folder differs from those it was opened in, or when
-    /// the held image is no longer among the tab's files.
+    /// the held image is no longer among the tab's files or becomes a hidden export.
     fn follow_compare(&mut self) {
         let Some(open) = &self.compare else {
             return;
@@ -7878,6 +8002,7 @@ impl Loupe {
                 tab.mode == ViewMode::Loupe
                     && tab.folder == open.folder
                     && open.compare.still_valid(&tab.files)
+                    && !tab.exports_hidden.contains(open.compare.held())
             });
         if !valid {
             self.close_compare();
@@ -8827,6 +8952,7 @@ impl Loupe {
         for folder in folders {
             // Moving or deleting files can change the edit marks (T415).
             without_folder(&mut self.editor_files, folder);
+            self.exports_stale = true;
         }
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         let mut active = false;
@@ -8885,6 +9011,7 @@ impl Loupe {
         for folder in folders {
             // Refresh the edit marks after relisting these folders (T415).
             without_folder(&mut self.editor_files, folder);
+            self.exports_stale = true;
         }
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         let pending = tab_pending(&self.metadata, cwd.as_deref());
@@ -9171,7 +9298,13 @@ impl Loupe {
             self.message = Some(ratings_not_ready_text().to_owned());
             return;
         }
-        let files = match resolve_paths(&tab.files) {
+        let shown: Vec<_> = tab
+            .files
+            .iter()
+            .filter(|path| !tab.exports_hidden.contains(*path))
+            .cloned()
+            .collect();
+        let files = match resolve_paths(&shown) {
             Ok(files) => files,
             Err(error) => {
                 self.message = Some(error);
@@ -11256,6 +11389,7 @@ impl Loupe {
         // ratings becoming ready does. New files are shown when their ratings are read (T251).
         self.follow_unread();
         self.refilter_when_ratings_change();
+        self.follow_hidden_exports();
         // The sort order follows its keys as they are read (U14-Q4, T138).
         self.follow_sort(&ctx);
         self.follow_filter_values(&ctx);
@@ -11542,6 +11676,7 @@ impl Loupe {
         if start_import {
             self.request_import_start();
         }
+        self.follow_hidden_exports();
         // The compare closes by itself when its preview, tab or held image is gone (T153); checked
         // here every frame, before anything of it is drawn.
         self.follow_compare();
@@ -11635,9 +11770,9 @@ impl Loupe {
             image_area_from(style_lab_current().as_ref()).background,
         );
         // The tab's current image comes from the tab, not from `frame.pos`: every step goes through
-        // the tab and the core follows it (ADR 0014 §4.4). The status line counts the whole folder.
+        // the tab and the core follows it (ADR 0014 §4.4). The total excludes hidden exports.
         let tab = self.tabs.active();
-        let total = tab.map_or(0, |tab| tab.files.len());
+        let total = tab.map_or(0, Tab::shown_total);
         let counts = tab.and_then(|tab| self.tab_search_counts(tab));
         let reading_metadata = counts
             .filter(|counts| counts.done < counts.total)
@@ -14172,6 +14307,44 @@ fn draw_capture_plan(ui: &mut egui::Ui, plan: &ReadyShift) {
 /// stays as it is.
 fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
     cwd.join(path)
+}
+
+fn metadata_key(path: &Path, cwd: Option<&Path>) -> PathBuf {
+    cwd.map_or_else(|| path.to_path_buf(), |cwd| resolve_path(cwd, path))
+}
+
+fn export_key(image: &Path, relative: &Path, cwd: Option<&Path>) -> PathBuf {
+    let image = metadata_key(image, cwd);
+    image
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(relative)
+}
+
+fn lower_file_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_str()?.to_lowercase())
+}
+
+fn hidden_tab_files(files: &[PathBuf], names: &HashMap<String, String>) -> HashSet<PathBuf> {
+    if names.is_empty() {
+        return HashSet::new();
+    }
+    files
+        .iter()
+        .filter(|path| lower_file_name(path).is_some_and(|name| names.contains_key(&name)))
+        .cloned()
+        .collect()
+}
+
+fn original_index(
+    files: &[PathBuf],
+    current: usize,
+    hidden: &HashMap<String, String>,
+) -> Option<usize> {
+    let original = hidden.get(&lower_file_name(files.get(current)?)?)?;
+    files
+        .iter()
+        .position(|path| lower_file_name(path).as_ref() == Some(original))
 }
 
 /// The shown rating of a tab file, looked up by the resolved path the metadata cache keys by (a
@@ -16849,6 +17022,7 @@ impl eframe::App for Loupe {
         // The active tab follows its folder on disk at once (ADR 0026 F3, T251).
         self.follow_disk_changes(&ctx);
         self.follow_tab_folders();
+        self.follow_hidden_exports();
         self.check_exiftool(&ctx);
         if self.send_pending_options() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
@@ -17539,6 +17713,7 @@ fn run(options: Options) -> Result<(), String> {
                 watched_folders: Vec::new(),
                 open_editor_folders: Vec::new(),
                 editor_files: Vec::new(),
+                exports_stale: true,
                 ejecting_drive: None,
                 import_destination: None,
                 import_tabs: None,
@@ -17577,6 +17752,57 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hidden_exports_map_to_tab_paths_by_name_regardless_of_case() {
+        use super::{HashMap, HashSet, PathBuf, hidden_tab_files};
+
+        let export = PathBuf::from("shoot/Photo-Export.JPG");
+        let files = [export.clone(), PathBuf::from("shoot/other.jpg")];
+        let hidden = HashMap::from([("photo-export.jpg".to_owned(), "photo.arw".to_owned())]);
+
+        assert_eq!(hidden_tab_files(&files, &hidden), HashSet::from([export]));
+    }
+
+    #[test]
+    fn a_hidden_current_export_selects_its_original_if_it_is_in_the_tab() {
+        use super::{HashMap, PathBuf, original_index};
+
+        let files = [
+            PathBuf::from("shoot/PHOTO-Export.JPG"),
+            PathBuf::from("shoot/OTHER-Export.JPG"),
+            PathBuf::from("shoot/Photo.ARW"),
+        ];
+        let hidden = HashMap::from([
+            ("photo-export.jpg".to_owned(), "photo.arw".to_owned()),
+            ("other-export.jpg".to_owned(), "other.arw".to_owned()),
+        ]);
+
+        assert_eq!(original_index(&files, 0, &hidden), Some(2));
+        assert_eq!(original_index(&files, 1, &hidden), None);
+        assert_eq!(original_index(&files, 2, &hidden), None);
+    }
+
+    #[test]
+    fn export_keys_follow_the_resolved_image_into_its_export_subfolder() {
+        use super::{Path, export_key};
+
+        let cwd = std::env::temp_dir();
+        let image = Path::new("shoot/photo.arw");
+        let export = Path::new("edits/photo.jpg");
+        let expected = cwd.join("shoot").join(export);
+
+        assert_eq!(export_key(image, export, Some(&cwd)), expected);
+        let absolute = cwd.join(image);
+        assert_eq!(
+            export_key(&absolute, export, Some(&cwd.join("elsewhere"))),
+            expected
+        );
+        assert_eq!(
+            export_key(image, export, None),
+            Path::new("shoot").join(export)
+        );
+    }
+
     #[test]
     fn forgetting_editor_files_removes_all_spellings_of_the_folder() {
         use super::{EditorFiles, without_folder};

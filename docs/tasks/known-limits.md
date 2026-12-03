@@ -537,6 +537,21 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
+## Editor profiles (ADR 0029)
+
+- *The filter window counts hidden exports* (T420, 2026-12-03): the value lists of the filter
+  window count every file of the tab, so the values of exports hidden under their original are
+  among them. A task only if it is seen in use.
+- *Delete Rejected Images judges partners over the whole folder* (T420, 2026-12-03): the hidden
+  exports are left out of the images to delete, but `still_rejected` still checks a file's
+  same-stem partners against all the tab's files. An export with its original's stem is not made
+  by the shipped profile. A task only if it is seen in use.
+- *A current image left on a hidden export* (T420, 2026-12-03): when nothing is shown, the
+  current image may stay on a hidden export, and the commands that do not check that it is shown
+  (Show in File Explorer, Hold Current Image) can act on it. A task only if it is seen in use.
+- *A metadata window left on a hidden export* (T420, 2026-12-03): a metadata window open on an
+  image that becomes hidden stays on it. A task only if it is seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

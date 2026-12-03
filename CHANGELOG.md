@@ -24,6 +24,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - With an editor profile set, the inspector has a section Edits after Info: for the current image,
   each program's edit file and export with the times they were changed, and a warning when the
   export is older than the edit.
+- With an editor profile set, an export in the image's folder is no longer a thumbnail of its
+  own: it is kept under its original, and the counts, Select All, the filter and Delete Rejected
+  Images leave it out. An export whose saved original name names another file is shown as an image
+  of its own and gets no mark. View ▸ Show Exports as Own Images shows the exports again.
 
 ### Fixed
 
