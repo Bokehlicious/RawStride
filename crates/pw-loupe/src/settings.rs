@@ -49,6 +49,8 @@ const RIGHT_COLUMN: &str = "right_column";
 const COLUMNS_HIDDEN: &str = "columns_hidden";
 /// The keys of the inspector's sections, open or collapsed (ADR 0017 §2.1, §2.5, T110).
 const INSPECTOR_INFO: &str = "inspector_info";
+/// The Edits section, open or collapsed (ADR 0029 §2.3.1, P-Q24, T416).
+const INSPECTOR_EDITS: &str = "inspector_edits";
 const INSPECTOR_METADATA: &str = "inspector_metadata";
 /// The keys of the preview's remembered state (ADR 0017 §2.2, U3, T111).
 const PREVIEW_COLUMN: &str = "preview_column";
@@ -219,8 +221,11 @@ pub struct ShellSettings {
     pub right_column: ColumnState,
     /// Both side columns hidden with the hide key.
     pub columns_hidden: bool,
-    /// The inspector's Info and Metadata sections (T110).
+    /// The inspector's Info section (T110).
     pub inspector_info: ColumnState,
+    /// The inspector's Edits section (ADR 0029 §2.3.1, P-Q24, T416).
+    pub inspector_edits: ColumnState,
+    /// The inspector's Metadata section (T110).
     pub inspector_metadata: ColumnState,
     /// The preview's right column, remembered apart from the main window's (T111, U3-Q2).
     pub preview_column: ColumnState,
@@ -327,8 +332,9 @@ impl Default for ShellSettings {
             // 2026-11-13).
             right_column: ColumnState::Collapsed,
             columns_hidden: false,
-            // Both sections open (U2-Q5).
+            // Info and Metadata open (U2-Q5), as is Edits (P-Q24).
             inspector_info: ColumnState::Open,
+            inspector_edits: ColumnState::Open,
             inspector_metadata: ColumnState::Open,
             // The preview's column starts open, with both sections (U3-Q2); the filmstrip is
             // shown with every visible image (U3-Q3).
@@ -572,8 +578,9 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                 Some(state) => shell.right_column = state,
                 None => problems.push(bad("open or collapsed")),
             },
-            INSPECTOR_INFO | INSPECTOR_METADATA => match parse_column(value) {
+            INSPECTOR_INFO | INSPECTOR_EDITS | INSPECTOR_METADATA => match parse_column(value) {
                 Some(state) if key == INSPECTOR_INFO => shell.inspector_info = state,
+                Some(state) if key == INSPECTOR_EDITS => shell.inspector_edits = state,
                 Some(state) => shell.inspector_metadata = state,
                 None => problems.push(bad("open or collapsed")),
             },
@@ -902,7 +909,7 @@ fn shell_lines(shell: &ShellSettings) -> String {
     text.push_str(&format!(
         "{WINDOW_MAXIMIZED} = {}\n{FULLSCREEN} = {}\n{LEFT_COLUMN_WIDTH} = {}\n\
          {RIGHT_COLUMN_WIDTH} = {}\n{LEFT_COLUMN} = {}\n{RIGHT_COLUMN} = {}\n\
-         {COLUMNS_HIDDEN} = {}\n{INSPECTOR_INFO} = {}\n{INSPECTOR_METADATA} = {}\n\
+         {COLUMNS_HIDDEN} = {}\n{INSPECTOR_INFO} = {}\n{INSPECTOR_EDITS} = {}\n{INSPECTOR_METADATA} = {}\n\
          {PREVIEW_COLUMN} = {}\n{PREVIEW_COLUMN_WIDTH} = {}\n{PREVIEW_INFO} = {}\n\
          {PREVIEW_ZOOM} = {}\n{FILMSTRIP} = {}\n{FILMSTRIP_MARKED} = {}\n{PREVIEW_HIDDEN} = {}\n\
          {KEY_ACTION_WIDTH} = {}\n",
@@ -914,6 +921,7 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.right_column),
         shell.columns_hidden,
         column_value(shell.inspector_info),
+        column_value(shell.inspector_edits),
         column_value(shell.inspector_metadata),
         column_value(shell.preview_column),
         shell.preview_column_width,
@@ -1557,7 +1565,7 @@ mod tests {
             "# RawStride\ncreate_iim = true\nfallback_encoding = iso-8859-1\ntheme = dark\n\
              window_maximized = false\nfullscreen = false\nleft_column_width = 240\n\
              right_column_width = 300\nleft_column = open\nright_column = collapsed\n\
-             columns_hidden = false\ninspector_info = open\ninspector_metadata = open\n\
+             columns_hidden = false\ninspector_info = open\ninspector_edits = open\ninspector_metadata = open\n\
              preview_column = open\npreview_column_width = 300\npreview_info = open\n\
              preview_zoom = open\nfilmstrip = shown\nfilmstrip_marked = all\n\
              preview_hidden = false\nkey_action_width = 220\neditor_content = open\n\
@@ -1742,6 +1750,7 @@ mod tests {
             right_column: ColumnState::Collapsed,
             columns_hidden: true,
             inspector_info: ColumnState::Collapsed,
+            inspector_edits: ColumnState::Collapsed,
             inspector_metadata: ColumnState::Collapsed,
             preview_column: ColumnState::Collapsed,
             preview_column_width: 420,
@@ -1865,6 +1874,57 @@ mod tests {
         assert!(problems[0].contains("inspector_metadata"), "{problems:?}");
         assert_eq!(settings.shell.inspector_info, ColumnState::Collapsed);
         assert_eq!(settings.shell.inspector_metadata, ColumnState::Open);
+    }
+
+    #[test]
+    fn the_inspector_edits_section_defaults_to_open() {
+        assert_eq!(ShellSettings::default().inspector_edits, ColumnState::Open);
+    }
+
+    #[test]
+    fn the_inspector_edits_section_round_trips_both_states() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for (state, value) in [
+            (ColumnState::Open, "open"),
+            (ColumnState::Collapsed, "collapsed"),
+        ] {
+            let settings = Settings {
+                shell: ShellSettings {
+                    inspector_edits: state,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!("\ninspector_edits = {value}\n")),
+                "{text}"
+            );
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded, settings);
+        }
+    }
+
+    #[test]
+    fn a_file_without_inspector_edits_keeps_it_open_without_a_problem() {
+        let (_dir, path) = TempDir::with_file("# RawStride\ninspector_info = collapsed\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(settings.shell.inspector_edits, ColumnState::Open);
+    }
+
+    #[test]
+    fn a_bad_inspector_edits_value_keeps_it_open_and_names_the_line() {
+        let (_dir, path) = TempDir::with_file(
+            "# RawStride\ninspector_info = collapsed\ninspector_edits = closed\n",
+        );
+        let (settings, problems) = load_settings(&path);
+        assert_one_problem_on_line(&problems, 3);
+        assert!(problems[0].contains("inspector_edits"), "{problems:?}");
+        assert_eq!(settings.shell.inspector_edits, ColumnState::Open);
     }
 
     #[test]

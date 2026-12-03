@@ -41,9 +41,10 @@ impl ClockTime {
 }
 
 /// The local offset from UTC at `unix_seconds`, from Windows' own conversion of a file time to
-/// local file time (the time zone's current bias); 0 when it fails.
+/// local file time (the time zone's current bias); 0 when it fails. Also used for the
+/// inspector's file times (T416).
 #[cfg(windows)]
-fn local_offset_seconds(unix_seconds: i64) -> i64 {
+pub fn local_offset_seconds(unix_seconds: i64) -> i64 {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 
@@ -77,8 +78,9 @@ fn local_offset_seconds(unix_seconds: i64) -> i64 {
     i64::try_from(difference / i128::from(UNITS)).unwrap_or(0)
 }
 
+/// The local offset for task times and the inspector's file times (T416), zero off Windows.
 #[cfg(not(windows))]
-fn local_offset_seconds(_unix_seconds: i64) -> i64 {
+pub fn local_offset_seconds(_unix_seconds: i64) -> i64 {
     0
 }
 

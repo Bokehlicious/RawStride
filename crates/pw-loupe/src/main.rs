@@ -18,7 +18,7 @@ use camera_data::{CameraAnswer, CameraDataView, copy_text, shown_groups};
 use camera_data_text::{CameraDataText, camera_data_text};
 use eframe::egui;
 use inspector::{ExifInspector, ExifReader, ExifShown, exif_state_text};
-use inspector_text::{InspectorText, exif_label, inspector_text};
+use inspector_text::{InspectorText, exif_label, file_time_text, inspector_text};
 use metadata::{
     BatchSummary, CaptureAnswer, CaptureBatchDone, DeleteAnswer, EditorEvent, InspectorState,
     MetadataCache, MetadataSubmit, MoveAnswer, StatusLine,
@@ -11089,9 +11089,15 @@ impl Loupe {
         match shell.right_column {
             ColumnState::Open => {
                 // The inspector (ADR 0017 §2.1, T110): the current image's file name, then Info,
-                // Metadata, All Camera Data (T371) and Histogram (T142) in one scroll area.
+                // Edits (T416), Metadata, All Camera Data (T371) and Histogram (T142) in one
+                // scroll area.
                 let cwd = std::env::current_dir().ok();
                 let image = inspector_subject(self.tabs.active(), cwd.as_deref());
+                let edits = if self.profiles_active() {
+                    image.as_deref().map(|path| self.image_edits(path))
+                } else {
+                    None
+                };
                 // The inspector's own statistics, the preview's included (U7c-Q1, T144).
                 let histogram = image.as_deref().map_or(HistogramPanel::Reading, |image| {
                     self.histograms.shown(
@@ -11101,7 +11107,7 @@ impl Loupe {
                     )
                 });
                 let (exif, metadata) = (&self.exif, &self.metadata);
-                let mut toggled = [false; 4];
+                let mut toggled = [false; 5];
                 let shown = egui::Panel::right("right-column")
                     .resizable(true)
                     .default_size(clamp_column_width(
@@ -11122,6 +11128,7 @@ impl Loupe {
                                     &shell,
                                     exif,
                                     metadata,
+                                    edits.as_deref(),
                                     &histogram,
                                     &mut self.inspector_camera_view,
                                     &mut self.search_took_key,
@@ -11136,9 +11143,12 @@ impl Loupe {
                     self.settings.shell.right_column = ColumnState::Collapsed;
                 }
                 let sections = &mut self.settings.shell;
-                let [info, metadata, camera_data, histogram] = toggled;
+                let [info, edits, metadata, camera_data, histogram] = toggled;
                 if info {
                     sections.inspector_info = sections.inspector_info.toggled();
+                }
+                if edits {
+                    sections.inspector_edits = sections.inspector_edits.toggled();
                 }
                 if metadata {
                     sections.inspector_metadata = sections.inspector_metadata.toggled();
@@ -15567,6 +15577,7 @@ enum BandSection {
     Recent,
     Tasks,
     InspectorInfo,
+    InspectorEdits,
     InspectorMetadata,
     InspectorCameraData,
     InspectorHistogram,
@@ -15591,6 +15602,7 @@ fn band_menu(section: BandSection) -> &'static [BandItem] {
         BandSection::Favourites
         | BandSection::Tasks
         | BandSection::InspectorInfo
+        | BandSection::InspectorEdits
         | BandSection::InspectorMetadata
         | BandSection::InspectorCameraData
         | BandSection::InspectorHistogram
@@ -16314,9 +16326,9 @@ fn draw_folder_list(
 }
 
 /// The inspector's contents (ADR 0017 §2.1, T110): the file name of the current image (wrapped,
-/// never cut), then the sections Info, Metadata, All Camera Data (ADR 0023 A2, T371) and
-/// Histogram (§2.6, U7-Q7, T142), open or
-/// collapsed as `shell` says. Every text comes from `inspector_text.rs`, `info_panel.rs`
+/// never cut), then Info, Edits (ADR 0029 §2.3.1, T416) while a profile is active, Metadata,
+/// All Camera Data (ADR 0023 A2, T371) and Histogram (§2.6, U7-Q7, T142), open or collapsed
+/// as `shell` says. Every text comes from `inspector_text.rs`, `info_panel.rs`
 /// (`panel_text`, `info_panel`), `camera_data_text.rs`, `preview_text.rs` (`histogram_text`) or
 /// `UNSUPPORTED_TEXT`, or is data. Returns which section headers were clicked.
 #[allow(clippy::too_many_arguments)] // shared data and the inspector's interaction state
@@ -16326,14 +16338,15 @@ fn draw_inspector(
     shell: &ShellSettings,
     exif: &ExifInspector,
     metadata: &MetadataCache,
+    edits: Option<&[ProfileMatch]>,
     histogram: &HistogramPanel,
     camera_view: &mut CameraDataView,
     search_took_key: &mut bool,
     has_focus: &mut bool,
-) -> [bool; 4] {
+) -> [bool; 5] {
     let Some(path) = image else {
         column_note(ui, &inspector_text(&InspectorText::NoImage));
-        return [false; 4];
+        return [false; 5];
     };
     let file_name = path.file_name().map_or_else(
         || path.display().to_string(),
@@ -16343,6 +16356,7 @@ fn draw_inspector(
     ui.add_space(PANEL_ROW_SPACING);
     let colours = palette(shell.theme);
     let info_title = inspector_text(&InspectorText::Info);
+    let edits_title = inspector_text(&InspectorText::Edits);
     let metadata_title = inspector_text(&InspectorText::Metadata);
     let camera_title = camera_data_text(&CameraDataText::Section);
     [
@@ -16350,6 +16364,11 @@ fn draw_inspector(
             BandSection::InspectorInfo,
             shell.inspector_info,
             info_title.as_str(),
+        ),
+        (
+            BandSection::InspectorEdits,
+            shell.inspector_edits,
+            edits_title.as_str(),
         ),
         (
             BandSection::InspectorMetadata,
@@ -16368,6 +16387,9 @@ fn draw_inspector(
         ),
     ]
     .map(|(section, state, title)| {
+        if matches!(section, BandSection::InspectorEdits) && edits.is_none() {
+            return false;
+        }
         let band = draw_library_band(ui, section, state, title, "", &colours, has_focus);
         if state == ColumnState::Collapsed {
             ui.add_space(2.0);
@@ -16375,6 +16397,11 @@ fn draw_inspector(
             ui.add_space(PANEL_ROW_SPACING);
             match section {
                 BandSection::InspectorInfo => draw_exif_rows(ui, &exif.shown(path)),
+                BandSection::InspectorEdits => {
+                    if let Some(edits) = edits {
+                        draw_inspector_edits(ui, edits);
+                    }
+                }
                 BandSection::InspectorMetadata => draw_inspector_metadata(ui, path, metadata),
                 BandSection::InspectorCameraData => {
                     draw_camera_data(
@@ -16392,6 +16419,41 @@ fn draw_inspector(
         }
         band.toggled
     })
+}
+
+fn draw_inspector_edits(ui: &mut egui::Ui, edits: &[ProfileMatch]) {
+    if edits.is_empty() {
+        column_note(ui, &inspector_text(&InspectorText::NoEdits));
+        return;
+    }
+
+    for (index, profile) in edits.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(PANEL_ROW_SPACING);
+        }
+        ui.add(egui::Label::new(egui::RichText::new(&profile.program).strong()).wrap());
+        if let Some(file) = &profile.edit_file {
+            let text = inspector_text(&InspectorText::EditFile {
+                name: file.relative.display().to_string(),
+                time: file.modified.map(file_time_text),
+            });
+            ui.add(egui::Label::new(text).wrap());
+        }
+        if let Some(file) = &profile.export {
+            let text = inspector_text(&InspectorText::Export {
+                name: file.relative.display().to_string(),
+                time: file.modified.map(file_time_text),
+            });
+            ui.add(egui::Label::new(text).wrap());
+        }
+        if profile.export_older() {
+            let text = inspector_text(&InspectorText::ExportOlder);
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).color(ui.visuals().warn_fg_color))
+                    .wrap(),
+            );
+        }
+    }
 }
 
 /// Draw the current image's camera data and report Copy or a group heading being clicked.

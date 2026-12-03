@@ -3,11 +3,25 @@
 //! drawing code in `main.rs` holds none of them. The Exif labels are not IPTC properties, so they
 //! do not come from `property_label` (U2-Q4).
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 /// A text of the inspector.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InspectorText {
     /// The heading of the Exif summary section.
     Info,
+    /// The heading of the Edits section (ADR 0029 §2.3.1, T416).
+    Edits,
+    EditFile {
+        name: String,
+        time: Option<String>,
+    },
+    Export {
+        name: String,
+        time: Option<String>,
+    },
+    ExportOlder,
+    NoEdits,
     /// The heading of the metadata section.
     Metadata,
     /// No current image (an empty tab, or no tab).
@@ -26,6 +40,17 @@ pub(crate) enum InspectorText {
 pub(crate) fn inspector_text(text: &InspectorText) -> String {
     match text {
         InspectorText::Info => "Info".to_owned(),
+        InspectorText::Edits => "Edits".to_owned(),
+        InspectorText::EditFile { name, time } => match time {
+            Some(time) => format!("Edit file: {name}, changed {time}"),
+            None => format!("Edit file: {name}"),
+        },
+        InspectorText::Export { name, time } => match time {
+            Some(time) => format!("Export: {name}, changed {time}"),
+            None => format!("Export: {name}"),
+        },
+        InspectorText::ExportOlder => "The export is older than the edit.".to_owned(),
+        InspectorText::NoEdits => "No edit file or export found.".to_owned(),
         InspectorText::Metadata => "Metadata".to_owned(),
         InspectorText::NoImage => "No image selected.".to_owned(),
         InspectorText::NoExif => "The file has no camera information.".to_owned(),
@@ -35,6 +60,29 @@ pub(crate) fn inspector_text(text: &InspectorText) -> String {
         InspectorText::ExifLoading => "Reading camera information…".to_owned(),
         InspectorText::ReaderStopped => "Exif reading has stopped".to_owned(),
     }
+}
+
+/// A file's modification time in local time, in the inspector's date and time format.
+pub(crate) fn file_time_text(time: SystemTime) -> String {
+    file_time_text_at(time, pw_loupe::local_offset_seconds(unix_seconds(time)))
+}
+
+fn unix_seconds(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| {
+        i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+    })
+}
+
+fn file_time_text_at(time: SystemTime, offset_seconds: i64) -> String {
+    let pw_ingest::CaptureTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    } = pw_ingest::CaptureTime::from_unix(unix_seconds(time).saturating_add(offset_seconds));
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
 /// A row of the Exif summary, in the order they are shown (U2-Q2, ADR 0023 A3, ADR 0020 C1).
@@ -142,6 +190,60 @@ pub(crate) fn exif_value_text(value: &ExifValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn every_text_of_the_edits_section() {
+        let time = "2025-12-03 10:00:00";
+        let texts = [
+            (InspectorText::Edits, "Edits"),
+            (
+                InspectorText::EditFile {
+                    name: "IMG_1.dop".to_owned(),
+                    time: Some(time.to_owned()),
+                },
+                "Edit file: IMG_1.dop, changed 2025-12-03 10:00:00",
+            ),
+            (
+                InspectorText::EditFile {
+                    name: "IMG_1.dop".to_owned(),
+                    time: None,
+                },
+                "Edit file: IMG_1.dop",
+            ),
+            (
+                InspectorText::Export {
+                    name: r"Exports\IMG_1.jpg".to_owned(),
+                    time: Some(time.to_owned()),
+                },
+                r"Export: Exports\IMG_1.jpg, changed 2025-12-03 10:00:00",
+            ),
+            (
+                InspectorText::Export {
+                    name: r"Exports\IMG_1.jpg".to_owned(),
+                    time: None,
+                },
+                r"Export: Exports\IMG_1.jpg",
+            ),
+            (
+                InspectorText::ExportOlder,
+                "The export is older than the edit.",
+            ),
+            (InspectorText::NoEdits, "No edit file or export found."),
+        ];
+        for (text, expected) in texts {
+            assert_eq!(inspector_text(&text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn file_times_use_the_offset_and_fall_back_to_the_epoch() {
+        let time = UNIX_EPOCH + Duration::from_secs(1_764_756_000);
+        assert_eq!(file_time_text_at(time, 0), "2025-12-03 10:00:00");
+        assert_eq!(file_time_text_at(time, 3600), "2025-12-03 11:00:00");
+        let before_epoch = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(file_time_text_at(before_epoch, 0), "1970-01-01 00:00:00");
+    }
 
     #[test]
     fn every_text_of_the_inspector() {

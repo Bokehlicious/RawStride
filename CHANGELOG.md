@@ -21,6 +21,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   image is edited, exported, or has an export older than its edit, with an explanation when the
   pointer is over the marks. The marks follow new edit files in an open folder, and View ▸ Edit
   Marks on Thumbnails turns them off.
+- With an editor profile set, the inspector has a section Edits after Info: for the current image,
+  each program's edit file and export with the times they were changed, and a warning when the
+  export is older than the edit.
 
 ### Fixed
 

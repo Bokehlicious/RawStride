@@ -137,6 +137,7 @@ Every other property already uses IPTC's English name in both languages.
 | Helskärm | Full Screen | |
 | – | Buttons on Thumbnails | the View menu's check item after Full Screen, on by default, and the four buttons on a thumbnail in the contact sheet it shows (Rotate Left, Rotate Right, Metadata…, Preview; ADR 0017 §2.8); added by T245 |
 | – | Edit Marks on Thumbnails | the View menu's check item for the edit marks in the contact sheet and filmstrip, on by default. Tooltips are "Edited: an edit file lies beside the image.", "Exported: an export of the image was found.", "Edited and exported.", and "Edited and exported; the export is older than the edit." (ADR 0029 §2.3.1), added by T415 |
+| – | Edits | the inspector section after Info when an editor profile is active. Its lines are "Edit file: {name}, changed {time}", "Edit file: {name}", "Export: {name}, changed {time}", "Export: {name}", "The export is older than the edit.", and "No edit file or export found." (ADR 0029 §2.3.1, P-Q24), added by T416 |
 | Tema, Mörkt, Ljust | Theme, Dark, Light | |
 | Tom (flik) | Empty | |
 | Läge: RAW / JPEG | Mode: RAW / JPEG | |

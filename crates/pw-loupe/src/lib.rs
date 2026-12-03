@@ -238,7 +238,8 @@ pub use tabs::{
     SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder, same_folder,
 };
 pub use tasks::{
-    ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks, pending_writes,
+    ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks,
+    local_offset_seconds, pending_writes,
 };
 pub use tasks_text::{
     TasksText, error_entry_text, errors_heading_text, import_done_text, import_route_text,
