@@ -6,6 +6,8 @@
   - **Step P0 done (2026-11-19):** the owner's test with DxO PhotoLab 10.3, written into §1.1;
     P-Q3, P-Q6 and P-Q12 now carry what it showed, §2.8 is new, and two changes to the metadata
     writing went to ADR 0007 revision 26.
+  - **P1 written (2026-12-03):** the owner answered P-Q14 and P-Q15 (§4); the line format and the
+    pattern rules are in §2.1.1.
 - Date: 2026-11-19
 - Related:
   - ADR 0019 (opening images in another program): the program list (§2.1) that this ADR extends,
@@ -85,6 +87,29 @@ the user with the same patterns, with no code per program.
 Several profiles may be active at once (one per program), so the edits made in one program stay
 visible after a change to another.
 
+#### 2.1.1 The profile in `settings.txt` and its patterns (step P1, 2026-12-03)
+
+- A profile is **active** when it has at least one of the two rules; a program without a rule has
+  no profile, and nothing changes for it.
+- The profile is kept on the program's own line (P-Q2), as two more fields:
+  `external_program = <name> | <path> | <edit file rule> | <export rule>`, a rule left empty when
+  only the other one is set. A program without a profile keeps today's two fields, so a file
+  without profiles is written as before. A line with three fields, or more than four, is bad and
+  ignored as today; a rule that breaks the pattern rules below is dropped with a problem in the
+  log, and the program is kept.
+- **A pattern** is a file name template, optionally after relative subfolder names separated by
+  `\` or `/` (written back with `\`). The file name holds `{file}` or `{base}` (or both), may
+  hold `{ext}`, and no other `{` or `}`. Subfolder names hold no placeholder and are not `.` or
+  `..`. No part is empty, holds a character Windows forbids in a file name
+  (`< > : " | ? *`) or a control character, or starts or ends with a space or ends with a `.`. A pattern without a subfolder that would name the image
+  itself (`{file}`, `{base}.{ext}`) is refused.
+- **The shipped DxO PhotoLab profile** (P-Q14): edit file `{file}.dop`, export `{base}_DxO.jpg`.
+  It is never put on a program by itself; P2's profile section has a button that fills it in.
+- **The edit file suffix** (P-Q8, P-Q15): an edit file rule without a subfolder of the form
+  `{file}.<s>` or `{base}.<s>`, with `<s>` a valid companion suffix, gives the suffix `<s>`
+  (lower case). When the settings are read, and when the Settings window is saved, each active
+  profile's suffix is added to the end of the companion list if it is not there.
+
 ### 2.2 Only names, never contents
 
 RawStride finds edit files and exports **by name**, in the folder listing it already reads. It
@@ -131,7 +156,8 @@ file is not linked.
 
 - The edit file already follows its image through the companion list (U9b, ADR 0021). The
   profile's edit file suffix is added to the companion list automatically when it is not there
-  (P-Q8).
+  (P-Q8), written into the list itself so that the Settings field shows what applies (P-Q15,
+  §2.1.1).
 - An export has its own name and is not a companion: renaming the original breaks the link by
   name, and the mark goes away. Whether exports follow a rename is P-Q8.
 
@@ -174,7 +200,7 @@ before they are edited; a session works better than a database for this.
 
 No new dependency.
 
-## 4. Questions (answered by the owner, 2026-11-19)
+## 4. Questions (answered by the owner, 2026-11-19; P-Q14 and P-Q15 on 2026-12-03)
 
 | # | Question | Answer |
 |---|---|---|
@@ -191,6 +217,8 @@ No new dependency.
 | P-Q11 | New edit files and exports seen without loading the folder again? | Through ADR 0026 F2–F3 when they are done; until then on "Load a folder again" (as proposed) |
 | P-Q12 | Can the culling marks that RawStride writes (rating, label, reject) be read by DxO PhotoLab? | **P0:** rating and label yes, both ways (with the setting of §2.8 on); reject no, in neither direction (as proposed) |
 | P-Q13 | Rejects between the programs: accept that they do not cross, or let RawStride write something the program reads (for example a reject also as a colour label or a keyword)? | Accept it: the reject is made in RawStride, and writing a second mark would break the owner's own label and keyword rules (as proposed) |
+| P-Q14 | How does the shipped DxO PhotoLab profile get onto a program in the list: (a) a button in P2's profile section fills it in; (b) by itself, when the program's `.exe` has DxO PhotoLab's file name? | **Owner, 2026-12-03:** (a), as proposed: nothing is guessed from a file name, which a new version may change. P1 has the profile as data only |
+| P-Q15 | How is the edit file suffix added to the companion list (P-Q8): (a) written into the list when the settings are read and saved, so the Settings field shows it; (b) added only when files are moved or deleted, the list unchanged? | **Owner, 2026-12-03:** (a), as proposed. A suffix removed from the field while its profile is active comes back; one left after its profile is removed stays in the list |
 
 ## 5. Steps
 
@@ -201,7 +229,7 @@ with `latency.ps1`.
 |---|---|---|
 | ~~**P0**~~ | **Done 2026-11-19 (§1.1):** the owner's test in DxO PhotoLab, no code: images from several folders, ratings, labels and rejects, the export's folder and name, the `.dop` when only viewing, the program's XMP writing with its synchronisation off and on, ARW and DNG | ADR 0019 E2 (done) |
 | ~~**P0b**~~ | **Done 2026-11-19, hand-checked by the owner the same day.** ADR 0007 revision 26 (the modification time, Q15, Q16; decided by the owner 2026-11-19): three tasks: T206 (`pw-ingest`, the import recognises a written file by its creation time) → T204 (the modification time) → T205 (Q15, Q16); needed for §2.8 | – |
-| **P1** | Profiles in the settings: data, `settings.txt` lines, the shipped DxO PhotoLab profile, the companion suffix (P-Q8) | P0, P-Q1, P-Q2 |
+| **P1** | Profiles in the settings: data, `settings.txt` lines, the shipped DxO PhotoLab profile, the companion suffix (P-Q8); two tasks, T409 → T410 (§2.1.1) | P0, P-Q1, P-Q2, P-Q14, P-Q15 |
 | **P2** | The profile section in the Settings window | P1 |
 | **P3** | Matching when a folder is read; the marks in the contact sheet and the inspector; the age rule | P1 |
 | **P4** | Original ↔ export in the preview; exports under their original (P-Q4); `latency.ps1` | P3 |
