@@ -414,3 +414,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T405](T405-rawler-licence-and-dependencies.md) | rawler: its licence, its dependencies and what it offers (an analysis) |
 | [T406](T406-raw-engine-bench-tool.md) | A tool that measures rawler against LibRaw |
 | [T407](T407-raw-engine-measurement.md) | The measurement of rawler against LibRaw on the owner's files (an analysis) |
+| [T408](T408-raw-engine-bench-list-file.md) | `run.ps1` takes its files from a list file, so a path may hold a comma |

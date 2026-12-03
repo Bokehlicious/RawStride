@@ -18,7 +18,17 @@ decisions of 2026-12-01 and 2026-12-02 in ADR 0033's header).
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\raw-engine-bench\run.ps1 `
   -Files D:\PhotoWorkflowData\RAW\TN005701.ARW,D:\PhotoWorkflowData\RAW\_DSF4243.RAF `
   -Reps 3 -TimeoutSecs 120 [-Save]
+
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\raw-engine-bench\run.ps1 `
+  -ListFile D:\PhotoWorkflowData\analysis\bench-files.txt `
+  -Reps 3 -TimeoutSecs 120 [-Save]
 ```
+
+Specify exactly one of `-Files` and `-ListFile`. `-Files` splits on commas. Use `-ListFile` for any
+path containing a comma. The list file is UTF-8 with one path per line. Leading and trailing
+whitespace is trimmed, blank lines and lines starting with `#` are skipped, and quotes are
+preserved as part of the path. Relative paths are resolved from the directory where you run the
+script.
 
 `run.ps1` writes everything to a new folder `D:\PhotoWorkflowData\analysis\raw-engine-<yyyyMMdd-HHmmss>`:
 `runs.csv`, `summary.csv`, `compare.csv`, `measure-info.txt`, `compare-info.txt` and the console
