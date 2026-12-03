@@ -428,3 +428,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T419](T419-show-export-commands.md) | Editor profiles: the commands Show Exports as Own Images and Show Export (Shift+R) |
 | [T420](T420-exports-under-their-original.md) | Editor profiles: exports under their original, and the marks confirmed |
 | [T421](T421-show-export-in-the-preview.md) | Editor profiles: Show Export in the preview |
+| [T422](T422-preview-follows-a-new-export.md) | Editor profiles: the preview with Show Export follows a new export |

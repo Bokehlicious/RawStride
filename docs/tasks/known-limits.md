@@ -222,6 +222,13 @@ with ADR 0026 F3, in `plans/adr-0018-0025-steps.md`.)
   drive went away (a USB stick pulled out: seen in T252's hand check), the tab no longer follows the
   folder and nothing says so; F5 starts the watch anew (`watch_again`). No device notification
   is watched (ADR 0026 F-Q3).
+- *A folder deleted and made anew under the same name while its tab is open* (T422, the owner's
+  hand check of ADR 0029 P4, 2026-12-03): deleting the folder ends its watch (`Ended`, written
+  only to stderr) and marks the tab unwatched; the new folder is not watched, also not when the
+  tab becomes active again, until F5 or Open Folder. Until then nothing new in it is followed
+  (no "1 new image", no new export under its original, no export mark) and nothing says so.
+  Seen when a test folder was replaced by a fresh copy; F5 put it right. As decided in F-Q3 (no
+  timer); a task only if it is seen in use outside a test.
 - *F5 on a folder whose open hangs* (T252): `watch_again` replaces an open still waiting on an
   unreachable network folder, which keeps `wait_until_applied` from returning true until that
   open returns (as "A hung open holds back applied"); an import that ejects right after waits

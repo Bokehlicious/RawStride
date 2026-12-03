@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T422](T422-preview-follows-a-new-export.md) | Editor profiles: the preview with Show Export follows a new export | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
