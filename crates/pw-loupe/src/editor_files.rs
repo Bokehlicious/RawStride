@@ -229,6 +229,119 @@ pub fn image_matches(
         .collect()
 }
 
+/// The metadata read state of an export (ADR 0029 §2.3.2, P-Q26, T417).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Preserved {
+    /// The metadata has yet to be read (ADR 0029 §2.3.2, P-Q27, T417).
+    Unread,
+    /// The value is missing, unsupported or unreadable (ADR 0029 §2.3.2, P-Q26, T417).
+    Absent,
+    /// The preserved file name from metadata (ADR 0029 §2.3.2, P-Q26, T417).
+    Name(String),
+}
+
+/// The link from a name-matched export to an original (ADR 0029 §2.3.2, P-Q26, T417).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportLink {
+    /// The name matches and metadata is pending (ADR 0029 §2.3.2, P-Q27, T417).
+    Unread,
+    /// Only the name matches after a metadata read (ADR 0029 §2.3.2, P-Q26, T417).
+    ByName,
+    /// The metadata names this original (ADR 0029 §2.3.2, P-Q26, T417).
+    Confirmed,
+    /// The metadata names another file (ADR 0029 §2.3.2, P-Q26, T417).
+    Broken,
+}
+
+impl ExportLink {
+    /// Whether the export remains linked (ADR 0029 §2.3.2, P-Q26, T417).
+    pub fn linked(self) -> bool {
+        self != Self::Broken
+    }
+
+    /// Whether the link permits hiding the export (ADR 0029 §2.3.2, P-Q27, T417).
+    pub fn hides(self) -> bool {
+        matches!(self, Self::Unread | Self::Confirmed)
+    }
+}
+
+/// Check a name match against the original's file name (ADR 0029 §2.3.2, P-Q26, T417).
+pub fn export_link(preserved: &Preserved, image_name: &str) -> ExportLink {
+    match preserved {
+        Preserved::Unread => ExportLink::Unread,
+        Preserved::Absent => ExportLink::ByName,
+        Preserved::Name(value) if value.trim().to_lowercase() == image_name.to_lowercase() => {
+            ExportLink::Confirmed
+        }
+        Preserved::Name(_) => ExportLink::Broken,
+    }
+}
+
+/// Keep linked exports and existing edit files in program order (ADR 0029 §2.3.2, P-Q26, T417).
+pub fn confirmed_matches(
+    mut matches: Vec<ProfileMatch>,
+    image_name: &str,
+    preserved_of: impl Fn(&FoundFile) -> Preserved,
+) -> Vec<ProfileMatch> {
+    matches.retain_mut(|matched| {
+        if matched
+            .export
+            .as_ref()
+            .is_some_and(|export| !export_link(&preserved_of(export), image_name).linked())
+        {
+            matched.export = None;
+        }
+        matched.edit_file.is_some() || matched.export.is_some()
+    });
+    matches
+}
+
+/// Map hidden exports to their first eligible original (ADR 0029 §2.3.2, P-Q27, T417).
+pub fn hidden_exports(
+    names: &[&str],
+    programs: &[ExternalProgram],
+    files: &EditorFiles,
+    preserved_of: impl Fn(&str) -> Preserved,
+) -> HashMap<String, String> {
+    let folder_names: HashSet<_> = names.iter().map(|name| name.to_lowercase()).collect();
+    let mut candidates: HashMap<String, Vec<String>> = HashMap::new();
+    for &image_name in names {
+        for export in image_matches(image_name, programs, files)
+            .into_iter()
+            .filter_map(|matched| matched.export)
+        {
+            if export.relative.components().count() != 1 {
+                continue;
+            }
+            let Some(name) = export.relative.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let key = name.to_lowercase();
+            if folder_names.contains(&key) && export_link(&preserved_of(name), image_name).hides() {
+                candidates
+                    .entry(key)
+                    .or_default()
+                    .push(image_name.to_lowercase());
+            }
+        }
+    }
+
+    candidates
+        .iter()
+        .filter_map(|(export, originals)| {
+            let original = originals
+                .iter()
+                .find(|name| !candidates.contains_key(*name))?;
+            Some((export.clone(), original.clone()))
+        })
+        .collect()
+}
+
+/// Find the first program with an export (ADR 0029 §2.3.2, P-Q30, T417).
+pub fn first_export(matches: &[ProfileMatch]) -> Option<&ProfileMatch> {
+    matches.iter().find(|matched| matched.export.is_some())
+}
+
 /// The combined editor marks for an image (ADR 0029 §2.3.1, T413).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EditMarks {
@@ -476,6 +589,189 @@ mod tests {
             ])
             .is_empty()
         );
+    }
+
+    #[test]
+    fn export_link_checks_the_preserved_name_and_reports_visibility() {
+        for (preserved, link, linked, hides) in [
+            (Preserved::Unread, ExportLink::Unread, true, true),
+            (Preserved::Absent, ExportLink::ByName, true, false),
+            (
+                Preserved::Name("IMG_1.JPG".into()),
+                ExportLink::Broken,
+                false,
+                false,
+            ),
+        ] {
+            let actual = export_link(&preserved, "IMG_1.ARW");
+            assert_eq!(actual, link);
+            assert_eq!(actual.linked(), linked);
+            assert_eq!(actual.hides(), hides);
+        }
+        for name in ["IMG_1.ARW", "img_1.arw", " IMG_1.ARW "] {
+            let link = export_link(&Preserved::Name(name.into()), "IMG_1.ARW");
+            assert_eq!(link, ExportLink::Confirmed);
+            assert!(link.linked());
+            assert!(link.hides());
+        }
+    }
+
+    #[test]
+    fn confirmed_matches_remove_only_broken_exports_and_empty_matches() {
+        let files = EditorFiles::in_folder(names(&[
+            ("IMG_1.ARW", 1),
+            ("IMG_1.ARW.dop", 2),
+            ("IMG_1_DxO.jpg", 3),
+        ]));
+        let matches = image_matches("IMG_1.ARW", &[dxo()], &files);
+        for preserved in [
+            Preserved::Name("IMG_1.ARW".into()),
+            Preserved::Unread,
+            Preserved::Absent,
+        ] {
+            assert_eq!(
+                confirmed_matches(matches.clone(), "IMG_1.ARW", |export| {
+                    assert_eq!(export.relative, Path::new("IMG_1_DxO.jpg"));
+                    preserved.clone()
+                }),
+                matches
+            );
+        }
+        let other_name = |_: &FoundFile| Preserved::Name("IMG_2.ARW".into());
+        assert_eq!(
+            confirmed_matches(matches, "IMG_1.ARW", other_name),
+            vec![ProfileMatch {
+                program: "DxO PhotoLab".into(),
+                edit_file: found("IMG_1.ARW.dop", 2),
+                export: None,
+            }]
+        );
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW", 1), ("IMG_1_DxO.jpg", 3)]));
+        let matches = image_matches("IMG_1.ARW", &[dxo()], &files);
+        assert_eq!(matches[0].export, found("IMG_1_DxO.jpg", 3));
+        assert!(confirmed_matches(matches, "IMG_1.ARW", other_name).is_empty());
+    }
+
+    #[test]
+    fn adjacent_exports_hide_only_while_unread_or_confirmed() {
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW", 1), ("IMG_1_DxO.jpg", 2)]));
+        let images = ["IMG_1.ARW", "IMG_1_DxO.jpg"];
+        let programs = [dxo()];
+        for preserved in [Preserved::Unread, Preserved::Name("IMG_1.ARW".into())] {
+            assert_eq!(
+                hidden_exports(&images, &programs, &files, |name| {
+                    assert_eq!(name, "IMG_1_DxO.jpg");
+                    preserved.clone()
+                }),
+                HashMap::from([("img_1_dxo.jpg".into(), "img_1.arw".into())])
+            );
+        }
+        for preserved in [Preserved::Absent, Preserved::Name("IMG_2.ARW".into())] {
+            assert!(hidden_exports(&images, &programs, &files, |_| preserved.clone()).is_empty());
+        }
+    }
+
+    #[test]
+    fn raw_and_jpeg_use_the_first_eligible_original() {
+        let files = EditorFiles::in_folder(names(&[
+            ("IMG_1.ARW", 1),
+            ("IMG_1.JPG", 2),
+            ("IMG_1_DxO.jpg", 3),
+        ]));
+        let images = ["IMG_1.ARW", "IMG_1.JPG", "IMG_1_DxO.jpg"];
+        let programs = [dxo()];
+        let expected = HashMap::from([("img_1_dxo.jpg".into(), "img_1.arw".into())]);
+        assert_eq!(
+            hidden_exports(&images, &programs, &files, |_| Preserved::Unread),
+            expected
+        );
+        assert_eq!(
+            hidden_exports(&images, &programs, &files, |name| {
+                assert_eq!(name, "IMG_1_DxO.jpg");
+                Preserved::Name("IMG_1.ARW".into())
+            }),
+            expected
+        );
+    }
+
+    #[test]
+    fn an_export_without_an_original_stays_visible() {
+        let files = EditorFiles::in_folder(names(&[("IMG_1_DxO.jpg", 1)]));
+        assert!(
+            hidden_exports(&["IMG_1_DxO.jpg"], &[dxo()], &files, |_| Preserved::Unread).is_empty()
+        );
+    }
+
+    #[test]
+    fn camera_jpeg_stays_visible_after_reading_absent_metadata() {
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW", 1), ("IMG_1.JPG", 2)]));
+        let images = ["IMG_1.ARW", "IMG_1.JPG"];
+        let programs = [program("Exporter", Some(rules("", "{base}.jpg")))];
+        assert_eq!(
+            hidden_exports(&images, &programs, &files, |_| Preserved::Unread),
+            HashMap::from([("img_1.jpg".into(), "img_1.arw".into())])
+        );
+        assert!(hidden_exports(&images, &programs, &files, |_| Preserved::Absent).is_empty());
+    }
+
+    #[test]
+    fn a_candidate_export_cannot_hide_its_own_export() {
+        let images = ["IMG_1.ARW", "IMG_1_DxO.jpg", "IMG_1_DxO_DxO.jpg"];
+        let files = EditorFiles::in_folder(names(&[
+            ("IMG_1.ARW", 1),
+            ("IMG_1_DxO.jpg", 2),
+            ("IMG_1_DxO_DxO.jpg", 3),
+        ]));
+        let programs = [program("Exporter", Some(rules("", "{base}_DxO.jpg")))];
+        assert_eq!(
+            hidden_exports(&images, &programs, &files, |_| Preserved::Unread),
+            HashMap::from([("img_1_dxo.jpg".into(), "img_1.arw".into())])
+        );
+    }
+
+    #[test]
+    fn subfolder_exports_do_not_hide_adjacent_files_with_the_same_name() {
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW", 1), ("IMG_1.jpg", 2)]))
+            .with_subfolder(&["Exports".to_owned()], names(&[("IMG_1.jpg", 3)]));
+        let programs = [program("Exporter", Some(rules("", r"Exports\{base}.jpg")))];
+        assert_eq!(
+            image_matches("IMG_1.ARW", &programs, &files)[0].export,
+            found(Path::new("Exports").join("IMG_1.jpg"), 3)
+        );
+        assert!(
+            hidden_exports(&["IMG_1.ARW", "IMG_1.jpg"], &programs, &files, |_| {
+                Preserved::Unread
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn exports_stay_visible_without_an_active_profile() {
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW", 1), ("IMG_1_DxO.jpg", 2)]));
+        let programs = [program("Unconfigured", None)];
+        assert!(
+            hidden_exports(&["IMG_1.ARW", "IMG_1_DxO.jpg"], &programs, &files, |_| {
+                Preserved::Unread
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn first_export_skips_programs_with_only_an_edit_file() {
+        let programs = [
+            program("Editor", Some(rules("{file}.dop", ""))),
+            program("Exporter", Some(rules("", "{base}.jpg"))),
+        ];
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW.dop", 1), ("IMG_1.jpg", 2)]));
+        let matches = image_matches("IMG_1.ARW", &programs, &files);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(
+            first_export(&matches).map(|matched| matched.program.as_str()),
+            Some("Exporter")
+        );
+        assert_eq!(first_export(&matches[..1]), None);
     }
 
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);

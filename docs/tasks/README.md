@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T417](T417-export-link-rules.md) | Editor profiles: the export's confirmation and which exports are hidden | Open | Sonnet |
 | [T418](T418-read-preserved-file-name.md) | Editor profiles: reading the export's `xmpMM:PreservedFileName` | Blocked | Opus |
 | [T419](T419-show-export-commands.md) | Editor profiles: the commands Show Exports as Own Images and Show Export (Shift+R) | Blocked | Opus |
 | [T420](T420-exports-under-their-original.md) | Editor profiles: exports under their original, and the marks confirmed | Blocked | Opus |
