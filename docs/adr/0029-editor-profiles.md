@@ -10,6 +10,8 @@
     pattern rules are in §2.1.1.
   - **P2 written (2026-12-03):** the owner answered P-Q16–P-Q19 (§4) as proposed; the profile
     section is described in §2.1.2.
+  - **P3 written (2026-12-03):** the owner answered P-Q20–P-Q25 (§4) as proposed; the matching,
+    the marks and the inspector's section are described in §2.3.1.
 - Date: 2026-11-19
 - Related:
   - ADR 0019 (opening images in another program): the program list (§2.1) that this ADR extends,
@@ -153,6 +155,48 @@ file is not linked.
   proposal is that an export found by a profile is shown under its original and not as a cell of
   its own, with a View setting to list exports as their own images again.
 
+#### 2.3.1 Matching, the marks and the inspector (step P3, 2026-12-03)
+
+- **Matching** (P-Q21): each image of a tab is matched on its own (the two files of a RAW+JPEG
+  pair too) against every active profile, in the program list's order. A rule's filled-in name
+  is looked for among the file names of the image's folder, or of the rule's subfolder, without
+  regard to case. A filled-in name that is the image's own name (also when only its case
+  differs, as `{base}.arw` for `IMG_1.ARW`) is never a match. A rule naming a Windows reserved
+  name (`CON`, `NUL` …) is simply never matched. With `{base}` rules the two files of a pair find
+  the same export, and both show it; P4's confirmation settles that (P-Q22).
+- **The marks** are the union over the profiles: **edited** when any profile's edit file is
+  found, **exported** when any export is found, **export older than the edit** when, for one
+  profile, its edit file's mtime is more than 60 s later than its export's (§2.5). A file whose
+  mtime cannot be read counts as found, but gives no age.
+- **The confirmation by `xmpMM:PreservedFileName`** (§2.2) is not part of P3 (P-Q22): P3 links by
+  name only. P4 adds it, where an export is shown under its original and a wrong link would
+  hide an image.
+- **Where the marks are drawn** (P-Q20): at the right end of the row under the thumbnail (the
+  label bar), in the contact sheet and the filmstrip; they never cover the image or the
+  thumbnail buttons, and the file name is cut before them. They are drawn shapes, no font
+  glyphs: a pencil for edited, an arrow out of a box for exported; an export older than its
+  edit is the arrow in the warning colour with a "!" beside it, so it is not told by colour
+  alone. A tooltip over the marks says what they mean. In a cell too small for the stars and
+  the marks, the marks are left out (the inspector still names the files).
+- **When they follow the disk** (P-Q23, the detail of P-Q11): the folder watcher (ADR 0026) also
+  counts a file whose name ends in an active profile's edit file suffix (`.dop`), so a new or
+  changed edit file is seen without Reload Folder; such a change also lists the tab, as any
+  watch event does. The names are read again at every listing of the folder, after every watch
+  event for it, and after RawStride's own moves, deletes and imports into it. An export
+  subfolder is not watched: an export there is seen at the folder's next listing or watch
+  event (Reload Folder, or any change in the folder). A folder whose watch is not running
+  follows when its tab is made active and at Reload Folder (ADR 0026 F-Q3). A subfolder that
+  cannot be read gives no marks from it and a line in the log, no message.
+- **The inspector** (P-Q24): a section of its own, **Edits**, after Info, drawn only while a
+  profile is active, open by default, its state kept as the other sections'. For each program
+  with a match: the program's name, the edit file and the export with their times (a subfolder
+  named with the file), and "The export is older than the edit." in the warning colour when the
+  age rule says so; without a match for any program, one line saying none was found.
+- **The View setting** (P-Q25, the setting of P-Q5): **Edit Marks on Thumbnails** in the View
+  menu, after Buttons on Thumbnails, on by default, kept as `edit_marks` in `settings.txt`.
+- Nothing is written, so a batch, a write failing halfway and a typed value do not apply. Images
+  an import places in an open tab are matched as at any listing.
+
 ### 2.4 When it is read
 
 - When a tab reads its folder, the profiles' patterns are matched against the names already
@@ -220,7 +264,7 @@ before they are edited; a session works better than a database for this.
 
 No new dependency.
 
-## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q19 on 2026-12-03)
+## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q25 on 2026-12-03)
 
 | # | Question | Answer |
 |---|---|---|
@@ -243,6 +287,12 @@ No new dependency.
 | P-Q17 | The DxO PhotoLab button (P-Q14): (a) one per program row, filling both fields over what they held; (b) the same, filling only empty fields? | **Owner, 2026-12-03:** (a), as proposed; Cancel undoes it |
 | P-Q18 | Where the Settings window names DxO PhotoLab's setting "Synchronize metadata with XMP sidecar files" (§2.8): (a) under a row whose rules are exactly the shipped profile; (b) always under the button? | **Owner, 2026-12-03:** (a), as proposed |
 | P-Q19 | The companion field on the page General: (a) shows the profile's suffix after Save (P-Q15), a note says so; (b) updated while the window is open? | **Owner, 2026-12-03:** (a), as proposed |
+| P-Q20 | Where and how the marks are drawn in a cell | **Owner, 2026-12-03:** as proposed: at the right end of the label bar, in the contact sheet and the filmstrip; a pencil (edited), an arrow out of a box (exported), the arrow in the warning colour with a "!" (export older); a tooltip (§2.3.1) |
+| P-Q21 | What counts as a match: case, the image itself, several profiles, RAW+JPEG pairs | **Owner, 2026-12-03:** as proposed: case ignored; never the image itself; the union over the profiles, the age per profile; each file of a pair matched on its own, both may show the same export (§2.3.1) |
+| P-Q22 | The confirmation by `xmpMM:PreservedFileName` (§2.2): in P3, or in P4? | **Owner, 2026-12-03:** in P4, as proposed; P3 links by name only |
+| P-Q23 | When the marks follow the disk: (a) the watcher also counts the edit file suffix; (b) only at Reload Folder | **Owner, 2026-12-03:** (a), as proposed; an export subfolder is not watched (§2.3.1) |
+| P-Q24 | Where the inspector shows the matches | **Owner, 2026-12-03:** as proposed: a section Edits after Info, only while a profile is active (§2.3.1) |
+| P-Q25 | The View setting of P-Q5: name and default | **Owner, 2026-12-03:** as proposed: Edit Marks on Thumbnails, on, `edit_marks` |
 
 ## 5. Steps
 
@@ -255,8 +305,8 @@ with `latency.ps1`.
 | ~~**P0b**~~ | **Done 2026-11-19, hand-checked by the owner the same day.** ADR 0007 revision 26 (the modification time, Q15, Q16; decided by the owner 2026-11-19): three tasks: T206 (`pw-ingest`, the import recognises a written file by its creation time) → T204 (the modification time) → T205 (Q15, Q16); needed for §2.8 | – |
 | **P1** | Profiles in the settings: data, `settings.txt` lines, the shipped DxO PhotoLab profile, the companion suffix (P-Q8); two tasks, T409 → T410 (§2.1.1) | P0, P-Q1, P-Q2, P-Q14, P-Q15 |
 | **P2** | The profile section in the Settings window; two tasks, T411 → T412 (§2.1.2) | P1, P-Q16–P-Q19 |
-| **P3** | Matching when a folder is read; the marks in the contact sheet and the inspector; the age rule | P1 |
-| **P4** | Original ↔ export in the preview; exports under their original (P-Q4); `latency.ps1` | P3 |
+| **P3** | Matching when a folder is read; the marks in the contact sheet and the inspector; the age rule; four tasks, T413 → T414 → T415 → T416 (§2.3.1) | P1, P-Q20–P-Q25 |
+| **P4** | Original ↔ export in the preview; exports under their original (P-Q4); the confirmation by `xmpMM:PreservedFileName` (P-Q22); `latency.ps1` | P3 |
 
 Order: P0b first (done), then P1, P2, P3, P4; P2 and P3 may swap. Priority after the work already under way (ADR 0019
 E4, ADR 0024 O1, ADR 0027 W1–W9), unless the owner places it otherwise.

@@ -91,10 +91,14 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T413](T413-editor-file-matching.md) | Editor profiles: the folder's names, the matching and the age rule | Open | Sonnet |
+| [T414](T414-watcher-counts-edit-files.md) | Editor profiles: the folder watcher counts the edit files | Blocked | Opus |
+| [T415](T415-edit-marks-on-thumbnails.md) | Editor profiles: the edit marks on the thumbnails | Blocked | Opus |
+| [T416](T416-inspector-edits-section.md) | Editor profiles: the inspector's section Edits | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T413 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T417 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
