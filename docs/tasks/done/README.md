@@ -424,3 +424,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T415](T415-edit-marks-on-thumbnails.md) | Editor profiles: the edit marks on the thumbnails |
 | [T416](T416-inspector-edits-section.md) | Editor profiles: the inspector's section Edits |
 | [T417](T417-export-link-rules.md) | Editor profiles: the export's confirmation and which exports are hidden |
+| [T418](T418-read-preserved-file-name.md) | Editor profiles: reading the export's `xmpMM:PreservedFileName` |

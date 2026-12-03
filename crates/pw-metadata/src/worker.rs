@@ -179,6 +179,9 @@ pub enum Event {
         orientations: HashMap<PathBuf, u16>,
         /// Local XMP capture times read in the same call (ADR 0020 C2); empty when the read failed.
         capture_times: HashMap<PathBuf, String>,
+        /// XMP preserved file names read in the same call (ADR 0029 §2.3.2, T418);
+        /// empty when the read failed.
+        preserved_names: HashMap<PathBuf, String>,
     },
     RatingWritten {
         id: RequestId,
@@ -1126,12 +1129,14 @@ fn handle(
                     result: Ok(values.ratings),
                     orientations: values.orientations,
                     capture_times: values.capture_times,
+                    preserved_names: values.preserved_names,
                 },
                 Err(error) => Event::RatingsRead {
                     id,
                     result: Err(error),
                     orientations: HashMap::new(),
                     capture_times: HashMap::new(),
+                    preserved_names: HashMap::new(),
                 },
             }
         }
@@ -1789,11 +1794,13 @@ mod tests {
                 result,
                 orientations,
                 capture_times,
+                preserved_names,
             } => {
                 assert_eq!(event_id, id);
                 assert!(result.is_err(), "a read without ExifTool should fail");
                 assert!(orientations.is_empty());
                 assert!(capture_times.is_empty());
+                assert!(preserved_names.is_empty());
             }
             other => panic!("unexpected event {other:?}"),
         }

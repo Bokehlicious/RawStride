@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -6,8 +6,8 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use pw_loupe::{
-    CaptureTime, EditorText, OrientationStore, OrientationWriter, RatingKey, RatingRefused,
-    RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
+    CaptureTime, EditorText, OrientationStore, OrientationWriter, Preserved, RatingKey,
+    RatingRefused, RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
     capture_report_text, editor_text, notice_text, path_resolution_error_text, status_text,
     write_reason_text,
 };
@@ -457,6 +457,15 @@ pub(crate) struct MetadataCache {
     /// The paths of `add_files` whose read waits for room in the worker's queue, sent from
     /// `poll` in one request (as `pending_read` for the folder's read).
     pending_added: Vec<PathBuf>,
+    /// Preserved file names by absolute path. A path outside the map is unread (ADR 0029 §2.3.2, T418).
+    preserved: HashMap<PathBuf, Preserved>,
+    /// The paths of each subfolder export read in flight (ADR 0029 §2.3.2, T418).
+    export_reads: HashMap<RequestId, Vec<PathBuf>>,
+    /// The export paths waiting for room in the worker's queue (ADR 0029 §2.3.2, T418).
+    pending_exports: Vec<PathBuf>,
+    /// Whether a preserved entry was added, removed or changed since it was last queried
+    /// with `take_preserved_changed` (ADR 0029 §2.3.2, T418).
+    preserved_changed: bool,
     /// The failures of an `add_files` read that could not be sent, given by the next `poll`.
     added_failures: Vec<String>,
     /// Why the last folder read failed (ADR 0014 Q7); cleared by the next `begin_load`.
@@ -619,6 +628,7 @@ impl MetadataCache {
                 LoadState::Loading
             } else {
                 self.capture_unread(std::slice::from_ref(path));
+                self.set_preserved(path, Preserved::Absent);
                 LoadState::Unsupported
             };
             self.images.insert(path.clone(), ImageMetadata { state });
@@ -676,6 +686,7 @@ impl MetadataCache {
                 LoadState::Loading
             } else {
                 self.capture_unread(std::slice::from_ref(path));
+                self.set_preserved(path, Preserved::Absent);
                 LoadState::Unsupported
             };
             self.images.insert(path.clone(), ImageMetadata { state });
@@ -721,6 +732,7 @@ impl MetadataCache {
                 metadata.state = LoadState::Error(message.to_owned());
                 self.capture_times.remove(path);
                 self.capture_reads.push((path.clone(), None));
+                self.set_preserved(path, Preserved::Absent);
                 failed = true;
             }
         }
@@ -761,11 +773,98 @@ impl MetadataCache {
             .collect()
     }
 
+    /// An export in a subfolder gets a small read of its own (ADR 0029 §2.3.2, T418).
+    /// The caller supplies absolute paths.
+    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
+    pub fn request_export_values(&mut self, paths: Vec<PathBuf>, worker: &mut impl MetadataSubmit) {
+        self.request_preserved_values(paths, worker, false);
+    }
+
+    /// Reads an export again when it was listed while its program was still writing it,
+    /// or when it was written again. Keeps the cached value until the answer (T418).
+    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
+    pub fn read_values_again(&mut self, paths: Vec<PathBuf>, worker: &mut impl MetadataSubmit) {
+        self.request_preserved_values(paths, worker, true);
+    }
+
+    fn request_preserved_values(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        worker: &mut impl MetadataSubmit,
+        reread: bool,
+    ) {
+        let mut queued: HashSet<PathBuf> = self
+            .export_reads
+            .values()
+            .flatten()
+            .chain(&self.pending_exports)
+            .cloned()
+            .collect();
+        paths.retain(|path| {
+            (reread || !self.preserved.contains_key(path))
+                && !self
+                    .images
+                    .get(path)
+                    .is_some_and(|image| matches!(image.state, LoadState::Loading))
+                && queued.insert(path.clone())
+        });
+        self.send_export_reads(paths, worker);
+    }
+
+    fn send_export_reads(&mut self, paths: Vec<PathBuf>, worker: &mut impl MetadataSubmit) {
+        let mut by_parent = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+        for path in paths {
+            if let Some(parent) = path.parent().filter(|_| supports_rating(&path)) {
+                by_parent.entry(parent.to_owned()).or_default().push(path);
+            } else {
+                self.set_preserved(&path, Preserved::Absent);
+            }
+        }
+        // The metadata read matches its rows to paths by file name within a folder.
+        for paths in by_parent.into_values() {
+            match worker.read_ratings(paths.clone()) {
+                Ok(id) => {
+                    self.export_reads.insert(id, paths);
+                }
+                Err(SubmitError::QueueFull) => self.pending_exports.extend(paths),
+                Err(_) => {
+                    for path in paths {
+                        self.set_preserved(&path, Preserved::Absent);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last preserved file name read for an absolute path (ADR 0029 §2.3.2, T418).
+    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
+    pub fn preserved(&self, path: &Path) -> Preserved {
+        self.preserved
+            .get(path)
+            .cloned()
+            .unwrap_or(Preserved::Unread)
+    }
+
+    /// Takes whether a preserved entry was added, removed or changed (ADR 0029 §2.3.2, T418).
+    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
+    pub fn take_preserved_changed(&mut self) -> bool {
+        std::mem::take(&mut self.preserved_changed)
+    }
+
+    fn set_preserved(&mut self, path: &Path, value: Preserved) {
+        if self.preserved.get(path) != Some(&value) {
+            self.preserved.insert(path.to_owned(), value);
+            self.preserved_changed = true;
+        }
+    }
+
     pub fn poll(&mut self, worker: &mut impl MetadataSubmit) -> Vec<String> {
         let mut failures = std::mem::take(&mut self.added_failures);
         self.drain(|| worker.try_recv(), &mut failures);
         self.retry_pending_read(worker);
         self.retry_pending_added(worker);
+        let pending_exports = std::mem::take(&mut self.pending_exports);
+        self.send_export_reads(pending_exports, worker);
         failures.append(&mut self.added_failures);
         self.send_batch(worker);
         self.send_capture_rereads(worker);
@@ -812,6 +911,10 @@ impl MetadataCache {
     /// waiting to be sent (T250; `forget_deleted` goes through here).
     pub fn prune(&mut self, keep: impl Fn(&Path) -> bool) {
         self.pending_added.retain(|path| keep(path));
+        self.pending_exports.retain(|path| keep(path));
+        let preserved_count = self.preserved.len();
+        self.preserved.retain(|path, _| keep(path));
+        self.preserved_changed |= self.preserved.len() != preserved_count;
         self.capture_times.retain(|path, _| keep(path));
         self.capture_reads.retain(|(path, _)| keep(path));
         self.camera_data.forget(&keep);
@@ -901,6 +1004,9 @@ impl MetadataCache {
     ) -> Result<Vec<PathBuf>, String> {
         let cwd = cwd.map_err(|error| {
             self.capture_unread(&files);
+            for path in &files {
+                self.set_preserved(path, Preserved::Absent);
+            }
             path_resolution_error_text(&error.to_string())
         })?;
         Ok(files
@@ -973,6 +1079,11 @@ impl MetadataCache {
                     } else {
                         // The folder read was sent or waiting to be sent: it can never finish.
                         self.fail_read(&message);
+                    }
+                    let exports = std::mem::take(&mut self.export_reads);
+                    let waiting = std::mem::take(&mut self.pending_exports);
+                    for path in exports.into_values().flatten().chain(waiting) {
+                        self.set_preserved(&path, Preserved::Absent);
                     }
                     let rating_failures = self.ratings.fail_sent();
                     self.push_failures(failures, rating_failures, FailedWrite::Rating);
@@ -1047,12 +1158,20 @@ impl MetadataCache {
                 metadata.state = LoadState::Error(message.to_owned());
                 self.capture_times.remove(path);
                 self.capture_reads.push((path.clone(), None));
+                self.preserved_changed |= self.preserved.insert(path.clone(), Preserved::Absent)
+                    != Some(Preserved::Absent);
             }
         }
     }
 
-    /// Makes `paths` that are still loading `Ready` and records their XMP capture reads.
-    fn mark_ready(&mut self, paths: &[PathBuf], mut capture_times: HashMap<PathBuf, String>) {
+    /// Makes `paths` that are still loading `Ready` and records their capture times and
+    /// preserved file names.
+    fn mark_ready(
+        &mut self,
+        paths: &[PathBuf],
+        mut capture_times: HashMap<PathBuf, String>,
+        mut preserved_names: HashMap<PathBuf, String>,
+    ) {
         for path in paths {
             if let Some(metadata) = self.images.get_mut(path)
                 && matches!(&metadata.state, LoadState::Loading)
@@ -1065,6 +1184,10 @@ impl MetadataCache {
                     self.capture_times.remove(path);
                 }
                 self.capture_reads.push((path.clone(), time));
+                let preserved = preserved_names
+                    .remove(path)
+                    .map_or(Preserved::Absent, Preserved::Name);
+                self.set_preserved(path, preserved);
             }
         }
     }
@@ -1926,6 +2049,7 @@ impl MetadataCache {
                 result,
                 orientations,
                 capture_times,
+                preserved_names,
             } if Some(id) == self.load_request => {
                 self.load_request = None;
                 match result {
@@ -1943,7 +2067,7 @@ impl MetadataCache {
                             .collect();
                         self.ratings.read(id, &ratings, &paths);
                         self.orientations.read(id, &orientations, &paths);
-                        self.mark_ready(&paths, capture_times);
+                        self.mark_ready(&paths, capture_times, preserved_names);
                     }
                     Err(error) => self.fail_read(&error),
                 }
@@ -1955,6 +2079,7 @@ impl MetadataCache {
                 result,
                 orientations,
                 capture_times,
+                preserved_names,
             } if self.added_reads.contains_key(&id) => {
                 let sent = self.added_reads.remove(&id).unwrap_or_default();
                 let paths: Vec<PathBuf> = sent
@@ -1969,7 +2094,7 @@ impl MetadataCache {
                     Ok(ratings) => {
                         self.ratings.read(id, &ratings, &paths);
                         self.orientations.read(id, &orientations, &paths);
-                        self.mark_ready(&paths, capture_times);
+                        self.mark_ready(&paths, capture_times, preserved_names);
                     }
                     Err(error) => failures.extend(self.fail_added(&paths, &error)),
                 }
@@ -2028,6 +2153,24 @@ impl MetadataCache {
                 if let Some(path) = self.capture_rereads.remove(&id) {
                     let time = result.ok().and_then(|_| capture_times.remove(&path));
                     self.complete_capture_reread(path, time);
+                }
+            }
+            WorkerEvent::RatingsRead {
+                id,
+                result,
+                mut preserved_names,
+                ..
+            } if self.export_reads.contains_key(&id) => {
+                if result.is_err() {
+                    preserved_names.clear();
+                }
+                if let Some(paths) = self.export_reads.remove(&id) {
+                    for path in paths {
+                        let preserved = preserved_names
+                            .remove(&path)
+                            .map_or(Preserved::Absent, Preserved::Name);
+                        self.set_preserved(&path, preserved);
+                    }
                 }
             }
             WorkerEvent::RatingsRead { .. } => {}
@@ -3030,6 +3173,7 @@ pub(crate) mod tests {
                 )])),
                 orientations: HashMap::new(),
                 capture_times: HashMap::new(),
+                preserved_names: HashMap::new(),
             },
             &mut failures,
         );
@@ -3076,6 +3220,7 @@ pub(crate) mod tests {
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
 
@@ -3113,6 +3258,7 @@ pub(crate) mod tests {
                 result,
                 orientations,
                 capture_times: HashMap::new(),
+                preserved_names: HashMap::new(),
             },
             &mut failures,
         );
@@ -3945,6 +4091,7 @@ pub(crate) mod tests {
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.ratings_ready());
@@ -3972,6 +4119,7 @@ pub(crate) mod tests {
             result: Err("exiftool saknas".to_owned()),
             orientations: HashMap::new(),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
 
@@ -4024,6 +4172,7 @@ pub(crate) mod tests {
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
@@ -5157,6 +5306,7 @@ pub(crate) mod tests {
             result: Ok(HashMap::new()),
             orientations: HashMap::from([(a.clone(), 6)]),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert_eq!(cache.take_orientation_changes(), vec![(a.clone(), Some(6))]);
@@ -5216,6 +5366,7 @@ pub(crate) mod tests {
             result: Ok(old_values.clone()),
             orientations: HashMap::from([(a.clone(), 8)]),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert_eq!(
@@ -5236,6 +5387,7 @@ pub(crate) mod tests {
             result: Ok(old_values),
             orientations: HashMap::from([(a.clone(), 6)]),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.ratings_ready());
@@ -6600,6 +6752,7 @@ pub(crate) mod tests {
             result: Ok(ratings),
             orientations: HashMap::new(),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.ratings.contains(&deleted));
@@ -6663,8 +6816,337 @@ pub(crate) mod tests {
             result,
             orientations: HashMap::new(),
             capture_times: HashMap::new(),
+            preserved_names: HashMap::new(),
         });
         cache.poll(worker)
+    }
+
+    fn preserved_read<const N: usize>(id: RequestId, names: [(PathBuf, &str); N]) -> WorkerEvent {
+        WorkerEvent::RatingsRead {
+            id,
+            result: Ok(HashMap::new()),
+            orientations: HashMap::new(),
+            capture_times: HashMap::new(),
+            preserved_names: HashMap::from(names.map(|(path, name)| (path, name.to_owned()))),
+        }
+    }
+
+    #[test]
+    fn folder_read_records_preserved_names_and_absences() {
+        let named = image_path("named.jpg");
+        let missing = image_path("missing.jpg");
+        let unsupported = image_path("a.png");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1)]);
+        cache
+            .begin_load(
+                vec![named.clone(), missing.clone(), unsupported.clone()],
+                &mut worker,
+            )
+            .unwrap();
+        assert_eq!(cache.preserved(&named), Preserved::Unread);
+        assert_eq!(
+            cache.preserved(&image_path("outside.jpg")),
+            Preserved::Unread
+        );
+        assert_eq!(cache.preserved(&unsupported), Preserved::Absent);
+        assert!(cache.take_preserved_changed());
+        assert!(!cache.take_preserved_changed());
+
+        worker
+            .events
+            .push_back(preserved_read(1, [(named.clone(), "IMG_1.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.preserved(&named), Preserved::Name("IMG_1.ARW".into()));
+        assert_eq!(cache.preserved(&missing), Preserved::Absent);
+        assert!(cache.take_preserved_changed());
+        assert!(!cache.take_preserved_changed());
+    }
+
+    #[test]
+    fn failed_folder_read_records_preserved_absences() {
+        let paths = vec![image_path("named.jpg"), image_path("missing.jpg")];
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1)]);
+        cache.begin_load(paths.clone(), &mut worker).unwrap();
+        assert!(answer_read(&mut cache, &mut worker, 1, Err("read failed".into())).is_empty());
+        assert!(
+            paths
+                .iter()
+                .all(|path| cache.preserved(path) == Preserved::Absent)
+        );
+        assert!(cache.take_preserved_changed());
+    }
+
+    #[test]
+    fn reload_keeps_preserved_names_until_answer_and_other_loads_keep_them() {
+        let path = image_path("folder/export.jpg");
+        let other = image_path("other/image.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1), Ok(2), Ok(3)]);
+        cache.begin_load(vec![path.clone()], &mut worker).unwrap();
+        worker
+            .events
+            .push_back(preserved_read(1, [(path.clone(), "IMG_1.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.take_preserved_changed());
+
+        cache.begin_reload(vec![path.clone()], &mut worker).unwrap();
+        assert_eq!(cache.preserved(&path), Preserved::Name("IMG_1.ARW".into()));
+        assert!(!cache.take_preserved_changed());
+        worker
+            .events
+            .push_back(preserved_read(2, [(path.clone(), "IMG_2.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.take_preserved_changed());
+
+        cache.begin_load(vec![other], &mut worker).unwrap();
+        worker.events.push_back(preserved_read(3, []));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.preserved(&path), Preserved::Name("IMG_2.ARW".into()));
+        cache.prune(|kept| kept != path);
+        assert_eq!(cache.preserved(&path), Preserved::Unread);
+    }
+
+    #[test]
+    fn added_files_record_preserved_names_and_failures() {
+        let named = image_path("added.jpg");
+        let failed = image_path("failed.jpg");
+        let unsupported = image_path("added.png");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1), Ok(2)]);
+        cache
+            .add_files(vec![named.clone(), unsupported.clone()], &mut worker)
+            .unwrap();
+        cache.add_files(vec![failed.clone()], &mut worker).unwrap();
+        worker
+            .events
+            .push_back(preserved_read(1, [(named.clone(), "IMG_1.ARW")]));
+        assert_eq!(
+            answer_read(&mut cache, &mut worker, 2, Err("read failed".into())).len(),
+            1
+        );
+        assert_eq!(cache.preserved(&named), Preserved::Name("IMG_1.ARW".into()));
+        assert_eq!(cache.preserved(&failed), Preserved::Absent);
+        assert_eq!(cache.preserved(&unsupported), Preserved::Absent);
+    }
+
+    #[test]
+    fn unresolved_folder_files_record_preserved_absences() {
+        let path = image_path("unresolved.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let cwd = Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(
+            cache
+                .begin(vec![path.clone()], &mut worker, false, cwd)
+                .is_err()
+        );
+        assert_eq!(cache.preserved(&path), Preserved::Absent);
+        assert!(worker.read_attempts.is_empty());
+    }
+
+    #[test]
+    fn export_reads_skip_known_and_loading_paths_and_group_by_parent() {
+        let tab = image_path("tab.jpg");
+        let known = image_path("first/known.jpg");
+        let first = image_path("first/export.jpg");
+        let missing = image_path("first/missing.jpg");
+        let second = image_path("second/export.jpg");
+        let failed = image_path("third/failed.jpg");
+        let unsupported = image_path("first/export.png");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1), Ok(2), Ok(3), Ok(4), Ok(5)]);
+        cache.request_export_values(vec![known.clone()], &mut worker);
+        worker
+            .events
+            .push_back(preserved_read(1, [(known.clone(), "known.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        cache.begin_load(vec![tab.clone()], &mut worker).unwrap();
+
+        cache.request_export_values(
+            vec![
+                first.clone(),
+                tab.clone(),
+                second.clone(),
+                known.clone(),
+                first.clone(),
+                missing.clone(),
+                failed.clone(),
+                unsupported.clone(),
+            ],
+            &mut worker,
+        );
+        cache.request_export_values(vec![first.clone()], &mut worker);
+        assert_eq!(
+            worker.read_attempts,
+            [
+                vec![known.clone()],
+                vec![tab.clone()],
+                vec![first.clone(), missing.clone()],
+                vec![second.clone()],
+                vec![failed.clone()]
+            ],
+        );
+        assert_eq!(cache.preserved(&unsupported), Preserved::Absent);
+        assert_eq!(cache.preserved(&first), Preserved::Unread);
+        worker.events.push_back(WorkerEvent::RatingsRead {
+            id: 3,
+            result: Ok(HashMap::from([(
+                first.clone(),
+                Rating {
+                    stars: Some(5),
+                    label: None,
+                },
+            )])),
+            orientations: HashMap::from([(first.clone(), 6)]),
+            capture_times: HashMap::from([(first.clone(), CAPTURE_TIME.into())]),
+            preserved_names: HashMap::from([(first.clone(), "IMG_1.ARW".into())]),
+        });
+        worker
+            .events
+            .push_back(preserved_read(4, [(second.clone(), "IMG_2.ARW")]));
+        assert!(answer_read(&mut cache, &mut worker, 5, Err("read failed".into())).is_empty());
+        assert_eq!(cache.preserved(&first), Preserved::Name("IMG_1.ARW".into()));
+        assert_eq!(cache.preserved(&missing), Preserved::Absent);
+        assert_eq!(
+            cache.preserved(&second),
+            Preserved::Name("IMG_2.ARW".into())
+        );
+        assert_eq!(cache.preserved(&failed), Preserved::Absent);
+        assert_eq!(cache.preserved(&tab), Preserved::Unread);
+        assert_eq!(cache.shown_rating(&first), None);
+        assert_eq!(cache.orientation(&first), None);
+        assert_eq!(cache.xmp_capture_time(&first), None);
+    }
+
+    #[test]
+    fn export_reread_keeps_old_value_and_flags_only_a_change() {
+        let path = image_path("exports/export.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1), Ok(2), Ok(3)]);
+        cache.request_export_values(vec![path.clone()], &mut worker);
+        worker
+            .events
+            .push_back(preserved_read(1, [(path.clone(), "IMG_1.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.take_preserved_changed());
+
+        cache.read_values_again(vec![path.clone()], &mut worker);
+        cache.read_values_again(vec![path.clone()], &mut worker);
+        assert_eq!(
+            worker.read_attempts,
+            [vec![path.clone()], vec![path.clone()]]
+        );
+        assert_eq!(cache.preserved(&path), Preserved::Name("IMG_1.ARW".into()));
+        assert!(!cache.take_preserved_changed());
+        worker
+            .events
+            .push_back(preserved_read(2, [(path.clone(), "IMG_1.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.take_preserved_changed());
+
+        cache.read_values_again(vec![path.clone()], &mut worker);
+        worker
+            .events
+            .push_back(preserved_read(3, [(path.clone(), "IMG_2.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.preserved(&path), Preserved::Name("IMG_2.ARW".into()));
+        assert!(cache.take_preserved_changed());
+    }
+
+    #[test]
+    fn poll_retries_export_reads_by_parent_after_a_full_queue() {
+        let first = image_path("first/export.jpg");
+        let second = image_path("second/export.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([
+            Err(SubmitError::QueueFull),
+            Err(SubmitError::QueueFull),
+            Ok(1),
+            Ok(2),
+        ]);
+        cache.request_export_values(vec![first.clone(), second.clone()], &mut worker);
+        cache.read_values_again(vec![first.clone()], &mut worker);
+        assert_eq!(worker.read_attempts.len(), 2);
+        assert_eq!(cache.pending_exports, [first.clone(), second.clone()]);
+        assert_eq!(cache.preserved(&first), Preserved::Unread);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(
+            worker.read_attempts,
+            [
+                vec![first.clone()],
+                vec![second.clone()],
+                vec![first.clone()],
+                vec![second]
+            ]
+        );
+        assert!(cache.pending_exports.is_empty());
+        worker
+            .events
+            .push_back(preserved_read(1, [(first.clone(), "IMG_1.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.preserved(&first), Preserved::Name("IMG_1.ARW".into()));
+    }
+
+    #[test]
+    fn stopped_worker_records_absences_for_export_reads() {
+        let sent = image_path("first/export.jpg");
+        let waiting = image_path("second/export.jpg");
+        let refused = image_path("third/export.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([
+            Ok(1),
+            Err(SubmitError::QueueFull),
+            Err(SubmitError::Stopped),
+        ]);
+        cache.request_export_values(
+            vec![sent.clone(), waiting.clone(), refused.clone()],
+            &mut worker,
+        );
+        assert_eq!(cache.preserved(&refused), Preserved::Absent);
+        assert_eq!(cache.preserved(&sent), Preserved::Unread);
+        assert_eq!(cache.preserved(&waiting), Preserved::Unread);
+        let mut failures = Vec::new();
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
+        assert!(failures.is_empty());
+        assert_eq!(cache.preserved(&sent), Preserved::Absent);
+        assert_eq!(cache.preserved(&waiting), Preserved::Absent);
+        assert!(cache.export_reads.is_empty());
+        assert!(cache.pending_exports.is_empty());
+    }
+
+    #[test]
+    fn prune_drops_cached_and_waiting_exports_and_keeps_late_answers() {
+        let cached = image_path("first/cached.jpg");
+        let waiting = image_path("second/waiting.jpg");
+        let sent = image_path("third/sent.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([Ok(1), Err(SubmitError::QueueFull), Ok(2)]);
+        cache.request_export_values(vec![cached.clone()], &mut worker);
+        worker
+            .events
+            .push_back(preserved_read(1, [(cached.clone(), "IMG_1.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.take_preserved_changed());
+        cache.read_values_again(vec![cached.clone()], &mut worker);
+        cache.request_export_values(vec![sent.clone()], &mut worker);
+        // A later poll would normally send this path again.
+        cache.request_export_values(vec![waiting.clone()], &mut worker);
+        assert_eq!(cache.pending_exports, [cached.clone(), waiting.clone()]);
+        cache.prune(|_| false);
+        assert_eq!(cache.preserved(&cached), Preserved::Unread);
+        assert!(cache.pending_exports.is_empty());
+        assert!(cache.take_preserved_changed());
+        assert!(!cache.take_preserved_changed());
+
+        worker
+            .events
+            .push_back(preserved_read(2, [(sent.clone(), "IMG_2.ARW")]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.preserved(&sent), Preserved::Name("IMG_2.ARW".into()));
+        assert_eq!(cache.preserved(&waiting), Preserved::Unread);
+        assert_eq!(worker.read_attempts.len(), 4);
     }
 
     const CAPTURE_TIME: &str = "2026:11:29 10:00:00";
@@ -7068,6 +7550,7 @@ pub(crate) mod tests {
                 result: Ok(HashMap::new()),
                 orientations: HashMap::new(),
                 capture_times: HashMap::from([(path.clone(), CAPTURE_TIME.into())]),
+                preserved_names: HashMap::new(),
             });
         }
         assert!(cache.poll(&mut worker).is_empty());
@@ -7134,6 +7617,7 @@ pub(crate) mod tests {
             result: Ok(HashMap::from([(a.clone(), Rating::default())])),
             orientations: HashMap::from([(a.clone(), 3)]),
             capture_times: HashMap::from([(a.clone(), SHIFTED_TIME.into())]),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(&mut worker).is_empty());
         assert!(!cache.capture_rereads_pending());
@@ -7535,6 +8019,7 @@ pub(crate) mod tests {
             result: Ok(HashMap::new()),
             orientations: HashMap::new(),
             capture_times: HashMap::from([(path.to_owned(), CAPTURE_TIME.into())]),
+            preserved_names: HashMap::new(),
         });
         assert!(cache.poll(worker).is_empty());
     }

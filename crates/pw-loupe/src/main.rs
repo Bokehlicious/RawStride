@@ -21754,6 +21754,7 @@ mod tests {
                 result: Ok(HashMap::new()),
                 orientations: HashMap::new(),
                 capture_times: HashMap::new(),
+                preserved_names: HashMap::new(),
             });
             assert!(metadata.poll(&mut worker).is_empty());
             let _ = deliver_capture_reads(&mut tabs, &mut metadata);
@@ -21856,6 +21857,7 @@ mod tests {
                 result: Ok(HashMap::new()),
                 orientations: HashMap::new(),
                 capture_times: HashMap::from([(path.clone(), "1970:01:02 00:00:00".into())]),
+                preserved_names: HashMap::new(),
             });
             assert!(metadata.poll(&mut worker).is_empty());
             tabs.record_capture(&path, None, Some(&exif));

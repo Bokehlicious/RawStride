@@ -94,6 +94,39 @@ fn image_with_sidecar(dir: &Path, name: &str, attributes: Option<&str>) -> PathB
     image
 }
 
+/// T418: the batch read keeps the preserved file name alongside ratings.
+#[cfg(windows)]
+#[test]
+fn folder_values_read_the_sidecar_preserved_file_name() {
+    let dir = temp_dir("folder-values-preserved-file-name");
+    let named = image_with_sidecar(
+        &dir,
+        "named.ARW",
+        Some("xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/' xmpMM:PreservedFileName='IMG_1.ARW'"),
+    );
+    let rated = image_with_sidecar(&dir, "rated.RW2", Some("xmp:Rating='3'"));
+    let bare = image_with_sidecar(&dir, "bare.ARW", None);
+    let values = exiftool()
+        .read_folder_values(&[named.clone(), rated.clone(), bare])
+        .unwrap();
+
+    assert_eq!(
+        values.preserved_names,
+        HashMap::from([(named, "IMG_1.ARW".to_owned())])
+    );
+    assert_eq!(
+        values.ratings,
+        HashMap::from([(
+            rated,
+            Rating {
+                stars: Some(3),
+                label: None,
+            },
+        )])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// T375: the batch read keeps local capture times alongside ratings and skips date-only XMP.
 #[cfg(windows)]
 #[test]

@@ -231,6 +231,9 @@ pub struct FolderValues {
     /// Local Exif form of XMP `exif:DateTimeOriginal` from the image's rating file, when readable.
     /// Other images are absent.
     pub capture_times: HashMap<PathBuf, String>,
+    /// `XMP-xmpMM:PreservedFileName` from the image's rating file, when it has a value;
+    /// other images are absent (ADR 0029 §2.3.2, P-Q26, T418).
+    pub preserved_names: HashMap<PathBuf, String>,
 }
 
 impl Rating {
@@ -312,8 +315,9 @@ impl ExifTool {
         self.read_folder_values(images).map(|values| values.ratings)
     }
 
-    /// Reads rating, label, XMP orientation (ADR 0024 §2.4) and XMP capture time (ADR 0020 C2)
-    /// for the given images in one ExifTool call, from the same files as
+    /// Reads rating, label, XMP orientation (ADR 0024 §2.4), XMP capture time (ADR 0020 C2)
+    /// and XMP preserved file name (ADR 0029 §2.3.2) for the given images in one ExifTool
+    /// call, from the same files as
     /// [`ExifTool::read_ratings`]. An orientation is kept only when it is 1–8; `1` is kept,
     /// because a sidecar saying 1 overrides an embedded turn.
     pub fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
@@ -326,6 +330,7 @@ impl ExifTool {
             "-XMP-xmp:Label".to_string(),
             "-XMP-tiff:Orientation#".to_string(),
             "-XMP-exif:DateTimeOriginal".to_string(),
+            "-XMP-xmpMM:PreservedFileName".to_string(),
         ];
         for img in images.iter().filter(|p| supports_rating(p)) {
             let sc = rating_file(img);
@@ -371,6 +376,13 @@ impl ExifTool {
                 .map(|time| time.local)
             {
                 values.capture_times.insert(img.clone(), local);
+            }
+            if let Some(name) = cols
+                .get(5)
+                .map(|col| col.trim())
+                .filter(|name| !name.is_empty() && *name != "-")
+            {
+                values.preserved_names.insert(img.clone(), name.to_owned());
             }
         }
         Ok(values)
