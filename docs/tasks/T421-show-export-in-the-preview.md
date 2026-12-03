@@ -1,4 +1,4 @@
-# T421. Editor profiles: Show Export in the preview — Blocked
+# T421. Editor profiles: Show Export in the preview — Open
 
 - **Why:** ADR 0029 step P4 (`docs/adr/0029-editor-profiles.md` §2.3, §2.3.2, P-Q7, P-Q30). With
   Show Export (Shift+R, T419) on, the preview shows each image's export instead of the
@@ -20,8 +20,8 @@
      Otherwise `let matches = self.image_edits(original);` (the matches confirmed since T420),
      then `first_export(&matches)` (T417; bound first, so no reference into a temporary); the
      path is `original.parent()` joined with `relative`, in the same form as `original`.
-  2. **The view core's list** (`open_loupe_core`, about line 3642, and `loupe_follows_visible`,
-     about line 3663): the shown paths given to `core.open_folder` and `core.set_files` are each
+  2. **The view core's list** (`open_loupe_core`, about line 3651, and `loupe_follows_visible`,
+     about line 3672): the shown paths given to `core.open_folder` and `core.set_files` are each
      replaced by its export's path when `shown_export` gives one, so the positions stay the
      same (one path per shown image). **Only while `show_export` is on**; otherwise the list is
      given as today, with no extra work. The tab borrow ends first: the originals are collected
@@ -61,31 +61,31 @@
      Reload Folder or a new list (the core keeps views by path): accepted, the reviewer puts it
      in `known-limits.md` at Done.
   5. **The compare** (P-Q30: both sides switch, as with R): `hold_in_second_core` (about line
-     7874) becomes `&mut self` and gives the second core the held image's export path when
+     8015) becomes `&mut self` and gives the second core the held image's export path when
      `shown_export` gives one; its callers (`open_compare`, `hold_current_image`,
      `swap_images`) end their borrows of `open` before the call. `toggle_show_export` and
      point 4 give the held image again while the compare is open, with `open.held_size_known
      = false` (so a locked view is sent again for the export's size) and `view_pending` left
      as it is (the zoom is kept). When the held side's path changes, the existing code resets
-     the current side's exposure steps (`last_held_path`, about lines 11726–11732): accepted.
+     the current side's exposure steps (`last_held_path`, about lines 11881–11887): accepted.
      `follow_compare`'s `still_valid(&tab.files)`, the filmstrip's held cell and the swap keep
      using the originals.
   6. **What stays on the original** (P-Q30: "the export is only shown"), while `show_export` is
      on and only when `frame.path` is `Some` (an empty frame gets no rating part):
-     - the status line's rating part (`self.metadata.rating_summary(…)`, about line 11879) and the
-       metadata notice and its loading check (`metadata_path`, about line 11845) take the
+     - the status line's rating part (`self.metadata.rating_summary(…)`, about line 12034) and the
+       metadata notice and its loading check (`metadata_path`, about line 12000) take the
        **original's** path (the tab's current image, resolved as `inspector_subject` resolves
        it) instead of `frame.path`;
-     - **the rating badge on the image** (`draw_image_area`, about lines 12150–12157, on the
+     - **the rating badge on the image** (`draw_image_area`, about lines 12304–12311, on the
        current side and the held side): a new field `rating_path: Option<&Path>` in
        `ImageAreaShown`, the original's path when `show_export` is on (the held side: the held
        original), used instead of `frame.path` when it is `Some`.
      Ratings, labels, Delete, the metadata window and the right-click menu already act on the
      tab's current image (`inspector_subject`, `key_targets`, `metadata_subject`). The preview
      column's file name, Info and All Camera Data stay on the original (`inspector_subject`,
-     about line 8035). What describes the shown pixels stays on `frame.path`: the clipping and
+     about line 8176). What describes the shown pixels stays on `frame.path`: the clipping and
      focus marks, the exposure pick, the focus point (an export without one shows none), and the
-     **Histogram** section of the preview column: `draw_preview_column` (about lines 8035–8037)
+     **Histogram** section of the preview column: `draw_preview_column` (about lines 8176–8178)
      compares the statistics with the shown path (`last_preview_path`) instead of the inspector
      subject while `show_export` is on, so it shows the export's histogram, not "Reading …".
   7. **The status line** (P-Q30, `docs/tasks/README.md` rule 13), new functions in
@@ -95,7 +95,7 @@
        subfolder);
      - `pub fn no_export_text() -> String` → "No export of this image; the original is shown."
      While `show_export` is on in the preview and `frame.path` is `Some`, one of them is pushed
-     right after `let mut parts = vec![…]` (about line 11849, before the unreadable part):
+     right after `let mut parts = vec![…]` (about line 12006, before the unreadable part):
      `export_shown_text(&relative, &program)` when `shown_export` of the tab's current image
      gives `Some`, otherwise `no_export_text()`. The `status_line` part itself is unchanged (its
      file name is the shown file's, as the view core gives it).
@@ -130,7 +130,7 @@
   the `pw-loupe` row and T421 at the top.
 - **Not in this task:** the right-click menu (P-Q30 names the View menu); a mark in the filmstrip
   for the shown export; reloading an export rewritten under the same name. `editor_files.rs`,
-  `metadata.rs`, `settings.rs` and `pw-viewcore` are not changed. The preview's count is T420's
+  `settings.rs` and `pw-viewcore` are not changed, and `metadata.rs` only as point 10 says. The preview's count is T420's
   (its point 6).
 - **Rules:** `docs/tasks/README.md` rules 1–13. No `unwrap`, `expect`, `panic!` or unchecked
   indexing outside tests. No text in drawing code. No disk access per frame beyond what
@@ -192,3 +192,4 @@
 | 2026-12-03 | Blocked | Cold read: rewritten from its findings. Added: the rating badge on the image (current and held side) stays on the original through `ImageAreaShown::rating_path`; the preview column's Histogram compares with the shown path, so it shows the export's; the core's list kept in `shown_files` and given again only when it differs (a repeated `set_files` restarts the full render's wait); the borrow order when the list is built; `shown_export` returns the relative name for the status line; the status part's place and only with a frame; `hold_in_second_core` becomes `&mut self` and re-sends a locked view; `switch_mode` turns Show Export off; a tab switch in the preview keeps it on. Accepted and named for `known-limits.md`: an export rewritten under the same name keeps its old pixels, duplicate paths with Show Exports as Own Images, a turn not seen on the export, R on a JPEG export. The preview draws no menu bar, so Show Export is reached by its key there. Hand check: points 8–10 sharpened and added to. Opus kept |
 | 2026-12-03 | Blocked | Chain review (T417's log): the export list built once per folder and only while Show Export is on; a third `latency.ps1` run. The owner answered P-Q33 as proposed: a folder opened on an export, or the setting turned off on an export, makes its original current (hand checks 1 and 4) |
 | 2026-12-03 | Blocked | T420 Done: point 10 added (its four `allow(dead_code) // Used by T420` lines in `metadata.rs`, which T420 could not touch), with `metadata.rs` in the file list for that point only. T420's `editor_files_index` returns `(usize, bool)` (the index and whether the names were read anew), not `Option<usize>`: point 2 uses its index |
+| 2026-12-03 | Open | T420 Done (4cf5b96). Anchors rechecked against T420's code: `follow_hidden_exports`, `editor_files_index`, `export_key` and `confirmed_matches` in `image_edits` exist as named; the line numbers moved by 9–155 and are updated (`open_loupe_core` 3651, `loupe_follows_visible` 3672, `hold_in_second_core` 8015, `last_held_path` 11881–11887, `metadata_path` 12000, the status `parts` 12006, `rating_summary` 12034, the badge 12304–12311, `inspector_subject` in `draw_preview_column` 8176–8178); "Not in this task" now allows `metadata.rs` for point 10. Cold read and chain review done (above) |
