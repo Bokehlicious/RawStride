@@ -1,4 +1,4 @@
-# T416. Editor profiles: the inspector's section Edits — Blocked
+# T416. Editor profiles: the inspector's section Edits — Open
 
 - **Why:** ADR 0029 step P3 (`docs/adr/0029-editor-profiles.md` §2.3, §2.3.1, P-Q24). The
   inspector names, for the current image, each program whose edit file or export was found, with
@@ -20,7 +20,7 @@
      `inspector_text.rs` belongs to the program (`main.rs`' `mod inspector_text;`), so
      `local_offset_seconds` (both the Windows version, about line 46, and the other, about line
      81) becomes `pub`, with a doc comment naming T416, and is added to `lib.rs`'
-     `pub use tasks::{…}` (about line 231); the program calls `pw_loupe::local_offset_seconds`.
+     `pub use tasks::{…}` (about line 240); the program calls `pw_loupe::local_offset_seconds`.
      Nothing else there changes.
   3. **The texts** (`inspector_text.rs`, `docs/tasks/README.md` rule 13), new `InspectorText`
      variants and their texts:
@@ -41,7 +41,7 @@
   4. **The section** (`main.rs`):
      - `BandSection::InspectorEdits` after `InspectorInfo`, with the same arm as the other
        inspector sections in `band_menu` and every other `match` over `BandSection`;
-     - `draw_inspector` (about line 16102) gets a parameter `edits: Option<&[ProfileMatch]>`
+     - `draw_inspector` (about line 16323) gets a parameter `edits: Option<&[ProfileMatch]>`
        (after `metadata`) and returns `[bool; 5]`; the sections in the order Info, **Edits**,
        Metadata, All Camera Data, Histogram (P-Q24: after Info). The Edits band is drawn only
        when `edits` is `Some`; when it is `None` its slot in the result is `false`. Its contents
@@ -52,27 +52,29 @@
        `file_time_text` when `modified` is `Some`), then, when `export_older()`, the line
        `ExportOlder` in `ui.visuals().warn_fg_color`; `PANEL_ROW_SPACING` between programs. The
        doc comment of `draw_inspector` names the new section;
-     - the caller (about line 11001): `edits` is computed before the column is drawn and before
+     - the caller (about line 11119): `edits` is computed before the column is drawn and before
        the borrows of `self` it takes (`exif`, `metadata`, …): `None` when
        `!self.profiles_active()` (T415) or there is no image, otherwise
        `Some(self.image_edits(path))` (T415) kept in a local `Vec`, passed as
-       `edits.as_deref()`. It goes right after `image` is made (about line 10976) and before
-       `let (exif, metadata) = (&self.exif, &self.metadata);` (about line 10985);
-       `let mut toggled = [false; 4];` (about line 10986) becomes `[false; 5]`; the comment
-       that lists the sections (about lines 10973–10974) names Edits;
+       `edits.as_deref()`. It goes right after `image` is made (about line 11094, before the
+       `histogram` value) and before
+       `let (exif, metadata) = (&self.exif, &self.metadata);` (about line 11103);
+       `let mut toggled = [false; 4];` (about line 11104) becomes `[false; 5]`; the comment
+       that lists the sections (about lines 11091–11092) names Edits;
      - `draw_inspector` builds its bands from a fixed array mapped to `[bool; 4]` (about lines
-       16127–16173); it is reworked so the Edits band is left out when `edits` is `None` and
-       the result is still `[bool; 5]` in the order above;
-     - only `band_menu` (about line 15367) matches `BandSection` without a `_` arm; the other
+       16346–16394); it is reworked so the Edits band is left out when `edits` is `None` and
+       the result is still `[bool; 5]` in the order above; the early return without an image
+       (about line 16336) gives `[false; 5]`;
+     - only `band_menu` (about line 15587) matches `BandSection` without a `_` arm; the other
        matches are left as they are;
-     - the toggles (about line 11020): `let [info, edits, metadata, camera_data, histogram] =
+     - the toggles (about line 11139): `let [info, edits, metadata, camera_data, histogram] =
        toggled;` and `inspector_edits` flipped as the others are.
 - **Tests to add:**
   - `settings.rs`: `inspector_edits` defaults to open; written and read back for both states;
     a file without it gives open and no problem; a bad value keeps open and names the line;
     two existing tests are extended and no other changes: `saved_file_has_the_comment_line_and_every_key`
-    (about line 1539; the new line between `inspector_info` and `inspector_metadata`) and the
-    struct literal `changed_shell()` (about line 1719; `inspector_edits: ColumnState::Collapsed`)
+    (about line 1546; the new line between `inspector_info` and `inspector_metadata`) and the
+    struct literal `changed_shell()` (about line 1727; `inspector_edits: ColumnState::Collapsed`)
     (stop and report if another existing test would have to change);
   - `inspector_text.rs`: in a new test (`every_text_of_the_inspector` stays as it is), each new
     text, both forms of `EditFile` and `Export`, a name with a
@@ -125,3 +127,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P3, last of T413 → T414 → T415 → T416). Waits for T415 |
 | 2026-12-03 | Blocked | Cold read: `local_offset_seconds` lives in the library's private `tasks` module and `inspector_text.rs` is the program's, so it is made `pub` and re-exported (`lib.rs` added to the files); `pw_ingest::CaptureTime` by its full path; the caller's place and `[false; 5]`; `draw_inspector`'s band array reworked; only `band_menu` needs the new arm; `changed_shell()` named as the second settings test to extend; the text test new, not an extension. Opus kept (seven files, contradictions found). Waits for T415 |
+| 2026-12-03 | Open | T415 Done (e618c5a); `profiles_active` and `image_edits` as this task uses them, `ProfileMatch` imported in `main.rs`. Cold read above, chain review in T413's log. The anchors checked again and their line numbers updated (`main.rs` moved about 220 lines; `lib.rs` 240; `settings.rs` 1546, 1727); the early return without an image named (`[false; 5]`); `image_edits` placed before the `histogram` value. Searched for existing tests that fix a list this task changes (after T415's two whole-menu tests were missed): the settings file is fixed whole only in `saved_file_has_the_comment_line_and_every_key`, the `ends_with` tests start after the inspector lines; `band_menu`'s test lists sections one by one; `every_text_of_the_inspector` is not exhaustive. None beyond the two named |
