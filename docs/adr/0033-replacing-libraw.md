@@ -1,6 +1,7 @@
 # ADR 0033: Replacing LibRaw (and libjpeg-turbo) with Rust code
 
-- Status: **proposed** (the owner's idea, 2026-11-30). Nothing is built or installed by
+- Status: **Y0 done; Y1–Y5 parked by the owner, 2026-12-03** (below); before that **proposed**
+  (the owner's idea, 2026-11-30). Nothing is built or installed by
   this ADR. Its first step is a **measurement** (Y0); the rest waits for its result. Only Y0 is
   placed in the plan (§6).
 - **Decided by the owner, 2026-12-01** (the rest stays proposed): **Y0 (the measurement) comes**
@@ -50,6 +51,18 @@
   (`docs/analyses/2026-12-03-raw-engines.md`, T407, "Follow-up" point 2) in §1, §2 and Q-R2,
   Q-R4, Q-R5, Q-R7, Q-R8, Q-R11, Q-R14 and Q-R15, each marked "Y0 found (2026-12-03)". They are
   measurements, not decisions.
+- **Decided by the owner, 2026-12-03 (after Y0): Y1–Y5 are parked; LibRaw and libjpeg-turbo
+  stay.** Y0 is done and its analysis kept. Removing LibRaw (Y5) is not reachable on Y0's figures
+  (30 of 114 camera variants pass; X-Trans blurred, wrong pictures without a refusal, about twice
+  the memory, the matrices not measured), and a Linux build does not need it (LibRaw builds there).
+  Y1 and Y2 alone are not done: the gain is small, the Rust unpack does not find the short D850
+  file, and Y2 would come after ADR 0032 H8 anyway (§5). Y4 (the JPEG decoder, Q-R9) and Q-R3's
+  wrong-picture rule are parked with them; Q-R15's support list is not needed while LibRaw stays
+  (T407's draft is kept in its analysis). The backlog item on LibRaw's levels in
+  `tools/raw-engine-bench` stays for Y3. **Opened again** if a Linux build with LibRaw proves hard,
+  if `rawler` improves (levels, X-Trans, limits on a file's sizes), or if LibRaw has a serious
+  security fault. The check of LibRaw and libjpeg-turbo for security fixes before each release
+  (`distribution.md`) stays.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: LibRaw through vcpkg) and ADR 0002 §2 point 2 (LibRaw under LGPL-2.1,
@@ -156,6 +169,9 @@
   H6–H8 replace the writer it should stay as it is, so Y2 comes after H8.
 
 ## 6. Not decided
+
+**Parked by the owner, 2026-12-03** (header): LibRaw stays; Y1–Y5 are not placed. The points
+below apply when the ADR is opened again.
 
 - Whether LibRaw is replaced at all: only Y0 can say. The ADR is useful as a plan even if the
   answer is "only the DNG check", or "not on Windows".
