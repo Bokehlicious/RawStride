@@ -1,4 +1,4 @@
-# T415. Editor profiles: the edit marks on the thumbnails — Blocked
+# T415. Editor profiles: the edit marks on the thumbnails — Open
 
 - **Why:** ADR 0029 step P3 (`docs/adr/0029-editor-profiles.md` §2.3, §2.3.1, P-Q5, P-Q20,
   P-Q21, P-Q23, P-Q25). With a profile active, a cell in the contact sheet and the filmstrip shows
@@ -8,8 +8,8 @@
 - **Crates:** `pw-loupe`. **Files:** `crates/pw-loupe/src/main.rs`,
   `crates/pw-loupe/src/settings.rs`, `crates/pw-loupe/src/shell.rs`,
   `crates/pw-loupe/src/shell_text.rs`, `crates/pw-loupe/src/lib.rs` (`edit_marks_hover_text` added
-  to the `pub use shell_text::{…}` list, about line 213, and `same_absolute_folder` to the
-  `pub use tabs::{…}` list, about line 230), `crates/pw-loupe/src/tabs.rs` (that function), `docs/glossary.md`,
+  to the `pub use shell_text::{…}` list, about line 219, and `same_absolute_folder` to the
+  `pub use tabs::{…}` list, about line 236), `crates/pw-loupe/src/tabs.rs` (that function), `docs/glossary.md`,
   `docs/test-inventory.md`.
 - **Model:** Opus — the kept names must follow the folder's listings and the watcher's events in
   time (the README's state case), and the cold read found contradictions with the code.
@@ -172,3 +172,4 @@
 | 2026-12-03 | Blocked | Added (ADR 0029 P3, third of T413 → T414 → T415 → T416). Waits for T414 |
 | 2026-12-03 | Blocked | Cold read: `lib.rs` added (`shell_text` is private); four existing settings tests named as extended (three `ends_with` checks after `thumbnail_buttons`, `changed_shell()`); the forgetting placed where `self` is free (`relist_folder_tabs` before `rating_of`, through `without_folder` on the field; `open` only on `Ok`); `same_folder_lexically` for the per-frame lookup; the filmstrip's `response` cloned; the marks 8 points from the pill's end, the "!" sized, left out when the stars leave no room. Contrast computed: `EDIT_MARK_OLD` 8.6:1 on the background, 6.5:1 on a marked cell. Accepted: the names are read again on the UI thread after each watch event (one listing, as `list_folder`). Opus kept. Waits for T414 |
 | 2026-12-03 | Blocked | After the chain review (T413's log): the names also forgotten in `replace_tab_files` (RawStride's own moves and deletes) and the import's `Fill` arm, so they follow without the watcher; the folder stored absolute and found with a new `same_absolute_folder` in `tabs.rs` (added to the files), so a frame does no disk access and no repeated `absolute` per entry. Waits for T414 |
+| 2026-12-03 | Open | T414 Done (ac190e8); its `set_suffixes` after Settings Save is the place point 6 names. Cold read and chain review above (chain review in T413's log); the anchors checked again: `main.rs` lines 3843, 3855, 3903, 4261, 4371, 4953, 5357, 8332, 8697, 8741, 9872, 9977, 15042 (`paint_rating_glyphs` returns the width); `settings.rs` 1569, 1719, 2904, 3581, 3965; `shell.rs` the View menu test checks only the entry after Full Screen; `EditMarks` has `edited`, `exported`, `export_older` and `any()`; `same_absolute_folder` and `edit_marks_hover_text` do not exist yet. `lib.rs` line numbers updated (219, 236) |
