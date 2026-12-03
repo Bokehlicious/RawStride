@@ -417,3 +417,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T408](T408-raw-engine-bench-list-file.md) | `run.ps1` takes its files from a list file, so a path may hold a comma |
 | [T409](T409-editor-profile-patterns.md) | Editor profiles: the name pattern and the profile as data |
 | [T410](T410-editor-profile-in-settings.md) | Editor profiles: kept on the program's line in `settings.txt` |
+| [T411](T411-profile-field-texts.md) | Editor profiles: the Settings fields' texts, checks and Save rule |

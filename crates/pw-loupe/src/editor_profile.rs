@@ -158,10 +158,162 @@ pub fn dxo_photolab_profile() -> EditorProfile {
     }
 }
 
+/// The two editor profile fields as typed in Settings (ADR 0029 §2.1.2, T411).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileTexts {
+    /// The Edit File field (ADR 0029 §2.1.2, T411).
+    pub edit_file: String,
+    /// The Export field (ADR 0029 §2.1.2, T411).
+    pub export: String,
+}
+
+impl ProfileTexts {
+    /// Shows each rule in its canonical form (ADR 0029 §2.1.2, T411).
+    pub fn from_profile(profile: &EditorProfile) -> Self {
+        Self {
+            edit_file: profile
+                .edit_file
+                .as_ref()
+                .map_or_else(String::new, NamePattern::to_text),
+            export: profile
+                .export
+                .as_ref()
+                .map_or_else(String::new, NamePattern::to_text),
+        }
+    }
+
+    /// Supplies the fields for the DxO PhotoLab profile (ADR 0029 §2.1.2, T411).
+    pub fn dxo_photolab() -> Self {
+        Self::from_profile(&dxo_photolab_profile())
+    }
+
+    /// Parses one field, treating blank text as an absent rule (ADR 0029 §2.1.2, T411).
+    pub fn check(text: &str) -> Result<Option<NamePattern>, PatternError> {
+        if text.trim().is_empty() {
+            Ok(None)
+        } else {
+            NamePattern::parse(text).map(Some)
+        }
+    }
+
+    /// Parses the Edit File field before the Export field (ADR 0029 §2.1.2, T411).
+    pub fn profile(&self) -> Result<EditorProfile, PatternError> {
+        Ok(EditorProfile {
+            edit_file: Self::check(&self.edit_file)?,
+            export: Self::check(&self.export)?,
+        })
+    }
+
+    /// Compares the parsed rules with the DxO PhotoLab profile (ADR 0029 §2.1.2, T411).
+    pub fn is_dxo_photolab(&self) -> bool {
+        self.profile() == Ok(dxo_photolab_profile())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn profile_fields_show_canonical_rules() {
+        let fields = ProfileTexts::from_profile(&dxo_photolab_profile());
+        assert_eq!(fields.edit_file, "{file}.dop");
+        assert_eq!(fields.export, "{base}_DxO.jpg");
+        assert_eq!(
+            ProfileTexts::from_profile(&EditorProfile::default()),
+            ProfileTexts::default()
+        );
+    }
+
+    #[test]
+    fn profile_field_check_accepts_blanks_and_normalizes_paths() {
+        assert_eq!(ProfileTexts::check(""), Ok(None));
+        assert_eq!(ProfileTexts::check("   "), Ok(None));
+        assert_eq!(
+            ProfileTexts::check("{name}.dop"),
+            Err(PatternError::BadPlaceholder)
+        );
+        assert_eq!(
+            ProfileTexts::check("Exports/{base}.jpg")
+                .unwrap()
+                .unwrap()
+                .to_text(),
+            r"Exports\{base}.jpg"
+        );
+    }
+
+    #[test]
+    fn profile_fields_parse_optional_rules_in_field_order() {
+        assert_eq!(
+            ProfileTexts::default().profile(),
+            Ok(EditorProfile::default())
+        );
+        assert_eq!(
+            ProfileTexts {
+                edit_file: String::new(),
+                export: "{base}.jpg".into()
+            }
+            .profile(),
+            Ok(EditorProfile {
+                edit_file: None,
+                export: Some(NamePattern::parse("{base}.jpg").unwrap())
+            }),
+        );
+        assert_eq!(
+            ProfileTexts {
+                edit_file: "{name}.dop".into(),
+                export: "_DxO.jpg".into()
+            }
+            .profile(),
+            Err(PatternError::BadPlaceholder),
+        );
+    }
+
+    #[test]
+    fn dxo_profile_matching_uses_both_parsed_fields() {
+        let dxo = ProfileTexts::dxo_photolab();
+        assert!(dxo.is_dxo_photolab());
+        assert!(
+            ProfileTexts {
+                edit_file: " {file}.dop ".into(),
+                ..dxo.clone()
+            }
+            .is_dxo_photolab()
+        );
+        for edit_file in ["{file}.xmp", ""] {
+            assert!(
+                !ProfileTexts {
+                    edit_file: edit_file.into(),
+                    ..dxo.clone()
+                }
+                .is_dxo_photolab()
+            );
+        }
+        for export in ["{base}.jpg", ""] {
+            assert!(
+                !ProfileTexts {
+                    export: export.into(),
+                    ..dxo.clone()
+                }
+                .is_dxo_photolab()
+            );
+        }
+    }
+
+    #[test]
+    fn profile_fields_round_trip() {
+        for profile in [
+            dxo_photolab_profile(),
+            EditorProfile {
+                edit_file: None,
+                export: Some(NamePattern::parse("Exports/{base}.jpg").unwrap()),
+            },
+            EditorProfile::default(),
+        ] {
+            assert_eq!(ProfileTexts::from_profile(&profile).profile(), Ok(profile));
+        }
+    }
 
     #[test]
     fn accepted_patterns_round_trip() {

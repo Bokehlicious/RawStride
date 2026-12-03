@@ -1,4 +1,4 @@
-# T412. Editor profiles: the profile section in the Settings window — Blocked
+# T412. Editor profiles: the profile section in the Settings window — Open
 
 - **Why:** ADR 0029 step P2 (`docs/adr/0029-editor-profiles.md` §2.1.2, P-Q14, P-Q16–P-Q19).
   Draws what T411 made: on the page External Programs, each program row gets the fields Edit File
@@ -98,3 +98,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P2, second of T411 → T412). Waits for T411 |
 | 2026-12-03 | Blocked | Cold read: the texts were written back to the app before the row moves and Save used them (would not compile, or would give rows the wrong fields); now written back only in the final `else` branch. `move_program_rows`' rebuild rule made exact; a repaint when Save's greying changes; the label's `let label`; the tests' imports named. Sonnet kept after the fix: one file, places and functions named, no gap left (the README's rule). No chain review: the chain is a pure layer and its drawing, nothing runs in time or across workers. Waits for T411 |
+| 2026-12-03 | Open | T411 Done; `ProfileTexts` (`from_profile`, `dxo_photolab`, `check`, `profile`, `is_dxo_photolab`), `apply_profile_texts`, `pattern_error_text` and the six `SettingsText` variants are as this task uses them, all exported from `lib.rs` |

@@ -14,6 +14,7 @@ use pw_metadata::{MIN_EXIFTOOL_VERSION, ToolVersion};
 use pw_viewcore::Channel;
 
 use crate::clipping::MarkColour;
+use crate::editor_profile::PatternError;
 use crate::external_text::{open_in_another_text, program_number_text};
 use crate::keymap::{KeyAction, KeyGroup, KeyRefusal};
 use crate::monitor_profile::ProfileSource;
@@ -304,6 +305,18 @@ pub enum SettingsText {
     ChooseProgram,
     /// The name of the file dialog's filter for `.exe` files.
     ProgramsFilter,
+    /// The Edit File field label (T411).
+    EditFileRule,
+    /// The Export field label (T411).
+    ExportRule,
+    /// The button that fills in the DxO PhotoLab profile (T411).
+    UseDxoProfile,
+    /// The note about DxO PhotoLab metadata synchronization (T411).
+    DxoSyncNote,
+    /// The note explaining profile patterns and companion suffixes (T411).
+    ProfileNote,
+    /// The disabled Save button's tooltip for an invalid pattern (T411).
+    PatternInvalid,
     /// The name of a page in the Settings menu (ADR 0017 U16-Q3, T360).
     Page(SettingsPage),
     /// The button under the page Metadata Window that sets its default layout back (T278); also
@@ -389,6 +402,16 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::NoPrograms => "No programs added.",
         SettingsText::ChooseProgram => "Choose a Program",
         SettingsText::ProgramsFilter => "Programs",
+        SettingsText::EditFileRule => "Edit File",
+        SettingsText::ExportRule => "Export",
+        SettingsText::UseDxoProfile => "Use DxO PhotoLab Profile",
+        SettingsText::DxoSyncNote => {
+            r#"DxO PhotoLab's setting "Synchronize metadata with XMP sidecar files" must be on, or it can write its own values over RawStride's."#
+        }
+        SettingsText::ProfileNote => {
+            r#"Edit File and Export name the files a program leaves beside an image: {file} is the image's file name, {base} the name without its extension, {ext} the extension, and a subfolder may come first, as in Exports\{base}.jpg. An edit file's suffix is added to Companion File Suffixes on Save."#
+        }
+        SettingsText::PatternInvalid => "A pattern on the page External Programs is not valid.",
         SettingsText::Page(SettingsPage::General) => "General",
         SettingsText::Page(SettingsPage::ExternalPrograms) => "External Programs",
         SettingsText::Page(SettingsPage::MetadataWindow) => "Metadata Window",
@@ -445,6 +468,21 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::HistogramNote => {
             "EV shows the stops below the white level, down to the deep-shadow level."
         }
+    }
+}
+
+/// The message shown under an invalid profile field (ADR 0029 §2.1.2, T411).
+pub fn pattern_error_text(error: PatternError) -> &'static str {
+    match error {
+        PatternError::Empty => "The pattern is empty.",
+        PatternError::EmptyPart => "A folder or file name in the pattern is empty.",
+        PatternError::ForbiddenCharacter => {
+            "A name in the pattern holds a character not allowed in file names, or starts or ends with a space, or ends with a dot."
+        }
+        PatternError::BadFolderName => "A subfolder cannot be . or .. or hold braces.",
+        PatternError::NamesTheImage => "The pattern names the image itself.",
+        PatternError::BadPlaceholder => "Only {file}, {base} and {ext} can stand in braces.",
+        PatternError::NoFileOrBase => "The file name needs {file} or {base}.",
     }
 }
 
@@ -1437,6 +1475,62 @@ mod tests {
             settings_save_error_text("åtkomst nekad"),
             "The settings could not be saved: åtkomst nekad"
         );
+    }
+
+    #[test]
+    fn editor_profile_settings_have_the_texts_of_t411() {
+        for (variant, expected) in [
+            (SettingsText::EditFileRule, "Edit File"),
+            (SettingsText::ExportRule, "Export"),
+            (SettingsText::UseDxoProfile, "Use DxO PhotoLab Profile"),
+            (
+                SettingsText::DxoSyncNote,
+                r#"DxO PhotoLab's setting "Synchronize metadata with XMP sidecar files" must be on, or it can write its own values over RawStride's."#,
+            ),
+            (
+                SettingsText::ProfileNote,
+                r#"Edit File and Export name the files a program leaves beside an image: {file} is the image's file name, {base} the name without its extension, {ext} the extension, and a subfolder may come first, as in Exports\{base}.jpg. An edit file's suffix is added to Companion File Suffixes on Save."#,
+            ),
+            (
+                SettingsText::PatternInvalid,
+                "A pattern on the page External Programs is not valid.",
+            ),
+        ] {
+            assert_eq!(settings_text(variant), expected);
+        }
+    }
+
+    #[test]
+    fn pattern_errors_have_the_texts_of_t411() {
+        for (error, expected) in [
+            (PatternError::Empty, "The pattern is empty."),
+            (
+                PatternError::EmptyPart,
+                "A folder or file name in the pattern is empty.",
+            ),
+            (
+                PatternError::ForbiddenCharacter,
+                "A name in the pattern holds a character not allowed in file names, or starts or ends with a space, or ends with a dot.",
+            ),
+            (
+                PatternError::BadFolderName,
+                "A subfolder cannot be . or .. or hold braces.",
+            ),
+            (
+                PatternError::NamesTheImage,
+                "The pattern names the image itself.",
+            ),
+            (
+                PatternError::BadPlaceholder,
+                "Only {file}, {base} and {ext} can stand in braces.",
+            ),
+            (
+                PatternError::NoFileOrBase,
+                "The file name needs {file} or {base}.",
+            ),
+        ] {
+            assert_eq!(pattern_error_text(error), expected);
+        }
     }
 
     #[test]

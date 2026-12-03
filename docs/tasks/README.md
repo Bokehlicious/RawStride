@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T411](T411-profile-field-texts.md) | Editor profiles: the Settings fields' texts, checks and Save rule | Open | Sonnet |
-| [T412](T412-profile-section-in-settings.md) | Editor profiles: the profile section in the Settings window | Blocked | Sonnet |
+| [T412](T412-profile-section-in-settings.md) | Editor profiles: the profile section in the Settings window | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

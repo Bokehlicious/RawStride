@@ -22,7 +22,7 @@ use pw_viewcore::{FocusMap, Levels, Sharpening, shadows};
 use crate::clipping::{MarkColour, MarkColours};
 use crate::editor::EditorSection;
 use crate::editor_layout::{EditorItem, EditorLayout, section_from_name, section_name};
-use crate::editor_profile::{EditorProfile, NamePattern};
+use crate::editor_profile::{EditorProfile, NamePattern, PatternError, ProfileTexts};
 use crate::histogram::HistogramScale;
 use crate::shell::{
     ColumnState, DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, KEY_ACTION_WIDTH_DEFAULT, Theme,
@@ -1250,6 +1250,22 @@ pub fn add_profile_suffixes(settings: &mut Settings) {
     }
 }
 
+/// Validates every profile row before applying any (ADR 0029 §2.1.2, P-Q16, T411).
+/// Call before tidying program rows, then add the companion suffixes separately.
+pub fn apply_profile_texts(
+    programs: &mut [ExternalProgram],
+    texts: &[ProfileTexts],
+) -> Result<(), PatternError> {
+    let profiles = texts
+        .iter()
+        .map(ProfileTexts::profile)
+        .collect::<Result<Vec<_>, _>>()?;
+    for (program, profile) in programs.iter_mut().zip(profiles) {
+        program.profile = profile;
+    }
+    Ok(())
+}
+
 /// The list the Settings window saves (T200): each name without `|` and line breaks and trimmed;
 /// an empty name becomes the file name of its path without the extension, and a program with no
 /// such name either is dropped; at most [`MAX_EXTERNAL_PROGRAMS`] are kept. The paths are not
@@ -1422,13 +1438,15 @@ mod tests {
 
     use super::{
         ExternalProgram, MAX_EXTERNAL_PROGRAMS, SavedLibrary, Settings, ShellSettings, WindowRect,
-        add_profile_suffixes, load_settings, load_settings_and_library, save_settings,
-        save_settings_with_library, settings_path, tidied_programs,
+        add_profile_suffixes, apply_profile_texts, load_settings, load_settings_and_library,
+        save_settings, save_settings_with_library, settings_path, tidied_programs,
     };
     use crate::clipping::{MarkColour, MarkColours};
     use crate::editor::EditorSection;
     use crate::editor_layout::{EditorItem, EditorLayout};
-    use crate::editor_profile::{EditorProfile, NamePattern, dxo_photolab_profile};
+    use crate::editor_profile::{
+        EditorProfile, NamePattern, PatternError, ProfileTexts, dxo_photolab_profile,
+    };
     use crate::histogram::HistogramScale;
     use crate::shell::{ColumnState, Theme};
     use crate::sort::{SORT_KEYS, SortKey, SortOrder};
@@ -3648,6 +3666,54 @@ mod tests {
             path: PathBuf::from(path),
             profile: EditorProfile::default(),
         }
+    }
+
+    #[test]
+    fn applying_profile_texts_sets_and_clears_profiles() {
+        let mut programs = programs_for_profile_texts();
+        let texts = [ProfileTexts::dxo_photolab(), ProfileTexts::default()];
+        assert_eq!(apply_profile_texts(&mut programs, &texts), Ok(()));
+        assert_eq!(programs[0].profile, dxo_photolab_profile());
+        assert_eq!(programs[1].profile, EditorProfile::default());
+    }
+
+    #[test]
+    fn applying_profile_texts_leaves_programs_without_texts_alone() {
+        let mut programs = programs_for_profile_texts();
+        let original_second = programs[1].clone();
+        assert_eq!(
+            apply_profile_texts(&mut programs, &[ProfileTexts::dxo_photolab()]),
+            Ok(())
+        );
+        assert_eq!(programs[0].profile, dxo_photolab_profile());
+        assert_eq!(programs[1], original_second);
+    }
+
+    #[test]
+    fn applying_profile_texts_rejects_invalid_rows_even_without_programs() {
+        let bad = ProfileTexts {
+            edit_file: "{name}.dop".into(),
+            ..ProfileTexts::default()
+        };
+        let original = programs_for_profile_texts();
+        for texts in [
+            vec![ProfileTexts::dxo_photolab(), bad.clone()],
+            vec![ProfileTexts::dxo_photolab(), ProfileTexts::default(), bad],
+        ] {
+            let mut programs = original.clone();
+            assert_eq!(
+                apply_profile_texts(&mut programs, &texts),
+                Err(PatternError::BadPlaceholder)
+            );
+            assert_eq!(programs, original);
+        }
+    }
+
+    fn programs_for_profile_texts() -> [ExternalProgram; 2] {
+        let first = program("Editor One", "one.exe");
+        let mut second = program("Editor Two", "two.exe");
+        second.profile = dxo_photolab_profile();
+        [first, second]
     }
 
     /// Five programs with spaces inside their names and paths.

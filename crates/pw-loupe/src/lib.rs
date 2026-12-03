@@ -97,7 +97,9 @@ pub use editor::{
     RatingButton, WriteReason, apply_confirmation, editor_text, notice_text, write_reason_text,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
-pub use editor_profile::{EditorProfile, NamePattern, PatternError, dxo_photolab_profile};
+pub use editor_profile::{
+    EditorProfile, NamePattern, PatternError, ProfileTexts, dxo_photolab_profile,
+};
 pub use external::{
     COMMAND_LINE_LIMIT, MANY_IMAGES, OpenPlan, OpenRequest, OpenStep, StartError,
     command_line_length, explorer_select_argument, images_that_fit, plan_open, show_in_explorer,
@@ -191,8 +193,9 @@ pub use ratings::{RatingKey, RatingRefused, RatingStore, RatingWriter, apply, ra
 pub use selection::Selection;
 pub use settings::{
     ExternalProgram, MAX_EXTERNAL_PROGRAMS, SavedLibrary, Settings, ShellSettings, WindowRect,
-    add_profile_suffixes, load_settings, load_settings_and_library, parse_companion_suffixes,
-    save_settings, save_settings_with_library, settings_path, tidied_programs,
+    add_profile_suffixes, apply_profile_texts, load_settings, load_settings_and_library,
+    parse_companion_suffixes, save_settings, save_settings_with_library, settings_path,
+    tidied_programs,
 };
 pub use shell::{
     AUTHORS, COLLAPSED_WIDTH, COMMIT, ColumnState, Command, HIDE_KEY, IMAGE_CONTEXT_MENU, KeyChord,
@@ -212,10 +215,10 @@ pub use shell_text::{
     external_program_limit_text, fallback_text, folder_changed_text, folder_gone_text,
     key_action_text, key_group_text, key_page_groups, key_refusal_text, key_text,
     keys_save_error_text, mark_colour_name, menu_text, no_images_text, open_error_text,
-    path_resolution_error_text, prune_error_text, recovery_text, removed_by_another_program_text,
-    settings_save_error_text, settings_text, shell_text, sort_button_text, sort_direction_hover,
-    sort_direction_text, sort_key_text, sorting_text, status_line_text, submenu_text, theme_text,
-    thumb_button_hover_text, window_title,
+    path_resolution_error_text, pattern_error_text, prune_error_text, recovery_text,
+    removed_by_another_program_text, settings_save_error_text, settings_text, shell_text,
+    sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text, sorting_text,
+    status_line_text, submenu_text, theme_text, thumb_button_hover_text, window_title,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
