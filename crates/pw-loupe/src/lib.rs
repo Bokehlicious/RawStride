@@ -13,6 +13,7 @@ mod compare;
 mod deletes;
 mod deletes_text;
 mod editor;
+mod editor_files;
 mod editor_layout;
 mod editor_profile;
 mod external;
@@ -95,6 +96,11 @@ pub use deletes_text::{
 pub use editor::{
     BatchEdits, CopiedFields, EditorField, EditorForm, EditorSection, EditorText, OpenConflict,
     RatingButton, WriteReason, apply_confirmation, editor_text, notice_text, write_reason_text,
+};
+pub use editor_files::{
+    EXPORT_AGE_MARGIN, EditMarks, EditorFiles, FolderNames, FoundFile, FoundName, ProfileMatch,
+    edit_marks, export_older, image_matches, read_editor_files, read_folder_names,
+    watched_suffixes,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
 pub use editor_profile::{
