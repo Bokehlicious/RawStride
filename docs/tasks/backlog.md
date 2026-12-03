@@ -153,6 +153,10 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   ExifTool `tools/package-dist.ps1` ships is not below `MIN_EXIFTOOL_VERSION` (chain review of
   T270–T272, 2026-11-22; a tooling change, so a task). Both become tasks if ADR 0032 keeps
   ExifTool, and are dropped if it replaces it.
+- **Scrolling a folder of about 2,000 images with an editor profile active** (ADR 0029 P3's hand
+  check point 6, moved to P4 and from there here by the owner on 2026-12-03): not checked, for
+  the owner has no such folder outside subfolders and culls before editing, so a folder that
+  large with a profile is not met in use. Taken up if it is.
 
 ## Technical work
 
