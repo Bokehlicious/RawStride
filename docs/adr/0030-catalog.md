@@ -218,6 +218,13 @@ Each step ends with tests (GR11) and the owner's hand check.
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.
 
+**K1–K5 first, K6 and K7 later (owner, 2026-12-03):** K1–K5 give a search over the whole archive
+that follows RawStride's own writes (K4 is kept in, since without it a search in the same session
+shows the values from before the write). K6 and K7 wait until the owner has used the catalog for a
+while, and are then taken up or left. Since K6 brings the library's Catalog section and offline
+images, K5's questions settle how a catalog tab is opened without that section and what a hit on a
+disk that is not connected shows until K6.
+
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects
 to move it as the work goes on.
