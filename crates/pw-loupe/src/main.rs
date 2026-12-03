@@ -71,8 +71,8 @@ use pw_loupe::{
     preview_only_marked, thumb_button_hover_text,
 };
 use pw_loupe::{
-    COLLAPSED_WIDTH, ColumnState, Command, ExternalProgram, MAX_EXTERNAL_PROGRAMS, MENUS,
-    MenuEntry, MenuItem, Palette, RatingKey, STATUS_TEXT_SIZE, SettingsPage, SettingsText,
+    COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
+    MENUS, MenuEntry, MenuItem, Palette, RatingKey, STATUS_TEXT_SIZE, SettingsPage, SettingsText,
     ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where,
     WindowRect, apply_text_sizes, band_title_font, clamp_column_width, column_width_range,
     command_text, exiftool_message, external_program_limit_text, fallback_text, font_definitions,
@@ -142,10 +142,10 @@ use pw_loupe::{
     template_variables_text,
 };
 use pw_loupe::{
-    KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, companion_suffixes_field, key_page_groups,
-    key_refusal_text, keys_save_error_text, parse_companion_suffixes, restore_marks_defaults,
-    restore_preview_defaults, save_key_map, settings_card, settings_menu_width,
-    settings_window_size, take_key_press,
+    KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
+    companion_suffixes_field, key_page_groups, key_refusal_text, keys_save_error_text,
+    parse_companion_suffixes, restore_marks_defaults, restore_preview_defaults, save_key_map,
+    settings_card, settings_menu_width, settings_window_size, take_key_press,
 };
 use pw_loupe::{LabValues, apply_shapes};
 use pw_loupe::{
@@ -2847,13 +2847,18 @@ impl Loupe {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            programs.push(ExternalProgram { name, path });
+            programs.push(ExternalProgram {
+                name,
+                path,
+                profile: EditorProfile::default(),
+            });
         }
         if save {
             // A name typed empty or with a `|` never reaches the file (T200).
             chosen.external_programs = tidied_programs(&chosen.external_programs);
             // The same rule as `settings.txt`: no valid entry gives the default list (U8-Q10).
             chosen.shell.companion_suffixes = parse_companion_suffixes(&self.suffixes_text);
+            add_profile_suffixes(&mut chosen);
             // Saved without a Change that still waits (T281).
             let keys = self.settings_keys.take();
             self.settings_window = None;

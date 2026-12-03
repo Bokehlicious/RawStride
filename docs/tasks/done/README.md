@@ -416,3 +416,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T407](T407-raw-engine-measurement.md) | The measurement of rawler against LibRaw on the owner's files (an analysis) |
 | [T408](T408-raw-engine-bench-list-file.md) | `run.ps1` takes its files from a list file, so a path may hold a comma |
 | [T409](T409-editor-profile-patterns.md) | Editor profiles: the name pattern and the profile as data |
+| [T410](T410-editor-profile-in-settings.md) | Editor profiles: kept on the program's line in `settings.txt` |

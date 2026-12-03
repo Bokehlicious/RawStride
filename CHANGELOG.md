@@ -9,6 +9,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Added
+
+- An "Open in" program's line in `settings.txt` can carry an editor profile: an edit file rule and
+  an export rule after the path. The edit file's suffix is added to the companion suffixes, and
+  Save in the Settings window keeps the profile.
+
 ### Fixed
 
 - Between 50 % and 100 %, an image only somewhat larger than the screen (for example a small TIFF)

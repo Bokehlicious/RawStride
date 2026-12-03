@@ -214,6 +214,7 @@ pub fn show_in_explorer(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EditorProfile;
 
     const PROGRAM: &str = r"C:\p.exe";
 
@@ -221,6 +222,7 @@ mod tests {
         ExternalProgram {
             name: "Editor".to_owned(),
             path: PathBuf::from(path),
+            profile: EditorProfile::default(),
         }
     }
 
@@ -390,6 +392,7 @@ mod tests {
             program: ExternalProgram {
                 name: "Gone".to_owned(),
                 path: folder.join("no-such-program.exe"),
+                profile: EditorProfile::default(),
             },
             images: Vec::new(),
         };
@@ -398,6 +401,7 @@ mod tests {
             program: ExternalProgram {
                 name: "Folder".to_owned(),
                 path: folder.clone(),
+                profile: EditorProfile::default(),
             },
             images: Vec::new(),
         };
@@ -415,6 +419,7 @@ mod tests {
             program: ExternalProgram {
                 name: "Notes".to_owned(),
                 path: text,
+                profile: EditorProfile::default(),
             },
             images: Vec::new(),
         };

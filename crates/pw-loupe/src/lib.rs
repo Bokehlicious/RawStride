@@ -191,8 +191,8 @@ pub use ratings::{RatingKey, RatingRefused, RatingStore, RatingWriter, apply, ra
 pub use selection::Selection;
 pub use settings::{
     ExternalProgram, MAX_EXTERNAL_PROGRAMS, SavedLibrary, Settings, ShellSettings, WindowRect,
-    load_settings, load_settings_and_library, parse_companion_suffixes, save_settings,
-    save_settings_with_library, settings_path, tidied_programs,
+    add_profile_suffixes, load_settings, load_settings_and_library, parse_companion_suffixes,
+    save_settings, save_settings_with_library, settings_path, tidied_programs,
 };
 pub use shell::{
     AUTHORS, COLLAPSED_WIDTH, COMMIT, ColumnState, Command, HIDE_KEY, IMAGE_CONTEXT_MENU, KeyChord,

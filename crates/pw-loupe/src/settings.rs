@@ -22,6 +22,7 @@ use pw_viewcore::{FocusMap, Levels, Sharpening, shadows};
 use crate::clipping::{MarkColour, MarkColours};
 use crate::editor::EditorSection;
 use crate::editor_layout::{EditorItem, EditorLayout, section_from_name, section_name};
+use crate::editor_profile::{EditorProfile, NamePattern};
 use crate::histogram::HistogramScale;
 use crate::shell::{
     ColumnState, DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, KEY_ACTION_WIDTH_DEFAULT, Theme,
@@ -140,7 +141,8 @@ const SORT_DESCENDING: &str = "sort_descending";
 const FAVOURITE: &str = "favourite";
 const RECENT: &str = "recent";
 /// The key of an external program, `<name> | <path>`: one line per program, in the list's order
-/// (ADR 0019 §2.1, E-Q1, T200).
+/// (ADR 0019 §2.1, E-Q1, T200); `<name> | <path> | <edit file rule> | <export rule>` with a
+/// profile (ADR 0029 §2.1.1, T410).
 const EXTERNAL_PROGRAM: &str = "external_program";
 /// The values of [`FILMSTRIP`] and [`FILMSTRIP_MARKED`].
 const SHOWN: &str = "shown";
@@ -186,6 +188,8 @@ pub const MAX_EXTERNAL_PROGRAMS: usize = 5;
 pub struct ExternalProgram {
     pub name: String,
     pub path: PathBuf,
+    /// The optional rules on the program's settings line (ADR 0029 §2.1.1, T410).
+    pub profile: EditorProfile,
 }
 
 /// The window's last normal (not maximized, not full screen) place: the outer position and the
@@ -442,6 +446,8 @@ pub fn load_settings(path: &Path) -> (Settings, Vec<String>) {
 /// number; a file that cannot be read gives the defaults and one problem. The problems are English,
 /// for the log (`eprintln!` by the caller). The `favourite` and `recent` lines give the library's
 /// lists in their order; a path that is empty or not a full path is skipped with a problem.
+/// An `external_program` value can be `<name> | <path> | <edit file rule> | <export rule>`
+/// (ADR 0029 §2.1.1, T410). Each refused rule gives a problem while the program is kept.
 pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<String>) {
     let mut settings = Settings::default();
     let mut library = SavedLibrary::default();
@@ -764,7 +770,16 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                         path.display()
                     ));
                 }
-                Some(program) => settings.external_programs.push(program),
+                Some((program, refused)) => {
+                    problems.extend(refused.into_iter().map(|(kind, rule)| {
+                        format!(
+                            "settings file {}, line {number}: bad {kind} rule \"{rule}\" for \
+                             {EXTERNAL_PROGRAM}, rule ignored",
+                            path.display()
+                        )
+                    }));
+                    settings.external_programs.push(program);
+                }
                 None => problems.push(format!(
                     "settings file {}, line {number}: bad value \"{value}\" for {key} (expected \
                      a name, '|' and a full path to a program), line ignored",
@@ -813,6 +828,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             )),
         }
     }
+    add_profile_suffixes(&mut settings);
     (settings, library, problems)
 }
 
@@ -1148,48 +1164,97 @@ fn library_lines(library: &SavedLibrary) -> String {
     text
 }
 
-/// The `external_program` lines in the list's order (T200): a program that
+/// The `external_program` lines in the list's order (T200), `<name> | <path>`, with
+/// ` | <edit file rule> | <export rule>` added for an active profile (ADR 0029 §2.1.1, T410). A
+/// program that
 /// [`parse_external_program`] would not give back as it is, is left out; of those left, the first
 /// [`MAX_EXTERNAL_PROGRAMS`] are written.
 fn external_program_lines(programs: &[ExternalProgram]) -> String {
     let mut text = String::new();
-    for (name, path) in programs
+    for line_value in programs
         .iter()
         .filter_map(|program| {
             let path = program.path.to_str()?;
-            let line_value = format!("{} | {path}", program.name);
-            (parse_external_program(&line_value).as_ref() == Some(program))
-                .then_some((&program.name, path))
+            let mut line_value = format!("{} | {path}", program.name);
+            if program.profile.is_active() {
+                let rule_text =
+                    |rule: Option<&NamePattern>| rule.map(NamePattern::to_text).unwrap_or_default();
+                let edit = rule_text(program.profile.edit_file.as_ref());
+                let export = rule_text(program.profile.export.as_ref());
+                line_value.push_str(&format!(" | {edit} | {export}"));
+            }
+            let (parsed, refused) = parse_external_program(&line_value)?;
+            (refused.is_empty() && parsed == *program).then_some(line_value)
         })
         .take(MAX_EXTERNAL_PROGRAMS)
     {
-        text.push_str(&format!("{EXTERNAL_PROGRAM} = {name} | {path}\n"));
+        text.push_str(&format!("{EXTERNAL_PROGRAM} = {line_value}\n"));
     }
     text
 }
 
-/// The program of an `external_program` line, `<name> | <path>` (T200): exactly one `|`, the
-/// name and the path each trimmed; the name not empty, the path a full path without a line break
-/// ([`parse_folder`]). The file need not exist.
-fn parse_external_program(value: &str) -> Option<ExternalProgram> {
-    let (name, path) = value.split_once('|')?;
-    if path.contains('|') {
-        return None;
-    }
-    let (name, path) = (name.trim(), path.trim());
+/// The program of an `external_program` line, `<name> | <path>` (T200) or
+/// `<name> | <path> | <edit file rule> | <export rule>` (ADR 0029 §2.1.1, T410): exactly two or
+/// four fields, each trimmed; the name not empty and without a line break, the path a full path
+/// ([`parse_folder`]). The file need not exist. An empty rule is absent; a rule
+/// [`NamePattern::parse`] refuses is absent and returned with its kind, the program kept.
+fn parse_external_program(value: &str) -> Option<(ExternalProgram, Vec<(&'static str, String)>)> {
+    let fields: Vec<_> = value.split('|').map(str::trim).collect();
+    let (name, path, edit, export) = match *fields.as_slice() {
+        [name, path] => (name, path, "", ""),
+        [name, path, edit, export] => (name, path, edit, export),
+        _ => return None,
+    };
     if name.is_empty() || name.contains(['\n', '\r']) {
         return None;
     }
-    Some(ExternalProgram {
-        name: name.to_string(),
-        path: parse_folder(path)?,
-    })
+    let path = parse_folder(path)?;
+    let mut refused = Vec::new();
+    let mut parse_rule = |kind, rule: &str| {
+        if rule.is_empty() {
+            return None;
+        }
+        match NamePattern::parse(rule) {
+            Ok(pattern) => Some(pattern),
+            Err(_) => {
+                refused.push((kind, rule.to_string()));
+                None
+            }
+        }
+    };
+    let profile = EditorProfile {
+        edit_file: parse_rule("edit file", edit),
+        export: parse_rule("export", export),
+    };
+    Some((
+        ExternalProgram {
+            name: name.to_string(),
+            path,
+            profile,
+        },
+        refused,
+    ))
+}
+
+/// Appends missing companion suffixes from the edit file rules in
+/// `<name> | <path> | <edit file rule> | <export rule>` lines, in program order
+/// (ADR 0029 §2.1.1, P-Q15, T410).
+pub fn add_profile_suffixes(settings: &mut Settings) {
+    let suffixes = &mut settings.shell.companion_suffixes;
+    for program in &settings.external_programs {
+        if let Some(suffix) = program.profile.companion_suffix()
+            && !suffixes.contains(&suffix)
+        {
+            suffixes.push(suffix);
+        }
+    }
 }
 
 /// The list the Settings window saves (T200): each name without `|` and line breaks and trimmed;
 /// an empty name becomes the file name of its path without the extension, and a program with no
 /// such name either is dropped; at most [`MAX_EXTERNAL_PROGRAMS`] are kept. The paths are not
-/// changed.
+/// changed. Profiles from `<name> | <path> | <edit file rule> | <export rule>` lines are kept
+/// with their program (ADR 0029 §2.1.1, T410).
 pub fn tidied_programs(programs: &[ExternalProgram]) -> Vec<ExternalProgram> {
     let cleaned = |name: &str| {
         name.chars()
@@ -1212,6 +1277,7 @@ pub fn tidied_programs(programs: &[ExternalProgram]) -> Vec<ExternalProgram> {
             (!name.is_empty()).then(|| ExternalProgram {
                 name,
                 path: program.path.clone(),
+                profile: program.profile.clone(),
             })
         })
         .take(MAX_EXTERNAL_PROGRAMS)
@@ -1356,12 +1422,13 @@ mod tests {
 
     use super::{
         ExternalProgram, MAX_EXTERNAL_PROGRAMS, SavedLibrary, Settings, ShellSettings, WindowRect,
-        load_settings, load_settings_and_library, save_settings, save_settings_with_library,
-        settings_path, tidied_programs,
+        add_profile_suffixes, load_settings, load_settings_and_library, save_settings,
+        save_settings_with_library, settings_path, tidied_programs,
     };
     use crate::clipping::{MarkColour, MarkColours};
     use crate::editor::EditorSection;
     use crate::editor_layout::{EditorItem, EditorLayout};
+    use crate::editor_profile::{EditorProfile, NamePattern, dxo_photolab_profile};
     use crate::histogram::HistogramScale;
     use crate::shell::{ColumnState, Theme};
     use crate::sort::{SORT_KEYS, SortKey, SortOrder};
@@ -3579,6 +3646,7 @@ mod tests {
         ExternalProgram {
             name: name.to_string(),
             path: PathBuf::from(path),
+            profile: EditorProfile::default(),
         }
     }
 
@@ -3606,6 +3674,194 @@ mod tests {
         let (settings, problems) = load_settings(&path);
         assert!(problems.is_empty(), "{problems:?}");
         assert!(settings.external_programs.is_empty());
+    }
+
+    #[test]
+    fn external_program_profile_rules_load_independently() {
+        let dxo = dxo_photolab_profile();
+        for (rules, expected) in [
+            ("{file}.dop | {base}_DxO.jpg", dxo.clone()),
+            (
+                " | {base}_DxO.jpg",
+                EditorProfile {
+                    export: dxo.export.clone(),
+                    ..EditorProfile::default()
+                },
+            ),
+            (
+                "{file}.dop | ",
+                EditorProfile {
+                    edit_file: dxo.edit_file.clone(),
+                    ..EditorProfile::default()
+                },
+            ),
+            (" | ", EditorProfile::default()),
+        ] {
+            let line = r"external_program = Editor | C:\Programs\Editor\editor.exe";
+            let (_dir, path) = TempDir::with_file(&format!("{line} | {rules}\n"));
+            let (settings, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(settings.external_programs.len(), 1);
+            assert_eq!(settings.external_programs[0].profile, expected);
+            if !expected.is_active() {
+                save_settings(&path, &settings).unwrap();
+                let saved = std::fs::read_to_string(&path).unwrap();
+                assert_eq!(
+                    saved
+                        .lines()
+                        .find(|line| line.starts_with("external_program")),
+                    Some(line)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refused_rules_leave_the_program_and_any_valid_rule() {
+        for (export, count) in [("{base}_DxO.jpg", 1), ("{name}.jpg", 2)] {
+            let (_dir, path) = TempDir::with_file(&format!(
+                "# RawStride\nexternal_program = Editor | C:\\editor.exe | {{name}}.dop | {export}\n"
+            ));
+            let (settings, problems) = load_settings(&path);
+            let mut expected = program("Editor", r"C:\editor.exe");
+            expected.profile.export = NamePattern::parse(export).ok();
+            assert_eq!(settings.external_programs, [expected]);
+            assert_eq!(problems.len(), count, "{problems:?}");
+            assert_eq!(
+                problems[0],
+                format!(
+                    "settings file {}, line 2: bad edit file rule \"{{name}}.dop\" for external_program, rule ignored",
+                    path.display()
+                )
+            );
+            if count == 2 {
+                assert_eq!(
+                    problems[1],
+                    format!(
+                        "settings file {}, line 2: bad export rule \"{export}\" for external_program, rule ignored",
+                        path.display()
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_field_counts_and_bad_programs_each_give_one_problem() {
+        let (_dir, path) = TempDir::with_file(
+            "# RawStride\nexternal_program = Editor | C:\\editor.exe | {file}.dop\n\
+             external_program = Editor | C:\\editor.exe | {file}.dop | {base}.jpg | extra\n\
+             external_program = | C:\\editor.exe | {name}.dop | {name}.jpg\n\
+             external_program = Editor | editor.exe | {name}.dop | {name}.jpg\n",
+        );
+        let (settings, problems) = load_settings(&path);
+        assert!(settings.external_programs.is_empty());
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        for (number, problem) in (2..=5).zip(problems) {
+            assert!(
+                problem.contains(&format!("line {number}: bad value")),
+                "{problem}"
+            );
+        }
+    }
+
+    #[test]
+    fn external_program_profiles_round_trip_with_two_or_four_fields() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let line = r"external_program = Editor | C:\Programs\Editor\editor.exe";
+        for (profile, fields) in [
+            (EditorProfile::default(), ""),
+            (dxo_photolab_profile(), " | {file}.dop | {base}_DxO.jpg"),
+            (
+                EditorProfile {
+                    export: Some(NamePattern::parse(r"Exports\{base}.jpg").unwrap()),
+                    ..EditorProfile::default()
+                },
+                r" |  | Exports\{base}.jpg",
+            ),
+        ] {
+            let mut editor = program("Editor", r"C:\Programs\Editor\editor.exe");
+            editor.profile = profile;
+            let settings = Settings {
+                external_programs: vec![editor],
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<_> = saved
+                .lines()
+                .filter(|line| line.starts_with("external_program"))
+                .collect();
+            assert_eq!(lines, [format!("{line}{fields}")]);
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded.external_programs, settings.external_programs);
+        }
+    }
+
+    #[test]
+    fn only_five_programs_with_profiles_are_loaded() {
+        let line = "external_program = Editor | C:\\editor.exe | {file}.dop | {base}_DxO.jpg\n";
+        let (_dir, path) = TempDir::with_file(&format!(
+            "{}external_program = Sixth | C:\\sixth.exe | {{name}}.dop | {{base}}.jpg\n",
+            line.repeat(5)
+        ));
+        let (settings, problems) = load_settings(&path);
+        let mut editor = program("Editor", r"C:\editor.exe");
+        editor.profile = dxo_photolab_profile();
+        assert_eq!(settings.external_programs, vec![editor; 5]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("line 6: more than 5"), "{problems:?}");
+    }
+
+    #[test]
+    fn tidying_keeps_the_profile_with_its_program() {
+        let profile = dxo_photolab_profile();
+        let mut kept = program(" | Editor ", r"C:\editor.exe");
+        kept.profile = profile.clone();
+        let mut dropped = program("", "");
+        dropped.profile = profile;
+        let mut expected = kept.clone();
+        expected.name = "Editor".to_string();
+        assert_eq!(tidied_programs(&[kept, dropped]), [expected]);
+    }
+
+    #[test]
+    fn profile_companion_suffixes_are_appended_once_after_loading() {
+        let dxo = "external_program = Editor | C:\\editor.exe | {file}.dop | {base}_DxO.jpg\n";
+        let export_only = "external_program = Editor | C:\\editor.exe | | {base}.jpg\n";
+        let subfolder = "external_program = Editor | C:\\editor.exe | Edits\\{file}.dop |\n";
+        for (file, expected) in [
+            (
+                format!("{dxo}companion_suffixes = pp3\n"),
+                vec!["pp3", "dop"],
+            ),
+            (
+                format!("companion_suffixes = dop, pp3\n{dxo}"),
+                vec!["dop", "pp3"],
+            ),
+            (
+                format!("companion_suffixes = pp3\n{export_only}"),
+                vec!["pp3"],
+            ),
+            (
+                format!("companion_suffixes = pp3\n{subfolder}"),
+                vec!["pp3"],
+            ),
+            (
+                format!("companion_suffixes = pp3\n{dxo}{dxo}"),
+                vec!["pp3", "dop"],
+            ),
+            (dxo.to_string(), vec!["dop", "pp3", "on1"]),
+        ] {
+            let (_dir, path) = TempDir::with_file(&file);
+            let (mut settings, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(settings.shell.companion_suffixes, expected);
+            add_profile_suffixes(&mut settings);
+            assert_eq!(settings.shell.companion_suffixes, expected);
+        }
     }
 
     #[test]

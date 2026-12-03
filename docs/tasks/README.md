@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T410](T410-editor-profile-in-settings.md) | Editor profiles: kept on the program's line in `settings.txt` | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
