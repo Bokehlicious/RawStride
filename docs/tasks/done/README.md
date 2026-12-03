@@ -413,3 +413,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T404](T404-survey-of-exiftool-calls.md) | A survey of every ExifTool call (an analysis) |
 | [T405](T405-rawler-licence-and-dependencies.md) | rawler: its licence, its dependencies and what it offers (an analysis) |
 | [T406](T406-raw-engine-bench-tool.md) | A tool that measures rawler against LibRaw |
+| [T407](T407-raw-engine-measurement.md) | The measurement of rawler against LibRaw on the owner's files (an analysis) |

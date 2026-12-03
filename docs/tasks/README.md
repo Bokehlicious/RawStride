@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T407](T407-raw-engine-measurement.md) | The measurement of rawler against LibRaw on the owner's files (an analysis) | Open | Opus |
-| [T408](T408-raw-engine-bench-list-file.md) | `run.ps1` takes its files from a list file, so a path may hold a comma | Blocked | Sonnet |
+| [T408](T408-raw-engine-bench-list-file.md) | `run.ps1` takes its files from a list file, so a path may hold a comma | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

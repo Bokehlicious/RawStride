@@ -170,6 +170,13 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   from one decode (`pw-tiff`, `native.rs`) for C3. Best done after T403, so the small TIFFs no
   longer blur the result.
 
+- **LibRaw's black and white levels and crop in `tools/raw-engine-bench`** (T407, 2026-12-03;
+  for ADR 0033 Y3). The tool reports `n/a` for LibRaw's black level, white level and crop, so
+  T407's explanation of `rawler`'s brighter images (LibRaw's full-scale white level against
+  `rawler`'s camera white level; analysis `docs/analyses/2026-12-03-raw-engines.md`, point 5) stays
+  a hypothesis. A tool task that reports them would turn it into a measurement; written when Y3
+  is planned, or earlier if the owner asks.
+
 - **The speed of an import of thousands of images with metadata** (owner, 2026-11-30, in the
   discussion of ADR 0032–0034; picked up when the owner chooses). The owner sometimes imports
   thousands of images that get the template in the same pass. What is known:

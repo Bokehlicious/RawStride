@@ -1,4 +1,4 @@
-# T408. `run.ps1` takes its files from a list file, so a path may hold a comma — Blocked
+# T408. `run.ps1` takes its files from a list file, so a path may hold a comma — Open
 
 - **Why:** T407 found (2026-12-03) that `tools/raw-engine-bench/run.ps1` splits `-Files` on
   commas, so a file whose folder or name holds a comma cannot be timed through it (the test data
@@ -55,3 +55,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added by the reviewer at the owner's request (T407's finding). Waits for its cold read, and for T407 to be Done |
 | 2026-12-03 | Blocked | Cold read: by a fresh agent. Changed: no `Mandatory` and no parameter sets, the "exactly one" check with `$PSBoundParameters` and `throw` (a missing mandatory parameter would prompt and hang under `-File`); all checks before the output folder, `Set-Location` and the build; files resolved to full paths before `Set-Location`; `-PathType Leaf`; the list read as UTF-8, quotes kept; the check's list file written with the Write tool, a run with both parameters added, no folder left by the error runs, `summary.csv` holds the file name only (checked by the reviewer); "Done when" counts this task's own file. Waits for T407 to be Done |
+| 2026-12-03 | Open | T407 Done; the cold read is done (row above) |
