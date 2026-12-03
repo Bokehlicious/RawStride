@@ -1019,6 +1019,11 @@ steps is therefore W0–W7, W9, then W8.
 the end of the step plan, order 12d, after W8 and before ADR 0031 RL8. The order is therefore
 W0–W7, W9a, W8, then W9b–W9f.
 
+**Decided by the owner on 2026-12-03 (ADR 0032, header):** W9b–W9f (Panasonic, Fujifilm,
+Olympus/OM System, Canon, Ricoh) are not a priority; they leave this ADR and are made in ADR 0032
+H4, in Rust without ExifTool. If the owner misses Panasonic's focus point before that, the owner
+moves it forward.
+
 ## 6. Not included
 
 - Saving any adjustment into the file, a sidecar or XMP; development settings of any kind.

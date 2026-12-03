@@ -15,6 +15,28 @@
   "Related", §1, §2, §3, Q-E2, Q-E4, Q-E8, Q-E12 and Q-E15, each marked "H0 found (2026-12-02)";
   its proposals (§6 the seam and the split of H1, §7 what this ADR leaves open) in §4, Q-E2 and §6.
   They are findings and proposals, not decisions.
+- **Decided by the owner, 2026-12-03** (the rest stays proposed):
+  - **As proposed:** Q-E1; Q-E2 (the seam where H0 found it: the `ExifTool` methods the worker,
+    its pool and the import use); Q-E3; Q-E4 (the `quick-xml` crate itself is approved when H2 is
+    written, after its licence check; a sidecar keeps the safe write's path); Q-E5; Q-E7; Q-E8;
+    Q-E9; Q-E12; Q-E13; Q-E14; Q-E15 (its point (2) also covers the reads on the worker's own
+    process).
+  - **Q-E11:** one release in which both backends run (the new one writes, ExifTool checks), with
+    a way back; its length and ExifTool's removal are decided at H9.
+  - **Q-E6:** (b), a curated list in Rust. The camera data on it are named by the owner (open);
+    ADR 0023 is then amended.
+  - **H0's proposals (§4), all approved:** H1 as six tasks, H1a–H1f; the inner seam (writer and
+    verifier) settled when H2 is written; the template files a step of their own after H2 and H3;
+    the embedded XMP packet and the IIM block read at the start of H6 and H7, not in H3; a
+    sidecar written by Rust is checked by ExifTool during the trial (Q-E11); the Rust reader gives
+    ExifTool's value forms, so `read.rs`, `vocabulary.rs` and `validate.rs` keep theirs; the
+    "ExifTool is missing / too old" message is decided at H5 or H9.
+  - **The focus point (with ADR 0027 W9-Q1):** W9a (Sony) is done; the other makers are not a
+    priority. W9b–W9f (Panasonic, Fujifilm, Olympus/OM System, Canon, Ricoh) are no longer steps
+    of ADR 0027 but part of H4, written in Rust from the start. H4 also moves W9a's read to Rust.
+    If the owner misses Panasonic's focus point before H4, the owner moves it forward.
+  - **Still open:** Q-E6's list; Q-E10 (before H3); where H1–H9 go in the step plan (the owner
+    left it to the reviewer's proposal, made after the questions of ADR 0033 and ADR 0034).
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -122,7 +144,7 @@ when every step before is done and hand-checked.
 | H1 | Golden files and `MetadataBackend` around ExifTool | Same behaviour, a seam |
 | H2 | XMP sidecar write in Rust (a round-trip XML engine), atomic write | Sidecars without ExifTool |
 | H3 | XMP sidecar and standard-tag read in Rust | Read without ExifTool for the usual cases |
-| H4 | Focus point per maker (Sony first, as W9a; the rest as W9b–W9f) | Same results as ExifTool, kept by tests |
+| H4 | Focus point per maker: W9a's read (Sony) moved to Rust, and Panasonic, Fujifilm, Olympus/OM System, Canon and Ricoh (formerly ADR 0027 W9b–W9f) made in Rust (owner, 2026-12-03) | Same results as ExifTool, kept by tests |
 | H5 | The all-camera-data decision (Q-E6) carried out | Either a curated list in Rust, or ExifTool optional |
 | H6 | IIM writer and embedded JPEG | JPEG without ExifTool |
 | H7 | Embedded TIFF and DNG | TIFF and DNG without ExifTool |
@@ -175,6 +197,9 @@ Order and the number of tasks are proposals (about 15–18 tasks in all); the or
 the owner's.
 
 ## 5. Questions
+
+Decided by the owner on 2026-12-03, every row as proposed except Q-E6 ((b) chosen, its list
+open), Q-E10 (open, before H3) and Q-E11 (its length at H9); see the header.
 
 | # | Question | Proposal |
 |---|---|---|
