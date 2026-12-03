@@ -333,6 +333,40 @@ seen in the hand check, so each becomes a task only if it is noticed in use.)
   does nothing then, as Ctrl+F; the button or View ▸ Filter ▸ Filter… opens the window. A task
   only if it is seen in use.
 
+## Editor profiles (ADR 0029)
+
+**Accepted for good, 2026-12-03** (owner, at the sort after ADR 0029 P4): every item below; not
+asked about again unless seen in use.
+
+- *The filter window counts hidden exports* (T420, 2026-12-03): the value lists of the filter
+  window count every file of the tab, so the values of exports hidden under their original are
+  among them. A task only if it is seen in use.
+- *Delete Rejected Images judges partners over the whole folder* (T420, 2026-12-03): the hidden
+  exports are left out of the images to delete, but `still_rejected` still checks a file's
+  same-stem partners against all the tab's files. An export with its original's stem is not made
+  by the shipped profile. A task only if it is seen in use.
+- *A current image left on a hidden export* (T420, 2026-12-03): when nothing is shown, the
+  current image may stay on a hidden export, and the commands that do not check that it is shown
+  (Show in File Explorer, Hold Current Image) can act on it. A task only if it is seen in use.
+- *A metadata window left on a hidden export* (T420, 2026-12-03): a metadata window open on an
+  image that becomes hidden stays on it. A task only if it is seen in use.
+- *An unreadable export* (T421, 2026-12-03): with Show Export on, an export that cannot be read
+  gives the preview's ordinary error. A task only if it is seen in use.
+- *The same export twice in the view core's list* (T421, 2026-12-03): with Show Exports as Own
+  Images and Show Export on, an original and its export's own cell both map to the export's path,
+  so the second copy is decoded again at a list change; that export's own cell also says "No
+  export of this image; the original is shown." (it has no export of its own). A task only if it
+  is seen in use.
+- *A turn not seen on the shown export* (T421, 2026-12-03): Rotate Left or Right on the original
+  is keyed by the original's path, so the shown export is not turned. A task only if it is seen in
+  use.
+- *R on a shown JPEG export* (T421, 2026-12-03): changes only the RAW/JPEG control; a JPEG is
+  always shown as itself. A task only if it is seen in use.
+- *Scrolling a folder of about 2,000 images with an editor profile active* (ADR 0029 P3's hand
+  check point 6, moved to P4 and then to `backlog.md` by the owner, 2026-12-03): not checked, for
+  the owner has no such folder outside subfolders and culls before editing, so a folder that
+  large with a profile is not met in use. Taken up if it is.
+
 ## The interface's look (ADR 0017 U19)
 
 **Accepted for good, 2026-12-01** (owner, at the sort after U19): every item below; not asked about
