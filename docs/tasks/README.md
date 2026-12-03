@@ -91,10 +91,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T423](T423-view-core-renders-changed-files-anew.md) | Editor profiles: the view core renders changed files anew | Open | Opus |
+| [T424](T424-preview-follows-a-rewritten-export.md) | Editor profiles: the preview follows an export written again under the same name | Blocked: waits for T423 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T423 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T425 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or

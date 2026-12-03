@@ -241,6 +241,10 @@ file is not linked.
   shown. Zoom and position are kept at the switch; in the compare both sides switch, as with R.
   Ratings, labels, the inspector and Delete still act on the original: the export is only
   shown. An export that cannot be read gives the preview's ordinary error.
+- **An export written again under the same name** (P-Q34, T423 → T424): with Show Export on, the
+  preview (and the compare's held side) shows the new picture after the folder's next watch
+  event, without a step or Reload Folder; zoom and position are kept. A grey point set on the
+  old picture is dropped and the white balance goes back to the shot's, as at a step.
 - **`latency.ps1`** (P-Q31): as in ADR 0027's steps, in `s6/a1`, once without a profile and once
   with the DxO PhotoLab profile active; every step seen and the median near the baseline
   (6.05 ms).
@@ -316,7 +320,7 @@ before they are edited; a session works better than a database for this.
 
 No new dependency.
 
-## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q33 on 2026-12-03)
+## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q34 on 2026-12-03)
 
 | # | Question | Answer |
 |---|---|---|
@@ -353,6 +357,7 @@ No new dependency.
 | P-Q31 | `latency.ps1` for P4 | **Owner, 2026-12-03:** as proposed: `s6/a1`, without and with the DxO PhotoLab profile, the median near the baseline |
 | P-Q32 | P3's hand-check point 6 (a folder of about 2,000 images) | **Owner, 2026-12-03:** not checked; to `backlog.md`, since the owner has no such folder and culls before editing |
 | P-Q33 | A folder opened on an export file hides it at once: which image becomes current? (found by the chain review of T417–T421) | **Owner, 2026-12-03:** as proposed: its original, also whenever the current image becomes a hidden export (§2.3.2) |
+| P-Q34 | An export written again under the same name keeps its old picture (accepted in T421; made a task at the backlog sort after P4): what happens to a grey point set on the old picture? | **Owner, 2026-12-03:** the export is followed (T423 → T424); the grey point is dropped and the white balance goes back to the shot's, as at a step (§2.3.2) |
 
 ## 5. Steps
 

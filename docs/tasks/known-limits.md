@@ -544,13 +544,6 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
-## Editor profiles (ADR 0029)
-
-- *An export rewritten under the same name keeps its old picture* (T421, 2026-12-03): with Show
-  Export on, the preview keeps the export's old pixels until the next step, Reload Folder or a new
-  list (the view core keeps views by path). The owner made it a task at the sort after ADR 0029 P4
-  (2026-12-03), for a new export over the old one is the common case; to be written as T423.
-
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which
