@@ -14,7 +14,8 @@
     the marks and the inspector's section are described in §2.3.1.
   - **P4 decided (2026-12-03):** the owner answered P-Q26–P-Q32 (§4) as proposed; the
     confirmation, the hidden exports and the switch in the preview are described in §2.3.2.
-    Tasks not written yet.
+    Written as T417 → T418 → T419 → T420 → T421 (2026-12-03); P-Q33 answered by the owner the
+    same day, after the chain review.
 - Date: 2026-11-19
 - Related:
   - ADR 0019 (opening images in another program): the program list (§2.1) that this ADR extends,
@@ -217,6 +218,10 @@ file is not linked.
   pair. Until the value is read, a name match hides the export; when the answer does not
   confirm the original, it is shown again. An export whose original is not among the tab's
   files is an image of its own. A hidden export is not matched as an original itself.
+- **The current image hidden** (P-Q33): when the current image becomes a hidden export (a
+  folder opened on the export file from Explorer, a drop or the command line; Show Exports as
+  Own Images turned off; its value read), its original becomes the current image, not the
+  nearest shown one.
 - **The View setting** (P-Q28, the setting of P-Q4): **Show Exports as Own Images** in the View
   menu, after Edit Marks on Thumbnails, off by default, kept as `exports_as_images` in
   `settings.txt`. When on, exports are cells as before P4; the marks and the switch still work.
@@ -309,7 +314,7 @@ before they are edited; a session works better than a database for this.
 
 No new dependency.
 
-## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q32 on 2026-12-03)
+## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q33 on 2026-12-03)
 
 | # | Question | Answer |
 |---|---|---|
@@ -345,6 +350,7 @@ No new dependency.
 | P-Q30 | The switch original ↔ export (P-Q7): name, key, how long it stays, what it shows | **Owner, 2026-12-03:** as proposed: Show Export, Shift+R, preview only, on while stepping, off when the preview closes; the status line names the export or says there is none; first program's export; both sides in the compare; ratings and the inspector stay on the original (§2.3.2) |
 | P-Q31 | `latency.ps1` for P4 | **Owner, 2026-12-03:** as proposed: `s6/a1`, without and with the DxO PhotoLab profile, the median near the baseline |
 | P-Q32 | P3's hand-check point 6 (a folder of about 2,000 images) | **Owner, 2026-12-03:** not checked; to `backlog.md`, since the owner has no such folder and culls before editing |
+| P-Q33 | A folder opened on an export file hides it at once: which image becomes current? (found by the chain review of T417–T421) | **Owner, 2026-12-03:** as proposed: its original, also whenever the current image becomes a hidden export (§2.3.2) |
 
 ## 5. Steps
 

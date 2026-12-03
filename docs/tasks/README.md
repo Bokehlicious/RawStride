@@ -91,11 +91,15 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| – | No open tasks | – | – |
+| [T417](T417-export-link-rules.md) | Editor profiles: the export's confirmation and which exports are hidden | Blocked | Sonnet |
+| [T418](T418-read-preserved-file-name.md) | Editor profiles: reading the export's `xmpMM:PreservedFileName` | Blocked | Opus |
+| [T419](T419-show-export-commands.md) | Editor profiles: the commands Show Exports as Own Images and Show Export (Shift+R) | Blocked | Opus |
+| [T420](T420-exports-under-their-original.md) | Editor profiles: exports under their original, and the marks confirmed | Blocked | Opus |
+| [T421](T421-show-export-in-the-preview.md) | Editor profiles: Show Export in the preview | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T417 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T422 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
