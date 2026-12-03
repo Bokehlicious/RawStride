@@ -119,6 +119,9 @@ pub enum KeyAction {
     SwapImages,
     AboveBelow,
     LockZoom,
+    /// `Shift+R`: the preview shows the image's export instead of the original, on ↔ off
+    /// (ADR 0029 §2.3.2, P-Q30, T419).
+    ShowExport,
     /// The preview's "Marked only"; not a menu command.
     MarkedOnly,
     /// The hide key: both side columns, in the preview the right column and the filmstrip.
@@ -175,7 +178,7 @@ const fn with_alt(key: Key) -> Option<KeyChord> {
 
 impl KeyAction {
     /// Every action, in the order the Settings page lists them (T281) and `keys.txt` writes them.
-    pub const ALL: [KeyAction; 60] = [
+    pub const ALL: [KeyAction; 61] = [
         Self::OpenFolder,
         Self::ReloadFolder,
         Self::Import,
@@ -232,6 +235,7 @@ impl KeyAction {
         Self::SwapImages,
         Self::AboveBelow,
         Self::LockZoom,
+        Self::ShowExport,
         Self::MarkedOnly,
         Self::HideColumns,
         Self::Inspector,
@@ -302,6 +306,7 @@ impl KeyAction {
             Self::SwapImages => "swap_images",
             Self::AboveBelow => "above_below",
             Self::LockZoom => "lock_zoom",
+            Self::ShowExport => "show_export",
             Self::MarkedOnly => "marked_only",
             Self::HideColumns => "hide_columns",
             Self::Inspector => "inspector",
@@ -370,6 +375,7 @@ impl KeyAction {
             | Self::SwapImages
             | Self::AboveBelow
             | Self::LockZoom
+            | Self::ShowExport
             | Self::MarkedOnly
             | Self::HideColumns
             | Self::Inspector
@@ -410,6 +416,7 @@ impl KeyAction {
             | Self::SwapImages
             | Self::AboveBelow
             | Self::LockZoom
+            | Self::ShowExport
             | Self::MarkedOnly => KeyView::Preview,
             _ => KeyView::Both,
         }
@@ -475,6 +482,7 @@ impl KeyAction {
             Self::SwapImages => [with_shift(Key::K), None],
             Self::AboveBelow => [plain(Key::V), None],
             Self::LockZoom => [plain(Key::L), None],
+            Self::ShowExport => [with_shift(Key::R), None],
             Self::MarkedOnly => [plain(Key::S), None],
             Self::HideColumns => [plain(crate::shell::HIDE_KEY), None],
             Self::Inspector => [plain(Key::I), None],
@@ -544,6 +552,7 @@ impl KeyAction {
             Command::SwapImages => Self::SwapImages,
             Command::AboveBelow => Self::AboveBelow,
             Command::LockZoom => Self::LockZoom,
+            Command::ShowExport => Self::ShowExport,
             Command::ToggleColumns => Self::HideColumns,
             Command::ToggleInfo => Self::Inspector,
             Command::Fullscreen => Self::FullScreen,
@@ -610,6 +619,7 @@ impl KeyAction {
             Self::SwapImages => Command::SwapImages,
             Self::AboveBelow => Command::AboveBelow,
             Self::LockZoom => Command::LockZoom,
+            Self::ShowExport => Command::ShowExport,
             Self::MarkedOnly => return None,
             Self::HideColumns => Command::ToggleColumns,
             Self::Inspector => Command::ToggleInfo,
@@ -1279,6 +1289,7 @@ mod tests {
                 PreviewKey::SwapImages => Action(A::SwapImages),
                 PreviewKey::AboveBelow => Action(A::AboveBelow),
                 PreviewKey::LockZoom => Action(A::LockZoom),
+                PreviewKey::ShowExport => Action(A::ShowExport),
                 // The map's actions that the shell takes in the preview and does nothing with.
                 PreviewKey::Nothing => match (key, ctrl) {
                     (Key::O, true) => Action(A::OpenFolder),
@@ -1978,6 +1989,43 @@ mod tests {
         );
         assert_eq!(action.command(), Some(Command::FocusPoint));
         assert_eq!(KeyAction::of_command(Command::FocusPoint), Some(action));
+    }
+
+    #[test]
+    fn show_export_is_shift_r_in_the_view_group_after_lock_zoom() {
+        let action = KeyAction::ShowExport;
+        assert_eq!(action.name(), "show_export");
+        assert_eq!(KeyAction::from_name("show_export"), Some(action));
+        assert_eq!(action.group(), KeyGroup::View);
+        assert_eq!(action.acts_in(), KeyView::Preview);
+        let shift_r = KeyChord {
+            shift: true,
+            ..key(Key::R)
+        };
+        assert_eq!(action.default_keys(), [Some(shift_r), None]);
+        let map = KeyMap::default();
+        assert_eq!(map.action_of(shift_r, KeyView::Preview), Some(action));
+        assert_eq!(
+            map.action_of(key(Key::R), KeyView::Preview),
+            Some(KeyAction::RawJpeg)
+        );
+        let named_show_export: Vec<_> = KeyAction::ALL
+            .into_iter()
+            .filter(|other| other.name() == "show_export")
+            .collect();
+        assert_eq!(named_show_export, vec![action]);
+        let on_shift_r: Vec<_> = KeyAction::ALL
+            .into_iter()
+            .filter(|other| other.default_keys().contains(&Some(shift_r)))
+            .collect();
+        assert_eq!(on_shift_r, vec![action]);
+        assert!(
+            KeyAction::ALL
+                .windows(2)
+                .any(|pair| pair == [KeyAction::LockZoom, action])
+        );
+        assert_eq!(action.command(), Some(Command::ShowExport));
+        assert_eq!(KeyAction::of_command(Command::ShowExport), Some(action));
     }
 
     /// D is fine details' key (T314): View group, acting in the preview, right after Show Focus

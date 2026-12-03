@@ -759,6 +759,7 @@ pub fn command_text(command: Command) -> String {
         Command::SwapImages => "Swap Images".to_owned(),
         Command::AboveBelow => "Above and Below".to_owned(),
         Command::LockZoom => "Lock Zoom and Position".to_owned(),
+        Command::ShowExport => "Show Export".to_owned(),
         Command::ToggleInfo => "Inspector".to_owned(),
         Command::NextTab => "Next Tab".to_owned(),
         Command::PreviousTab => "Previous Tab".to_owned(),
@@ -767,6 +768,7 @@ pub fn command_text(command: Command) -> String {
         Command::Fullscreen => "Full Screen".to_owned(),
         Command::ThumbnailButtons => "Buttons on Thumbnails".to_owned(),
         Command::EditMarks => "Edit Marks on Thumbnails".to_owned(),
+        Command::ExportsAsImages => "Show Exports as Own Images".to_owned(),
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
@@ -839,6 +841,15 @@ pub fn key_text(chord: KeyChord) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_commands_have_english_menu_texts() {
+        assert_eq!(command_text(Command::ShowExport), "Show Export");
+        assert_eq!(
+            command_text(Command::ExportsAsImages),
+            "Show Exports as Own Images"
+        );
+    }
+
     #[test]
     fn edit_marks_have_english_menu_and_hover_texts() {
         assert_eq!(command_text(Command::EditMarks), "Edit Marks on Thumbnails");
@@ -1048,6 +1059,7 @@ mod tests {
                 "Swap Images",
                 "Above and Below",
                 "Lock Zoom and Position",
+                "Show Export",
                 "Next Tab",
                 "Previous Tab",
                 "Side Columns",
@@ -1056,6 +1068,7 @@ mod tests {
                 "Full Screen",
                 "Buttons on Thumbnails",
                 "Edit Marks on Thumbnails",
+                "Show Exports as Own Images",
                 "Dark",
                 "Light",
                 "About RawStride…",
@@ -1139,12 +1152,14 @@ mod tests {
             Some("Shift+K"),
             Some("V"),
             Some("L"),
+            Some("Shift+R"),
             Some("Ctrl+Tab"),
             Some("Ctrl+Shift+Tab"),
             Some("H"),
             None,
             Some("I"),
             Some("F11"),
+            None,
             None,
             None,
             None,

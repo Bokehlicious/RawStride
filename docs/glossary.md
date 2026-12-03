@@ -138,6 +138,8 @@ Every other property already uses IPTC's English name in both languages.
 | – | Buttons on Thumbnails | the View menu's check item after Full Screen, on by default, and the four buttons on a thumbnail in the contact sheet it shows (Rotate Left, Rotate Right, Metadata…, Preview; ADR 0017 §2.8); added by T245 |
 | – | Edit Marks on Thumbnails | the View menu's check item for the edit marks in the contact sheet and filmstrip, on by default. Tooltips are "Edited: an edit file lies beside the image.", "Exported: an export of the image was found.", "Edited and exported.", and "Edited and exported; the export is older than the edit." (ADR 0029 §2.3.1), added by T415 |
 | – | Edits | the inspector section after Info when an editor profile is active. Its lines are "Edit file: {name}, changed {time}", "Edit file: {name}", "Export: {name}, changed {time}", "Export: {name}", "The export is older than the edit.", and "No edit file or export found." (ADR 0029 §2.3.1, P-Q24), added by T416 |
+| – | Show Export | the View menu's check item (Shift+R), available in the preview only. It displays the image's export in place of the original and uses the first program's export when there are several. Ratings, labels, the inspector and Delete still act on the original. The check state resets between sessions (ADR 0029 §2.3.2, P-Q30), added by T419 |
+| – | Show Exports as Own Images | the View menu's check item, off by default. When on, an export found by a profile in the image's folder appears in a cell of its own. When off, it is shown under its original (ADR 0029 §2.3.2, P-Q28), added by T419 |
 | Tema, Mörkt, Ljust | Theme, Dark, Light | |
 | Tom (flik) | Empty | |
 | Läge: RAW / JPEG | Mode: RAW / JPEG | |

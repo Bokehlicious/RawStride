@@ -1044,6 +1044,8 @@ pub enum Command {
     /// The held image of the compare at the current image's zoom and position ↔ free (View ▸
     /// Lock Zoom and Position, L; U6-Q8, T154).
     LockZoom,
+    /// Show the image's export in the preview (ADR 0029 §2.3.2, P-Q30, T419).
+    ShowExport,
     /// The inspector (the right column) open ↔ collapsed, as `I` (ADR 0017 §2.4, U2-Q3, T110).
     ToggleInfo,
     NextTab,
@@ -1056,6 +1058,8 @@ pub enum Command {
     ThumbnailButtons,
     /// Show or hide edit marks in the contact sheet and filmstrip (ADR 0029 P-Q25, T415).
     EditMarks,
+    /// Show exports as own images (ADR 0029 §2.3.2, P-Q28, T419).
+    ExportsAsImages,
     Theme(Theme),
     /// Sort every tab by a key (View ▸ Sort By and the command bar's drop-down; ADR 0017 U14,
     /// T138).
@@ -1119,7 +1123,8 @@ impl Command {
             | Self::HoldImage
             | Self::SwapImages
             | Self::AboveBelow
-            | Self::LockZoom => Where::Loupe,
+            | Self::LockZoom
+            | Self::ShowExport => Where::Loupe,
             _ => Where::Both,
         }
     }
@@ -1409,6 +1414,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::SwapImages, shift(Key::K)),
             item(Command::AboveBelow, plain(Key::V)),
             item(Command::LockZoom, plain(Key::L)),
+            item(Command::ShowExport, shift(Key::R)),
             MenuEntry::Separator,
             MenuEntry::Filter,
             MenuEntry::Sort,
@@ -1430,6 +1436,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::Fullscreen, plain(Key::F11)),
             item(Command::ThumbnailButtons, None),
             item(Command::EditMarks, None),
+            item(Command::ExportsAsImages, None),
             MenuEntry::Separator,
             MenuEntry::Submenu(SubmenuKind::Theme, THEME_ITEMS),
         ],
@@ -2381,6 +2388,49 @@ mod tests {
     }
 
     #[test]
+    fn show_export_follows_lock_zoom_and_has_the_only_shift_r_menu_key() {
+        let shift_r = shift(Key::R);
+        let view = MENUS
+            .iter()
+            .find(|menu| menu.kind == MenuKind::View)
+            .unwrap();
+        assert!(view.entries.windows(3).any(|entries| {
+            entries
+                == [
+                    item(Command::LockZoom, plain(Key::L)),
+                    item(Command::ShowExport, shift_r),
+                    MenuEntry::Separator,
+                ]
+        }));
+        assert_eq!(Command::ShowExport.acts_in(), Where::Loupe);
+        let on_shift_r: Vec<_> = menu_items()
+            .into_iter()
+            .filter(|item| item.key == shift_r)
+            .map(|item| item.command)
+            .collect();
+        assert_eq!(on_shift_r, vec![Command::ShowExport]);
+    }
+
+    #[test]
+    fn exports_as_images_follows_edit_marks_in_the_view_menu_only() {
+        let view = MENUS
+            .iter()
+            .find(|menu| menu.kind == MenuKind::View)
+            .unwrap();
+        assert!(view.entries.windows(2).any(|entries| {
+            entries
+                == [
+                    item(Command::EditMarks, None),
+                    item(Command::ExportsAsImages, None),
+                ]
+        }));
+        assert_eq!(Command::ExportsAsImages.acts_in(), Where::Both);
+        assert!(!IMAGE_CONTEXT_MENU.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item(menu_item) if menu_item.command == Command::ExportsAsImages)
+        }));
+    }
+
+    #[test]
     fn edit_marks_have_contrast_pairs_for_both_themes() {
         let background = image_area::BACKGROUND;
         let marked = over(image_area::MARKED_FILL, background);
@@ -2794,7 +2844,7 @@ mod tests {
         // In the View menu, right after the last zoom item, with Show Fine Details (D) right
         // after Show Focus Marking (T314), then Show Sharpening (U), Show Shadows (O),
         // Exposure, Channel and Reset Adjustments (Backspace), then the compare's five (Lock Zoom
-        // and Position after Above and Below, T154), before the next separator.
+        // and Position after Above and Below, T154) and Show Export before the next separator.
         let Some(view) = MENUS.iter().find(|menu| menu.kind == MenuKind::View) else {
             panic!("there is a View menu");
         };
@@ -2806,7 +2856,7 @@ mod tests {
             panic!("the View menu has Zoom at Pointer");
         };
         assert_eq!(
-            view.entries.get(anchor + 1..anchor + 18),
+            view.entries.get(anchor + 1..anchor + 19),
             Some(
                 &[
                     item(Command::ClipHighlights, Some(j)),
@@ -2831,6 +2881,7 @@ mod tests {
                     item(Command::SwapImages, Some(shift_k)),
                     item(Command::AboveBelow, Some(v)),
                     item(Command::LockZoom, Some(l)),
+                    item(Command::ShowExport, shift(Key::R)),
                     MenuEntry::Separator,
                 ][..]
             )

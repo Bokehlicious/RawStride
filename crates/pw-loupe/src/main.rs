@@ -1872,6 +1872,7 @@ fn pick_ends(picking: bool, event: PickEvent) -> bool {
                     | Command::SwapImages
                     | Command::AboveBelow
                     | Command::LockZoom
+                    | Command::ShowExport
                     | Command::ToggleColumns
                     | Command::LeftColumn
                     | Command::RotateLeft
@@ -2074,6 +2075,10 @@ struct Loupe {
     /// Fine details is on (`D`, View ▸ Show Fine Details; ADR 0027 §3.1, W2-Q4, T314): off at
     /// start and not a setting, so it lasts for the session.
     fine_details: bool,
+    /// View ▸ Show Export (Shift+R): the preview shows each image's export instead of the
+    /// original (ADR 0029 §2.3.2, P-Q30, T419); not saved, turned off when the preview closes
+    /// (T421).
+    show_export: bool,
     /// Sharpening is on (`U`, View ▸ Show Sharpening; ADR 0027 §3.3, W3-Q5, T318): off at start
     /// and not a setting, so it lasts for the session; its values are the settings'.
     sharpening: bool,
@@ -7332,7 +7337,8 @@ impl Loupe {
             | A::HoldImage
             | A::SwapImages
             | A::AboveBelow
-            | A::LockZoom => {
+            | A::LockZoom
+            | A::ShowExport => {
                 if !self.dialog_open() {
                     match action {
                         A::HideColumns => toggle_preview_hidden(&mut self.settings.shell),
@@ -7366,6 +7372,7 @@ impl Loupe {
                         A::SwapImages => self.swap_images(),
                         A::AboveBelow => self.toggle_compare_layout(),
                         A::LockZoom => self.toggle_compare_lock(),
+                        A::ShowExport => self.toggle_show_export(),
                         _ => {}
                     }
                     ctx.request_repaint();
@@ -7718,6 +7725,15 @@ impl Loupe {
     fn toggle_edit_marks(&mut self) {
         let shell = &mut self.settings.shell;
         shell.edit_marks = !shell.edit_marks;
+    }
+
+    fn toggle_exports_as_images(&mut self) {
+        let shell = &mut self.settings.shell;
+        shell.exports_as_images = !shell.exports_as_images;
+    }
+
+    fn toggle_show_export(&mut self) {
+        self.show_export = !self.show_export;
     }
 
     /// Tells the view cores whether a clipping map is wanted (U7b-Q8, T148): the first exactly
@@ -9975,6 +9991,7 @@ impl Loupe {
             Command::MoveToSubfolders => Some(shell.move_to_subfolders),
             Command::AboveBelow => Some(shell.compare_above_below),
             Command::LockZoom => Some(shell.compare_locked),
+            Command::ShowExport => Some(self.show_export),
             Command::ToggleInfo => {
                 Some(!shell.columns_hidden && shell.right_column == ColumnState::Open)
             }
@@ -9985,6 +10002,7 @@ impl Loupe {
             Command::Fullscreen => Some(shell.fullscreen),
             Command::ThumbnailButtons => Some(shell.thumbnail_buttons),
             Command::EditMarks => Some(shell.edit_marks),
+            Command::ExportsAsImages => Some(shell.exports_as_images),
             Command::Theme(theme) => Some(shell.theme == theme),
             Command::Sort(key) => Some(shell.sort.key == key),
             Command::SortDescending => Some(shell.sort.descending),
@@ -10085,12 +10103,14 @@ impl Loupe {
             Command::SwapImages => self.swap_images(),
             Command::AboveBelow => self.toggle_compare_layout(),
             Command::LockZoom => self.toggle_compare_lock(),
+            Command::ShowExport => self.toggle_show_export(),
             Command::ToggleInfo => self.act(Action::ToggleInfo, None),
             Command::ToggleColumns => self.shell_action(ctx, ShellAction::ToggleColumns),
             Command::LeftColumn => self.toggle_column(true),
             Command::Fullscreen => self.shell_action(ctx, ShellAction::ToggleFullscreen),
             Command::ThumbnailButtons => self.toggle_thumbnail_buttons(),
             Command::EditMarks => self.toggle_edit_marks(),
+            Command::ExportsAsImages => self.toggle_exports_as_images(),
             Command::Theme(theme) => self.set_theme(ctx, theme),
             Command::Sort(key) => self.set_sort(
                 ctx,
@@ -17437,6 +17457,7 @@ fn run(options: Options) -> Result<(), String> {
                 textures: Textures::new(),
                 anchor_at_pointer: true,
                 fine_details: false,
+                show_export: false,
                 sharpening: false,
                 exposure: PreviewExposure::at_start(settings.shell.auto_exposure_at_start),
                 exif_reader: ExifReader::start(),
@@ -18169,6 +18190,7 @@ mod tests {
                 Command::SwapImages,
                 Command::AboveBelow,
                 Command::LockZoom,
+                Command::ShowExport,
                 Command::ToggleColumns,
                 Command::LeftColumn,
                 Command::RotateLeft,

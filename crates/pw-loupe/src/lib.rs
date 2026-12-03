@@ -592,6 +592,9 @@ pub enum PreviewKey {
     /// `L`: the held image's zoom and position locked to the current image's ↔ free (U6-Q8,
     /// T154).
     LockZoom,
+    /// `Shift+R`: the preview shows the image's export instead of the original, on ↔ off
+    /// (ADR 0029 §2.3.2, P-Q30, T419).
+    ShowExport,
     /// Ctrl+O, Ctrl+I, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab and F11: nothing until the preview is
     /// closed (U3-Q1). The key is taken so no other key map acts on it.
     Nothing,
@@ -599,7 +602,7 @@ pub enum PreviewKey {
 
 /// The preview's key of a key press, each with exactly those modifiers; `None` for the keys the
 /// preview shares with the loupe and the rest of the program (steps, zoom, R, M, ratings, Escape,
-/// G, Enter).
+/// G, Enter). Shift+R is Show Export.
 pub fn preview_key_action(
     key: egui::Key,
     ctrl: bool,
@@ -611,8 +614,8 @@ pub fn preview_key_action(
         (K::S, false, false, false) => Some(PreviewKey::OnlyMarked),
         (key, false, false, false) if key == HIDE_KEY => Some(PreviewKey::HideParts),
         (K::I, false, false, false) => Some(PreviewKey::ToggleColumn),
-        // J and Shift+J, and E and Shift+E, are told apart here: the loupe's `key_action`
-        // does not look at Shift.
+        // J and Shift+J, E and Shift+E, and R and Shift+R are told apart here:
+        // the loupe's `key_action` does not look at Shift.
         (K::J, false, false, false) => Some(PreviewKey::ClipHighlights),
         (K::J, false, true, false) => Some(PreviewKey::ClipShadows),
         (K::E, false, false, false) => Some(PreviewKey::FocusMarking),
@@ -636,6 +639,7 @@ pub fn preview_key_action(
         (K::K, false, true, false) => Some(PreviewKey::SwapImages),
         (K::V, false, false, false) => Some(PreviewKey::AboveBelow),
         (K::L, false, false, false) => Some(PreviewKey::LockZoom),
+        (K::R, false, true, false) => Some(PreviewKey::ShowExport),
         (K::O | K::I | K::W, true, false, false)
         | (K::Tab, true, _, false)
         | (K::F11, false, false, false) => Some(PreviewKey::Nothing),
@@ -1321,6 +1325,7 @@ mod tests {
                     Some(PreviewKey::SwapImages) => return Some(Command::SwapImages),
                     Some(PreviewKey::AboveBelow) => return Some(Command::AboveBelow),
                     Some(PreviewKey::LockZoom) => return Some(Command::LockZoom),
+                    Some(PreviewKey::ShowExport) => return Some(Command::ShowExport),
                     _ => {}
                 }
                 if shift {
@@ -1654,7 +1659,7 @@ mod tests {
         assert_eq!(command_of_key(j, ViewMode::Grid), None);
         assert_eq!(command_of_key(shift_j, ViewMode::Grid), None);
         // The loupe's other keys still give nothing with Shift.
-        for key in [K::Z, K::F, K::A, K::R] {
+        for key in [K::Z, K::F, K::A] {
             let chord = KeyChord { key, ..shift_j };
             assert_eq!(command_of_key(chord, ViewMode::Loupe), None, "{key:?}");
         }
@@ -1671,6 +1676,35 @@ mod tests {
                 "{command:?}"
             );
         }
+    }
+
+    #[test]
+    fn shift_r_shows_the_export_in_the_preview_only() {
+        use egui::Key as K;
+
+        let r = KeyChord {
+            key: K::R,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        let shift_r = KeyChord { shift: true, ..r };
+        assert_eq!(
+            preview_key_action(K::R, false, true, false),
+            Some(PreviewKey::ShowExport)
+        );
+        assert_eq!(
+            command_of_key(shift_r, ViewMode::Loupe),
+            Some(Command::ShowExport)
+        );
+        assert_eq!(command_of_key(shift_r, ViewMode::Grid), None);
+        assert_eq!(preview_key_action(K::R, false, false, false), None);
+        assert_eq!(
+            command_of_key(r, ViewMode::Loupe),
+            Some(Command::ToggleMode)
+        );
+        assert_eq!(preview_key_action(K::R, true, true, false), None);
+        assert_eq!(preview_key_action(K::R, false, true, true), None);
     }
 
     /// C, K, Shift+K and V are the compare's keys in the preview (ADR 0017 U6-Q4, U6-Q6, U6-Q7,
