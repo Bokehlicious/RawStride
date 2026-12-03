@@ -8,6 +8,8 @@
     writing went to ADR 0007 revision 26.
   - **P1 written (2026-12-03):** the owner answered P-Q14 and P-Q15 (§4); the line format and the
     pattern rules are in §2.1.1.
+  - **P2 written (2026-12-03):** the owner answered P-Q16–P-Q19 (§4) as proposed; the profile
+    section is described in §2.1.2.
 - Date: 2026-11-19
 - Related:
   - ADR 0019 (opening images in another program): the program list (§2.1) that this ADR extends,
@@ -110,6 +112,24 @@ visible after a change to another.
   (lower case). When the settings are read, and when the Settings window is saved, each active
   profile's suffix is added to the end of the companion list if it is not there.
 
+#### 2.1.2 The profile section in the Settings window (step P2, 2026-12-03)
+
+- On the page External Programs, each program's row has two fields under its path, **Edit File**
+  and **Export**, holding the rules as patterns (§2.1.1, written back with `\`). An empty field
+  is no rule; both empty is no profile.
+- A field whose pattern breaks the rules shows the reason in a line under it while it is typed.
+  While any field is bad, **Save is greyed**, with a tooltip saying a pattern on the page External
+  Programs is not valid; nothing is dropped quietly (P-Q16). Cancel leaves the settings as they
+  were.
+- Each row has a button **Use DxO PhotoLab Profile** that fills both fields with the shipped
+  profile (`{file}.dop`, `{base}_DxO.jpg`), over what they held (P-Q14, P-Q17). Cancel undoes it.
+- Under a row whose two rules are exactly the shipped DxO PhotoLab profile, a small text says that
+  DxO PhotoLab's setting "Synchronize metadata with XMP sidecar files" must be on (§2.8, P-Q18).
+- A note under the list names the placeholders and says that an edit file's suffix is added to
+  Companion File Suffixes on Save; the field on the page General shows it the next time the
+  window opens, not while it is open (P-Q15, P-Q19).
+- Moving a program up, removing it or adding one moves, removes or adds its two fields with it.
+
 ### 2.2 Only names, never contents
 
 RawStride finds edit files and exports **by name**, in the folder listing it already reads. It
@@ -200,7 +220,7 @@ before they are edited; a session works better than a database for this.
 
 No new dependency.
 
-## 4. Questions (answered by the owner, 2026-11-19; P-Q14 and P-Q15 on 2026-12-03)
+## 4. Questions (answered by the owner, 2026-11-19; P-Q14–P-Q19 on 2026-12-03)
 
 | # | Question | Answer |
 |---|---|---|
@@ -219,6 +239,10 @@ No new dependency.
 | P-Q13 | Rejects between the programs: accept that they do not cross, or let RawStride write something the program reads (for example a reject also as a colour label or a keyword)? | Accept it: the reject is made in RawStride, and writing a second mark would break the owner's own label and keyword rules (as proposed) |
 | P-Q14 | How does the shipped DxO PhotoLab profile get onto a program in the list: (a) a button in P2's profile section fills it in; (b) by itself, when the program's `.exe` has DxO PhotoLab's file name? | **Owner, 2026-12-03:** (a), as proposed: nothing is guessed from a file name, which a new version may change. P1 has the profile as data only |
 | P-Q15 | How is the edit file suffix added to the companion list (P-Q8): (a) written into the list when the settings are read and saved, so the Settings field shows it; (b) added only when files are moved or deleted, the list unchanged? | **Owner, 2026-12-03:** (a), as proposed. A suffix removed from the field while its profile is active comes back; one left after its profile is removed stays in the list |
+| P-Q16 | A pattern in the Settings window that breaks the rules, at Save: (a) Save greyed until it is fixed or emptied, the reason under the field; (b) saved without the bad rule? | **Owner, 2026-12-03:** (a), as proposed (§2.1.2) |
+| P-Q17 | The DxO PhotoLab button (P-Q14): (a) one per program row, filling both fields over what they held; (b) the same, filling only empty fields? | **Owner, 2026-12-03:** (a), as proposed; Cancel undoes it |
+| P-Q18 | Where the Settings window names DxO PhotoLab's setting "Synchronize metadata with XMP sidecar files" (§2.8): (a) under a row whose rules are exactly the shipped profile; (b) always under the button? | **Owner, 2026-12-03:** (a), as proposed |
+| P-Q19 | The companion field on the page General: (a) shows the profile's suffix after Save (P-Q15), a note says so; (b) updated while the window is open? | **Owner, 2026-12-03:** (a), as proposed |
 
 ## 5. Steps
 
@@ -230,7 +254,7 @@ with `latency.ps1`.
 | ~~**P0**~~ | **Done 2026-11-19 (§1.1):** the owner's test in DxO PhotoLab, no code: images from several folders, ratings, labels and rejects, the export's folder and name, the `.dop` when only viewing, the program's XMP writing with its synchronisation off and on, ARW and DNG | ADR 0019 E2 (done) |
 | ~~**P0b**~~ | **Done 2026-11-19, hand-checked by the owner the same day.** ADR 0007 revision 26 (the modification time, Q15, Q16; decided by the owner 2026-11-19): three tasks: T206 (`pw-ingest`, the import recognises a written file by its creation time) → T204 (the modification time) → T205 (Q15, Q16); needed for §2.8 | – |
 | **P1** | Profiles in the settings: data, `settings.txt` lines, the shipped DxO PhotoLab profile, the companion suffix (P-Q8); two tasks, T409 → T410 (§2.1.1) | P0, P-Q1, P-Q2, P-Q14, P-Q15 |
-| **P2** | The profile section in the Settings window | P1 |
+| **P2** | The profile section in the Settings window; two tasks, T411 → T412 (§2.1.2) | P1, P-Q16–P-Q19 |
 | **P3** | Matching when a folder is read; the marks in the contact sheet and the inspector; the age rule | P1 |
 | **P4** | Original ↔ export in the preview; exports under their original (P-Q4); `latency.ps1` | P3 |
 

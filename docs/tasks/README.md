@@ -91,10 +91,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T411](T411-profile-field-texts.md) | Editor profiles: the Settings fields' texts, checks and Save rule | Open | Sonnet |
+| [T412](T412-profile-section-in-settings.md) | Editor profiles: the profile section in the Settings window | Blocked | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T411 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T413 next).
 - **File:** `docs/tasks/T246-<a-few-words>.md`; three digits, lower case, words joined by `-`.
 - **Index:** add a row to "Open tasks" above and keep its status in step with the file's heading.
 - **Size (owner, 2026-11-15, after T142):** one task is one layer (a C++ shim or a core crate, or
