@@ -14,6 +14,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - An "Open in" program's line in `settings.txt` can carry an editor profile: an edit file rule and
   an export rule after the path. The edit file's suffix is added to the companion suffixes, and
   Save in the Settings window keeps the profile.
+- Settings ▸ External Programs shows each program's Edit File and Export rules, with the reason
+  under a rule that is not valid (Save stays greyed until it is fixed), and a button that fills in
+  the DxO PhotoLab profile.
 
 ### Fixed
 

@@ -72,15 +72,15 @@ use pw_loupe::{
 };
 use pw_loupe::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
-    MENUS, MenuEntry, MenuItem, Palette, RatingKey, STATUS_TEXT_SIZE, SettingsPage, SettingsText,
-    ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme, Where,
-    WindowRect, apply_text_sizes, band_title_font, clamp_column_width, column_width_range,
-    command_text, exiftool_message, external_program_limit_text, fallback_text, font_definitions,
-    image_area, image_context_entries, key_action_width, key_text, label_column_width,
-    mark_colour_name, menu_text, no_images_text, open_error_text, palette,
-    path_resolution_error_text, prune_error_text, recovery_text, rect_on_a_screen,
-    settings_save_error_text, settings_text, shell_text, start_window, status_line_text,
-    submenu_text, theme_text, tidied_programs, visuals,
+    MENUS, MenuEntry, MenuItem, Palette, ProfileTexts, RatingKey, STATUS_TEXT_SIZE, SettingsPage,
+    SettingsText, ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme,
+    Where, WindowRect, apply_profile_texts, apply_text_sizes, band_title_font, clamp_column_width,
+    column_width_range, command_text, exiftool_message, external_program_limit_text, fallback_text,
+    font_definitions, image_area, image_context_entries, key_action_width, key_text,
+    label_column_width, mark_colour_name, menu_text, no_images_text, open_error_text, palette,
+    path_resolution_error_text, pattern_error_text, prune_error_text, recovery_text,
+    rect_on_a_screen, settings_save_error_text, settings_text, shell_text, start_window,
+    status_line_text, submenu_text, theme_text, tidied_programs, visuals,
 };
 use pw_loupe::{
     CaptureLeftOut, CaptureSummaryText, CaptureWindow, CaptureWindowText, ReadyShift,
@@ -2003,6 +2003,9 @@ struct Loupe {
     /// The text of the field Companion File Suffixes while the Settings window is open (ADR 0017
     /// U8-Q10, T281), read with `parse_companion_suffixes` only by Save.
     suffixes_text: String,
+    /// Edit File and Export drafts in program order while Settings is open, read by Save
+    /// (ADR 0029 §2.1.2, T412).
+    profile_texts: Vec<ProfileTexts>,
     /// The Settings window's page shown (ADR 0017 U10b-Q6, T278): set when the window opens, kept
     /// while it is open, not saved.
     settings_page: SettingsPage,
@@ -2325,6 +2328,12 @@ impl Loupe {
             // A new window id each opening starts its scroll area at 0 (U8-Q15, T286).
             self.key_scroll_x = 0.0;
             self.suffixes_text = companion_suffixes_field(&self.settings.shell.companion_suffixes);
+            self.profile_texts = self
+                .settings
+                .external_programs
+                .iter()
+                .map(|program| ProfileTexts::from_profile(&program.profile))
+                .collect();
         }
     }
 
@@ -2335,6 +2344,7 @@ impl Loupe {
         self.key_wait = None;
         self.key_refusal = None;
         self.suffixes_text.clear();
+        self.profile_texts.clear();
     }
 
     /// Takes the next key press for a waiting Change of the page Keyboard Shortcuts (ADR 0017
@@ -2546,6 +2556,8 @@ impl Loupe {
         let key_wait = self.key_wait;
         let key_refusal = self.key_refusal;
         let mut suffixes = self.suffixes_text.clone();
+        let mut profile_texts = self.profile_texts.clone();
+        let patterns_ok = profile_texts.iter().all(|texts| texts.profile().is_ok());
         // The page Keyboard Shortcuts' table (ADR 0017 U8-Q15, T286): the Action column's kept
         // width and the rows' horizontal scroll offset of the last frame; what the drag and the
         // scroll area give leaves the window in the two locals and is written after it.
@@ -2599,7 +2611,13 @@ impl Loupe {
                             SettingsPage::General | SettingsPage::ExternalPrograms => {}
                         }
                         ui.horizontal(|ui| {
-                            save = ui.button(settings_text(SettingsText::Save)).clicked();
+                            save = ui
+                                .add_enabled(
+                                    patterns_ok,
+                                    egui::Button::new(settings_text(SettingsText::Save)),
+                                )
+                                .on_disabled_hover_text(settings_text(SettingsText::PatternInvalid))
+                                .clicked();
                             cancel = ui.button(settings_text(SettingsText::Cancel)).clicked();
                         });
                     });
@@ -2680,6 +2698,9 @@ impl Loupe {
                             }
                             for (index, program) in chosen.external_programs.iter_mut().enumerate()
                             {
+                                if index > 0 {
+                                    ui.add_space(PANEL_ROW_SPACING);
+                                }
                                 ui.push_id(index, |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         with_field_border(ui, |ui| {
@@ -2704,6 +2725,43 @@ impl Loupe {
                                         )
                                         .wrap(),
                                     );
+                                    if let Some(texts) = profile_texts.get_mut(index) {
+                                        settings_grid("program-profile").show(ui, |ui| {
+                                            let label = ui.add(egui::Label::new(settings_text(
+                                                SettingsText::EditFileRule,
+                                            )));
+                                            with_field_border(ui, |ui| {
+                                                ui.text_edit_singleline(&mut texts.edit_file)
+                                            })
+                                            .labelled_by(label.id);
+                                            ui.end_row();
+                                            let label = ui.add(egui::Label::new(settings_text(
+                                                SettingsText::ExportRule,
+                                            )));
+                                            with_field_border(ui, |ui| {
+                                                ui.text_edit_singleline(&mut texts.export)
+                                            })
+                                            .labelled_by(label.id);
+                                            ui.end_row();
+                                        });
+                                        for field in [&texts.edit_file, &texts.export] {
+                                            if let Err(error) = ProfileTexts::check(field) {
+                                                ui.colored_label(
+                                                    ui.visuals().error_fg_color,
+                                                    pattern_error_text(error),
+                                                );
+                                            }
+                                        }
+                                        if ui
+                                            .button(settings_text(SettingsText::UseDxoProfile))
+                                            .clicked()
+                                        {
+                                            *texts = ProfileTexts::dxo_photolab();
+                                        }
+                                        if texts.is_dxo_photolab() {
+                                            draw_settings_note(ui, SettingsText::DxoSyncNote);
+                                        }
+                                    }
                                 });
                             }
                             let room = chosen.external_programs.len() < MAX_EXTERNAL_PROGRAMS;
@@ -2716,6 +2774,8 @@ impl Loupe {
                                     MAX_EXTERNAL_PROGRAMS,
                                 ))
                                 .clicked();
+                            ui.add_space(PANEL_ROW_SPACING);
+                            draw_settings_note(ui, SettingsText::ProfileNote);
                         }),
                         SettingsPage::MetadataWindow => {
                             self.draw_settings_card(ui, None, |ui| {
@@ -2828,17 +2888,7 @@ impl Loupe {
             }
         }
         let programs = &mut chosen.external_programs;
-        if let Some(index) = move_up
-            && let Some(above) = index.checked_sub(1)
-            && index < programs.len()
-        {
-            programs.swap(above, index);
-        }
-        if let Some(index) = remove
-            && index < programs.len()
-        {
-            programs.remove(index);
-        }
+        move_program_rows(programs, &mut profile_texts, move_up, remove);
         if add_program
             && programs.len() < MAX_EXTERNAL_PROGRAMS
             && let Some(path) = pick_program()
@@ -2852,8 +2902,12 @@ impl Loupe {
                 path,
                 profile: EditorProfile::default(),
             });
+            profile_texts.push(ProfileTexts::default());
         }
-        if save {
+        if patterns_ok != profile_texts.iter().all(|texts| texts.profile().is_ok()) {
+            ctx.request_repaint();
+        }
+        if save && apply_profile_texts(&mut chosen.external_programs, &profile_texts).is_ok() {
             // A name typed empty or with a `|` never reaches the file (T200).
             chosen.external_programs = tidied_programs(&chosen.external_programs);
             // The same rule as `settings.txt`: no valid entry gives the default list (U8-Q10).
@@ -2874,6 +2928,7 @@ impl Loupe {
             self.close_key_page();
         } else {
             self.settings_window = Some(chosen);
+            self.profile_texts = profile_texts;
         }
     }
 
@@ -12230,6 +12285,39 @@ enum LayoutClick {
     ItemUp(EditorItem),
 }
 
+/// Moves or removes programs with their Settings drafts, rebuilding out-of-sync drafts (T412).
+fn move_program_rows(
+    programs: &mut Vec<ExternalProgram>,
+    texts: &mut Vec<ProfileTexts>,
+    move_up: Option<usize>,
+    remove: Option<usize>,
+) {
+    let aligned = texts.len() == programs.len();
+    if let Some(index) = move_up
+        && let Some(above) = index.checked_sub(1)
+        && index < programs.len()
+    {
+        programs.swap(above, index);
+        if aligned {
+            texts.swap(above, index);
+        }
+    }
+    if let Some(index) = remove
+        && index < programs.len()
+    {
+        programs.remove(index);
+        if aligned {
+            texts.remove(index);
+        }
+    }
+    if !aligned {
+        *texts = programs
+            .iter()
+            .map(|program| ProfileTexts::from_profile(&program.profile))
+            .collect();
+    }
+}
+
 fn settings_grid(id: &str) -> egui::Grid {
     egui::Grid::new(id).num_columns(2).spacing([12.0, 6.0])
 }
@@ -17028,6 +17116,7 @@ fn run(options: Options) -> Result<(), String> {
                 key_refusal: None,
                 key_scroll_x: 0.0,
                 suffixes_text: String::new(),
+                profile_texts: Vec::new(),
                 settings_page: SettingsPage::General,
                 settings_opening: 0,
                 about_window: false,
@@ -17181,6 +17270,64 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn program_row_changes_keep_profile_drafts_aligned() {
+        use super::move_program_rows;
+        use pw_loupe::{EditorProfile, ExternalProgram, ProfileTexts, dxo_photolab_profile};
+        use std::path::PathBuf;
+
+        let programs = ["First", "Second", "Third"].map(|name| ExternalProgram {
+            name: name.to_owned(),
+            path: PathBuf::from(format!("{name}.exe")),
+            profile: if name == "Third" {
+                dxo_photolab_profile()
+            } else {
+                EditorProfile::default()
+            },
+        });
+        let drafts = programs.each_ref().map(|program| ProfileTexts {
+            edit_file: format!("{{file}}.{}", program.name),
+            export: String::new(),
+        });
+
+        for (move_up, remove, expected) in [
+            (Some(2), None, &[0, 2, 1][..]),
+            (Some(0), None, &[0, 1, 2]),
+            (None, Some(1), &[0, 2]),
+            (Some(3), Some(3), &[0, 1, 2]),
+            (None, None, &[0, 1, 2]),
+        ] {
+            let mut rows = programs.to_vec();
+            let mut texts = drafts.to_vec();
+            move_program_rows(&mut rows, &mut texts, move_up, remove);
+            assert_eq!(
+                rows,
+                expected
+                    .iter()
+                    .map(|&index| programs[index].clone())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                texts,
+                expected
+                    .iter()
+                    .map(|&index| drafts[index].clone())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        let mut rows = programs.to_vec();
+        let mut texts = drafts[..2].to_vec();
+        move_program_rows(&mut rows, &mut texts, None, Some(1));
+        assert_eq!(rows, [programs[0].clone(), programs[2].clone()]);
+        assert_eq!(
+            texts,
+            rows.iter()
+                .map(|program| ProfileTexts::from_profile(&program.profile))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn library_band_menus_follow_the_section() {
         use super::{BandItem, BandSection, EditorSection, band_menu};
