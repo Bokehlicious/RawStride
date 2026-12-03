@@ -544,6 +544,15 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
+## Editor profiles (ADR 0029)
+
+- *An export written again: the view waits for the new picture* (T423 chain review, 2026-12-03):
+  `set_files_reloading` releases the changed export's view, session and statistics, so with Show
+  Export on the preview is empty, its Histogram says "Reading …", and the current image's and the
+  neighbours' renders under way are stopped, until the export is made again from disk. The old
+  picture is not kept on screen meanwhile. A task only if it is seen in use (the hand check after
+  T424).
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

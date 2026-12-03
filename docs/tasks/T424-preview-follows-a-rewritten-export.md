@@ -1,4 +1,4 @@
-# T424. Editor profiles: the preview follows an export written again under the same name — Blocked: waits for T423
+# T424. Editor profiles: the preview follows an export written again under the same name — Open
 
 - **Why:** with Show Export (Shift+R) on in the preview, an export that its program writes again
   under the same name keeps its old picture until Reload Folder (ADR 0029 §2.3.2, P-Q30; T421's
@@ -118,3 +118,4 @@
 | 2026-12-03 | Blocked | Added (the backlog sort after ADR 0029 P4: the known-limits item "an export rewritten under the same name keeps its old picture" made a task by the owner). Last of T423 → T424. Waits for T423 |
 | 2026-12-03 | Blocked | Cold read: point 4's path holds in `ui`'s order (a rewrite gives `Changed`; the names are read anew before `sync_visible_preview`); the places clearing `shown_files` are complete; `first_export` gives the time without disk access. Fixed: the new field also where the app is built (about line 17852); `shown_export`'s status-line caller (about lines 12148–12150) named; `held_shown_path`'s two places named; the frame order written into point 4; the map's test tied to point 1's free function. Opus kept |
 | 2026-12-03 | Blocked | Chain review (with T423): point 4's order corrected (the times are read anew by `update_hidden_exports` before the sync; any watched folder's event forgets the cache); point 6: the subfolder export is followed at the image folder's next event, the own-image entry with Show Export off is not followed, a write whose final time was read during the write keeps its half picture (all for `known-limits.md` at Done); the thumbnail and preserved-name wording in "Not in this task" corrected; hand check points 5–7 added (a rewrite while stepping and DxO PhotoLab's overwrite not failing, a batch, Reload Folder). The batch cost is handled in T423 (a path the core holds nothing for is ignored) |
+| 2026-12-03 | Open | T423 Done: `ViewCore::set_files_reloading(files, current, changed)` is in `core.rs` as point 4 expects |

@@ -1521,7 +1521,20 @@ impl<S> State<S> {
     /// results is stored, and a session lent before is dropped when it comes back. Zoom, centre,
     /// direction and display mode are kept.
     pub fn set_files(&mut self, files: Vec<PathBuf>, current: usize) {
-        if files == self.files {
+        self.set_files_reloading(files, current, &[]);
+    }
+
+    /// As [`Self::set_files`], but the finished state of paths in `changed` is released as if
+    /// they had left the list, so it is made again from disk (ADR 0029 §2.3.2, T423).
+    /// Zoom, centre, direction and display mode are kept.
+    pub fn set_files_reloading(
+        &mut self,
+        files: Vec<PathBuf>,
+        current: usize,
+        changed: &[PathBuf],
+    ) {
+        let changed: HashSet<_> = changed.iter().collect();
+        if files == self.files && (changed.is_empty() || !self.holds_state_for(&changed)) {
             self.go(current);
             return;
         }
@@ -1537,7 +1550,13 @@ impl<S> State<S> {
             let mut taken = HashSet::new();
             old_files
                 .iter()
-                .map(|p| index.get(p).copied().filter(|n| taken.insert(*n)))
+                .map(|p| {
+                    if changed.contains(p) {
+                        None
+                    } else {
+                        index.get(p).copied().filter(|n| taken.insert(*n))
+                    }
+                })
                 .collect()
         };
         let to = |key: Key| moved.get(key.0).copied().flatten().map(|p| (p, key.1));
@@ -1688,6 +1707,8 @@ impl<S> State<S> {
             self.since = Instant::now();
             self.still_since = Instant::now();
             self.dragged = false;
+        } else if before.as_ref().is_some_and(|p| changed.contains(p)) {
+            self.forget_grey();
         } else {
             self.grey = self
                 .grey
@@ -1701,6 +1722,31 @@ impl<S> State<S> {
                 }
             }
         }
+    }
+
+    /// Only current-generation work counts. Older jobs already have their results discarded.
+    fn holds_state_for(&self, paths: &HashSet<&PathBuf>) -> bool {
+        self.sessions
+            .keys()
+            .chain(self.sizes.keys())
+            .chain(self.statistics.keys())
+            .chain(self.clipping_maps.iter().map(|(key, _)| key))
+            .chain(&self.clipping_none)
+            .chain(self.focus_maps.iter().map(|(key, _)| key))
+            .chain(&self.focus_none)
+            .chain(self.failed.keys())
+            .chain(&self.fine_failed)
+            .map(|key| key.0)
+            .chain(self.resident.iter().map(|r| r.pos))
+            .chain(
+                self.running
+                    .iter()
+                    .filter(|(generation, _)| *generation == self.generation)
+                    .map(|(_, job)| job.key().0),
+            )
+            .chain(self.inflight.iter().map(|f| f.key.0))
+            .filter_map(|pos| self.files.get(pos))
+            .any(|path| paths.contains(path))
     }
 
     // ---------- the plan ----------
@@ -5631,6 +5677,188 @@ mod tests {
         let f = s.frame(VIEW);
         assert_eq!(f.status, Status::Empty);
         assert!(f.draw.is_none());
+    }
+
+    #[test]
+    fn reloading_a_neighbour_releases_only_its_view_and_session() {
+        let mut s = state(1024);
+        for pos in [10, 11, 12] {
+            s.finish_open(s.generation, k(pos), Ok((pos as u32, SIZE)), mb24, 1.0);
+        }
+        let current = s.accept(&out(&s, 10, Want::Fit), 50).unwrap();
+        let changed = s.accept(&out(&s, 11, Want::Fit), 100).unwrap();
+        let neighbour = s.accept(&out(&s, 12, Want::Fit), 75).unwrap();
+        let generation = s.generation;
+
+        s.set_files_reloading(files(20), 10, &[path(11)]);
+
+        assert_eq!(s.generation, generation + 1);
+        assert_eq!(s.take_dropped(), vec![changed]);
+        assert_eq!(s.texture_bytes, 125);
+        assert_eq!(s.session_bytes, 48 << 20);
+        assert!(!s.sessions.contains_key(&k(11)));
+        assert!(!s.sizes.contains_key(&k(11)));
+        for (pos, id) in [(10, current), (12, neighbour)] {
+            assert!(s.resident.iter().any(|r| r.pos == pos && r.id == id));
+            assert_eq!(s.sessions.get(&k(pos)), Some(&Some(pos as u32)));
+            assert_eq!(s.sizes.get(&k(pos)), Some(&SIZE));
+        }
+        assert!(exact(&s));
+    }
+
+    #[test]
+    fn reloading_the_current_image_keeps_the_view_settings_and_forgets_the_grey_point() {
+        let mut s = state(1024);
+        open_measurable(&mut s);
+        measure_grey(&mut s, Some(GREY_WB));
+        s.zoom = Zoom::Scale(1.0);
+        s.centre = [0.3, 0.6];
+        s.dir = -1;
+        s.dragged = true;
+        s.set_steps(2);
+        let id = s.accept(&out(&s, 10, Want::Shown), 100).unwrap();
+        assert_eq!(s.frame(VIEW).draw.map(|d| d.id), Some(id));
+        assert_eq!(s.pick_grey(VIEW_CENTRE, VIEW), PickResult::Started);
+        let times = (s.since, s.still_since);
+        assert_eq!(s.wb_mode, WbMode::Grey);
+
+        s.set_files_reloading(files(20), 10, &[path(10)]);
+
+        assert_eq!(s.zoom, Zoom::Scale(1.0));
+        assert_eq!(s.centre, [0.3, 0.6]);
+        assert_eq!((s.dir, s.mode, s.dragged), (-1, Source::Raw, true));
+        assert_eq!((s.since, s.still_since), times);
+        assert_eq!(s.exposure_steps, 2);
+        assert_eq!(s.grey, None);
+        assert_eq!(s.pending_grey, None);
+        assert_eq!(s.wb_mode, WbMode::Shot);
+        let f = s.frame(VIEW);
+        assert_ne!(f.white_balance.base, WbBase::Grey);
+        assert_eq!(f.white_balance.pick, PickState::Idle);
+        assert!(f.draw.is_none());
+        assert!(s.wanted(false).contains(&(k(10), Want::Shown)));
+        assert_eq!(s.plan().first(), Some(&Job::Open(k(10))));
+    }
+
+    #[test]
+    fn reloading_a_path_outside_the_list_only_goes_to_the_current_image() {
+        let mut s = state(1024);
+        known(&mut s, 10);
+        let id = s.accept(&out(&s, 10, Want::Fit), 100).unwrap();
+        let generation = s.generation;
+
+        s.set_files_reloading(files(20), 12, &[path(20)]);
+
+        assert_eq!(s.cur, Some(12));
+        assert_eq!(s.generation, generation);
+        assert!(s.take_dropped().is_empty());
+        assert!(s.resident.iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn reloading_a_path_without_held_state_only_goes_to_the_current_image() {
+        let mut s = state(1024);
+        known(&mut s, 10);
+        let id = s.accept(&out(&s, 10, Want::Fit), 100).unwrap();
+        let generation = s.generation;
+
+        s.set_files_reloading(files(20), 12, &[path(11)]);
+
+        assert_eq!(s.cur, Some(12));
+        assert_eq!(s.generation, generation);
+        assert!(s.take_dropped().is_empty());
+        assert!(s.resident.iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn reloading_no_paths_only_goes_to_the_current_image() {
+        let mut s = state(1024);
+        known(&mut s, 10);
+        let id = s.accept(&out(&s, 10, Want::Fit), 100).unwrap();
+        let generation = s.generation;
+
+        s.set_files_reloading(files(20), 12, &[]);
+
+        assert_eq!(s.generation, generation);
+        assert!(s.take_dropped().is_empty());
+        assert_eq!(s.cur, Some(12));
+        assert!(s.resident.iter().any(|r| r.id == id && r.pos == 10));
+        assert_eq!(s.sizes.get(&k(10)), Some(&SIZE));
+    }
+
+    #[test]
+    fn reloading_with_a_new_list_releases_changed_and_removed_images() {
+        let mut s = state(1024);
+        for pos in [9, 10, 11] {
+            s.finish_open(s.generation, k(pos), Ok((pos as u32, SIZE)), mb24, 1.0);
+        }
+        let removed = s.accept(&out(&s, 9, Want::Fit), 50).unwrap();
+        let changed = s.accept(&out(&s, 10, Want::Fit), 100).unwrap();
+        let kept = s.accept(&out(&s, 11, Want::Fit), 75).unwrap();
+
+        s.set_files_reloading(without(20, &[9]), 10, &[path(10)]);
+
+        assert_eq!(s.take_dropped(), vec![removed, changed]);
+        assert_eq!(s.resident.len(), 1);
+        assert!(s.resident.iter().any(|r| r.pos == 10 && r.id == kept));
+        assert_eq!(s.sessions, HashMap::from([(k(10), Some(11))]));
+        assert_eq!(s.sizes, HashMap::from([(k(10), SIZE)]));
+        assert_eq!(s.texture_bytes, 75);
+        assert_eq!(s.session_bytes, 24 << 20);
+        assert!(exact(&s));
+    }
+
+    #[test]
+    fn reloading_discards_an_in_progress_open_even_without_cached_state() {
+        let mut s = state(1024);
+        let Some(Task::Open {
+            generation, key, ..
+        }) = s.pick(true)
+        else {
+            panic!("expected an open task");
+        };
+        assert_eq!(key, k(10));
+
+        s.set_files_reloading(files(20), 10, &[path(10)]);
+
+        assert_eq!(s.generation, generation + 1);
+        s.finish_open(generation, key, Ok((10, SIZE)), mb24, 1.0);
+        assert!(s.sessions.is_empty() && s.sizes.is_empty());
+        assert_eq!(s.plan().first(), Some(&Job::Open(k(10))));
+    }
+
+    #[test]
+    fn reloading_stops_a_render_and_discards_its_lent_session_on_return() {
+        let mut s = state(1024);
+        s.finish_open(s.generation, k(10), Ok((10, SIZE)), mb24, 1.0);
+        let Some(Task::Render {
+            generation,
+            key,
+            view,
+            session,
+            ..
+        }) = s.pick(true)
+        else {
+            panic!("expected a render task");
+        };
+        assert_eq!(key, k(10));
+
+        s.set_files_reloading(files(20), 10, &[path(10)]);
+        s.stop_unwanted();
+
+        assert!(stop_set(&s, generation, key, view));
+        assert!(!s.sessions.contains_key(&key));
+        assert_eq!(s.session_bytes, 24 << 20);
+        assert!(exact(&s));
+        let image = Rgb {
+            width: 1,
+            height: 1,
+            data: vec![0; 3],
+        };
+        s.finish_render(generation, key, view, session, Ok(image), 1.0);
+        assert!(s.outbox.is_empty() && s.sessions.is_empty() && s.detached.is_empty());
+        assert_eq!(s.session_bytes, 0);
+        assert!(exact(&s));
     }
 
     // ---------- releasing a file before a metadata write (ADR 0007 §9.1, T89) ----------

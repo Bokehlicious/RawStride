@@ -346,6 +346,14 @@ impl<B: Backend> ViewCore<B> {
         self.act("files", |s| s.set_files(files, current));
     }
 
+    /// As [`Self::set_files`], but the finished state of paths in `changed` is released as if
+    /// they had left the list, so it is made again from disk (ADR 0029 §2.3.2, T423).
+    /// Zoom, centre, direction and display mode are kept. Used when files of the list were
+    /// written again on disk (T424).
+    pub fn set_files_reloading(&self, files: Vec<PathBuf>, current: usize, changed: Vec<PathBuf>) {
+        self.act("files", |s| s.set_files_reloading(files, current, &changed));
+    }
+
     /// Makes image `pos` current (clamped to the folder).
     pub fn go(&self, pos: usize) {
         self.act("go", |s| s.go(pos));
