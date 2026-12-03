@@ -1612,6 +1612,8 @@ struct CompareOpen {
     held_size_known: bool,
     /// The resolved path last given to the second core, which may be an export (T421).
     held_shown_path: Option<PathBuf>,
+    /// The modification time of the export last given to the second core (T424).
+    held_shown_modified: Option<SystemTime>,
     /// The unresolved path in the last drawn held frame, for resetting the other side's steps.
     last_held_path: Option<PathBuf>,
     /// White balance mode in the held side's last drawn frame.
@@ -2236,6 +2238,8 @@ struct Loupe {
     last_frame_status: Status,
     /// The paths last given to the preview's view core, including shown exports (T421).
     shown_files: Vec<PathBuf>,
+    /// Modification times of the exports in `shown_files` (ADR 0029 §2.3.2, T424).
+    shown_export_times: HashMap<PathBuf, Option<SystemTime>>,
     /// The unresolved path, source and manual steps in the last drawn current frame (T335).
     last_preview_path: Option<PathBuf>,
     last_preview_source: Option<Source>,
@@ -3660,6 +3664,7 @@ impl Loupe {
     fn open_loupe_core(&mut self, files: &[PathBuf]) {
         let Some(tab) = self.tabs.active() else {
             self.shown_files.clear();
+            self.shown_export_times.clear();
             self.core.open_folder(Vec::new());
             return;
         };
@@ -3669,7 +3674,7 @@ impl Loupe {
             .filter_map(|&index| files.get(index).cloned())
             .collect();
         let position = tab.position().unwrap_or(0);
-        self.shown_files = self.preview_paths(paths);
+        (self.shown_files, self.shown_export_times) = self.preview_paths(paths);
         self.core.open_folder(self.shown_files.clone());
         self.core.go(position);
     }
@@ -3684,7 +3689,7 @@ impl Loupe {
         self.sync_visible_preview(true)
     }
 
-    /// Export updates only revisit an unchanged list when the current position changed.
+    /// Export updates revisit the list when an export was rewritten or the current position changed.
     fn sync_visible_preview(&mut self, go_if_unchanged: bool) -> Option<usize> {
         let (mode, position) = self.tabs.active().map(|tab| (tab.mode, tab.position()))?;
         if mode != ViewMode::Loupe {
@@ -3694,6 +3699,7 @@ impl Loupe {
             if self.active_search_waiting() {
                 if !self.shown_files.is_empty() {
                     self.shown_files.clear();
+                    self.shown_export_times.clear();
                     self.core.set_files(Vec::new(), 0);
                 }
                 return None;
@@ -3708,10 +3714,13 @@ impl Loupe {
                     .iter()
                     .filter_map(|&index| files.get(index).cloned())
                     .collect();
-                let paths = self.preview_paths(paths);
-                if paths != self.shown_files {
+                let (paths, times) = self.preview_paths(paths);
+                let changed = rewritten_exports(&self.shown_export_times, &times);
+                if paths != self.shown_files || !changed.is_empty() {
                     self.shown_files = paths;
-                    self.core.set_files(self.shown_files.clone(), position);
+                    self.shown_export_times = times;
+                    self.core
+                        .set_files_reloading(self.shown_files.clone(), position, changed);
                 } else if go_if_unchanged {
                     self.core.go(position);
                 }
@@ -3966,46 +3975,53 @@ impl Loupe {
         })
     }
 
-    /// The export path, relative name and program shown for an original (ADR 0029 §2.3.2,
-    /// P-Q30, T421).
-    fn shown_export(&mut self, original: &Path) -> Option<(PathBuf, PathBuf, String)> {
+    /// The shown export's path, relative name, program and modification time
+    /// (ADR 0029 §2.3.2, P-Q30, T421, T424).
+    fn shown_export(
+        &mut self,
+        original: &Path,
+    ) -> Option<(PathBuf, PathBuf, String, Option<SystemTime>)> {
         if !self.show_export {
             return None;
         }
         let matches = self.image_edits(original);
         let matched = first_export(&matches)?;
-        let relative = &matched.export.as_ref()?.relative;
+        let export = matched.export.as_ref()?;
         Some((
-            export_path(original, relative),
-            relative.clone(),
+            export_path(original, &export.relative),
+            export.relative.clone(),
             matched.program.clone(),
+            export.modified,
         ))
     }
 
     /// Maps the active tab's resolved originals in one pass using its cached folder names.
-    fn preview_paths(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    fn preview_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+    ) -> (Vec<PathBuf>, HashMap<PathBuf, Option<SystemTime>>) {
         if !self.show_export || !self.profiles_active() {
-            return paths;
+            return (paths, HashMap::new());
         }
         let Some(folder) = paths.first().and_then(|path| path.parent()) else {
-            return paths;
+            return (paths, HashMap::new());
         };
         let (index, read_anew) = self.editor_files_index(folder);
         let Some((folder_key, files)) = self.editor_files.get(index) else {
-            return paths;
+            return (paths, HashMap::new());
         };
         if read_anew {
             self.editor_files_read.insert(folder_key.clone());
         }
         let programs = &self.settings.external_programs;
-        shown_paths(paths, |original| {
+        shown_paths_with_export_times(paths, |original| {
             let name = original.file_name()?.to_str()?;
             let matches = confirmed_matches(image_matches(name, programs, files), name, |found| {
                 self.metadata
                     .preserved(&export_path(original, &found.relative))
             });
             let export = first_export(&matches)?.export.as_ref()?;
-            Some(export_path(original, &export.relative))
+            Some((export_path(original, &export.relative), export.modified))
         })
     }
 
@@ -5193,6 +5209,7 @@ impl Loupe {
         } else {
             self.show_export = false;
             self.shown_files.clear();
+            self.shown_export_times.clear();
             self.core.open_folder(Vec::new());
         }
         self.message = if self
@@ -5330,6 +5347,7 @@ impl Loupe {
                 self.show_export = false;
                 self.exposure.pick_event(PickEvent::LeftPreview);
                 self.shown_files.clear();
+                self.shown_export_times.clear();
                 self.core.open_folder(Vec::new());
                 self.thumb_worker.resume();
             }
@@ -8065,6 +8083,7 @@ impl Loupe {
             view_sent: None,
             held_size_known: false,
             held_shown_path: None,
+            held_shown_modified: None,
             last_held_path: None,
             last_white_balance_mode: WbMode::Shot,
         });
@@ -8106,21 +8125,27 @@ impl Loupe {
     }
 
     /// Gives the second view core the held image, `held` as the tab names it: the path is
-    /// resolved as the first core's are (`resolve_paths`). A changed path needs the locked view
-    /// again once its size is known.
+    /// resolved as the first core's are (`resolve_paths`). A changed path or rewritten export
+    /// needs the locked view again once its size is known.
     fn hold_in_second_core(&mut self, held: &Path) {
         let cwd = std::env::current_dir().ok();
         let original = metadata_key(held, cwd.as_deref());
-        let path = self
+        let (path, modified) = self
             .shown_export(&original)
-            .map_or(original, |(path, _, _)| path);
+            .map_or((original, None), |(path, _, _, modified)| (path, modified));
         let Some(open) = &mut self.compare else {
             return;
         };
         if open.held_shown_path.as_ref() != Some(&path) {
             open.held_size_known = false;
             open.held_shown_path = Some(path.clone());
+            open.held_shown_modified = modified;
             self.second_core.set_files(vec![path], 0);
+        } else if open.held_shown_modified != modified {
+            open.held_size_known = false;
+            open.held_shown_modified = modified;
+            self.second_core
+                .set_files_reloading(vec![path.clone()], 0, vec![path]);
         }
     }
 
@@ -12147,7 +12172,7 @@ impl Loupe {
         if self.show_export && frame.path.is_some() {
             let export = original.as_deref().and_then(|path| self.shown_export(path));
             parts.push(match export {
-                Some((_, relative, program)) => export_shown_text(&relative, &program),
+                Some((_, relative, program, _)) => export_shown_text(&relative, &program),
                 None => no_export_text(),
             });
         }
@@ -14475,6 +14500,34 @@ fn shown_paths(
     paths
         .into_iter()
         .map(|path| export_of(&path).unwrap_or(path))
+        .collect()
+}
+
+fn shown_paths_with_export_times(
+    paths: Vec<PathBuf>,
+    mut export_of: impl FnMut(&Path) -> Option<(PathBuf, Option<SystemTime>)>,
+) -> (Vec<PathBuf>, HashMap<PathBuf, Option<SystemTime>>) {
+    let mut times = HashMap::new();
+    let paths = shown_paths(paths, |original| {
+        let (path, modified) = export_of(original)?;
+        times.insert(path.clone(), modified);
+        Some(path)
+    });
+    (paths, times)
+}
+
+/// Exports present in both lists whose modification time changed (T424).
+fn rewritten_exports(
+    given: &HashMap<PathBuf, Option<SystemTime>>,
+    now: &HashMap<PathBuf, Option<SystemTime>>,
+) -> Vec<PathBuf> {
+    given
+        .iter()
+        .filter_map(|(path, before)| {
+            now.get(path)
+                .filter(|&after| after != before)
+                .map(|_| path.clone())
+        })
         .collect()
 }
 
@@ -17850,6 +17903,7 @@ fn run(options: Options) -> Result<(), String> {
                 last_ratings_ready: false,
                 last_frame_status: Status::Empty,
                 shown_files: Vec::new(),
+                shown_export_times: HashMap::new(),
                 last_preview_path: None,
                 last_preview_source: None,
                 last_white_balance: WhiteBalanceState::off(),
@@ -17923,6 +17977,65 @@ mod tests {
         assert_eq!(
             paths,
             ["one.jpg", "two.arw", "three.jpg"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn shown_paths_record_modification_times_only_under_export_paths() {
+        use super::{HashMap, Path, PathBuf, SystemTime, shown_paths_with_export_times};
+
+        let originals = ["one.arw", "two.arw", "three.arw"].map(PathBuf::from);
+        let (paths, times) = shown_paths_with_export_times(originals.to_vec(), |original| {
+            if original == Path::new("one.arw") {
+                Some((original.with_extension("jpg"), Some(SystemTime::UNIX_EPOCH)))
+            } else if original == Path::new("three.arw") {
+                Some((original.with_extension("jpg"), None))
+            } else {
+                None
+            }
+        });
+
+        assert_eq!(
+            paths,
+            ["one.jpg", "two.arw", "three.jpg"].map(PathBuf::from)
+        );
+        assert_eq!(
+            times,
+            HashMap::from([
+                (PathBuf::from("one.jpg"), Some(SystemTime::UNIX_EPOCH)),
+                (PathBuf::from("three.jpg"), None),
+            ])
+        );
+    }
+
+    #[test]
+    fn rewritten_exports_reports_only_shared_paths_with_different_times() {
+        use super::{Duration, HashMap, HashSet, PathBuf, SystemTime, rewritten_exports};
+
+        let earlier = Some(SystemTime::UNIX_EPOCH);
+        let later = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+        let given = HashMap::from([
+            (PathBuf::from("rewritten.jpg"), earlier),
+            (PathBuf::from("same.jpg"), earlier),
+            (PathBuf::from("gained-time.jpg"), None),
+            (PathBuf::from("lost-time.jpg"), earlier),
+            (PathBuf::from("no-time.jpg"), None),
+            (PathBuf::from("removed.jpg"), earlier),
+        ]);
+        let now = HashMap::from([
+            (PathBuf::from("rewritten.jpg"), later),
+            (PathBuf::from("same.jpg"), earlier),
+            (PathBuf::from("gained-time.jpg"), later),
+            (PathBuf::from("lost-time.jpg"), None),
+            (PathBuf::from("no-time.jpg"), None),
+            (PathBuf::from("added.jpg"), later),
+        ]);
+
+        assert_eq!(
+            rewritten_exports(&given, &now)
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            HashSet::from(["rewritten.jpg", "gained-time.jpg", "lost-time.jpg"].map(PathBuf::from))
         );
     }
 

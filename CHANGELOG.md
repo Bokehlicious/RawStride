@@ -38,6 +38,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Between 50 % and 100 %, an image only somewhat larger than the screen (for example a small TIFF)
   now drags smoothly after its first drag or after the view has stood still for a second, instead
   of standing still at every drag until the mouse pauses.
+- With Show Export on, the preview and the compare show an export written again under the same
+  name within a few seconds, keeping the zoom, instead of its old picture until Reload Folder.
 
 ## [0.9.0] - 2026-12-01
 

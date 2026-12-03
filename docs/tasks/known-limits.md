@@ -552,6 +552,14 @@ only if it is seen in use.)
   neighbours' renders under way are stopped, until the export is made again from disk. The old
   picture is not kept on screen meanwhile. A task only if it is seen in use (the hand check after
   T424).
+- *An export written again that the preview does not follow* (T424, 2026-12-03): the preview and
+  the compare's held side make an export again only when Show Export is on and its modification
+  time read at a watch event differs. Not followed: an export's own entry with Show Exports as
+  Own Images on and Show Export off (it keeps its old picture until Reload Folder); a rewrite that
+  keeps its write time. An export in a subfolder of the image folder (`Exports\{base}.jpg`) is
+  not watched, so it is followed only at the image folder's next watch event or at Reload Folder.
+  If a watch event during the write already read the final time, the half-written picture (or the
+  preview's ordinary error) stays until Reload Folder. A task only if it is seen in use.
 
 ## LibRaw (`pw-libraw`)
 
