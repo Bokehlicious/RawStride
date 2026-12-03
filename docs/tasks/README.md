@@ -123,7 +123,10 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
   The task's Rules also forbid `git commit`, `add`, `stash`, `reset` and `checkout` and new
   branches (rule 8). The reviewer runs `.\tools\check.ps1` (Codex's own run may fail in its
   sandbox, for example ExifTool not starting), reviews the diff and commits; the reviewer also
-  updates `docs/test-inventory.md`, which the task tells Codex not to touch.
+  updates `docs/test-inventory.md`, which the task tells Codex not to touch. **Codex's sandbox
+  (owner, 2026-12-03, seen in T384, T417, T418 and T424):** in it ExifTool does not start and
+  `cargo audit` cannot take its lock, so `check.ps1` fails there; Codex runs it outside the sandbox
+  with `LC_ALL`, `LC_CTYPE` and `LANG` set to `C` for the process, and says so in its log row.
 - **Chains:** a split step is written as a chain at once (for example T146 → T147 → T148), the later
   tasks "Blocked: waits for T146" until the one before is Done. The step's row in `plans/` names
   the whole chain. Writing the last task's file first is how a gap is found before code is written

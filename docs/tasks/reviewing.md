@@ -11,10 +11,10 @@ and what was done in `git log`.
 
 ## 1. Talking with the owner
 - The owner does not program. Answer in Swedish, briefly, and run git for the owner.
-- When a task or review is committed, when the next request is a different track (a new ADR
-  step, tooling, an analysis), or when the conversation has grown long, say so unasked at the end
-  of the answer: a good time to start a new session, with a short start text (what to read:
-  `README.md`, the plan in `plans/`).
+- When the next request is a different track (a new ADR step, tooling, an analysis), or when the
+  conversation has grown long, say so unasked at the end of the answer: a good time to start a
+  new session, with a short start text (what to read: `README.md`, the plan in `plans/`). Not
+  after every committed task within a chain (owner, 2026-12-03).
 - When the owner approves all of an ADR's remaining proposals, the ADR is approved: mark it
   accepted in the same change and say so. If something still needs a separate decision, say
   exactly what first (owner, 2026-11-11).
@@ -37,6 +37,16 @@ and what was done in `git log`.
 - Unblocking the next task of a chain is not setting it Open: check its log for "Cold read:"
   (and "Chain review:" in a chain's first task) first; if missing, do it, and set Open only after
   the text is fixed (owner, 2026-11-22).
+- **The next task is opened without asking** (owner, 2026-12-03): at a task's Done, the reviewer
+  sets the next task of its chain Open in the same commit when it waited only for that task and
+  its log has "Cold read:" (and "Chain review:" where one is needed). The answer then ends with
+  which task is next and its model, not with a question. The reviewer asks only about what is the
+  owner's: a decision, a hand check, a push, a subagent beyond the cold read, or the next ADR
+  part's questions.
+- **A failed hand-check point is reproduced before a task is written** (owner, 2026-12-03, after
+  T422, where the cause was an export's name and a remade folder, not the code): the reviewer
+  first asks for the file names, the folder and the steps, tries it on copies, and writes a task
+  only when the fault is seen or the cause is in the code.
 - A commit that changes documents only (ADRs, tasks, backlog) needs no `check.ps1`. Before it,
   search the staged diff for what `check.ps1`'s personal-data step refuses (`AGENTS.md` §2):
   `git diff --staged | grep -inE '[a-z]:[\\/]+users[\\/]+[a-z0-9._-]|/[a-z]/users/[a-z0-9._-]|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}'`.
