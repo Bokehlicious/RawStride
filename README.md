@@ -48,6 +48,9 @@ Folder and crate names (`pw-*`) keep the old name for now.
 - **Metadata templates:** fill in and save templates as XMP files, load and save them from the
   metadata window, and apply them to the marked images from the right-click menu or to every
   image of an import; text fields can hold variables such as `{date}` and `{name}`.
+- **Editor profiles:** see which images have been edited or exported in another program (a
+  profile for DxO PhotoLab is built in), with the exports kept under their original, and switch
+  the preview between an original and its export.
 - **Settings:** choose which sections and fields the metadata window shows and in which order,
   and change the keyboard shortcuts.
 
@@ -63,8 +66,6 @@ Panasonic (RW2), Fujifilm (RAF) and DNG files.
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **Editor profiles:** see which images have been edited in another program, and step between an
-  original and its export.
 - **A catalog across folders:** search all indexed images, including folders on drives that are
   not connected.
 - **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to

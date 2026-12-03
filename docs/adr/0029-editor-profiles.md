@@ -16,6 +16,8 @@
     confirmation, the hidden exports and the switch in the preview are described in §2.3.2.
     Written as T417 → T418 → T419 → T420 → T421 (2026-12-03); P-Q33 answered by the owner the
     same day, after the chain review.
+  - **Done (2026-12-03):** P1–P4 hand-checked and approved by the owner; P4's last point (the
+    preview following a new export) passed after T422, which found no fault in the code.
 - Date: 2026-11-19
 - Related:
   - ADR 0019 (opening images in another program): the program list (§2.1) that this ADR extends,
