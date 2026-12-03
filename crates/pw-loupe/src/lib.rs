@@ -217,14 +217,15 @@ pub use shell::{
     text_pairs, visuals,
 };
 pub use shell_text::{
-    AboutText, KeyPageGroup, SettingsText, ShellText, about_text, command_text, exiftool_message,
-    external_program_limit_text, fallback_text, folder_changed_text, folder_gone_text,
-    key_action_text, key_group_text, key_page_groups, key_refusal_text, key_text,
-    keys_save_error_text, mark_colour_name, menu_text, no_images_text, open_error_text,
-    path_resolution_error_text, pattern_error_text, prune_error_text, recovery_text,
-    removed_by_another_program_text, settings_save_error_text, settings_text, shell_text,
-    sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text, sorting_text,
-    status_line_text, submenu_text, theme_text, thumb_button_hover_text, window_title,
+    AboutText, KeyPageGroup, SettingsText, ShellText, about_text, command_text,
+    edit_marks_hover_text, exiftool_message, external_program_limit_text, fallback_text,
+    folder_changed_text, folder_gone_text, key_action_text, key_group_text, key_page_groups,
+    key_refusal_text, key_text, keys_save_error_text, mark_colour_name, menu_text, no_images_text,
+    open_error_text, path_resolution_error_text, pattern_error_text, prune_error_text,
+    recovery_text, removed_by_another_program_text, settings_save_error_text, settings_text,
+    shell_text, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
+    sorting_text, status_line_text, submenu_text, theme_text, thumb_button_hover_text,
+    window_title,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
@@ -233,7 +234,9 @@ pub use sort::{
 pub use style_lab::{LabValues, apply_shapes, current, image_area_from, palette_from};
 #[cfg(debug_assertions)]
 pub use style_lab::{set, values_text};
-pub use tabs::{SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_folder};
+pub use tabs::{
+    SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder, same_folder,
+};
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks, pending_writes,
 };

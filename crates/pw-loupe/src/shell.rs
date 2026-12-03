@@ -489,6 +489,10 @@ pub mod image_area {
     /// Text drawn on the background or a cell (file names, "ingen förhandsvisning", the loupe's
     /// centre texts).
     pub const TEXT: Color32 = Color32::from_gray(0xbe);
+    /// Edit marks on a label bar without a label colour (T415).
+    pub const EDIT_MARK: Color32 = TEXT;
+    /// An export older than its edit, also indicated by "!" (ADR 0029 P-Q20, T415).
+    pub const EDIT_MARK_OLD: Color32 = Color32::from_rgb(0xf0, 0xa0, 0x30);
     /// A dimmed text on the dark plate of the preview's row of adjustment marks (a paused
     /// adjustment; ADR 0027 W2-Q5, T314). The theme's `weak_text` is too dark on the black plate
     /// in the Light theme.
@@ -749,6 +753,8 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
     let hovered = image_area::THUMB_BUTTON_DISC_HOVERED;
     let (white, black, cell) = (Color32::WHITE, Color32::BLACK, image_area::CELL);
     let cell_hovered = image_area::CELL_HOVERED;
+    let background = image_area::BACKGROUND;
+    let marked_background = over(image_area::MARKED_FILL, background);
     vec![
         ("accent on panel", p.accent, p.panel),
         ("accent on a card", p.accent, p.card),
@@ -778,6 +784,26 @@ pub fn non_text_pairs(theme: Theme) -> Vec<(&'static str, Color32, Color32)> {
             "current cell frame on a thumbnail cell under the pointer",
             image_area::MARKED,
             cell_hovered,
+        ),
+        (
+            "edit mark on the background",
+            image_area::EDIT_MARK,
+            background,
+        ),
+        (
+            "edit mark on a marked cell",
+            image_area::EDIT_MARK,
+            marked_background,
+        ),
+        (
+            "old export mark on the background",
+            image_area::EDIT_MARK_OLD,
+            background,
+        ),
+        (
+            "old export mark on a marked cell",
+            image_area::EDIT_MARK_OLD,
+            marked_background,
         ),
         // The buttons on a thumbnail (ADR 0017 §2.8, U15-Q6, T245): the symbol on its disc over
         // a white image, a black image, the empty cell and the empty cell under the pointer, and
@@ -1028,6 +1054,8 @@ pub enum Command {
     /// "Buttons on Thumbnails" on ↔ off: the four buttons on a thumbnail in the contact sheet
     /// (View menu, a check item, no key; ADR 0017 §2.8, U15-Q7, T245).
     ThumbnailButtons,
+    /// Show or hide edit marks in the contact sheet and filmstrip (ADR 0029 P-Q25, T415).
+    EditMarks,
     Theme(Theme),
     /// Sort every tab by a key (View ▸ Sort By and the command bar's drop-down; ADR 0017 U14,
     /// T138).
@@ -1401,6 +1429,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::ToggleInfo, plain(Key::I)),
             item(Command::Fullscreen, plain(Key::F11)),
             item(Command::ThumbnailButtons, None),
+            item(Command::EditMarks, None),
             MenuEntry::Separator,
             MenuEntry::Submenu(SubmenuKind::Theme, THEME_ITEMS),
         ],
@@ -2328,6 +2357,54 @@ mod tests {
         for entry in IMAGE_CONTEXT_MENU {
             if let MenuEntry::Item(menu_item) = entry {
                 assert_ne!(menu_item.command, Command::ThumbnailButtons);
+            }
+        }
+    }
+
+    #[test]
+    fn edit_marks_follow_thumbnail_buttons_in_the_view_menu() {
+        let view = MENUS
+            .iter()
+            .find(|menu| menu.kind == MenuKind::View)
+            .unwrap();
+        assert!(view.entries.windows(2).any(|entries| {
+            entries
+                == [
+                    item(Command::ThumbnailButtons, None),
+                    item(Command::EditMarks, None),
+                ]
+        }));
+        assert_eq!(Command::EditMarks.acts_in(), Where::Both);
+        assert!(!IMAGE_CONTEXT_MENU.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item(menu_item) if menu_item.command == Command::EditMarks)
+        }));
+    }
+
+    #[test]
+    fn edit_marks_have_contrast_pairs_for_both_themes() {
+        let background = image_area::BACKGROUND;
+        let marked = over(image_area::MARKED_FILL, background);
+        for theme in THEMES {
+            let pairs = non_text_pairs(theme);
+            for pair in [
+                (
+                    "edit mark on the background",
+                    image_area::EDIT_MARK,
+                    background,
+                ),
+                ("edit mark on a marked cell", image_area::EDIT_MARK, marked),
+                (
+                    "old export mark on the background",
+                    image_area::EDIT_MARK_OLD,
+                    background,
+                ),
+                (
+                    "old export mark on a marked cell",
+                    image_area::EDIT_MARK_OLD,
+                    marked,
+                ),
+            ] {
+                assert!(pairs.contains(&pair), "{theme:?}: {pair:?}");
             }
         }
     }

@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T415](T415-edit-marks-on-thumbnails.md) | Editor profiles: the edit marks on the thumbnails | Open | Opus |
 | [T416](T416-inspector-edits-section.md) | Editor profiles: the inspector's section Edits | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)

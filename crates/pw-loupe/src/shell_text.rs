@@ -14,6 +14,7 @@ use pw_metadata::{MIN_EXIFTOOL_VERSION, ToolVersion};
 use pw_viewcore::Channel;
 
 use crate::clipping::MarkColour;
+use crate::editor_files::EditMarks;
 use crate::editor_profile::PatternError;
 use crate::external_text::{open_in_another_text, program_number_text};
 use crate::keymap::{KeyAction, KeyGroup, KeyRefusal};
@@ -765,6 +766,7 @@ pub fn command_text(command: Command) -> String {
         Command::LeftColumn => "Left Column".to_owned(),
         Command::Fullscreen => "Full Screen".to_owned(),
         Command::ThumbnailButtons => "Buttons on Thumbnails".to_owned(),
+        Command::EditMarks => "Edit Marks on Thumbnails".to_owned(),
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
@@ -773,6 +775,18 @@ pub fn command_text(command: Command) -> String {
         Command::ApplyTemplate(_) => "Apply Template".to_owned(),
         Command::ApplyTemplateFile => "Choose File…".to_owned(),
     }
+}
+
+/// The hover text of the edit marks on a thumbnail (ADR 0029 §2.3.1, T415).
+pub fn edit_marks_hover_text(marks: EditMarks) -> String {
+    match (marks.edited, marks.exported, marks.export_older) {
+        (true, true, true) => "Edited and exported; the export is older than the edit.",
+        (true, true, false) => "Edited and exported.",
+        (true, false, _) => "Edited: an edit file lies beside the image.",
+        (false, true, _) => "Exported: an export of the image was found.",
+        (false, false, _) => "",
+    }
+    .to_owned()
 }
 
 /// The hover text of a button on a thumbnail in the contact sheet (ADR 0017 §2.8, T245): the
@@ -825,6 +839,42 @@ pub fn key_text(chord: KeyChord) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edit_marks_have_english_menu_and_hover_texts() {
+        assert_eq!(command_text(Command::EditMarks), "Edit Marks on Thumbnails");
+        for (edited, exported, export_older, expected) in [
+            (
+                true,
+                false,
+                false,
+                "Edited: an edit file lies beside the image.",
+            ),
+            (
+                false,
+                true,
+                false,
+                "Exported: an export of the image was found.",
+            ),
+            (true, true, false, "Edited and exported."),
+            (
+                true,
+                true,
+                true,
+                "Edited and exported; the export is older than the edit.",
+            ),
+            (false, false, false, ""),
+        ] {
+            assert_eq!(
+                edit_marks_hover_text(EditMarks {
+                    edited,
+                    exported,
+                    export_older
+                }),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn mark_colour_choices_have_english_labels_and_names() {
         assert_eq!(
@@ -1005,6 +1055,7 @@ mod tests {
                 "Inspector",
                 "Full Screen",
                 "Buttons on Thumbnails",
+                "Edit Marks on Thumbnails",
                 "Dark",
                 "Light",
                 "About RawStride…",
@@ -1094,6 +1145,7 @@ mod tests {
             None,
             Some("I"),
             Some("F11"),
+            None,
             None,
             None,
             None,

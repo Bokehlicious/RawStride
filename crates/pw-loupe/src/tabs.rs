@@ -572,7 +572,12 @@ fn same_drive(letter: char, drive: &str) -> bool {
 pub fn same_folder_lexically(a: &Path, b: &Path) -> bool {
     let a = std::path::absolute(a).unwrap_or_else(|_| a.to_path_buf());
     let b = std::path::absolute(b).unwrap_or_else(|_| b.to_path_buf());
-    path_starts_with(&a, &b) && path_starts_with(&b, &a)
+    same_absolute_folder(&a, &b)
+}
+
+/// Whether two already absolute paths name the same folder, compared lexically (T415).
+pub fn same_absolute_folder(a: &Path, b: &Path) -> bool {
+    path_starts_with(a, b) && path_starts_with(b, a)
 }
 
 /// Whether `path` is `root` or inside it, compared as `path_starts_with` does (component by
@@ -953,6 +958,21 @@ mod tests {
         assert_eq!(tabs.tabs().len(), 2);
         assert_eq!(tabs.active_index(), 0);
         assert_eq!(tabs.tabs()[0].folder, Some(again));
+    }
+
+    #[test]
+    fn absolute_folder_comparison_accepts_other_spellings_but_excludes_subfolders() {
+        let folder = std::env::temp_dir().join("pw-loupe-t415").join("Photos");
+        let trailing = PathBuf::from(format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR));
+        assert!(same_absolute_folder(&folder, &trailing));
+        #[cfg(windows)]
+        {
+            let uppercase = PathBuf::from(folder.to_string_lossy().to_ascii_uppercase());
+            assert!(same_absolute_folder(&folder, &uppercase));
+        }
+        let child = folder.join("Child");
+        assert!(!same_absolute_folder(&folder, &child));
+        assert!(!same_absolute_folder(&child, &folder));
     }
 
     /// The relative path is made from the current directory without changing it: changing the

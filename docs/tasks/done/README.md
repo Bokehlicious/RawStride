@@ -421,3 +421,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T412](T412-profile-section-in-settings.md) | Editor profiles: the profile section in the Settings window |
 | [T413](T413-editor-file-matching.md) | Editor profiles: the folder's names, the matching and the age rule |
 | [T414](T414-watcher-counts-edit-files.md) | Editor profiles: the folder watcher counts the edit files |
+| [T415](T415-edit-marks-on-thumbnails.md) | Editor profiles: the edit marks on the thumbnails |

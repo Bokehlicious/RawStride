@@ -1,4 +1,4 @@
-# T415. Editor profiles: the edit marks on the thumbnails — Open
+# T415. Editor profiles: the edit marks on the thumbnails — Done
 
 - **Why:** ADR 0029 step P3 (`docs/adr/0029-editor-profiles.md` §2.3, §2.3.1, P-Q5, P-Q20,
   P-Q21, P-Q23, P-Q25). With a profile active, a cell in the contact sheet and the filmstrip shows
@@ -24,7 +24,9 @@
      `item(Command::ThumbnailButtons, None)`; it acts in both views (`Where::Both`); it is not in
      `IMAGE_CONTEXT_MENU`. Every `match` over `Command` gets the new arm as `ThumbnailButtons`
      has it. If an existing test fixes the View menu's length or the entry after Buttons on
-     Thumbnails in a way the new item breaks, stop and report; do not change the test.
+     Thumbnails in a way the new item breaks, stop and report; do not change the test. Exception
+     (2026-12-03, after the first run): the two whole-menu lists in `shell_text.rs`' tests are
+     extended as named under Tests to add.
   3. **The colours** (`shell.rs`, `image_area`): `pub const EDIT_MARK: Color32 = TEXT;` (doc: the
      marks on the label bar without a label colour) and
      `pub const EDIT_MARK_OLD: Color32 = Color32::from_rgb(0xf0, 0xa0, 0x30);` (doc: the export
@@ -145,7 +147,11 @@
     both views, is not in `IMAGE_CONTEXT_MENU`; the new contrast pairs are in `non_text_pairs`
     for both themes and pass (the existing contrast test covers them once they are listed);
   - `shell_text.rs`: the menu text, and `edit_marks_hover_text` for the four cases and the empty
-    one;
+    one. Two existing tests list every menu item in order and are extended by exactly one entry
+    each, nothing else changed (as T245 did for Buttons on Thumbnails):
+    `every_menu_item_text_in_menu_order` gets `"Edit Marks on Thumbnails"` right after
+    `"Buttons on Thumbnails"`, and `every_menu_key_text_in_menu_order` one more `None` at the
+    same place (the new item has no key);
   - `main.rs`: a test of `forget_editor_files`' rule through a free function it uses,
     `fn without_folder(entries: &mut Vec<(PathBuf, EditorFiles)>, folder: &Path)` (removes the
     entries `same_folder` as `folder`, keeps the others), with two folders and a spelling that
@@ -173,3 +179,7 @@
 | 2026-12-03 | Blocked | Cold read: `lib.rs` added (`shell_text` is private); four existing settings tests named as extended (three `ends_with` checks after `thumbnail_buttons`, `changed_shell()`); the forgetting placed where `self` is free (`relist_folder_tabs` before `rating_of`, through `without_folder` on the field; `open` only on `Ok`); `same_folder_lexically` for the per-frame lookup; the filmstrip's `response` cloned; the marks 8 points from the pill's end, the "!" sized, left out when the stars leave no room. Contrast computed: `EDIT_MARK_OLD` 8.6:1 on the background, 6.5:1 on a marked cell. Accepted: the names are read again on the UI thread after each watch event (one listing, as `list_folder`). Opus kept. Waits for T414 |
 | 2026-12-03 | Blocked | After the chain review (T413's log): the names also forgotten in `replace_tab_files` (RawStride's own moves and deletes) and the import's `Fill` arm, so they follow without the watcher; the folder stored absolute and found with a new `same_absolute_folder` in `tabs.rs` (added to the files), so a frame does no disk access and no repeated `absolute` per entry. Waits for T414 |
 | 2026-12-03 | Open | T414 Done (ac190e8); its `set_suffixes` after Settings Save is the place point 6 names. Cold read and chain review above (chain review in T413's log); the anchors checked again: `main.rs` lines 3843, 3855, 3903, 4261, 4371, 4953, 5357, 8332, 8697, 8741, 9872, 9977, 15042 (`paint_rating_glyphs` returns the width); `settings.rs` 1569, 1719, 2904, 3581, 3965; `shell.rs` the View menu test checks only the entry after Full Screen; `EditMarks` has `edited`, `exported`, `export_older` and `any()`; `same_absolute_folder` and `edit_marks_hover_text` do not exist yet. `lib.rs` line numbers updated (219, 236) |
+| 2026-12-03 | Open | Implemented T415. All ten new tests passed. The two existing `shell_text::tests::every_menu_item_text_in_menu_order` and `shell_text::tests::every_menu_key_text_in_menu_order` tests fail because their expected View menu entries omit the new item and its empty shortcut. Stopped as instructed in point 2 with both tests unchanged. Formatting, personal data, audit and clippy passed. Mode: ordinary. PW_TESTDATA: set. Tested state: HEAD fbbf815b6ffac15474bd01a87612056aa15dee76. Tested state: files ac935ed9ff13c2d577502ef1487e6236dd6ecfdc0d4a0dd0d23559bf1b633c32. Tested state: unchanged during the run. |
+| 2026-12-03 | Open | Reviewer: the agent stopped correctly. The two tests list the whole menu in order, so a new item needs one entry in each; the anchor check before Open missed them. Point 2 and Tests to add now allow exactly those two entries (`"Edit Marks on Thumbnails"` after `"Buttons on Thumbnails"`, one `None` at the same place in the key list). Next: the agent adds them and runs `.\tools\check.ps1` again |
+| 2026-12-03 | Ready for review | Added the two approved expected menu entries in shell_text.rs. The ordinary check passed all five steps: 3345 passed, 122 ignored, 0 failed. Mode: ordinary. PW_TESTDATA: set. Tested state: HEAD fbbf815b6ffac15474bd01a87612056aa15dee76. Tested state: files 7f520b5945b0ece9a3a3e933c9a0b35f8bbdc02de9b8b7d66164a5b93481e776. Tested state: unchanged during the run. The owner's hand check is in T416. |
+| 2026-12-03 | Done | Review: points 1–9 and every test as written (ten new tests; the two whole-menu lists extended by one entry each, as allowed). The setting on by default, written after `thumbnail_buttons`; `EditMarks` after Buttons on Thumbnails, both views, not in the right-click menu; the four contrast pairs listed; the hover texts one sentence each in `shell_text.rs`, glossary row added. The names: stored absolute, found with `same_absolute_folder` (no disk access per frame), a failed read pushes its empty entry, forgotten at every place point 6 names (`open` only on `Ok`, `relist_folder_tabs` and `replace_tab_files` through the field before `rating_of`), cleared after Settings Save; no new clone per frame (`draw_grid`'s tab and the filmstrip's cells were cloned before T415). The marks 8 points from the pill's end, left out when the stars leave no room, `LABEL_TEXT` on a label pill, the name cut 3 points before them, the tooltip only over the marks' rectangle. Accepted deviation: `follow_tab_folders` compares a new field `open_editor_folders` (every open tab's folder) instead of the watched set, so a closed tab's names are dropped also when its folder had no watch (an ejecting drive). Not blocking: `EDIT_MARKS` has no doc comment of its own; an existing settings test's comment reworded to "The two lines are next to each other". `git diff --stat` only the named files. `docs/test-inventory.md` 3335 → 3345, `pw-loupe` row 1877 → 1887. Reviewer's `.\tools\check.ps1`: Mode: ordinary; PW_TESTDATA: set; Tested state: HEAD fbbf815, files 7f520b59…, unchanged during the run; fmt, personal data, audit, test, clippy all OK, no `^warning` lines. Leftovers: none; the drawing, the tooltip and the following of the disk are in T416's hand check. Change log: one Added line |

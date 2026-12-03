@@ -17,6 +17,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Settings ▸ External Programs shows each program's Edit File and Export rules, with the reason
   under a rule that is not valid (Save stays greyed until it is fixed), and a button that fills in
   the DxO PhotoLab profile.
+- With an editor profile set, a thumbnail in the contact sheet and the filmstrip shows whether its
+  image is edited, exported, or has an export older than its edit, with an explanation when the
+  pointer is over the marks. The marks follow new edit files in an open folder, and View ▸ Edit
+  Marks on Thumbnails turns them off.
 
 ### Fixed
 

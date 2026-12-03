@@ -111,6 +111,10 @@ use pw_loupe::{
     deletes_failed_text, image_partners, no_rejected_text, plan_delete, ratings_not_ready_text,
     refuse_unrejected_partners, rejected_images, same_path,
 };
+use pw_loupe::{
+    EditMarks, EditorFiles, ProfileMatch, edit_marks, edit_marks_hover_text, image_matches,
+    read_editor_files, same_absolute_folder,
+};
 use pw_loupe::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
 use pw_loupe::{
     ExposureButton, ExposureKeys, FixedKey, KeyAction, KeyChord, KeyMap, KeyView,
@@ -2269,6 +2273,11 @@ struct Loupe {
     folder_watcher: FolderWatcher,
     /// The last set of folders given to `folder_watcher`.
     watched_folders: Vec<PathBuf>,
+    /// The last set of open tab folders, including those without a watch (T415).
+    open_editor_folders: Vec<PathBuf>,
+    /// The names in each open tab's folder, read on first use and forgotten when the folder
+    /// may have changed (ADR 0029 §2.3.1, T415).
+    editor_files: Vec<(PathBuf, EditorFiles)>,
     /// The drive (`"E:"`) an import started with "Eject" will eject, while that import runs: no
     /// folder on it is watched, so no watch keeps the card busy (T248).
     ejecting_drive: Option<String>,
@@ -2918,6 +2927,8 @@ impl Loupe {
             self.settings_window = None;
             self.close_key_page();
             self.save_settings_window(chosen);
+            // The editor profiles may have changed (T415).
+            self.editor_files.clear();
             self.folder_watcher
                 .set_suffixes(watched_suffixes(&self.settings.external_programs));
             if let Some(map) = keys {
@@ -3841,11 +3852,62 @@ impl Loupe {
     /// (ADR 0026 §3.2, T248), leaving out the drive of an import that will eject it. Does not
     /// wait.
     fn follow_tab_folders(&mut self) {
+        let open = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter_map(|tab| tab.folder.as_ref());
+        if open.clone().ne(self.open_editor_folders.iter()) {
+            self.open_editor_folders = open.cloned().collect();
+            // Closing a tab can remove a folder even when it had no watch (T415).
+            keep_open_folders(&mut self.editor_files, &self.open_editor_folders);
+        }
         let wanted = self.tabs.folders_to_watch(self.ejecting_drive.as_deref());
         if wanted != self.watched_folders {
             self.folder_watcher.set_folders(wanted.clone());
             self.watched_folders = wanted;
         }
+    }
+
+    fn profiles_active(&self) -> bool {
+        self.settings
+            .external_programs
+            .iter()
+            .any(|program| program.profile.is_active())
+    }
+
+    fn forget_editor_files(&mut self, folder: &Path) {
+        without_folder(&mut self.editor_files, folder);
+    }
+
+    fn image_edits(&mut self, path: &Path) -> Vec<ProfileMatch> {
+        if !self.profiles_active() {
+            return Vec::new();
+        }
+        let (Some(name), Some(folder)) = (
+            path.file_name().and_then(|name| name.to_str()),
+            path.parent(),
+        ) else {
+            return Vec::new();
+        };
+        let folder = if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        };
+        let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let programs = &self.settings.external_programs;
+        if let Some((_, files)) = self
+            .editor_files
+            .iter()
+            .find(|(known, _)| same_absolute_folder(known, &absolute))
+        {
+            return image_matches(name, programs, files);
+        }
+        let files = read_editor_files(folder, programs);
+        let matches = image_matches(name, programs, &files);
+        self.editor_files.push((absolute, files));
+        matches
     }
 
     /// Notes the folder watcher's events on the tabs they concern (T248): `Changed` and `Started`
@@ -3858,6 +3920,8 @@ impl Loupe {
                 // The watch started after the tab's listing: a file may have come in between
                 // (T249), so it counts as a change.
                 WatchEvent::Started(folder) | WatchEvent::Changed(folder) => {
+                    // A watch event can change the edit marks (T415).
+                    self.forget_editor_files(&folder);
                     self.tabs.note_changed_on_disk(&folder)
                 }
                 WatchEvent::Ended { folder, reason } => {
@@ -3901,6 +3965,8 @@ impl Loupe {
         let order = self.settings.shell.sort;
         let cwd = std::env::current_dir().ok();
         let listing = list_folder(&folder).map(|(files, _)| files);
+        // Refresh the edit marks after listing (T415).
+        self.forget_editor_files(&folder);
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         let pending = tab_pending(&self.metadata, cwd.as_deref());
         let tab = self.tabs.active_mut()?;
@@ -4259,6 +4325,8 @@ impl Loupe {
             let has_tab = self.tabs.index_of_folder(&group.folder).is_some();
             match placed_tabs(has_tab, group.first, make_active) {
                 PlacedTabs::Fill => {
+                    // The import can have placed edit files in this folder (T415).
+                    self.forget_editor_files(&group.folder);
                     self.fill_import_tabs(ctx, group);
                     if make_active
                         && !self.active_tab_of(&group.folder)
@@ -4372,6 +4440,8 @@ impl Loupe {
             Ok((files, _)) => leave_out_waiting(self.import_tabs.as_ref(), files),
             Err(_) => Vec::new(),
         };
+        // Refresh the edit marks after listing (T415).
+        self.forget_editor_files(&folder);
         let files = with_placed(&folder, &listing, &group.images);
         self.library
             .recent
@@ -4812,6 +4882,8 @@ impl Loupe {
                         .unwrap_or(Path::new("."))
                         .to_path_buf()
                 };
+                // Refresh the edit marks after opening the folder (T415).
+                self.forget_editor_files(&folder);
                 // Every folder opened, in any way, is the first recent folder (U4-Q4, T135); a
                 // relative one from the command line as its full path.
                 self.library
@@ -4952,6 +5024,8 @@ impl Loupe {
         // While an import runs, the images it has not shown yet are left out (T260).
         let listing = list_folder(&folder)
             .map(|(files, _)| leave_out_waiting(self.import_tabs.as_ref(), files));
+        // Refresh the edit marks after reloading (T415).
+        self.forget_editor_files(&folder);
         if listing.is_ok() {
             self.anchor_from_note();
         }
@@ -5354,7 +5428,12 @@ impl Loupe {
                     let hovered = context_menu
                         && response.contains_pointer()
                         && !egui::Popup::is_any_open(ui.ctx());
-                    paint_cell(
+                    let marks = if self.settings.shell.edit_marks {
+                        edit_marks(&self.image_edits(path))
+                    } else {
+                        EditMarks::default()
+                    };
+                    let marks_rect = paint_cell(
                         &painter,
                         CellRects {
                             cell: cell_rect,
@@ -5363,6 +5442,7 @@ impl Loupe {
                         },
                         path,
                         shown_rating(&self.metadata, cwd.as_deref(), path),
+                        marks,
                         tab.selection.is_marked(index),
                         index == tab.current,
                         hovered,
@@ -5371,6 +5451,13 @@ impl Loupe {
                         &image,
                         marked_width,
                     );
+                    if let Some(rect) = marks_rect
+                        && response
+                            .hover_pos()
+                            .is_some_and(|point| rect.contains(point))
+                    {
+                        response.clone().on_hover_text(edit_marks_hover_text(marks));
+                    }
                     if response.double_clicked() && !after_button_click {
                         // The first click of the pair already made this image current.
                         open_loupe = true;
@@ -7627,6 +7714,12 @@ impl Loupe {
         shell.thumbnail_buttons = !shell.thumbnail_buttons;
     }
 
+    /// View ▸ Edit Marks on Thumbnails (ADR 0029 P-Q25, T415).
+    fn toggle_edit_marks(&mut self) {
+        let shell = &mut self.settings.shell;
+        shell.edit_marks = !shell.edit_marks;
+    }
+
     /// Tells the view cores whether a clipping map is wanted (U7b-Q8, T148): the first exactly
     /// when the preview is shown and at least one overlay is on, the second when the compare is
     /// open as well (U6-Q9: the marks on both sides, T153). Called every frame.
@@ -8329,7 +8422,12 @@ impl Loupe {
                     egui::pos2(cell_rect.min.x, image_rect.max.y),
                     cell_rect.max,
                 );
-                paint_cell(
+                let marks = if self.settings.shell.edit_marks {
+                    edit_marks(&self.image_edits(path))
+                } else {
+                    EditMarks::default()
+                };
+                let marks_rect = paint_cell(
                     &painter,
                     CellRects {
                         cell: cell_rect,
@@ -8338,6 +8436,7 @@ impl Loupe {
                     },
                     path,
                     shown_rating(&self.metadata, cwd.as_deref(), path),
+                    marks,
                     *marked,
                     index == current,
                     false,
@@ -8346,6 +8445,13 @@ impl Loupe {
                     &image,
                     marked_width,
                 );
+                if let Some(rect) = marks_rect
+                    && response
+                        .hover_pos()
+                        .is_some_and(|point| rect.contains(point))
+                {
+                    response.clone().on_hover_text(edit_marks_hover_text(marks));
+                }
                 if held.as_deref() == Some(path.as_path()) {
                     let frame = cell_rect.shrink(HELD_FRAME_INSET);
                     painter.extend(egui::Shape::dashed_line(
@@ -8702,6 +8808,10 @@ impl Loupe {
         let ready = self.ratings_ready();
         let active_folder = self.tabs.active().and_then(|tab| tab.folder.clone());
         let cwd = std::env::current_dir().ok();
+        for folder in folders {
+            // Moving or deleting files can change the edit marks (T415).
+            without_folder(&mut self.editor_files, folder);
+        }
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         let mut active = false;
         let mut errors = Vec::new();
@@ -8756,6 +8866,10 @@ impl Loupe {
         let ready = self.ratings_ready();
         let order = self.settings.shell.sort;
         let cwd = std::env::current_dir().ok();
+        for folder in folders {
+            // Refresh the edit marks after relisting these folders (T415).
+            without_folder(&mut self.editor_files, folder);
+        }
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         let pending = tab_pending(&self.metadata, cwd.as_deref());
         let mut errors = Vec::new();
@@ -9870,6 +9984,7 @@ impl Loupe {
             }
             Command::Fullscreen => Some(shell.fullscreen),
             Command::ThumbnailButtons => Some(shell.thumbnail_buttons),
+            Command::EditMarks => Some(shell.edit_marks),
             Command::Theme(theme) => Some(shell.theme == theme),
             Command::Sort(key) => Some(shell.sort.key == key),
             Command::SortDescending => Some(shell.sort.descending),
@@ -9975,6 +10090,7 @@ impl Loupe {
             Command::LeftColumn => self.toggle_column(true),
             Command::Fullscreen => self.shell_action(ctx, ShellAction::ToggleFullscreen),
             Command::ThumbnailButtons => self.toggle_thumbnail_buttons(),
+            Command::EditMarks => self.toggle_edit_marks(),
             Command::Theme(theme) => self.set_theme(ctx, theme),
             Command::Sort(key) => self.set_sort(
                 ctx,
@@ -12218,6 +12334,16 @@ fn image_folders<'a>(images: impl Iterator<Item = &'a Path>) -> Vec<PathBuf> {
         }
     }
     folders
+}
+
+/// Forget the cached names for every spelling of a changed folder (T415).
+fn without_folder(entries: &mut Vec<(PathBuf, EditorFiles)>, folder: &Path) {
+    entries.retain(|(known, _)| !same_folder(known, folder));
+}
+
+/// Keep cached names only for folders still open in a tab (T415).
+fn keep_open_folders(entries: &mut Vec<(PathBuf, EditorFiles)>, open: &[PathBuf]) {
+    entries.retain(|(known, _)| open.iter().any(|folder| same_folder(known, folder)));
 }
 
 /// The file name of `image` as the status line names it, or the whole path without one (T174).
@@ -15032,18 +15158,104 @@ fn paint_magnifier_symbol(painter: &egui::Painter, rect: egui::Rect) {
     );
 }
 
+/// Draw the edit and export status at the end of the label bar (ADR 0029 §2.3.1, T415).
+fn paint_edit_marks(
+    painter: &egui::Painter,
+    label_rect: egui::Rect,
+    pill: egui::Rect,
+    name_left: f32,
+    marks: EditMarks,
+    has_label_colour: bool,
+) -> Option<egui::Rect> {
+    if !marks.any() {
+        return None;
+    }
+
+    let size = label_rect.height() - 6.0;
+    let width = match (marks.edited, marks.exported) {
+        (true, true) => size * 2.0 + 3.0,
+        _ => size,
+    } + if marks.export_older { 2.0 + 4.0 } else { 0.0 };
+    let right = pill.right() - 8.0;
+    let left = right - width;
+    if left < name_left {
+        return None;
+    }
+    let top = pill.center().y - size * 0.5;
+    let rect = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(width, size));
+    let mark_colour = if has_label_colour {
+        LABEL_TEXT
+    } else {
+        image_area::EDIT_MARK
+    };
+    if marks.edited {
+        let point = |x, y| egui::pos2(left + x * size, top + y * size);
+        painter.line_segment(
+            [point(0.35, 0.65), point(0.82, 0.18)],
+            egui::Stroke::new(size * 0.23, mark_colour),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![point(0.1, 0.9), point(0.25, 0.59), point(0.41, 0.75)],
+            mark_colour,
+            egui::Stroke::NONE,
+        ));
+    }
+    if marks.exported {
+        let colour = if marks.export_older && !has_label_colour {
+            image_area::EDIT_MARK_OLD
+        } else {
+            mark_colour
+        };
+        let x = if marks.edited {
+            left + size + 3.0
+        } else {
+            left
+        };
+        let point = |dx, y| egui::pos2(x + dx * size, top + y * size);
+        let stroke = egui::Stroke::new(size * 0.12, colour);
+        painter.add(egui::Shape::line(
+            vec![
+                point(0.12, 0.36),
+                point(0.12, 0.88),
+                point(0.64, 0.88),
+                point(0.64, 0.55),
+            ],
+            stroke,
+        ));
+        painter.line_segment([point(0.37, 0.62), point(0.88, 0.11)], stroke);
+        painter.add(egui::Shape::line(
+            vec![point(0.57, 0.11), point(0.88, 0.11), point(0.88, 0.42)],
+            stroke,
+        ));
+        if marks.export_older {
+            let x = right - 2.0;
+            painter.line_segment(
+                [
+                    egui::pos2(x, top + size * 0.15),
+                    egui::pos2(x, top + size * 0.53),
+                ],
+                egui::Stroke::new(1.6, colour),
+            );
+            painter.circle_filled(egui::pos2(x, top + size * 0.78), 0.9, colour);
+        }
+    }
+    Some(rect)
+}
+
 /// One thumbnail cell of the contact sheet or the filmstrip (ADR 0011, ADR 0013, ADR 0014 §5.1):
 /// the faint fill of a marked cell, the square behind the thumbnail (lighter in the cell under the
 /// pointer), the thumbnail fitted into the image area (aspect kept), or the error of a failed one,
-/// the dimming of a rejected image, the label bar (label pill, stars, file name), then the frames:
+/// the dimming of a rejected image, the label bar (label pill, stars, file name, edit marks),
+/// then the frames:
 /// a marked cell has its outline outside the cell, the current cell inside, so a current marked
-/// cell shows both (owner, 2026-11-13).
+/// cell shows both (owner, 2026-11-13). Returns the bounds of any edit marks drawn (T415).
 #[allow(clippy::too_many_arguments)] // one cell, with everything it shows
 fn paint_cell(
     painter: &egui::Painter,
     rects: CellRects,
     path: &Path,
     rating: Option<&Rating>,
+    marks: EditMarks,
     marked: bool,
     current: bool,
     hovered: bool,
@@ -15051,7 +15263,7 @@ fn paint_cell(
     texture: Option<&egui::TextureHandle>,
     colours: &image_area::ImageAreaColours,
     marked_width: f32,
-) {
+) -> Option<egui::Rect> {
     let CellRects {
         cell: cell_rect,
         image: image_rect,
@@ -15118,8 +15330,14 @@ fn paint_cell(
         &glyphs,
         text_color,
     );
-    painter.with_clip_rect(label_rect).text(
-        egui::pos2(pill.min.x + 4.0 + glyph_width + 4.0, label_rect.center().y),
+    let name_left = pill.min.x + 4.0 + glyph_width + 4.0;
+    let marks_rect = paint_edit_marks(painter, label_rect, pill, name_left, marks, color.is_some());
+    let mut name_clip = label_rect;
+    if let Some(rect) = marks_rect {
+        name_clip.max.x = rect.left() - 3.0;
+    }
+    painter.with_clip_rect(name_clip).text(
+        egui::pos2(name_left, label_rect.center().y),
         egui::Align2::LEFT_CENTER,
         name,
         egui::FontId::proportional(12.0),
@@ -15142,6 +15360,7 @@ fn paint_cell(
             egui::StrokeKind::Inside,
         );
     }
+    marks_rect
 }
 
 fn paint_rating_glyphs(
@@ -17235,6 +17454,8 @@ fn run(options: Options) -> Result<(), String> {
                 library,
                 folder_watcher,
                 watched_folders: Vec::new(),
+                open_editor_folders: Vec::new(),
+                editor_files: Vec::new(),
                 ejecting_drive: None,
                 import_destination: None,
                 import_tabs: None,
@@ -17273,6 +17494,37 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn forgetting_editor_files_removes_all_spellings_of_the_folder() {
+        use super::{EditorFiles, without_folder};
+        use std::path::PathBuf;
+
+        let folder = std::env::temp_dir();
+        let trailing = PathBuf::from(format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR));
+        let other = folder.join("pw-loupe-t415-other");
+        let mut entries = vec![
+            (folder, EditorFiles::default()),
+            (other.clone(), EditorFiles::default()),
+            (trailing.clone(), EditorFiles::default()),
+        ];
+        without_folder(&mut entries, &trailing);
+        assert_eq!(entries, vec![(other, EditorFiles::default())]);
+    }
+
+    #[test]
+    fn pruning_editor_files_keeps_only_open_folders() {
+        use super::{EditorFiles, keep_open_folders};
+
+        let open = std::env::temp_dir();
+        let closed = open.join("pw-loupe-t415-closed");
+        let mut entries = vec![
+            (open.clone(), EditorFiles::default()),
+            (closed, EditorFiles::default()),
+        ];
+        keep_open_folders(&mut entries, std::slice::from_ref(&open));
+        assert_eq!(entries, vec![(open, EditorFiles::default())]);
+    }
+
     #[test]
     fn program_row_changes_keep_profile_drafts_aligned() {
         use super::move_program_rows;
