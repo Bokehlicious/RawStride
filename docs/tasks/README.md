@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T414](T414-watcher-counts-edit-files.md) | Editor profiles: the folder watcher counts the edit files | Blocked | Opus |
+| [T414](T414-watcher-counts-edit-files.md) | Editor profiles: the folder watcher counts the edit files | Open | Opus |
 | [T415](T415-edit-marks-on-thumbnails.md) | Editor profiles: the edit marks on the thumbnails | Blocked | Opus |
 | [T416](T416-inspector-edits-section.md) | Editor profiles: the inspector's section Edits | Blocked | Opus |
 

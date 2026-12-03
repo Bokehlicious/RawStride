@@ -1,4 +1,4 @@
-# T414. Editor profiles: the folder watcher counts the edit files — Blocked
+# T414. Editor profiles: the folder watcher counts the edit files — Open
 
 - **Why:** ADR 0029 step P3 (`docs/adr/0029-editor-profiles.md` §2.3.1, P-Q23). The folder
   watcher (ADR 0026) counts only a change to a file `is_listed` lists, so a new or changed `.dop`
@@ -71,3 +71,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P3, second of T413 → T414 → T415 → T416). Waits for T413 |
 | 2026-12-03 | Blocked | Cold read: doable with the named files; every anchor matched the code. Added: the `Suffixes` alias and its imports in both `sys` modules, `WatchThread`'s field and literal, the guard bound and dropped around the one call, the two comments that say only listed files count. Opus kept (the watcher's thread). Waits for T413 |
+| 2026-12-03 | Open | T413 Done (4509978); `watched_suffixes(&[ExternalProgram]) -> Vec<String>` as this task uses it. Cold read above, chain review in T413's log; the anchors checked again (`watcher.rs` lines 60, 314, 1149; `main.rs` lines 2920, 17094) |
