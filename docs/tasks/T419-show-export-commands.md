@@ -1,4 +1,4 @@
-# T419. Editor profiles: the commands Show Exports as Own Images and Show Export (Shift+R) — Blocked
+# T419. Editor profiles: the commands Show Exports as Own Images and Show Export (Shift+R) — Open
 
 - **Why:** ADR 0029 step P4 (`docs/adr/0029-editor-profiles.md` §2.3.2, P-Q28, P-Q30). Two
   View menu items: **Show Exports as Own Images**, a saved setting (off), and **Show Export**, a
@@ -152,3 +152,4 @@
 |---|---|---|
 | 2026-12-03 | Blocked | Added (ADR 0029 P4, third of T417 → T418 → T419 → T420 → T421). The place of Show Export in the View menu (after Lock Zoom and Position, the last of the preview's items) is the reviewer's, since P-Q30 names only the menu; the owner may move it. Waits for T418, its cold read and the chain review |
 | 2026-12-03 | Blocked | Cold read: doable with the named files; the settings and menu tests checked complete, `KeyAction::ALL`'s position tests are before `LockZoom`. Fixed: `lib.rs`' `j_and_shift_j_are_the_clipping_keys_of_the_preview` asserts Shift+R gives nothing, now named as changed; the claim on Shift+R corrected (in the app keys go through the key map; the oracle `today()` is what needs `preview_key_action` first); "the preview command list" is `pick_ends` and its test named; both places of the boolean parse (its `_` arm sets `columns_hidden`) and the writer; the constructor's `show_export: false`; no `command_enabled` arm; where the doc comments go; the menu key list spelt out; the Model reason. Opus kept |
+| 2026-12-03 | Open | T418 Done (7ab02de). Anchors rechecked: T418 changed none of this task's files except two test literals in `main.rs` after line 21750, so the line numbers in **What the reviewer checked** are unchanged (`toggle_edit_marks` 7718, `command_checked` 9960, `fine_details: false` 17439, `pick_gray_ends_on_view_changes_and_either_kind_of_click` 18124, `LockZoom` 121/234 in `keymap.rs`). Cold read done (above), chain review done (T417's log) |
