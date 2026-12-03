@@ -1,7 +1,8 @@
 //! The folder watcher (ADR 0026 step F2, §3.2): one thread that follows the open folders' files
-//! coming and going, and a listed file's size or write time changing (ADR 0026 §3.2, the addition
-//! to F-Q7), through Windows' change notifications (`ReadDirectoryChangesW` on one I/O completion
-//! port), and says "this folder changed" after a quiet moment.
+//! coming and going, and changes to their size or write time (ADR 0026 §3.2, the addition to
+//! F-Q7), through Windows' change notifications (`ReadDirectoryChangesW` on one I/O completion
+//! port). Listed files and active profiles' edit file suffixes count toward a change, reported
+//! after a quiet moment.
 //!
 //! Everything the thread decides is plain Rust, tested on its own (ADR 0026 §7): the quiet moment
 //! ([`QuietMoment`]), which notifications count ([`counts_as_change`]), which folders to open and
@@ -58,6 +59,7 @@ pub enum WatchEvent {
 
 /// The shell's wake-up call, shared by the owner's side and the thread.
 type Wake = Arc<Mutex<Box<dyn Fn() + Send>>>;
+type Suffixes = Arc<Mutex<Vec<String>>>;
 
 fn call_wake(wake: &Wake) {
     let wake = wake.lock().unwrap_or_else(PoisonError::into_inner);
@@ -71,6 +73,7 @@ pub struct FolderWatcher {
     events: Receiver<WatchEvent>,
     wake: Wake,
     applied: Arc<Applied>,
+    suffixes: Suffixes,
     /// The number of the last `set_folders` call (0 before the first).
     number: u64,
     /// The thread; `None` when it or its completion port could not be made (or it has stopped).
@@ -101,10 +104,12 @@ impl FolderWatcher {
         let wake: Wake = Arc::new(Mutex::new(wake));
         let (events_sender, events) = mpsc::channel();
         let applied = Arc::new(Applied::default());
+        let suffixes = Arc::new(Mutex::new(Vec::new()));
         let (running, reason) = match sys::Running::start(
             events_sender.clone(),
             Arc::clone(&wake),
             Arc::clone(&applied),
+            Arc::clone(&suffixes),
         ) {
             Ok(running) => (Some(running), String::new()),
             Err(reason) => {
@@ -117,11 +122,25 @@ impl FolderWatcher {
             events,
             wake,
             applied,
+            suffixes,
             number: 0,
             running,
             unwatched: Vec::new(),
             reason,
         }
+    }
+
+    /// Replaces the edit file suffixes used to count subsequent notifications.
+    pub fn set_suffixes(&mut self, suffixes: Vec<String>) {
+        *self.suffixes.lock().unwrap_or_else(PoisonError::into_inner) = suffixes;
+    }
+
+    #[cfg(test)]
+    fn suffixes(&self) -> Vec<String> {
+        self.suffixes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The folders to watch from now on, the whole set each time. Does not block: the thread
@@ -306,12 +325,13 @@ fn read_u32(buffer: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Whether a completion's `FILE_NOTIFY_INFORMATION` records name a file `crate::is_listed` lists
-/// (ADR 0026 §2 point 6: RawStride's own temporary names and sidecars start no listing). Reads
-/// only the first `byte_count` bytes (clamped to the buffer). 0 bytes (Windows' buffer overflowed
-/// and the records are lost) or a record that cannot be read counts as a change: a wrong
-/// "changed" costs one listing, a wrong "not changed" loses a file.
+/// (ADR 0026 §2 point 6) or one with an active profile's edit file suffix
+/// (ADR 0029 §2.3.1, P-Q23, T414). Reads only the first `byte_count` bytes (clamped to the
+/// buffer). 0 bytes (Windows' buffer overflowed and the records are lost) or a record that
+/// cannot be read counts as a change: a wrong "changed" costs one listing, a wrong "not changed"
+/// loses a file.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn counts_as_change(buffer: &[u8], byte_count: usize) -> bool {
+fn counts_as_change(buffer: &[u8], byte_count: usize, suffixes: &[String]) -> bool {
     let buffer = buffer
         .get(..byte_count.min(buffer.len()))
         .unwrap_or_default();
@@ -337,7 +357,17 @@ fn counts_as_change(buffer: &[u8], byte_count: usize) -> bool {
         }
         let units: Vec<u16> = units.iter().map(|unit| u16::from_ne_bytes(*unit)).collect();
         let name = String::from_utf16_lossy(&units);
-        if crate::is_listed(Path::new(&name)) {
+        let path = Path::new(&name);
+        if crate::is_listed(path)
+            || path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    suffixes
+                        .iter()
+                        .any(|suffix| extension.eq_ignore_ascii_case(suffix))
+                })
+        {
             return true;
         }
         if next == 0 {
@@ -475,17 +505,17 @@ mod sys {
     //! The Windows part: the completion port, the directory handles and their reads.
 
     use super::{
-        AfterError, Applied, Control, QuietMoment, STOP_WAIT, Wake, WatchEvent, after_error,
-        call_wake, counts_as_change, may_publish, nearest_deadline, plan_set, remove_indexes,
-        same_folder, take_expired,
+        AfterError, Applied, Control, QuietMoment, STOP_WAIT, Suffixes, Wake, WatchEvent,
+        after_error, call_wake, counts_as_change, may_publish, nearest_deadline, plan_set,
+        remove_indexes, same_folder, take_expired,
     };
     use std::ffi::c_void;
     use std::fs::{File, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_NOT_FOUND, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
@@ -616,6 +646,7 @@ mod sys {
             events: Sender<WatchEvent>,
             wake: Wake,
             applied: Arc<Applied>,
+            suffixes: Suffixes,
         ) -> Result<Self, String> {
             let port = Arc::new(Port::new().map_err(|error| {
                 format!("the folder watcher's completion port could not be made: {error}")
@@ -635,6 +666,7 @@ mod sys {
                         events,
                         wake,
                         applied,
+                        suffixes,
                         entries: Vec::new(),
                         ending: Vec::new(),
                         opens_to_close: Vec::new(),
@@ -733,8 +765,8 @@ mod sys {
 
         /// Starts the next read: only the folder itself; file names coming and going (ADR 0026 §2
         /// point 7, F-Q7), and a file's size or write time changing (ADR 0026 §3.2, the addition
-        /// to F-Q7: the end of a copy gives no name change). `counts_as_change` still counts only
-        /// records naming a listed file.
+        /// to F-Q7: the end of a copy gives no name change). `counts_as_change` counts records
+        /// naming a listed file or a file with an active profile's edit file suffix.
         fn start_read(&mut self) -> Result<(), u32> {
             // SAFETY: no read is pending (`pending` is false here), so Windows does not use the
             // `OVERLAPPED`; it is a live allocation owned by this watch.
@@ -845,6 +877,7 @@ mod sys {
         events: Sender<WatchEvent>,
         wake: Wake,
         applied: Arc<Applied>,
+        suffixes: Suffixes,
         entries: Vec<Entry>,
         /// Watches whose folder left the set or that `watch_again` replaced for a folder still in
         /// the set (or every watch, after `Stop`), each waiting for its cancelled read's
@@ -1146,7 +1179,13 @@ mod sys {
                     AfterError::ChangeAndReadAgain => Ok(true),
                     AfterError::End => Err(error),
                 },
-                None => Ok(counts_as_change(&watch.bytes(bytes), bytes as usize)),
+                None => {
+                    let buffer = watch.bytes(bytes);
+                    let suffixes = self.suffixes.lock().unwrap_or_else(PoisonError::into_inner);
+                    let changed = counts_as_change(&buffer, bytes as usize, suffixes.as_slice());
+                    drop(suffixes);
+                    Ok(changed)
+                }
             };
             let result = changed.and_then(|changed| {
                 if changed {
@@ -1186,7 +1225,7 @@ mod sys {
 mod sys {
     //! No thread elsewhere: every folder given is answered with `Ended`.
 
-    use super::{Applied, Wake, WatchEvent};
+    use super::{Applied, Suffixes, Wake, WatchEvent};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::mpsc::Sender;
@@ -1199,6 +1238,7 @@ mod sys {
             _events: Sender<WatchEvent>,
             _wake: Wake,
             _applied: Arc<Applied>,
+            _suffixes: Suffixes,
         ) -> Result<Self, String> {
             Err("folder watching is not supported on this system".to_string())
         }
@@ -1339,28 +1379,65 @@ mod tests {
     #[test]
     fn a_record_naming_an_image_counts() {
         let buffer = records(&["a.ARW"]);
-        assert!(counts_as_change(&buffer, buffer.len()));
+        assert!(counts_as_change(&buffer, buffer.len(), &[]));
+    }
+
+    #[test]
+    fn an_edit_file_counts_only_with_its_suffix_configured() {
+        let buffer = records(&["IMG_1.ARW.dop"]);
+        assert!(counts_as_change(&buffer, buffer.len(), &["dop".into()]));
+        assert!(!counts_as_change(&buffer, buffer.len(), &[]));
+    }
+
+    #[test]
+    fn an_edit_file_suffix_matches_without_ascii_case() {
+        let buffer = records(&["IMG_1.ARW.DOP"]);
+        assert!(counts_as_change(&buffer, buffer.len(), &["dop".into()]));
+    }
+
+    #[test]
+    fn an_edit_file_suffix_must_match_the_extension() {
+        let suffixes = ["dop".into()];
+        for name in ["IMG_1.dop.txt", "dop"] {
+            let buffer = records(&[name]);
+            assert!(!counts_as_change(&buffer, buffer.len(), &suffixes));
+        }
+    }
+
+    #[test]
+    fn an_edit_file_in_the_second_record_counts() {
+        let buffer = records(&["notes.txt", "IMG_1.ARW.dop"]);
+        assert!(counts_as_change(&buffer, buffer.len(), &["dop".into()]));
+    }
+
+    #[test]
+    fn setting_suffixes_replaces_the_previous_list() {
+        let mut watcher = FolderWatcher::start(Box::new(|| ()));
+        watcher.set_suffixes(vec!["dop".into()]);
+        assert_eq!(watcher.suffixes(), ["dop"]);
+        watcher.set_suffixes(vec!["pp3".into(), "cos".into()]);
+        assert_eq!(watcher.suffixes(), ["pp3", "cos"]);
     }
 
     #[test]
     fn records_naming_only_sidecars_and_temporary_files_do_not_count() {
         let buffer = records(&["a.xmp", "a.pwtmp-0f.jpg", "a.pwbak-0f.jpg"]);
-        assert!(!counts_as_change(&buffer, buffer.len()));
+        assert!(!counts_as_change(&buffer, buffer.len(), &[]));
     }
 
     #[test]
     fn the_second_of_two_records_counting_is_found() {
         let buffer = records(&["a.xmp", "b.jpg"]);
-        assert!(counts_as_change(&buffer, buffer.len()));
+        assert!(counts_as_change(&buffer, buffer.len(), &[]));
         let buffer = records(&["a.xmp", "b.txt"]);
-        assert!(!counts_as_change(&buffer, buffer.len()));
+        assert!(!counts_as_change(&buffer, buffer.len(), &[]));
     }
 
     #[test]
     fn zero_bytes_count() {
         let buffer = records(&["a.xmp"]);
-        assert!(counts_as_change(&buffer, 0));
-        assert!(counts_as_change(&[], 0));
+        assert!(counts_as_change(&buffer, 0, &[]));
+        assert!(counts_as_change(&[], 0, &[]));
     }
 
     #[test]
@@ -1370,23 +1447,23 @@ mod tests {
         let mut buffer = record(first.len() as u32 + 64, "a.xmp");
         let count = buffer.len();
         buffer.extend(records(&["x.txt"]));
-        assert!(counts_as_change(&buffer, count));
+        assert!(counts_as_change(&buffer, count, &[]));
         // `FileNameLength` past the byte count: the name is cut by the count.
         let buffer = records(&["a.xmp"]);
-        assert!(counts_as_change(&buffer, buffer.len() - 4));
+        assert!(counts_as_change(&buffer, buffer.len() - 4, &[]));
         let mut buffer = records(&["a.xmp"]);
         buffer[8..12].copy_from_slice(&1000u32.to_ne_bytes());
-        assert!(counts_as_change(&buffer, buffer.len()));
+        assert!(counts_as_change(&buffer, buffer.len(), &[]));
         // A header cut short.
-        assert!(counts_as_change(&buffer, 6));
+        assert!(counts_as_change(&buffer, 6, &[]));
     }
 
     #[test]
     fn a_byte_count_larger_than_the_buffer_is_clamped() {
         let buffer = records(&["a.xmp"]);
-        assert!(!counts_as_change(&buffer, buffer.len() + 4096));
+        assert!(!counts_as_change(&buffer, buffer.len() + 4096, &[]));
         let buffer = records(&["a.jpg"]);
-        assert!(counts_as_change(&buffer, usize::MAX));
+        assert!(counts_as_change(&buffer, usize::MAX, &[]));
     }
 
     // --- The set ---
@@ -2045,6 +2122,7 @@ mod tests {
             events,
             wake: Arc::new(Mutex::new(Box::new(|| {}))),
             applied: Arc::new(Applied::default()),
+            suffixes: Arc::new(Mutex::new(Vec::new())),
             number: 0,
             running: None,
             unwatched: Vec::new(),
@@ -2067,6 +2145,7 @@ mod tests {
             events,
             wake: Arc::new(Mutex::new(Box::new(|| {}))),
             applied: Arc::new(Applied::default()),
+            suffixes: Arc::new(Mutex::new(Vec::new())),
             number: 0,
             running: None,
             unwatched: Vec::new(),

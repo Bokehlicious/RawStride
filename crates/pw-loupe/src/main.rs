@@ -80,7 +80,7 @@ use pw_loupe::{
     label_column_width, mark_colour_name, menu_text, no_images_text, open_error_text, palette,
     path_resolution_error_text, pattern_error_text, prune_error_text, recovery_text,
     rect_on_a_screen, settings_save_error_text, settings_text, shell_text, start_window,
-    status_line_text, submenu_text, theme_text, tidied_programs, visuals,
+    status_line_text, submenu_text, theme_text, tidied_programs, visuals, watched_suffixes,
 };
 use pw_loupe::{
     CaptureLeftOut, CaptureSummaryText, CaptureWindow, CaptureWindowText, ReadyShift,
@@ -2918,6 +2918,8 @@ impl Loupe {
             self.settings_window = None;
             self.close_key_page();
             self.save_settings_window(chosen);
+            self.folder_watcher
+                .set_suffixes(watched_suffixes(&self.settings.external_programs));
             if let Some(map) = keys {
                 self.save_key_page(map);
             }
@@ -17091,7 +17093,8 @@ fn run(options: Options) -> Result<(), String> {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             });
-            let folder_watcher = FolderWatcher::start(Box::new(move || ctx.request_repaint()));
+            let mut folder_watcher = FolderWatcher::start(Box::new(move || ctx.request_repaint()));
+            folder_watcher.set_suffixes(watched_suffixes(&settings.external_programs));
             let mut histograms = HistogramInspector::new(
                 inspector::INSPECTOR_READ_DELAY,
                 inspector::INSPECTOR_POLL_INTERVAL,
