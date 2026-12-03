@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T420](T420-exports-under-their-original.md) | Editor profiles: exports under their original, and the marks confirmed | Blocked | Opus |
+| [T420](T420-exports-under-their-original.md) | Editor profiles: exports under their original, and the marks confirmed | Open | Opus |
 | [T421](T421-show-export-in-the-preview.md) | Editor profiles: Show Export in the preview | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
