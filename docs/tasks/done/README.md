@@ -427,3 +427,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T418](T418-read-preserved-file-name.md) | Editor profiles: reading the export's `xmpMM:PreservedFileName` |
 | [T419](T419-show-export-commands.md) | Editor profiles: the commands Show Exports as Own Images and Show Export (Shift+R) |
 | [T420](T420-exports-under-their-original.md) | Editor profiles: exports under their original, and the marks confirmed |
+| [T421](T421-show-export-in-the-preview.md) | Editor profiles: Show Export in the preview |

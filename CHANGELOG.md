@@ -28,6 +28,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   own: it is kept under its original, and the counts, Select All, the filter and Delete Rejected
   Images leave it out. An export whose saved original name names another file is shown as an image
   of its own and gets no mark. View ▸ Show Exports as Own Images shows the exports again.
+- In the preview and the compare, Shift+R (View ▸ Show Export) shows each image's export in place
+  of the original, with the same zoom, and the status line names the export and its program.
+  Ratings, labels and the metadata still belong to the original. Show Export turns off when the
+  preview closes.
 
 ### Fixed
 

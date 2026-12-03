@@ -775,14 +775,12 @@ impl MetadataCache {
 
     /// An export in a subfolder gets a small read of its own (ADR 0029 §2.3.2, T418).
     /// The caller supplies absolute paths.
-    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
     pub fn request_export_values(&mut self, paths: Vec<PathBuf>, worker: &mut impl MetadataSubmit) {
         self.request_preserved_values(paths, worker, false);
     }
 
     /// Reads an export again when it was listed while its program was still writing it,
     /// or when it was written again. Keeps the cached value until the answer (T418).
-    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
     pub fn read_values_again(&mut self, paths: Vec<PathBuf>, worker: &mut impl MetadataSubmit) {
         self.request_preserved_values(paths, worker, true);
     }
@@ -837,7 +835,6 @@ impl MetadataCache {
     }
 
     /// The last preserved file name read for an absolute path (ADR 0029 §2.3.2, T418).
-    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
     pub fn preserved(&self, path: &Path) -> Preserved {
         self.preserved
             .get(path)
@@ -846,7 +843,6 @@ impl MetadataCache {
     }
 
     /// Takes whether a preserved entry was added, removed or changed (ADR 0029 §2.3.2, T418).
-    #[cfg_attr(not(test), allow(dead_code))] // Used by T420.
     pub fn take_preserved_changed(&mut self) -> bool {
         std::mem::take(&mut self.preserved_changed)
     }

@@ -3,10 +3,22 @@
 //! shown, the RAW/JPEG control, and the text of a contact-sheet cell without a preview. Moved here
 //! from `lib.rs` and `main.rs` word for word; the drawing code holds none of them.
 
+use std::path::Path;
+
 use pw_viewcore::{DecodeError, Frame, Source, Status, Zoom};
 
 use crate::shell::KeyChord;
 use crate::shell_text::{key_text, status_line_text};
+
+/// Names the shown export and its editor (ADR 0029 §2.3.2, T421).
+pub fn export_shown_text(name: &Path, program: &str) -> String {
+    format!("Export: {} ({program})", name.display())
+}
+
+/// Explains why Show Export is showing the original (ADR 0029 §2.3.2, T421).
+pub fn no_export_text() -> String {
+    "No export of this image; the original is shown.".to_owned()
+}
 
 fn file_name(frame: &Frame) -> String {
     frame
@@ -305,6 +317,24 @@ pub fn failed_cell_text(error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_export_status_names_the_file_and_program_or_explains_the_fallback() {
+        assert_eq!(
+            export_shown_text(Path::new("IMG_1_DxO.jpg"), "DxO PhotoLab"),
+            "Export: IMG_1_DxO.jpg (DxO PhotoLab)"
+        );
+        let relative = Path::new("Exports").join("IMG_1.jpg");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            export_shown_text(&relative, "DxO PhotoLab"),
+            format!("Export: Exports{sep}IMG_1.jpg (DxO PhotoLab)")
+        );
+        assert_eq!(
+            no_export_text(),
+            "No export of this image; the original is shown."
+        );
+    }
+
     #[test]
     fn the_search_status_reports_progress_and_final_failures() {
         assert_eq!(

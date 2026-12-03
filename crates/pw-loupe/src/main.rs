@@ -51,14 +51,15 @@ use pw_loupe::{
     RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS, Settings, StarFilter, SubmitError,
     Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode, WINDOW_TITLE, apply_confirmation,
     carried_map, clamp_thumbnail_size, color_image, columns, dialog_key_action, done_lines,
-    editor_key_action, editor_rating_key, editor_text, ejecting_progress_text, files_gone,
-    indicator_text, info_panel, label_choice_text, label_filter_text, label_name, list_folder,
-    load_monitor_profile, load_settings_and_library, marked_text, metadata_neighbour,
-    metadata_steps, more_lines, no_match_text, notice_text, other_values, panel_text, parse_args,
-    position_text, preview_line, preview_summary, primary_monitor_profile_path, progress_text,
-    property_label, request_cell, save_settings_with_library, settings_path, star_condition_text,
-    star_filter_text, star_glyphs, status_line, status_text, step_allowed, step_thumbnail_size,
-    take_wheel_steps, visible_range, wheel_factor, window_title,
+    editor_key_action, editor_rating_key, editor_text, ejecting_progress_text, export_shown_text,
+    files_gone, indicator_text, info_panel, label_choice_text, label_filter_text, label_name,
+    list_folder, load_monitor_profile, load_settings_and_library, marked_text, metadata_neighbour,
+    metadata_steps, more_lines, no_export_text, no_match_text, notice_text, other_values,
+    panel_text, parse_args, position_text, preview_line, preview_summary,
+    primary_monitor_profile_path, progress_text, property_label, request_cell,
+    save_settings_with_library, settings_path, star_condition_text, star_filter_text, star_glyphs,
+    status_line, status_text, step_allowed, step_thumbnail_size, take_wheel_steps, visible_range,
+    wheel_factor, window_title,
 };
 use pw_loupe::{AdjustmentMark, adjustment_marks};
 use pw_loupe::{
@@ -113,7 +114,8 @@ use pw_loupe::{
 };
 use pw_loupe::{
     EditMarks, EditorFiles, Preserved, ProfileMatch, confirmed_matches, edit_marks,
-    edit_marks_hover_text, hidden_exports, image_matches, read_editor_files, same_absolute_folder,
+    edit_marks_hover_text, first_export, hidden_exports, image_matches, read_editor_files,
+    same_absolute_folder,
 };
 use pw_loupe::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
 use pw_loupe::{
@@ -1608,6 +1610,8 @@ struct CompareOpen {
     /// The held side's frame has given its image's size since the held image was last set
     /// (T154): the view sent before that is sent again once.
     held_size_known: bool,
+    /// The resolved path last given to the second core, which may be an export (T421).
+    held_shown_path: Option<PathBuf>,
     /// The unresolved path in the last drawn held frame, for resetting the other side's steps.
     last_held_path: Option<PathBuf>,
     /// White balance mode in the held side's last drawn frame.
@@ -2230,6 +2234,8 @@ struct Loupe {
     last_ratings_ready: bool,
     /// Status of the last rendered loupe frame (ADR 0009 §13).
     last_frame_status: Status,
+    /// The paths last given to the preview's view core, including shown exports (T421).
+    shown_files: Vec<PathBuf>,
     /// The unresolved path, source and manual steps in the last drawn current frame (T335).
     last_preview_path: Option<PathBuf>,
     last_preview_source: Option<Source>,
@@ -2283,6 +2289,8 @@ struct Loupe {
     /// The names in each open tab's folder, read on first use and forgotten when the folder
     /// may have changed (ADR 0029 §2.3.1, T415).
     editor_files: Vec<(PathBuf, EditorFiles)>,
+    /// Folder name lists read before their exports are checked for metadata rereads (T421).
+    editor_files_read: HashSet<PathBuf>,
     /// The active tab's hidden exports need updating (T420).
     exports_stale: bool,
     /// The drive (`"E:"`) an import started with "Eject" will eject, while that import runs: no
@@ -2936,6 +2944,7 @@ impl Loupe {
             self.save_settings_window(chosen);
             // The editor profiles may have changed (T415).
             self.editor_files.clear();
+            self.editor_files_read.clear();
             self.exports_stale = true;
             self.folder_watcher
                 .set_suffixes(watched_suffixes(&self.settings.external_programs));
@@ -3650,6 +3659,7 @@ impl Loupe {
     /// metadata cache keys them.
     fn open_loupe_core(&mut self, files: &[PathBuf]) {
         let Some(tab) = self.tabs.active() else {
+            self.shown_files.clear();
             self.core.open_folder(Vec::new());
             return;
         };
@@ -3659,7 +3669,8 @@ impl Loupe {
             .filter_map(|&index| files.get(index).cloned())
             .collect();
         let position = tab.position().unwrap_or(0);
-        self.core.open_folder(paths);
+        self.shown_files = self.preview_paths(paths);
+        self.core.open_folder(self.shown_files.clone());
         self.core.go(position);
     }
 
@@ -3670,13 +3681,21 @@ impl Loupe {
     /// preview with an empty view while the search waits, then returns to the grid (§2.3).
     /// Returns the position the grid should scroll to when it returned to the grid.
     fn loupe_follows_visible(&mut self) -> Option<usize> {
+        self.sync_visible_preview(true)
+    }
+
+    /// Export updates only revisit an unchanged list when the current position changed.
+    fn sync_visible_preview(&mut self, go_if_unchanged: bool) -> Option<usize> {
         let (mode, position) = self.tabs.active().map(|tab| (tab.mode, tab.position()))?;
         if mode != ViewMode::Loupe {
             return None;
         }
         let Some(position) = position else {
             if self.active_search_waiting() {
-                self.core.set_files(Vec::new(), 0);
+                if !self.shown_files.is_empty() {
+                    self.shown_files.clear();
+                    self.core.set_files(Vec::new(), 0);
+                }
                 return None;
             }
             return self.switch_mode(ViewMode::Grid);
@@ -3689,7 +3708,13 @@ impl Loupe {
                     .iter()
                     .filter_map(|&index| files.get(index).cloned())
                     .collect();
-                self.core.set_files(paths, position);
+                let paths = self.preview_paths(paths);
+                if paths != self.shown_files {
+                    self.shown_files = paths;
+                    self.core.set_files(self.shown_files.clone(), position);
+                } else if go_if_unchanged {
+                    self.core.go(position);
+                }
             }
             Err(error) => self.message = Some(error),
         }
@@ -3870,6 +3895,8 @@ impl Loupe {
             self.open_editor_folders = open.cloned().collect();
             // Closing a tab can remove a folder even when it had no watch (T415).
             keep_open_folders(&mut self.editor_files, &self.open_editor_folders);
+            self.editor_files_read
+                .retain(|folder| self.editor_files.iter().any(|(cached, _)| cached == folder));
         }
         let wanted = self.tabs.folders_to_watch(self.ejecting_drive.as_deref());
         if wanted != self.watched_folders {
@@ -3887,6 +3914,8 @@ impl Loupe {
 
     fn forget_editor_files(&mut self, folder: &Path) {
         without_folder(&mut self.editor_files, folder);
+        self.editor_files_read
+            .retain(|known| !same_folder(known, folder));
         self.exports_stale = true;
     }
 
@@ -3937,22 +3966,66 @@ impl Loupe {
         })
     }
 
+    /// The export path, relative name and program shown for an original (ADR 0029 §2.3.2,
+    /// P-Q30, T421).
+    fn shown_export(&mut self, original: &Path) -> Option<(PathBuf, PathBuf, String)> {
+        if !self.show_export {
+            return None;
+        }
+        let matches = self.image_edits(original);
+        let matched = first_export(&matches)?;
+        let relative = &matched.export.as_ref()?.relative;
+        Some((
+            export_path(original, relative),
+            relative.clone(),
+            matched.program.clone(),
+        ))
+    }
+
+    /// Maps the active tab's resolved originals in one pass using its cached folder names.
+    fn preview_paths(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        if !self.show_export || !self.profiles_active() {
+            return paths;
+        }
+        let Some(folder) = paths.first().and_then(|path| path.parent()) else {
+            return paths;
+        };
+        let (index, read_anew) = self.editor_files_index(folder);
+        let Some((folder_key, files)) = self.editor_files.get(index) else {
+            return paths;
+        };
+        if read_anew {
+            self.editor_files_read.insert(folder_key.clone());
+        }
+        let programs = &self.settings.external_programs;
+        shown_paths(paths, |original| {
+            let name = original.file_name()?.to_str()?;
+            let matches = confirmed_matches(image_matches(name, programs, files), name, |found| {
+                self.metadata
+                    .preserved(&export_path(original, &found.relative))
+            });
+            let export = first_export(&matches)?.export.as_ref()?;
+            Some(export_path(original, &export.relative))
+        })
+    }
+
     /// Updates the active tab's hidden exports and requests preserved names for its exports
     /// (ADR 0029 §2.3.2, P-Q27, P-Q28, T420).
-    fn update_hidden_exports(&mut self) {
+    fn update_hidden_exports(&mut self) -> bool {
         let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) else {
-            return;
+            return false;
         };
         let mut hidden = HashMap::new();
         let mut export_reads = Vec::new();
         let mut reread = false;
         if self.profiles_active() {
             let (index, read_anew) = self.editor_files_index(&folder);
-            reread = read_anew;
-            let (Some(tab), Some((_, files))) = (self.tabs.active(), self.editor_files.get(index))
+            let (Some(tab), Some((folder_key, files))) =
+                (self.tabs.active(), self.editor_files.get(index))
             else {
-                return;
+                return false;
             };
+            reread = self.editor_files_read.remove(folder_key) || read_anew;
             let cwd = std::env::current_dir().ok();
             let cwd = cwd.as_deref();
             let programs = &self.settings.external_programs;
@@ -4005,11 +4078,11 @@ impl Loupe {
         }
 
         let Some(tab) = self.tabs.active_mut() else {
-            return;
+            return false;
         };
         let hidden_files = hidden_tab_files(&tab.files, &hidden);
         if hidden_files == tab.exports_hidden {
-            return;
+            return false;
         }
         tab.exports_hidden = hidden_files;
         let original = original_index(&tab.files, tab.current, &hidden);
@@ -4018,18 +4091,33 @@ impl Loupe {
         }
         let keep = original.or_else(|| tab.position().map(|_| tab.current));
         self.refilter_active(keep);
-        self.loupe_follows_visible();
-        if let Some(tab) = self.tabs.active().filter(|tab| tab.mode == ViewMode::Grid) {
-            self.scroll_request = tab.position();
-        }
+        true
     }
 
     fn follow_hidden_exports(&mut self) {
+        if self.show_export && !self.in_preview() {
+            self.show_export = false;
+        }
         if self.metadata.take_preserved_changed() {
             self.exports_stale = true;
         }
-        if std::mem::take(&mut self.exports_stale) {
-            self.update_hidden_exports();
+        if !std::mem::take(&mut self.exports_stale) {
+            return;
+        }
+        let previous_position = self.tabs.active().and_then(Tab::position);
+        let hidden_changed = self.update_hidden_exports();
+        if self.show_export {
+            let position_changed = self.tabs.active().and_then(Tab::position) != previous_position;
+            self.sync_visible_preview(position_changed);
+            self.refresh_held_export();
+        } else if hidden_changed {
+            self.loupe_follows_visible();
+        }
+        if !hidden_changed {
+            return;
+        }
+        if let Some(tab) = self.tabs.active().filter(|tab| tab.mode == ViewMode::Grid) {
+            self.scroll_request = tab.position();
         }
     }
 
@@ -5007,6 +5095,7 @@ impl Loupe {
                 };
                 // Refresh the edit marks after opening the folder (T415).
                 self.forget_editor_files(&folder);
+                self.show_export = false;
                 // Every folder opened, in any way, is the first recent folder (U4-Q4, T135); a
                 // relative one from the command line as its full path.
                 self.library
@@ -5102,6 +5191,8 @@ impl Loupe {
         if tab.mode == ViewMode::Loupe {
             self.open_loupe_core(&files);
         } else {
+            self.show_export = false;
+            self.shown_files.clear();
             self.core.open_folder(Vec::new());
         }
         self.message = if self
@@ -5236,7 +5327,9 @@ impl Loupe {
                 }
             }
             ViewMode::Grid => {
+                self.show_export = false;
                 self.exposure.pick_event(PickEvent::LeftPreview);
+                self.shown_files.clear();
                 self.core.open_folder(Vec::new());
                 self.thumb_worker.resume();
             }
@@ -7858,6 +7951,8 @@ impl Loupe {
 
     fn toggle_show_export(&mut self) {
         self.show_export = !self.show_export;
+        self.loupe_follows_visible();
+        self.refresh_held_export();
     }
 
     /// Tells the view cores whether a clipping map is wanted (U7b-Q8, T148): the first exactly
@@ -7961,19 +8056,20 @@ impl Loupe {
         if self.tabs.active().is_none_or(|tab| tab.current != current) {
             return;
         }
-        self.hold_in_second_core(&held);
-        self.reset_exposure_steps();
         self.compare = Some(CompareOpen {
-            compare: Compare::new(held),
+            compare: Compare::new(held.clone()),
             tab: self.tabs.active_index(),
             folder,
             view_pending: true,
             mode_sent: None,
             view_sent: None,
             held_size_known: false,
+            held_shown_path: None,
             last_held_path: None,
             last_white_balance_mode: WbMode::Shot,
         });
+        self.hold_in_second_core(&held);
+        self.reset_exposure_steps();
     }
 
     /// Closes the compare (U6-Q11): the current image stays in the preview, the second view core
@@ -8010,14 +8106,32 @@ impl Loupe {
     }
 
     /// Gives the second view core the held image, `held` as the tab names it: the path is
-    /// resolved as the first core's are (`resolve_paths`), so the rating badge and the image
-    /// check find it.
-    fn hold_in_second_core(&self, held: &Path) {
-        let path = match std::env::current_dir() {
-            Ok(cwd) => resolve_path(&cwd, held),
-            Err(_) => held.to_path_buf(),
+    /// resolved as the first core's are (`resolve_paths`). A changed path needs the locked view
+    /// again once its size is known.
+    fn hold_in_second_core(&mut self, held: &Path) {
+        let cwd = std::env::current_dir().ok();
+        let original = metadata_key(held, cwd.as_deref());
+        let path = self
+            .shown_export(&original)
+            .map_or(original, |(path, _, _)| path);
+        let Some(open) = &mut self.compare else {
+            return;
         };
-        self.second_core.set_files(vec![path], 0);
+        if open.held_shown_path.as_ref() != Some(&path) {
+            open.held_size_known = false;
+            open.held_shown_path = Some(path.clone());
+            self.second_core.set_files(vec![path], 0);
+        }
+    }
+
+    fn refresh_held_export(&mut self) {
+        if let Some(held) = self
+            .compare
+            .as_ref()
+            .map(|open| open.compare.held().to_path_buf())
+        {
+            self.hold_in_second_core(&held);
+        }
     }
 
     /// `K` and View ▸ Hold Current Image (U6-Q6, T153): the current image becomes the held one
@@ -8175,7 +8289,12 @@ impl Loupe {
         let cwd = std::env::current_dir().ok();
         let image = inspector_subject(self.tabs.active(), cwd.as_deref());
         let zoom = self.last_zoom;
-        let histogram = self.histogram_for(image.as_deref());
+        let histogram_path = if self.show_export {
+            self.last_preview_path.as_deref()
+        } else {
+            image.as_deref()
+        };
+        let histogram = self.histogram_for(histogram_path);
         let mut anchor_at_pointer = self.anchor_at_pointer;
         // The check boxes show the overlays as they are; a click is done after the column is
         // drawn, by the keys' functions. The line under them is the last frame's clipping state,
@@ -11778,6 +11897,11 @@ impl Loupe {
             .filter(|counts| counts.done < counts.total)
             .filter(|_| tab.is_some_and(|tab| tab.visible.is_empty()))
             .map(|counts| reading_metadata_text(counts.done, counts.total));
+        let cwd = std::env::current_dir().ok();
+        let original = self
+            .show_export
+            .then(|| inspector_subject(tab, cwd.as_deref()))
+            .flatten();
         let shown = ImageAreaShown {
             anchor_at_pointer: self.anchor_at_pointer,
             picking: self.exposure.picking,
@@ -11789,6 +11913,7 @@ impl Loupe {
             focus_point: self.settings.shell.focus_point,
             mark_colours: self.settings.shell.mark_colours,
             metadata: &self.metadata,
+            rating_path: original.as_deref(),
             indicator_after: self.indicator_after,
             message: self.message.as_deref(),
             reading_metadata: reading_metadata.as_deref(),
@@ -11867,6 +11992,13 @@ impl Loupe {
                 } else {
                     &self.second_core
                 };
+                let held_original = self
+                    .show_export
+                    .then(|| metadata_key(open.compare.held(), cwd.as_deref()));
+                let held_shown = ImageAreaShown {
+                    rating_path: held_original.as_deref(),
+                    ..shown
+                };
                 let (held_frame, held, held_line_bottom) = draw_image_area(
                     ui,
                     &self.second_core,
@@ -11876,7 +12008,7 @@ impl Loupe {
                     &mut self.second_focus_overlay,
                     held_rect,
                     ui.scope_id().with("held-image"),
-                    &shown,
+                    &held_shown,
                 );
                 if open.last_held_path != held_frame.path {
                     self.exposure.pick_event(PickEvent::ImageChanged);
@@ -11983,7 +12115,6 @@ impl Loupe {
         self.last_clipping = frame.clipping.clone();
         // The statistics of the shown image, for the Histogram sections (T142); the path as
         // `inspector_subject` resolves it, so the sections can tell whose they are.
-        let cwd = std::env::current_dir().ok();
         self.last_statistics = frame.path.as_deref().map(|path| {
             let path = match cwd.as_deref() {
                 Some(cwd) => resolve_path(cwd, path),
@@ -11997,7 +12128,10 @@ impl Loupe {
             self.histograms
                 .preview_result(path, frame.source, statistics);
         }
-        let metadata_path = frame.path.as_deref();
+        let metadata_path = frame
+            .path
+            .as_deref()
+            .map(|path| original.as_deref().unwrap_or(path));
         let metadata_notice = self.metadata.notice(metadata_path);
         if self.metadata.is_loading(metadata_path) {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -12010,6 +12144,13 @@ impl Loupe {
         } else {
             status_line(&frame, self.anchor_at_pointer, total)
         }];
+        if self.show_export && frame.path.is_some() {
+            let export = original.as_deref().and_then(|path| self.shown_export(path));
+            parts.push(match export {
+                Some((_, relative, program)) => export_shown_text(&relative, &program),
+                None => no_export_text(),
+            });
+        }
         if let Some(unreadable) = counts
             .filter(|counts| counts.done == counts.total)
             .and_then(|counts| unreadable_images_text(counts.unreadable))
@@ -12031,7 +12172,7 @@ impl Loupe {
         if let Some(notice) = &metadata_notice {
             parts.push(notice.clone());
         }
-        if let Some(rating) = self.metadata.rating_summary(frame.path.as_deref()) {
+        if let Some(rating) = self.metadata.rating_summary(metadata_path) {
             parts.push(rating);
         }
         if let Some(status) = import_status {
@@ -12081,6 +12222,8 @@ struct ImageAreaShown<'a> {
     mark_colours: MarkColours,
     /// The shown ratings and focus points.
     metadata: &'a MetadataCache,
+    /// The original to rate while the view core shows an export (T421).
+    rating_path: Option<&'a Path>,
     /// The loading indicator appears after this long (V2).
     indicator_after: Duration,
     /// The message shown in place of the status line when the area has no image.
@@ -12305,6 +12448,7 @@ fn draw_image_area(
     if let Some(rating) = frame
         .path
         .as_deref()
+        .map(|path| shown.rating_path.unwrap_or(path))
         .and_then(|path| shown.metadata.shown_rating(path))
         && (rating.stars.is_some() || rating.label.is_some())
     {
@@ -14314,11 +14458,24 @@ fn metadata_key(path: &Path, cwd: Option<&Path>) -> PathBuf {
 }
 
 fn export_key(image: &Path, relative: &Path, cwd: Option<&Path>) -> PathBuf {
-    let image = metadata_key(image, cwd);
-    image
+    export_path(&metadata_key(image, cwd), relative)
+}
+
+fn export_path(original: &Path, relative: &Path) -> PathBuf {
+    original
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join(relative)
+}
+
+fn shown_paths(
+    paths: Vec<PathBuf>,
+    mut export_of: impl FnMut(&Path) -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    paths
+        .into_iter()
+        .map(|path| export_of(&path).unwrap_or(path))
+        .collect()
 }
 
 fn lower_file_name(path: &Path) -> Option<String> {
@@ -17692,6 +17849,7 @@ fn run(options: Options) -> Result<(), String> {
                 ratings_read: false,
                 last_ratings_ready: false,
                 last_frame_status: Status::Empty,
+                shown_files: Vec::new(),
                 last_preview_path: None,
                 last_preview_source: None,
                 last_white_balance: WhiteBalanceState::off(),
@@ -17713,6 +17871,7 @@ fn run(options: Options) -> Result<(), String> {
                 watched_folders: Vec::new(),
                 open_editor_folders: Vec::new(),
                 editor_files: Vec::new(),
+                editor_files_read: HashSet::new(),
                 exports_stale: true,
                 ejecting_drive: None,
                 import_destination: None,
@@ -17752,6 +17911,36 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shown_paths_replace_exports_in_place_and_keep_originals_without_one() {
+        use super::{Path, PathBuf, shown_paths};
+
+        let originals = ["one.arw", "two.arw", "three.arw"].map(PathBuf::from);
+        let paths = shown_paths(originals.to_vec(), |original| {
+            (original != Path::new("two.arw")).then(|| original.with_extension("jpg"))
+        });
+
+        assert_eq!(
+            paths,
+            ["one.jpg", "two.arw", "three.jpg"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn export_path_keeps_the_absolute_folder_and_any_export_subfolder() {
+        use super::{Path, export_path};
+
+        let folder = std::env::temp_dir().join("shoot");
+        let original = folder.join("IMG_1.arw");
+        assert!(original.is_absolute());
+        assert_eq!(
+            export_path(&original, Path::new("IMG_1_DxO.jpg")),
+            folder.join("IMG_1_DxO.jpg")
+        );
+        let relative = Path::new("Exports").join("IMG_1.jpg");
+        assert_eq!(export_path(&original, &relative), folder.join(relative));
+    }
+
     #[test]
     fn hidden_exports_map_to_tab_paths_by_name_regardless_of_case() {
         use super::{HashMap, HashSet, PathBuf, hidden_tab_files};
