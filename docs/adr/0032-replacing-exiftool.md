@@ -39,6 +39,8 @@
     catalog reads and writes through the seam; H2–H9 in order 11b, after ADR 0030 and
     ADR 0028 and before ADR 0021 and ADR 0025. The template files are step **H3b**, after H3.
   - **Still open, decided later:** Q-E6's list (before H5) and Q-E10 (before H3).
+- **Decided by the owner, 2026-12-03, before H1's tasks were written:** H1's questions Q-E16–Q-E22
+  (§5.1), all as proposed. H1 is the chain T425–T430 (H1a–H1f).
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -221,6 +223,23 @@ open), Q-E10 (open, before H3) and Q-E11 (its length at H9); see the header.
 | Q-E13 | **Speed:** is it a goal of this ADR? | **No.** It is a backlog item of its own (the import's speed); this ADR only keeps it possible (threads in one process instead of four ExifTool processes) |
 | Q-E14 | **The text of the documents:** ADR 0001, ADR 0002 §2.5, ADR 0007 §9 and the notices change when each step is done, by the reviewer | Yes, at each step's Done |
 | Q-E15 | **A damaged or hostile file** (added 2026-12-02): today ExifTool reads it in a process of its own, so a crash there does not stop RawStride. What replaces that isolation? | (1) **Limits** checked before any allocation or loop: the number of IFD entries, an IFD chain that loops (each offset visited once), a maker note's or an XMP packet's size, and the depth of nested XML; a file over a limit is read as far as it is sound, with a warning. (2) **A panic is caught** where the reader is called (as `write_pool.rs` does today), although AGENTS §3 still forbids panic paths. (3) Fuzzing as Q-E10. The same for the writers (H6–H8): a file the reader refuses is never written to. **H0 found (2026-12-02):** the isolation holds for the worker, the pools and the template thread, which drop a broken process and start a new one; not for the import's single process, which is never replaced (the app does not use that path today: it uses four). Only the pool's jobs (the writes) are under `catch_unwind`; the reads on the worker's own process are not, so a panic in a Rust reader there would end the worker thread unless (2) also covers it |
+
+### 5.1 H1's questions
+
+Proposed by the reviewer and decided by the owner on 2026-12-03, every row as proposed. In every
+case of the README's edge-case rule (one image or a batch, the import, a file without the value,
+a write that fails halfway, a value read or typed, what the user sees) H1 changes nothing: the
+behaviour stays as it is, and the golden files are what shows it.
+
+| # | Question | Decision |
+|---|---|---|
+| Q-E16 | **The golden files:** committed, or made by the tests at each run? | **Committed**, in `crates/pw-metadata/tests/golden/`: small synthetic files made once by a script (an example program run by hand), under 100 kB in all: a JPEG, a TIFF, a DNG, a stand-in RAW with its sidecar, a stand-in RAW without one, and a JPEG without any metadata. No photo of the owner's and no personal data. The Rust code of later steps is then checked on the same bytes, without ExifTool |
+| Q-E17 | **What is compared** | What RawStride gets back through the seam: the values of a read (the metadata window's values, rating, label, orientation, capture time) and a write's report and notices; after each write also a listing of the file's tags, without times, ExifTool's version and other values that change from run to run. The expected answers are text files next to the golden files; the test writes them anew only in an update mode, and the reviewer reviews every change to them. A failed write is compared by the kind of its error and by the file being unchanged, not by the error's text |
+| Q-E18 | **What is covered** | Every read and the five writes of the seam (Q-E2), on each format where they apply; a file without metadata; a batch (all golden files in one read); a write that fails (a read-only file); values typed in and read back. The focus point needs a Sony maker note, which cannot be made synthetically: it is covered by an ignored test on the owner's Sony file in `PW_TESTDATA`, and only its expected answer is committed |
+| Q-E19 | **Where the golden tests run** | In every `.\tools\check.ps1` and in CI (both have ExifTool); the focus point's test only in the ignored run |
+| Q-E20 | **The import's single ExifTool process,** never replaced once broken (H0; `known-limits.md`, "ExifTool leftovers", item (1)) | **H1e fixes it** as the metadata worker does: a broken process is dropped after its write and the next write starts a new one. The app uses four processes, so the user sees no change; the item leaves `known-limits.md` at H1e's Done |
+| Q-E21 | **What stays outside H1** | The template thread (H3b), the "ExifTool is missing / too old" window and its texts and the version shown (H5 or H9), the caught panic of a read (Q-E15 point (2), when Rust reads), the tests' own ExifTool calls, the tools and packaging. No `CHANGELOG.md` line |
+| Q-E22 | **The hand check** | One short hand check after the whole of H1 (after H1f), on copies: a rating, a rotation, an edit in the metadata window, a capture-time correction and an import with a template; and one `latency.ps1` run, since the write path is touched. H1f is dropped, with a log note, if `main.rs` needs no change |
 
 ## 6. Risks and what is not decided
 
