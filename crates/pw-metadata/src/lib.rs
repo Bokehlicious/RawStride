@@ -17,6 +17,7 @@
 //! - [`focus_point`]: the camera's focus point read through ExifTool (ADR 0027 W9a).
 //! - [`camera_data`]: the grouped tags of one image file (ADR 0023 A1).
 
+pub mod backend;
 pub mod camera_data;
 pub mod capture_time;
 pub mod date;
@@ -52,6 +53,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub use backend::{BackendFactory, ExifToolFactory, MetadataBackend};
 pub use camera_data::{CameraData, CameraGroup, CameraTag, CameraValue};
 pub use capture_time::{CaptureTimeChange, CaptureTimeReport, DateCreatedChange};
 pub use exiftool::{ExifTool, MIN_EXIFTOOL_VERSION, ToolVersion, exiftool_program};

@@ -4,11 +4,25 @@
 //! The unit-test binary re-runs itself with `--ignored --exact` so that only
 //! [`fake_exiftool_entry`] runs in the child. That function speaks the `-stay_open` protocol on
 //! stdin/stdout and behaves according to the `fake-exiftool-mode=…` argument.
+//!
+//! [`FakeFactory`] supplies an in-process backend for tests of metadata callers.
 
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::ExifTool;
+use crate::edit::{Edit, EditError, EditOptions, EditReport};
+use crate::iim::Fallback;
+use crate::journal::Journal;
+use crate::read::MetadataRead;
+use crate::safe_write::{ImageCheck, WriteReport};
+use crate::template_file::TemplateFile;
+use crate::{
+    BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, Error, ExifTool, FocusPoint,
+    FolderValues, MetadataBackend, Rating, Result, ToolVersion,
+};
 
 const ENTRY: &str = "test_support::fake_exiftool_entry";
 const MODE_PREFIX: &str = "fake-exiftool-mode=";
@@ -157,4 +171,242 @@ fn run(mode: &str) {
             std::thread::sleep(Duration::from_secs(60));
         }
     }
+}
+
+pub(crate) struct FakeFactory {
+    version: std::result::Result<ToolVersion, String>,
+    start_error: Option<String>,
+    broken_after: Option<usize>,
+    starts: Arc<AtomicUsize>,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeFactory {
+    pub(crate) fn new(version: std::result::Result<ToolVersion, String>) -> Self {
+        Self {
+            version,
+            start_error: None,
+            broken_after: None,
+            starts: Arc::new(AtomicUsize::new(0)),
+            log: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub(crate) fn with_start_error(mut self, text: impl Into<String>) -> Self {
+        self.start_error = Some(text.into());
+        self
+    }
+
+    pub(crate) fn with_broken_after(mut self, calls: usize) -> Self {
+        self.broken_after = Some(calls);
+        self
+    }
+
+    /// Counts calls to `start`, including failed starts.
+    pub(crate) fn starts(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.starts)
+    }
+
+    pub(crate) fn log(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.log)
+    }
+}
+
+impl BackendFactory for FakeFactory {
+    fn start(&self) -> Result<Box<dyn MetadataBackend>> {
+        self.starts.fetch_add(1, Ordering::Relaxed);
+        if let Some(text) = &self.start_error {
+            return Err(Error::Io(std::io::Error::other(text.clone())));
+        }
+        Ok(Box::new(FakeBackend {
+            version: self.version.clone(),
+            broken_after: self.broken_after,
+            calls: 0,
+            log: Arc::clone(&self.log),
+        }))
+    }
+}
+
+pub(crate) struct FakeBackend {
+    version: std::result::Result<ToolVersion, String>,
+    broken_after: Option<usize>,
+    calls: usize,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeBackend {
+    fn record(&mut self, method: &str, image: Option<&Path>) {
+        let line = match image.and_then(Path::file_name) {
+            Some(name) => format!("{method} {}", name.to_string_lossy()),
+            None => method.to_owned(),
+        };
+        self.log.lock().unwrap().push(line);
+        self.calls += 1;
+    }
+
+    fn write_error(&mut self, method: &str, image: &Path) -> EditError {
+        self.record(method, Some(image));
+        EditError::Read(Error::ExifTool(format!("fake backend: {method}")))
+    }
+}
+
+impl MetadataBackend for FakeBackend {
+    fn version(&mut self) -> Result<ToolVersion> {
+        self.version.clone().map_err(Error::ExifTool)
+    }
+
+    fn is_broken(&self) -> bool {
+        self.broken_after.is_some_and(|limit| self.calls >= limit)
+    }
+
+    fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
+        self.record("read_folder_values", images.first().map(PathBuf::as_path));
+        Ok(FolderValues::default())
+    }
+
+    fn read_metadata(&mut self, image: &Path, _fallback: Fallback) -> Result<MetadataRead> {
+        self.record("read_metadata", Some(image));
+        Err(Error::ExifTool("fake backend".to_string()))
+    }
+
+    fn read_metadata_many(
+        &mut self,
+        images: &[PathBuf],
+        _fallback: Fallback,
+    ) -> Vec<(PathBuf, Result<MetadataRead>)> {
+        self.record("read_metadata_many", images.first().map(PathBuf::as_path));
+        images
+            .iter()
+            .map(|image| {
+                (
+                    image.clone(),
+                    Err(Error::ExifTool("fake backend".to_string())),
+                )
+            })
+            .collect()
+    }
+
+    fn read_focus_point(&mut self, image: &Path) -> Result<Option<FocusPoint>> {
+        self.record("read_focus_point", Some(image));
+        Ok(None)
+    }
+
+    fn read_camera_data(&mut self, image: &Path) -> Result<CameraData> {
+        self.record("read_camera_data", Some(image));
+        Ok(CameraData::default())
+    }
+
+    fn write_rating_safely(
+        &mut self,
+        image: &Path,
+        _rating: &Rating,
+        _options: &EditOptions,
+        _checks: &dyn ImageCheck,
+        _journal: &Journal,
+    ) -> std::result::Result<WriteReport, EditError> {
+        Err(self.write_error("write_rating_safely", image))
+    }
+
+    fn write_orientation_safely(
+        &mut self,
+        image: &Path,
+        _orientation: u16,
+        _checks: &dyn ImageCheck,
+        _journal: &Journal,
+    ) -> std::result::Result<WriteReport, EditError> {
+        Err(self.write_error("write_orientation_safely", image))
+    }
+
+    fn write_capture_time_safely(
+        &mut self,
+        image: &Path,
+        _change: &CaptureTimeChange,
+        _options: &EditOptions,
+        _checks: &dyn ImageCheck,
+        _journal: &Journal,
+    ) -> std::result::Result<CaptureTimeReport, EditError> {
+        Err(self.write_error("write_capture_time_safely", image))
+    }
+
+    fn write_edits_safely(
+        &mut self,
+        image: &Path,
+        _edits: &[Edit],
+        _options: &EditOptions,
+        _checks: &dyn ImageCheck,
+        _journal: &Journal,
+    ) -> std::result::Result<EditReport, EditError> {
+        Err(self.write_error("write_edits_safely", image))
+    }
+
+    fn apply_template_file_safely(
+        &mut self,
+        image: &Path,
+        _template: &TemplateFile,
+        _options: &EditOptions,
+        _checks: &dyn ImageCheck,
+        _journal: &Journal,
+    ) -> std::result::Result<EditReport, EditError> {
+        Err(self.write_error("apply_template_file_safely", image))
+    }
+}
+
+#[test]
+fn fake_factory_counts_starts_and_tracks_calls_per_instance() {
+    let version = ToolVersion {
+        major: 12,
+        minor: 75,
+    };
+    let factory = FakeFactory::new(Ok(version)).with_broken_after(2);
+    let starts = factory.starts();
+    let log = factory.log();
+    let factory: Arc<dyn BackendFactory> = Arc::new(factory);
+    let mut first = factory.start().unwrap();
+    let mut second = factory.start().unwrap();
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+
+    let image = Path::new("images/sample.jpg");
+    assert_eq!(first.version().unwrap(), version);
+    assert_eq!(first.read_focus_point(image).unwrap(), None);
+    assert!(!first.is_broken());
+
+    let folder = std::env::temp_dir().join(format!(
+        "pw-metadata-fake-journal-{}",
+        crate::fileops::unique_number()
+    ));
+    let journal = Journal::open(&folder).unwrap();
+    let write =
+        first.write_orientation_safely(image, 6, &crate::safe_write::NoImageCheck, &journal);
+    std::fs::remove_dir(&folder).unwrap();
+    assert!(matches!(write, Err(EditError::Read(Error::ExifTool(text)))
+        if text == "fake backend: write_orientation_safely"));
+    assert!(first.is_broken());
+    assert_eq!(first.read_focus_point(image).unwrap(), None);
+
+    assert_eq!(second.version().unwrap(), version);
+    second.read_folder_values(&[]).unwrap();
+    assert!(!second.is_broken());
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        [
+            "read_focus_point sample.jpg",
+            "write_orientation_safely sample.jpg",
+            "read_focus_point sample.jpg",
+            "read_folder_values",
+        ],
+    );
+}
+
+#[test]
+fn fake_factory_returns_configured_errors() {
+    let factory = FakeFactory::new(Err("version failed".into()));
+    assert!(
+        matches!(factory.start().unwrap().version(), Err(Error::ExifTool(text))
+        if text == "version failed")
+    );
+
+    let factory = factory.with_start_error("start failed");
+    assert!(matches!(factory.start(), Err(Error::Io(error))
+        if error.to_string() == "start failed"));
+    assert_eq!(factory.starts().load(Ordering::Relaxed), 2);
 }

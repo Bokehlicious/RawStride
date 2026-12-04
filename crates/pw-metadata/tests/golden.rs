@@ -1,4 +1,4 @@
-//! Golden answers for the ExifTool metadata seam (ADR 0032 H1a).
+//! Golden answers through the ExifTool metadata backend (ADR 0032 H1a–H1b).
 //! Set PW_GOLDEN_UPDATE=1 to regenerate the expected text for the tests being run.
 #![cfg(windows)]
 
@@ -15,7 +15,8 @@ use pw_metadata::safe_write::{NoImageCheck, WriteReport};
 use pw_metadata::template_file::TemplateFile;
 use pw_metadata::value::{LangAlt, Value};
 use pw_metadata::{
-    ExifTool, FolderValues, Rating, WriteError, reads_focus_point, supports_sidecar,
+    BackendFactory, ExifTool, ExifToolFactory, FolderValues, MetadataBackend, Rating, WriteError,
+    reads_focus_point, supports_sidecar,
 };
 use serde_json::Value as Json;
 
@@ -34,16 +35,25 @@ fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
 }
 
-fn exiftool() -> ExifTool {
+fn backend() -> Box<dyn MetadataBackend> {
+    let factory = match std::env::var("PW_EXIFTOOL_PL") {
+        Ok(pl) => ExifToolFactory::new("perl", &[&pl]),
+        Err(_) => ExifToolFactory::shipped(),
+    };
+    let mut backend = factory
+        .start()
+        .expect("ExifTool is required, on PATH or via PW_EXIFTOOL_PL (see docs/TESTING.md)");
+    backend.version().expect("ExifTool must answer");
+    backend
+}
+
+// Tag listings use a separate process because execute is outside the backend trait.
+fn listing_tool() -> ExifTool {
     let started = match std::env::var("PW_EXIFTOOL_PL") {
         Ok(pl) => ExifTool::start_with("perl", &[&pl]),
         Err(_) => ExifTool::start(),
     };
-    let mut tool =
-        started.expect("ExifTool is required, on PATH or via PW_EXIFTOOL_PL (see docs/TESTING.md)");
-    tool.execute(&["-ver".into()])
-        .expect("ExifTool must answer");
-    tool
+    started.expect("ExifTool is required for tag listings (see docs/TESTING.md)")
 }
 
 struct Scratch(PathBuf);
@@ -208,7 +218,7 @@ fn folder_values() {
         orientations,
         capture_times,
         preserved_names,
-    } = exiftool().read_folder_values(&images).unwrap();
+    } = backend().read_folder_values(&images).unwrap();
     let text = format!(
         "ratings: {:#?}\norientations: {:#?}\ncapture_times: {:#?}\npreserved_names: {:#?}",
         scratch.sorted(&ratings),
@@ -222,10 +232,10 @@ fn folder_values() {
 #[test]
 fn read_metadata() {
     let scratch = Scratch::new("read-metadata");
-    let mut tool = exiftool();
+    let mut backend = backend();
     for name in IMAGES {
         let image = scratch.copy(name);
-        let read = tool
+        let read = backend
             .read_metadata(&image, EditOptions::default().fallback)
             .unwrap();
         expect(
@@ -238,15 +248,15 @@ fn read_metadata() {
 #[test]
 fn read_metadata_many() {
     let scratch = Scratch::new("read-metadata-many");
-    let mut tool = exiftool();
+    let mut backend = backend();
     let images: Vec<_> = IMAGES.iter().map(|name| scratch.copy(name)).collect();
     let fallback = EditOptions::default().fallback;
-    let batch = tool.read_metadata_many(&images, fallback);
+    let batch = backend.read_metadata_many(&images, fallback);
     assert_eq!(batch.len(), images.len());
     for (image, (path, read)) in images.iter().zip(batch) {
         assert_eq!(image, &path);
         let read = read.unwrap();
-        let single = tool.read_metadata(image, fallback).unwrap();
+        let single = backend.read_metadata(image, fallback).unwrap();
         assert_eq!(read, single, "{}", image.display());
         expect(
             &format!("{}.read_metadata_many", file_name(image)),
@@ -258,9 +268,9 @@ fn read_metadata_many() {
 #[test]
 fn read_camera_data() {
     let scratch = Scratch::new("read-camera-data");
-    let mut tool = exiftool();
+    let mut backend = backend();
     for name in EMBEDDED {
-        let mut data = tool.read_camera_data(&scratch.copy(name)).unwrap();
+        let mut data = backend.read_camera_data(&scratch.copy(name)).unwrap();
         for group in &mut data.groups {
             group.tags.retain(|tag| keep_tag(&group.name, &tag.name));
         }
@@ -272,9 +282,9 @@ fn read_camera_data() {
 #[test]
 fn read_focus_point() {
     let scratch = Scratch::new("read-focus-point");
-    let mut tool = exiftool();
+    let mut backend = backend();
     for name in IMAGES {
-        let point = tool.read_focus_point(&scratch.copy(name)).unwrap();
+        let point = backend.read_focus_point(&scratch.copy(name)).unwrap();
         assert!(point.is_none(), "{name}: {point:?}");
         expect(&format!("{name}.read_focus_point"), &format!("{point:#?}"));
     }
@@ -290,11 +300,12 @@ fn new_rating() -> Rating {
 #[test]
 fn write_rating() {
     let scratch = Scratch::new("write-rating");
-    let mut tool = exiftool();
+    let mut backend = backend();
+    let mut listing = listing_tool();
     let journal = scratch.journal();
     for name in IMAGES {
         let image = scratch.copy(name);
-        let mut report = tool
+        let mut report = backend
             .write_rating_safely(
                 &image,
                 &new_rating(),
@@ -308,18 +319,19 @@ fn write_rating() {
             "{name}: {report:?}"
         );
         scratch.normalize_write(&mut report);
-        expect_write(&mut tool, &scratch, &image, "write_rating", &report);
+        expect_write(&mut listing, &scratch, &image, "write_rating", &report);
     }
 }
 
 #[test]
 fn write_orientation() {
     let scratch = Scratch::new("write-orientation");
-    let mut tool = exiftool();
+    let mut backend = backend();
+    let mut listing = listing_tool();
     let journal = scratch.journal();
     for name in IMAGES {
         let image = scratch.copy(name);
-        let mut report = tool
+        let mut report = backend
             .write_orientation_safely(&image, 8, &NoImageCheck, &journal)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(
@@ -327,14 +339,15 @@ fn write_orientation() {
             "{name}: {report:?}"
         );
         scratch.normalize_write(&mut report);
-        expect_write(&mut tool, &scratch, &image, "write_orientation", &report);
+        expect_write(&mut listing, &scratch, &image, "write_orientation", &report);
     }
 }
 
 #[test]
 fn write_capture_time() {
     let scratch = Scratch::new("write-capture-time");
-    let mut tool = exiftool();
+    let mut backend = backend();
+    let mut listing = listing_tool();
     let journal = scratch.journal();
     let change = CaptureTimeChange {
         expected: CAPTURE_TIME.into(),
@@ -343,7 +356,7 @@ fn write_capture_time() {
     };
     for name in ["full.jpg", "raw.ARW"] {
         let image = scratch.copy(name);
-        let report = tool
+        let report = backend
             .write_capture_time_safely(
                 &image,
                 &change,
@@ -356,7 +369,13 @@ fn write_capture_time() {
             matches!(report, CaptureTimeReport::Written { .. }),
             "{name}: {report:?}"
         );
-        expect_write(&mut tool, &scratch, &image, "write_capture_time", &report);
+        expect_write(
+            &mut listing,
+            &scratch,
+            &image,
+            "write_capture_time",
+            &report,
+        );
     }
 }
 
@@ -371,7 +390,8 @@ fn set(property: &str, value: Value) -> Edit {
 #[test]
 fn write_edits() {
     let scratch = Scratch::new("write-edits");
-    let mut tool = exiftool();
+    let mut backend = backend();
+    let mut listing = listing_tool();
     let journal = scratch.journal();
     let edits = [
         set(
@@ -393,7 +413,7 @@ fn write_edits() {
     ];
     for name in ["full.jpg", "full.tif", "full.dng", "raw.ARW", "empty.jpg"] {
         let image = scratch.copy(name);
-        let mut report = tool
+        let mut report = backend
             .write_edits_safely(
                 &image,
                 &edits,
@@ -407,10 +427,10 @@ fn write_edits() {
             "{name}: {report:?}"
         );
         scratch.normalize_write(&mut report.report);
-        expect_write(&mut tool, &scratch, &image, "write_edits", &report);
+        expect_write(&mut listing, &scratch, &image, "write_edits", &report);
         if name == "full.jpg" {
             let before = fs::read(&image).unwrap();
-            let report = tool
+            let report = backend
                 .write_edits_safely(
                     &image,
                     &edits,
@@ -421,7 +441,7 @@ fn write_edits() {
                 .unwrap();
             assert_eq!(report.report, WriteReport::Unchanged);
             assert_eq!(fs::read(&image).unwrap(), before);
-            expect_write(&mut tool, &scratch, &image, "write_edits_again", &report);
+            expect_write(&mut listing, &scratch, &image, "write_edits_again", &report);
         }
     }
 }
@@ -429,7 +449,8 @@ fn write_edits() {
 #[test]
 fn apply_template_file() {
     let scratch = Scratch::new("apply-template-file");
-    let mut tool = exiftool();
+    let mut backend = backend();
+    let mut listing = listing_tool();
     let journal = scratch.journal();
     let template = TemplateFile::new(
         vec![
@@ -443,7 +464,7 @@ fn apply_template_file() {
     );
     for name in ["full.jpg", "raw.ARW"] {
         let image = scratch.copy(name);
-        let mut report = tool
+        let mut report = backend
             .apply_template_file_safely(
                 &image,
                 &template,
@@ -457,14 +478,20 @@ fn apply_template_file() {
             "{name}: {report:?}"
         );
         scratch.normalize_write(&mut report.report);
-        expect_write(&mut tool, &scratch, &image, "apply_template_file", &report);
+        expect_write(
+            &mut listing,
+            &scratch,
+            &image,
+            "apply_template_file",
+            &report,
+        );
     }
 }
 
 #[test]
 fn read_only_write() {
     let scratch = Scratch::new("read-only-write");
-    let mut tool = exiftool();
+    let mut backend = backend();
     let journal = scratch.journal();
     for name in ["full.jpg", "raw.ARW"] {
         let image = scratch.copy(name);
@@ -479,7 +506,7 @@ fn read_only_write() {
         let mut readonly = original.clone();
         readonly.set_readonly(true);
         fs::set_permissions(&target, readonly).unwrap();
-        let result = tool.write_rating_safely(
+        let result = backend.write_rating_safely(
             &image,
             &new_rating(),
             &EditOptions::default(),
@@ -525,13 +552,13 @@ fn sony_focus_point() {
     images.sort();
 
     let scratch = Scratch::new("sony-focus-point");
-    let mut tool = exiftool();
+    let mut backend = backend();
     let mut text = String::new();
     for image in images {
         let name = file_name(&image);
         let copy = scratch.0.join(name);
         fs::copy(&image, &copy).unwrap();
-        let point = tool
+        let point = backend
             .read_focus_point(&copy)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         writeln!(text, "{name}: {point:#?}").unwrap();

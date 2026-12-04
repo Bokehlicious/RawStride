@@ -1,4 +1,4 @@
-# T427. ADR 0032 H1c: the write pool over the backend — Blocked: waits for T426
+# T427. ADR 0032 H1c: the write pool over the backend — Open
 
 - **Why:** the write pool's jobs get an `&mut ExifTool` and its threads start ExifTool themselves
   (`write_pool.rs`: `Job<T>`, `Running`, `start_tool`, `run_job`). For ADR 0032's seam (Q-E2) they
@@ -84,3 +84,4 @@
 | 2026-12-03 | Blocked | Added; waits for T426 |
 | 2026-12-03 | Blocked | Cold read: names and line numbers match; no other crate uses the pool's types. Fixed: the pool tests' `execute` calls (written before the cold read's answer, then confirmed); the test hook made exact (`fails_pool_start` returns `Result<()>`, `fail_start_if_asked` `pub(crate)`, text kept); `start_with_backend` is `pub`; `&mut *process.tool`; a possibly unused `ExifTool` import; T426's fake no longer counts `version`, so `broken_after: Some(1)` works |
 | 2026-12-03 | Blocked | Chain review (in T425's log): `write_pool.rs`'s `ExifTool` import handled here, not in T428 (it would warn after this task); the two-starts test made certain with a `Barrier(2)`; the golden tests' limit as proof named |
+| 2026-12-04 | Open | T426 Done; cold read and chain review are in the log above |
