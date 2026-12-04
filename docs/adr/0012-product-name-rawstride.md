@@ -43,6 +43,14 @@
    - **unchanged:** the rest of decision 4 (folders, branches, `PW_TESTDATA`, `D:\PhotoWorkflowData`),
      the other `PW_*` variables, the `.pwtmp-…` and `.pwbak-…` file names the safe write puts on
      disk, the C++ shim's own names, and finished documents (decision 5).
+7. **The safe write's file names stay for good (owner, 2026-12-04).** `.pwtmp-…` and `.pwbak-…`
+   (`rawstride-metadata` `fileops::temp_name`) are not renamed to a RawStride name, now or later.
+   A released version has written them, so they are a format on the user's disk: after a crash
+   the write journal (ADR 0007 §9.5) resolves them at the next start, and the loupe and the
+   folder watcher leave them out by name (ADR 0026 §2 point 6). A new name would have to be
+   recognised alongside the old one in all these places for good, in the code that protects the
+   user's originals, for a name that is seen only after an interrupted write. The README explains
+   what the files are instead.
 
 ## Consequences
 

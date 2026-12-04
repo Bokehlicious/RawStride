@@ -62,6 +62,15 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
 **Cameras:** the goal is most cameras, through LibRaw. Development and testing use Sony (ARW),
 Panasonic (RW2), Fujifilm (RAF) and DNG files.
 
+**Files named `.pwtmp-` or `.pwbak-`:** when RawStride writes metadata into a file, it first
+writes and checks a temporary copy (`<name>.pwtmp-<hex>.<ext>`), then puts the copy in the
+original's place and keeps the original as a backup (`<name>.pwbak-<hex>.<ext>`) until the result
+has been read back. Normally you never see them. If RawStride closes in the middle of a write (a
+crash or a power cut), it resolves them at the next start: it deletes them, or puts the backup
+back if the original is missing. If it cannot tell which file to keep, it leaves them and shows a
+message naming the image and its backup. If the final read-back fails, the write is reported as
+failed and the backup is kept. RawStride does not list these files in its own views.
+
 ## Planned
 
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
