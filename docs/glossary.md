@@ -1,6 +1,6 @@
 # Glossary: the user interface in English
 
-- Module: `pw-loupe` (the texts the user sees), with the property names of `pw-metadata`
+- Module: `rawstride` (the texts the user sees), with the property names of `rawstride-metadata`
 - Question: which English word replaces each Swedish UI term, so that English can become the
   interface's base language (owner, 2026-11-13) and every later task translates the same way.
 - Status: **approved by the owner (2026-11-13)**, with G1–G8 (§8) as proposed. English is the

@@ -2,13 +2,13 @@
 
 Developer scripts (PowerShell) and benchmarks: preview extraction speed,
 ingest throughput per drive, and catalog query timings.
-`iptc-table.ps1 -Json <TechReference JSON>` regenerates `crates/pw-metadata/src/iptc_table.rs` (ADR 0007 §3).
+`iptc-table.ps1 -Json <TechReference JSON>` regenerates `crates/rawstride-metadata/src/iptc_table.rs` (ADR 0007 §3).
 `third-party-notices.ps1` makes `THIRD-PARTY-NOTICES.txt` in the repository root (ADR 0031 RL3) from
 the vcpkg packages' copyright files, egui's font licences and cargo-about's output (`about.toml`,
 `third-party-notices.hbs`); it needs cargo-about 0.9.3 and the vcpkg packages, and is run again, and
 its result committed, when `Cargo.lock`, `vcpkg.json` or ExifTool's version changes.
 `raw-engine-bench` (a workspace member, not shipped) measures the Rust RAW decoder `rawler` 0.8.0
-against LibRaw through `pw-libraw` for ADR 0033 Y0: time on one thread and on all threads, peak
+against LibRaw through `rawstride-libraw` for ADR 0033 Y0: time on one thread and on all threads, peak
 memory and the stop points per configuration (`measure`, one child process per run), the pixel
 difference of the full images as they come and linear (`compare`), and TIFF images for the owner's
 look (`save`); `raw-engine-bench\run.ps1 -Files …` writes under `D:\PhotoWorkflowData\analysis\`

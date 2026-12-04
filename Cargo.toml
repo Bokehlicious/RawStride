@@ -13,20 +13,20 @@ license = "GPL-3.0-or-later" # docs/adr/0002-licensing.md
 
 [workspace.dependencies]
 # Internal crates
-pw-core = { path = "crates/pw-core" }
-pw-raw = { path = "crates/pw-raw" }
-pw-libraw = { path = "crates/pw-libraw" }
-pw-libjpeg = { path = "crates/pw-libjpeg" }
-pw-viewcore = { path = "crates/pw-viewcore" }
-pw-metadata = { path = "crates/pw-metadata" }
-pw-catalog = { path = "crates/pw-catalog" }
-pw-ingest = { path = "crates/pw-ingest" }
-pw-thumbcache = { path = "crates/pw-thumbcache" }
-pw-render = { path = "crates/pw-render" }
-pw-tiff = { path = "crates/pw-tiff" }
-pw-colour = { path = "crates/pw-colour" }
-pw-imagecheck = { path = "crates/pw-imagecheck" }
-pw-resample = { path = "crates/pw-resample" }
+rawstride-core = { path = "crates/rawstride-core" }
+rawstride-raw = { path = "crates/rawstride-raw" }
+rawstride-libraw = { path = "crates/rawstride-libraw" }
+rawstride-libjpeg = { path = "crates/rawstride-libjpeg" }
+rawstride-viewcore = { path = "crates/rawstride-viewcore" }
+rawstride-metadata = { path = "crates/rawstride-metadata" }
+rawstride-catalog = { path = "crates/rawstride-catalog" }
+rawstride-ingest = { path = "crates/rawstride-ingest" }
+rawstride-thumbcache = { path = "crates/rawstride-thumbcache" }
+rawstride-render = { path = "crates/rawstride-render" }
+rawstride-tiff = { path = "crates/rawstride-tiff" }
+rawstride-colour = { path = "crates/rawstride-colour" }
+rawstride-imagecheck = { path = "crates/rawstride-imagecheck" }
+rawstride-resample = { path = "crates/rawstride-resample" }
 # External dependencies are added here (pinned once) when implementation starts.
 # eframe/egui 0.37.0, pinned exactly; features as approved (GUI_REQUIREMENTS §6, ADR 0009 §6.1).
 egui = { version = "=0.37.0", default-features = false }

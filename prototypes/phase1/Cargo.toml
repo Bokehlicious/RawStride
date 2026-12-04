@@ -15,7 +15,7 @@ default = ["turbojpeg"]
 turbojpeg = []
 
 [dependencies]
-pw-raw = { path = "../../crates/pw-raw" }
+pw-raw = { package = "rawstride-raw", path = "../../crates/rawstride-raw" }
 # The same decoders the existing tools/preview-bench uses (no new dependency).
 zune-jpeg = "0.4"
 jpeg-decoder = { version = "0.3", default-features = false }

@@ -166,11 +166,11 @@ try {
         $library | Add-Member -NotePropertyName Text -NotePropertyValue (Read-TextFile $copyrightPath)
     }
 
-    # pw-loupe's version, epaint_default_fonts' folder and the authors, from cargo metadata.
+    # rawstride's version, epaint_default_fonts' folder and the authors, from cargo metadata.
     $metadata = Invoke-Cargo @('metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', 'x86_64-pc-windows-msvc') | ConvertFrom-Json
-    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'pw-loupe' })
+    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'rawstride' })
     if ($loupePackages.Count -ne 1) {
-        throw "cargo metadata lists $($loupePackages.Count) packages named pw-loupe, expected 1."
+        throw "cargo metadata lists $($loupePackages.Count) packages named rawstride, expected 1."
     }
     $rawStrideVersion = $loupePackages[0].version
     $fontPackages = @($metadata.packages | Where-Object { $_.name -eq 'epaint_default_fonts' })
@@ -179,11 +179,11 @@ try {
     }
     $fontDir = Join-Path (Split-Path $fontPackages[0].manifest_path -Parent) 'fonts'
 
-    # The Rust packages: cargo-about fills the template; only pw-loupe's packages, not the tools'.
+    # The Rust packages: cargo-about fills the template; only rawstride's packages, not the tools'.
     $rustTempPath = [System.IO.Path]::GetTempFileName()
     try {
         $null = Invoke-Cargo @('about', 'generate', '--locked', '--offline', '--fail',
-            '-m', 'crates\pw-loupe\Cargo.toml', '-c', 'about.toml',
+            '-m', 'crates\rawstride\Cargo.toml', '-c', 'about.toml',
             '-o', $rustTempPath, 'tools\third-party-notices.hbs')
         $rustText = Read-TextFile $rustTempPath
     }
@@ -269,7 +269,7 @@ try {
     }
 
     $fontEntries = @(
-        "Inter-LICENSE.txt`n`n" + (Read-TextFile (Join-Path $repositoryRoot 'crates/pw-loupe/assets/fonts/Inter-LICENSE.txt'))
+        "Inter-LICENSE.txt`n`n" + (Read-TextFile (Join-Path $repositoryRoot 'crates/rawstride/assets/fonts/Inter-LICENSE.txt'))
         foreach ($fontFile in $fontFiles) {
             "$fontFile`n`n" + (Read-TextFile (Join-Path $fontDir $fontFile))
         }

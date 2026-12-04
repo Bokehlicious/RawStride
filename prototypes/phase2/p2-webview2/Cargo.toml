@@ -12,7 +12,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-pw-raw = { path = "../../../crates/pw-raw" }
+pw-raw = { package = "rawstride-raw", path = "../../../crates/rawstride-raw" }
 tauri = { version = "2", features = ["custom-protocol"] }
 serde_json = "1"
 zune-jpeg = "0.4"

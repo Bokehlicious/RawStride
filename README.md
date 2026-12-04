@@ -12,13 +12,12 @@ step through them quickly, rate and label them, and add IPTC metadata.
 > **Status: in development; latest release `0.9.0` (2026-12-01), an early version, with an
 > installer and a portable zip for Windows on the
 > [Releases page](https://github.com/Bokehlicious/RawStride/releases/latest).** The program
-> (`rawstride.exe`, built from the crate `pw-loupe`; eframe + egui) has the loupe and preview, the
+> (`rawstride.exe`, built from the crate `rawstride`; eframe + egui) has the loupe and preview, the
 > contact sheet, folder tabs, the import dialog, ratings and labels, filter and multi-selection, TIFF
 > viewing, colour management and the metadata window. See [Planned](#planned) for what is not
 > there yet.
 
 The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-product-name-rawstride.md)).
-Folder and crate names (`pw-*`) keep the old name for now.
 
 ![The contact sheet: folders on the left, thumbnails with ratings and labels in the middle, the inspector with camera data and histogram on the right](docs/images/contact-sheet.jpg)
 
@@ -111,7 +110,7 @@ vcpkg and ExifTool, then
 
 ```powershell
 vcpkg install --triplet x64-windows-static-md
-cargo run --release -p pw-loupe
+cargo run --release -p rawstride
 ```
 
 The tests that read real camera files need the maintainer's test files and are skipped without
@@ -149,7 +148,7 @@ without AI tools are welcome under the same review.
 ## Layout
 
 ```
-crates/        Rust libraries and the RawStride program (crate pw-loupe, rawstride.exe)
+crates/        Rust libraries and the RawStride program (crate rawstride, rawstride.exe)
 docs/          Architecture, requirements, ADRs, building, testing
 third_party/   Notes, pins and licences for native dependencies
 tools/         Developer scripts and benchmarks

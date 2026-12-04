@@ -1,0 +1,292 @@
+//! Generate synthetic metadata fixtures by hand:
+//! `cargo run -p rawstride-metadata --example make_golden -- <folder> [--force]`.
+//! The usual destination is `crates/rawstride-metadata/tests/golden`.
+
+use std::error::Error;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use rawstride_metadata::ExifTool;
+use serde_json::Value;
+
+// The small baseline JPEG and stand-in RAW bytes from tests/edits.rs.
+const SMALL: &[u8] = &[
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+    0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02,
+    0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02, 0x02, 0x05, 0x04,
+    0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06, 0x07, 0x09, 0x08, 0x06,
+    0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0b, 0x08, 0x09, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x06, 0x08,
+    0x0b, 0x0c, 0x0b, 0x0a, 0x0c, 0x09, 0x0a, 0x0a, 0x0a, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x05, 0x03, 0x03, 0x05, 0x0a, 0x07, 0x06, 0x07, 0x0a, 0x0a, 0x0a, 0x0a,
+    0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+    0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+    0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0xff, 0xc0,
+    0x00, 0x11, 0x08, 0x00, 0x08, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
+    0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+    0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
+    0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+    0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
+    0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
+    0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
+    0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
+    0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
+    0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+    0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
+    0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
+    0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
+    0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
+    0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
+    0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+    0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
+    0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+    0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+    0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+    0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
+    0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
+    0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
+    0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
+    0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf9,
+    0x6e, 0xbf, 0x9f, 0xcf, 0xf5, 0xf0, 0xf9, 0xce, 0xbf, 0xdf, 0xc3, 0xfc, 0x47, 0x3f, 0xff, 0xd9,
+];
+
+/// The content of the fake RAW file.
+const FAKE_RAW: &[u8] = b"not really a raw file";
+
+const FILES: &[&str] = &[
+    "empty.jpg",
+    "full.jpg",
+    "full.tif",
+    "full.dng",
+    "raw.ARW",
+    "raw.xmp",
+    "bare.NEF",
+];
+
+const COMMON: &[&str] = &[
+    "-XMP-xmp:Rating=3",
+    "-XMP-xmp:Label=Red",
+    "-XMP-dc:Title=Synthetic sample",
+    "-XMP-dc:Subject=sample",
+    "-XMP-dc:Subject=metadata",
+    "-XMP-dc:Subject=åäö",
+];
+
+const EMBEDDED: &[&str] = &[
+    "-XMP-dc:Title-sv=Syntetiskt exempel",
+    "-XMP-dc:Description=A synthetic metadata fixture",
+    "-IFD0:ImageDescription=A synthetic metadata fixture",
+    "-IPTC:CodedCharacterSet=UTF8",
+    "-IPTC:ObjectName=Synthetic sample",
+    "-IPTC:Caption-Abstract=A synthetic metadata fixture",
+    "-IPTC:Keywords=sample",
+    "-IPTC:Keywords=metadata",
+    "-IPTC:Keywords=åäö",
+    "-XMP-lr:HierarchicalSubject=Places|Sweden|Stockholm",
+    "-XMP-photoshop:City=Stockholm",
+    "-IPTC:City=Stockholm",
+    "-XMP-photoshop:Headline=Example headline",
+    "-IPTC:Headline=Example headline",
+    "-XMP-dc:Creator=Example Photographer",
+    "-IPTC:By-line=Example Photographer",
+    "-IFD0:Artist=Example Photographer",
+    "-XMP-dc:Rights=Copyright 2026 Example Photographer",
+    "-IPTC:CopyrightNotice=Copyright 2026 Example Photographer",
+    "-IFD0:Copyright=Copyright 2026 Example Photographer",
+    "-ExifIFD:DateTimeOriginal=2026:05:17 10:20:30",
+    "-ExifIFD:OffsetTimeOriginal=+02:00",
+    "-IFD0:Orientation#=6",
+    "-XMP-plus:ModelReleaseStatus#=MR-NON",
+    "-XMP-iptcExt:DigitalSourceType#=http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture",
+];
+
+// The 2×2 RGB TIFF of tests/edit.rs, with offsets calculated for either IFD layout.
+fn tiny_tiff(dng: bool) -> Vec<u8> {
+    let count = if dng { 11u16 } else { 9 };
+    let bits = 8 + 2 + u32::from(count) * 12 + 4;
+    let model = b"RawStride Synthetic Camera\0";
+    let strip = bits + 6 + if dng { model.len() as u32 } else { 0 };
+    let mut entries: Vec<(u16, u16, u32, u32)> = vec![
+        (256, 3, 1, 2), // ImageWidth
+        (257, 3, 1, 2), // ImageLength
+        (258, 3, 3, bits),
+        (259, 3, 1, 1), // Uncompressed
+        (262, 3, 1, 2), // RGB
+        (273, 4, 1, strip),
+        (277, 3, 1, 3),  // SamplesPerPixel
+        (278, 4, 1, 2),  // RowsPerStrip (required for TIFF validation)
+        (279, 4, 1, 12), // StripByteCounts
+    ];
+    if dng {
+        entries.extend([
+            (50706, 1, 4, u32::from_le_bytes([1, 4, 0, 0])),
+            (50708, 2, model.len() as u32, bits + 6),
+        ]);
+    }
+
+    let mut bytes = b"II*\0".to_vec();
+    bytes.extend(8u32.to_le_bytes());
+    bytes.extend(count.to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(0u32.to_le_bytes()); // No next IFD.
+    bytes.extend([8, 0, 8, 0, 8, 0]);
+    if dng {
+        bytes.extend(model);
+    }
+    bytes.extend([255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9]);
+    bytes
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_tags(
+    tool: &mut ExifTool,
+    path: &Path,
+    tags: impl IntoIterator<Item = &'static str>,
+) -> rawstride_metadata::Result<String> {
+    let mut args: Vec<_> = tags.into_iter().map(str::to_owned).collect();
+    args.push(path.to_string_lossy().into_owned());
+    tool.execute(&args)
+}
+
+fn write_tags(
+    tool: &mut ExifTool,
+    path: &Path,
+    tags: impl IntoIterator<Item = &'static str>,
+) -> Result<(), Box<dyn Error>> {
+    let output = run_tags(tool, path, ["-overwrite_original"].into_iter().chain(tags))?;
+    if !(output.contains("1 image files updated") || output.contains("1 image files created")) {
+        return Err(format!("ExifTool could not write {}: {output}", path.display()).into());
+    }
+    Ok(())
+}
+
+fn make_files(tool: &mut ExifTool, dir: &Path) -> Result<(), Box<dyn Error>> {
+    fs::write(dir.join("empty.jpg"), SMALL)?;
+    fs::write(dir.join("full.jpg"), SMALL)?;
+    fs::write(dir.join("full.tif"), tiny_tiff(false))?;
+    fs::write(dir.join("full.dng"), tiny_tiff(true))?;
+    fs::write(dir.join("raw.ARW"), FAKE_RAW)?;
+    fs::write(dir.join("bare.NEF"), FAKE_RAW)?;
+
+    for name in ["full.jpg", "full.tif", "full.dng"] {
+        let format_tags: &[&str] = if name == "full.jpg" {
+            &["-ExifIFD:ExifImageWidth=16", "-ExifIFD:ExifImageHeight=8"]
+        } else {
+            &[
+                "-IFD0:XResolution=72",
+                "-IFD0:YResolution=72",
+                "-ExifIFD:FlashpixVersion=0100",
+                "-ExifIFD:ComponentsConfiguration=",
+            ]
+        };
+        write_tags(
+            tool,
+            &dir.join(name),
+            COMMON.iter().chain(EMBEDDED).chain(format_tags).copied(),
+        )?;
+    }
+    write_tags(
+        tool,
+        &dir.join("raw.xmp"),
+        COMMON.iter().copied().chain([
+            "-XMP-exif:DateTimeOriginal=2026:05:17 10:20:30+02:00",
+            "-XMP-tiff:Orientation#=6",
+        ]),
+    )?;
+
+    for name in ["empty.jpg", "full.jpg", "full.tif", "full.dng", "raw.xmp"] {
+        let output = run_tags(tool, &dir.join(name), ["-validate", "-warning", "-a"])?;
+        if output.lines().count() != 1 || !output.trim().ends_with(": OK") {
+            return Err(format!("ExifTool validation failed for {name}: {output}").into());
+        }
+    }
+
+    let output = run_tags(tool, &dir.join("full.dng"), ["-j", "-G1", "-FileType"])?;
+    let listing: Vec<Value> = serde_json::from_str(&output)?;
+    if listing
+        .first()
+        .and_then(|tags| tags.get("File:FileType"))
+        .and_then(Value::as_str)
+        != Some("DNG")
+    {
+        return Err(format!("ExifTool did not identify full.dng as DNG: {output}").into());
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let usage = "Usage: make_golden <folder> [--force]";
+    let mut args = std::env::args_os().skip(1);
+    let Some(folder) = args.next().filter(|arg| arg != "--force") else {
+        return Err(usage.into());
+    };
+    let force = match args.next() {
+        None => false,
+        Some(arg) if arg == "--force" && args.next().is_none() => true,
+        Some(_) => return Err(usage.into()),
+    };
+    let folder = PathBuf::from(folder);
+    for name in FILES {
+        let path = folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) if !force => {
+                return Err(format!(
+                    "{} already exists (use --force to replace it)",
+                    path.display()
+                )
+                .into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let mut tool = match std::env::var("PW_EXIFTOOL_PL") {
+        Ok(pl) => ExifTool::start_with("perl", &[&pl])?,
+        Err(_) => ExifTool::start()?,
+    };
+    let scratch = std::env::temp_dir().join(format!("pw-make-golden-{}", std::process::id()));
+    fs::create_dir(&scratch)?;
+    let scratch = Scratch(scratch);
+    make_files(&mut tool, &scratch.0)?;
+
+    let files = FILES
+        .iter()
+        .map(|name| fs::read(scratch.0.join(name)).map(|bytes| (*name, bytes)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let size: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
+    if size >= 100_000 {
+        return Err(format!("Golden files exceed the size budget: {size} bytes").into());
+    }
+
+    fs::create_dir_all(&folder)?;
+    for (name, bytes) in files {
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create(force)
+            .truncate(force)
+            .create_new(!force)
+            .open(folder.join(name))?;
+        output.write_all(&bytes)?;
+        println!("{name}: {} bytes", bytes.len());
+    }
+    println!("Total: {size} bytes");
+    Ok(())
+}

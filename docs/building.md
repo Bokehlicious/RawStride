@@ -38,12 +38,12 @@ example a second Git worktree), set `VCPKG_INSTALLED_DIR` to that folder's `vcpk
 ## 3. Build and run
 
 ```powershell
-cargo run --release -p pw-loupe
+cargo run --release -p rawstride
 ```
 
-The crate `pw-loupe` builds the RawStride program, `target\release\rawstride.exe` (window title
+The crate `rawstride` builds the RawStride program, `target\release\rawstride.exe` (window title
 "RawStride"). A folder can be given on the command line:
-`cargo run --release -p pw-loupe -- "D:\Photos\2026-11-14"`. The built program can also be started
+`cargo run --release -p rawstride -- "D:\Photos\2026-11-14"`. The built program can also be started
 directly with a folder: `target\release\rawstride.exe "D:\Photos\2026-11-14"`.
 
 The build runs the Windows SDK's resource compiler `rc.exe` (from the Build Tools) to give
@@ -72,7 +72,7 @@ when started by hand, on a push to `main` or `feature/gui-workspace`, and on a p
 
 Some tests need more than the source:
 
-- **ExifTool:** the `pw-metadata` tests and a few import tests start ExifTool. Without it they
+- **ExifTool:** the `rawstride-metadata` tests and a few import tests start ExifTool. Without it they
   fail on purpose instead of passing silently. `PW_EXIFTOOL_PL` can point to ExifTool's Perl
   script (`exiftool` from the Perl package) instead; the tests then start it through `perl`.
 - **Real camera files:** tests that need them are ignored by default. They read the files from the

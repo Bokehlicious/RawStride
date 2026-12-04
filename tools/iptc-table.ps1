@@ -1,4 +1,4 @@
-# Generates crates/pw-metadata/src/iptc_table.rs from the IPTC Photo Metadata TechReference JSON
+# Generates crates/rawstride-metadata/src/iptc_table.rs from the IPTC Photo Metadata TechReference JSON
 # (ADR 0007 section 3, T76). Windows PowerShell 5.1, no modules.
 #
 #   .\tools\iptc-table.ps1 -Json D:\PhotoWorkflowData\references\iptc-pmd-techreference_2025.1.json
@@ -16,7 +16,7 @@ Set-StrictMode -Version 2.0
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ([string]::IsNullOrEmpty($Out)) {
-    $Out = Join-Path $repositoryRoot 'crates\pw-metadata\src\iptc_table.rs'
+    $Out = Join-Path $repositoryRoot 'crates\rawstride-metadata\src\iptc_table.rs'
 }
 $maxWidth = 100
 

@@ -102,17 +102,17 @@ function Remove-IfPresent {
 $unpackDir = $null
 Push-Location $repositoryRoot
 try {
-    # --- Version and repository URL: pw-loupe's, from cargo metadata. ---
+    # --- Version and repository URL: rawstride's, from cargo metadata. ---
     $metadataLines = Invoke-Native 'cargo' @('metadata', '--format-version', '1', '--no-deps', '--locked', '--offline')
     $metadata = ($metadataLines -join "`n") | ConvertFrom-Json
-    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'pw-loupe' })
+    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'rawstride' })
     if ($loupePackages.Count -ne 1) {
-        throw "cargo metadata lists $($loupePackages.Count) packages named pw-loupe, expected 1."
+        throw "cargo metadata lists $($loupePackages.Count) packages named rawstride, expected 1."
     }
     $version = $loupePackages[0].version
     $repositoryUrl = $loupePackages[0].repository
     if ([string]::IsNullOrWhiteSpace($version) -or [string]::IsNullOrWhiteSpace($repositoryUrl)) {
-        throw "pw-loupe has no version or no repository in cargo metadata."
+        throw "rawstride has no version or no repository in cargo metadata."
     }
     $packageName = "RawStride-$version-windows-x64"
     Write-Output "RawStride $version ($repositoryUrl)"
@@ -121,13 +121,13 @@ try {
     $exe = Join-Path $repositoryRoot 'target\release\rawstride.exe'
     if ($NoBuild) {
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-            throw "-NoBuild was given but $exe does not exist. Build it first (cargo build --release --locked -p pw-loupe) or run without -NoBuild."
+            throw "-NoBuild was given but $exe does not exist. Build it first (cargo build --release --locked -p rawstride) or run without -NoBuild."
         }
         Write-Output "Using the existing $exe, last written $((Get-Item -LiteralPath $exe).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))"
     }
     else {
-        Write-Output 'Building: cargo build --release --locked -p pw-loupe'
-        $null = Invoke-Native 'cargo' @('build', '--release', '--locked', '-p', 'pw-loupe')
+        Write-Output 'Building: cargo build --release --locked -p rawstride'
+        $null = Invoke-Native 'cargo' @('build', '--release', '--locked', '-p', 'rawstride')
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
             throw "The build succeeded but $exe does not exist."
         }

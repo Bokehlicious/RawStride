@@ -1,0 +1,18 @@
+[package]
+name = "rawstride-imagecheck"
+description = "The real image check of the safe metadata write: previews with rawstride-raw, DNG opened with LibRaw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rawstride-metadata.workspace = true
+rawstride-raw.workspace = true
+rawstride-libraw.workspace = true

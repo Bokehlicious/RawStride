@@ -295,7 +295,7 @@ pub fn srgb_decode(v: f64) -> f64 {
 /// A power curve with a linear toe, `V = slope × L` below `toe` and `(1 + a) L^power − a`
 /// above, with the toe and `a` chosen so that the two parts meet with the same slope. With
 /// power 0.45 and slope 4.5 this is LibRaw's default output curve (BT.709-like), which
-/// `pw-libraw` leaves as it is.
+/// `rawstride-libraw` leaves as it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ToeCurve {
     pub power: f64,

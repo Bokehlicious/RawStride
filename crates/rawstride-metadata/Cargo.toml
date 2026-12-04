@@ -1,0 +1,25 @@
+[package]
+name = "rawstride-metadata"
+description = "EXIF/IPTC/XMP read and write via a persistent ExifTool process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rawstride-core.workspace = true
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+] }

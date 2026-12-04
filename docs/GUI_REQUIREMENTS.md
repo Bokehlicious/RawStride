@@ -47,8 +47,8 @@ ADR 0003) and the presenter decision B2-res (WebView2 shared buffer into WebGL2,
 
 ## 3. What stays
 
-- **The core crates:** `pw-raw`, `pw-libraw`, `pw-metadata`, `pw-ingest`, `pw-catalog`
-  and the planned `pw-viewcore` (`pw-rawview` was removed on 2026-11-19, T210).
+- **The core crates:** `rawstride-raw`, `rawstride-libraw`, `rawstride-metadata`, `rawstride-ingest`, `rawstride-catalog`
+  and the planned `rawstride-viewcore` (`pw-rawview` was removed on 2026-11-19, T210).
 - **ADR 0008 decisions about the core:**
   - the view model, caches and swap rule (§2);
   - PPG as the default demosaic method, with AHD as the quality reference (§11);
@@ -102,7 +102,7 @@ Left out:
 
 ### 6.1 Folder dialog (owner decision, 2026-11-09, ADR 0010 M3)
 
-- **rfd 0.17.2** (Rust File Dialog), for the Windows folder dialog of the import, in `pw-loupe` only.
+- **rfd 0.17.2** (Rust File Dialog), for the Windows folder dialog of the import, in `rawstride` only.
 - Licence MIT. Pinned exactly: `rfd = { version = "=0.17.2", default-features = false }`. The default
   features (`xdg-portal`, `wayland`) are for Linux only; no feature is enabled.
 - On Windows it needs `windows-sys` 0.61, `raw-window-handle` 0.6 and `log` 0.4, which are already in

@@ -78,7 +78,7 @@ $env:VCPKG_INSTALLED_DIR = 'C:\Development\PhotoWorkflow\vcpkg_installed'
 The first command applies to the current PowerShell window; the second sets a permanent user
 variable. Adjust the path if the main checkout is elsewhere.
 
-The `pw-metadata` integration tests require ExifTool on `PATH`. Alternatively, set
+The `rawstride-metadata` integration tests require ExifTool on `PATH`. Alternatively, set
 `PW_EXIFTOOL_PL` to the ExifTool Perl script path; the tests run it through `perl`. If neither
 option works, those tests intentionally fail rather than silently passing.
 

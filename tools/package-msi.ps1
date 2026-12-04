@@ -9,7 +9,7 @@
 #
 # Run it from the repository root, after .\tools\package-dist.ps1:
 #
-#     .\tools\package-msi.ps1                  the MSI with pw-loupe's version
+#     .\tools\package-msi.ps1                  the MSI with rawstride's version
 #     .\tools\package-msi.ps1 -Version 0.4.1   the same files with another version, for the
 #                                              upgrade test only
 #
@@ -37,7 +37,7 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $distRoot = Join-Path $repositoryRoot 'target\dist'
 $msiWorkDir = Join-Path $distRoot 'msi'
 $wxsPath = Join-Path $repositoryRoot 'tools\msi\RawStride.wxs'
-$iconPath = Join-Path $repositoryRoot 'crates\pw-loupe\assets\rawstride.ico'
+$iconPath = Join-Path $repositoryRoot 'crates\rawstride\assets\rawstride.ico'
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 
 # Runs a native program and returns its standard output as an array of lines. Its standard error
@@ -216,24 +216,24 @@ $adminDir = $null
 $intermediateDir = $null
 Push-Location $repositoryRoot
 try {
-    # --- Version and repository URL: pw-loupe's, from cargo metadata. ---
+    # --- Version and repository URL: rawstride's, from cargo metadata. ---
     $metadataLines = Invoke-Native 'cargo' @('metadata', '--format-version', '1', '--no-deps', '--locked', '--offline')
     $metadata = ($metadataLines -join "`n") | ConvertFrom-Json
-    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'pw-loupe' })
+    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'rawstride' })
     if ($loupePackages.Count -ne 1) {
-        throw "cargo metadata lists $($loupePackages.Count) packages named pw-loupe, expected 1."
+        throw "cargo metadata lists $($loupePackages.Count) packages named rawstride, expected 1."
     }
     $loupeVersion = $loupePackages[0].version
     $repositoryUrl = $loupePackages[0].repository
     if ([string]::IsNullOrWhiteSpace($loupeVersion) -or [string]::IsNullOrWhiteSpace($repositoryUrl)) {
-        throw "pw-loupe has no version or no repository in cargo metadata."
+        throw "rawstride has no version or no repository in cargo metadata."
     }
     if ($Version) {
         Assert-MsiVersion $Version '-Version'
         $msiVersion = $Version
     }
     else {
-        Assert-MsiVersion $loupeVersion "pw-loupe's version"
+        Assert-MsiVersion $loupeVersion "rawstride's version"
         $msiVersion = $loupeVersion
     }
     if ($msiVersion -ne $loupeVersion) {

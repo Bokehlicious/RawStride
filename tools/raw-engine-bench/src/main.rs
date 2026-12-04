@@ -43,7 +43,7 @@ const RAWLER_VERSION: &str = "0.8.0";
 /// The region of `libraw-region` and `rawler-region-step`: a 100 % view on a QHD screen.
 const REGION_W: usize = 2560;
 const REGION_H: usize = 1440;
-/// The margin of `libraw-region`, as `crates/pw-viewcore/src/native.rs` renders a region.
+/// The margin of `libraw-region`, as `crates/rawstride-viewcore/src/native.rs` renders a region.
 const LIBRAW_REGION_MARGIN: u32 = 16;
 /// The crop of `save`, at the centre of the aligned common area.
 const SAVE_CROP: usize = 1024;
@@ -663,20 +663,24 @@ fn child_rawler(c: Config, file: &Path, m: &mut Measured) -> Result<(), Fail> {
 fn child_libraw(c: Config, file: &Path, m: &mut Measured) -> Result<(), Fail> {
     let cpu0 = sys::cpu_time();
     let t0 = Instant::now();
-    let mut s = pw_libraw::Session::open(file).map_err(|e| Fail::refused(e.to_string()))?;
+    let mut s = rawstride_libraw::Session::open(file).map_err(|e| Fail::refused(e.to_string()))?;
     m.unpack_ms = Some(ms(t0.elapsed()));
     let t = Instant::now();
     let image = match c {
-        Config::LibrawFullAhd => s.render_full_with(pw_libraw::Demosaic::Ahd),
-        Config::LibrawFullPpg => s.render_full_with(pw_libraw::Demosaic::Ppg),
+        Config::LibrawFullAhd => s.render_full_with(rawstride_libraw::Demosaic::Ahd),
+        Config::LibrawFullPpg => s.render_full_with(rawstride_libraw::Demosaic::Ppg),
         Config::LibrawHalf => s.render_half(),
         Config::LibrawRegion => {
             let (w, h) = (s.width() as usize, s.height() as usize);
             let (x, y) = centred_region(w, h)?;
             let to_u32 = |v: usize| u32::try_from(v).map_err(|_| Fail::refused("region too large"));
-            let r =
-                pw_libraw::Rect::new(to_u32(x)?, to_u32(y)?, to_u32(REGION_W)?, to_u32(REGION_H)?);
-            s.render_region_with(r, LIBRAW_REGION_MARGIN, pw_libraw::Demosaic::Ppg)
+            let r = rawstride_libraw::Rect::new(
+                to_u32(x)?,
+                to_u32(y)?,
+                to_u32(REGION_W)?,
+                to_u32(REGION_H)?,
+            );
+            s.render_region_with(r, LIBRAW_REGION_MARGIN, rawstride_libraw::Demosaic::Ppg)
         }
         _ => return Err(Fail::refused("not a LibRaw configuration")),
     }
@@ -1310,22 +1314,22 @@ fn compare_images(file: &Path, with_ppg: bool) -> (Side, Side, Side, EngineValue
         drop(raw);
         to_image8(inter)
     });
-    let (ahd, ppg) = match pw_libraw::Session::open(file) {
+    let (ahd, ppg) = match rawstride_libraw::Session::open(file) {
         Ok(mut s) => {
             let d = s.white_balance_diagnostics();
             let wb: Vec<f64> = d.cam_mul.iter().map(|&w| f64::from(w)).collect();
             values.libraw_wb = join_values(wb.iter().copied(), 4);
             values.libraw_wb_norm = normalised(&wb);
-            let mut render = |d: pw_libraw::Demosaic| -> Side {
+            let mut render = |d: rawstride_libraw::Demosaic| -> Side {
                 let img = s
                     .render_full_with(d)
                     .map_err(|e| Fail::refused(e.to_string()))?;
                 Image8::new(img.width as usize, img.height as usize, img.data)
                     .map_err(Fail::refused)
             };
-            let ahd = render(pw_libraw::Demosaic::Ahd);
+            let ahd = render(rawstride_libraw::Demosaic::Ahd);
             let ppg = if with_ppg {
-                render(pw_libraw::Demosaic::Ppg)
+                render(rawstride_libraw::Demosaic::Ppg)
             } else {
                 Err(Fail::skipped("not asked for"))
             };
@@ -1586,9 +1590,9 @@ fn run() -> Result<(), String> {
     let out = output_folder(&a.out)?;
     let cpus = Threads::All.count();
     let info = format!(
-        "raw-engine-bench {} (ADR 0033 Y0)\nrawler {RAWLER_VERSION} (no features), LibRaw {} through pw-libraw\nlogical CPUs {cpus}\nmode {}, reps {}, timeout {} s\nfiles:\n{}\n",
+        "raw-engine-bench {} (ADR 0033 Y0)\nrawler {RAWLER_VERSION} (no features), LibRaw {} through rawstride-libraw\nlogical CPUs {cpus}\nmode {}, reps {}, timeout {} s\nfiles:\n{}\n",
         env!("CARGO_PKG_VERSION"),
-        pw_libraw::version(),
+        rawstride_libraw::version(),
         a.mode,
         a.reps,
         a.timeout.as_secs(),

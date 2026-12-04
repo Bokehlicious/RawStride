@@ -439,3 +439,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T430](T430-the-shell-chooses-the-backend.md) | ADR 0032 H1f: the shell chooses the backend in one place |
 | [T431](T431-the-update-check-without-a-window.md) | ADR 0031 UC1: the check for a new version, without a window |
 | [T432](T432-the-update-check-in-the-program.md) | ADR 0031 UC2: the check for a new version in the program |
+| [T433](T433-rename-the-crates-to-rawstride.md) | Rename the crates from `pw-*` to RawStride's name (ADR 0012 decision 6) |

@@ -1,0 +1,22 @@
+[package]
+name = "rawstride-ingest"
+description = "Card detection, copy with verification, renaming and backup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Capture time and camera from the embedded EXIF (no ExifTool round trip per file).
+rawstride-raw.workspace = true
+# rawstride-metadata (IPTC templates) and rawstride-catalog (registration) are added when they are wired in.
+
+[target.'cfg(windows)'.dependencies]
+# Ejecting a card reader that Windows sees as a fixed USB disk (T156, ADR 0005 choice 3).
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_WindowsProgramming", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties"] }

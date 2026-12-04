@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T433](T433-rename-the-crates-to-rawstride.md) | Rename the crates from `pw-*` to RawStride's name (ADR 0012 decision 6) | Open | Opus |
+| – | No open tasks | – | – |
 
 ## Writing a task (owner and reviewer)
 

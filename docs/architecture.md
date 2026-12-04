@@ -1,5 +1,8 @@
 # Architecture (draft)
 
+> **2026-12-04 (owner):** the crates were renamed for RawStride (ADR 0012 decision 6),
+> superseding the 2026-11-09 decision to keep the `pw-` prefix.
+
 > **2026-11-09 (owner):** the product is called **RawStride** (ADR 0012). Crate names keep the `pw-`
 > prefix.
 
@@ -33,34 +36,34 @@
 ## Crates
 
 ```
-                 ┌──────────────┐
-                 │  app (egui)  │  eframe window, egui UI, view model
-                 └──────┬───────┘
-     ┌────────┬─────────┼──────────┬────────────┐
-     ▼        ▼         ▼          ▼            ▼
- pw-ingest pw-catalog pw-metadata pw-thumbcache pw-render
-     │        │         │          │            │
-     └────────┴────┬────┴──────────┴─────┬──────┘
-                   ▼                     ▼
-                pw-core               pw-raw (LibRaw FFI)
+                                        ┌────────────────┐
+                                        │ rawstride      │  eframe window, egui UI, view model
+                                        └───────┬────────┘
+        ┌──────────────────┬────────────────────┼─────────────────────┬────────────────────┐
+        ▼                  ▼                    ▼                     ▼                    ▼
+rawstride-ingest   rawstride-catalog   rawstride-metadata   rawstride-thumbcache   rawstride-render
+        │                  │                    │                     │                    │
+        └──────────────────┴───────────┬────────┴─────────────────────┴─────────┬──────────┘
+                                       ▼                                        ▼
+                                 rawstride-core                           rawstride-raw (LibRaw FFI)
 ```
 
 | Crate | Responsibility |
 |---|---|
-| `pw-core` | IDs, errors, config, paths. No I/O. |
-| `pw-raw` | ARW preview extraction (fast path) and the LibRaw full decode (slow path); the Exif colour space (ColorSpace and the Interop index `R03`, the Adobe RGB marker) of a file or a JPEG's APP1 (ADR 0016) |
-| `pw-libjpeg` | JPEG decoding with libjpeg-turbo (TurboJPEG FFI), for JPEG files and embedded previews; the embedded APP2 ICC profile (ADR 0016) |
-| `pw-metadata` | ExifTool process pool, EXIF/IPTC/XMP read and write; a write that ExifTool refuses is reported by kind (`WriteError`: read-only, not written, other). Milestone 8 added the IPTC property table, the value model, the reader with IIM/XMP/Exif reconciliation and conflicts and the sidecar rules, the write plan, the safe write (snapshot, verification, Windows file operations, the write journal), the ingest template modes, edits, validation warnings, the PLUS vocabularies, and the ExifTool version check (ADR 0007) |
-| `pw-imagecheck` | The real image check of the safe write: previews compared byte for byte with `pw-raw`, the DNG opened with LibRaw (ADR 0007 §9.3, D4) |
-| `pw-catalog` | SQLite schema, migrations and queries (WAL, single writer) |
-| `pw-ingest` | Card detection, request validation, scan, plan, verified copy, renaming, backup, eject; shared by the Tauri app and the egui program |
-| `pw-thumbcache` | Thumbnails from the embedded previews (never a RAW rendering), a small pool of background workers with visible-first priority, and an in-memory cache with a byte limit (ADR 0011). TIFF files are decoded from their image data with `pw-tiff` (ADR 0015). Thumbnails are converted from their source profile to the monitor profile with `pw-colour` (ADR 0016). A disk cache is not built: the first measurement showed it is not needed for the test set |
-| `pw-tiff` | TIFF decoding to 8-bit RGB (`tiff` 0.9.1), one decode at a time in the process, an optional memory limit, and the box filter `fit` / `downscale`; shared by RawStride and the Tauri app (ADR 0015). For display, `decode_rgb8_for_display` reads the embedded ICC profile (tag 34675) and converts a 16-bit image before the reduction to 8 bit (ADR 0016) |
-| `pw-colour` | ICC profiles and transforms with `moxcms` 0.8.1 (relative colorimetric, 8 and 16 bit), the transform cache, and the JPEG source rule (APP2 ICC, else the Exif Adobe RGB marker, else sRGB); a profile that cannot be used falls back to sRGB (ADR 0016) |
-| `pw-resample` | Image reduction with a separable Lanczos-3 filter in linear light, 8 and 16 bit, the output rows split over up to 8 threads, without dependencies; shared by the view and the export (ADR 0027 §3.2, A-Q7) |
-| `pw-loupe` | The egui program, built as `rawstride.exe`: loupe, contact sheet, folder tabs, the import dialog with its worker (ADR 0009, 0010, 0011), and ratings and labels: the key map, the rating store with its ordered write queue, and the wait for pending writes at exit (ADR 0013), and filter and multi-selection: the filter and marking of each tab, the visible list, and one rating key on several images (ADR 0014), and TIFF files (ADR 0015), and the monitor profile read at start (named in the window title) and the status-line note for an unusable embedded profile (ADR 0016), and IPTC metadata: the metadata worker, journal recovery at start, the ExifTool check at start, the settings file and window (D10), and the metadata window (ADR 0007 D16, ADR 0017). Much UI logic is plain Rust in its library and tested, but the program also has seven modules of its own (`metadata.rs` the largest) and `main.rs` holds state logic besides the drawing; the map of 2026-12-02 (`docs/analyses/2026-12-02-pw-loupe-map.md`) shows which code is logic, interface or mixed. `crates/pw-loupe/build.rs` embeds the Common Controls 6 manifest that `rfd`'s message box needs |
-| `pw-viewcore` | The view core of the egui loupe: view model, plan, budgets and workers (ADR 0009). `set_files` takes a new file list (the loupe under a filter) and keeps the decoded views and sessions of the paths that remain (ADR 0014); a TIFF is opened whole with `pw-tiff` and shown as itself in both modes (ADR 0015); every session is converted from its source profile to the monitor profile, and reports when an embedded profile cannot be used (ADR 0016); views below 100 % reduced with `pw-resample` (Lanczos, linear light) and converted to the monitor profile after the reduction (ADR 0027 W1); the RAW sessions of a file are closed before it is written (T89) |
-| `pw-render` | Image presentation in egui: texture upload and residency within the budget, through eframe's renderer only (no separate wgpu pipelines) |
+| `rawstride-core` | IDs, errors, config, paths. No I/O. |
+| `rawstride-raw` | ARW preview extraction (fast path) and the LibRaw full decode (slow path); the Exif colour space (ColorSpace and the Interop index `R03`, the Adobe RGB marker) of a file or a JPEG's APP1 (ADR 0016) |
+| `rawstride-libjpeg` | JPEG decoding with libjpeg-turbo (TurboJPEG FFI), for JPEG files and embedded previews; the embedded APP2 ICC profile (ADR 0016) |
+| `rawstride-metadata` | ExifTool process pool, EXIF/IPTC/XMP read and write; a write that ExifTool refuses is reported by kind (`WriteError`: read-only, not written, other). Milestone 8 added the IPTC property table, the value model, the reader with IIM/XMP/Exif reconciliation and conflicts and the sidecar rules, the write plan, the safe write (snapshot, verification, Windows file operations, the write journal), the ingest template modes, edits, validation warnings, the PLUS vocabularies, and the ExifTool version check (ADR 0007) |
+| `rawstride-imagecheck` | The real image check of the safe write: previews compared byte for byte with `rawstride-raw`, the DNG opened with LibRaw (ADR 0007 §9.3, D4) |
+| `rawstride-catalog` | SQLite schema, migrations and queries (WAL, single writer) |
+| `rawstride-ingest` | Card detection, request validation, scan, plan, verified copy, renaming, backup, eject; shared by the Tauri app and the egui program |
+| `rawstride-thumbcache` | Thumbnails from the embedded previews (never a RAW rendering), a small pool of background workers with visible-first priority, and an in-memory cache with a byte limit (ADR 0011). TIFF files are decoded from their image data with `rawstride-tiff` (ADR 0015). Thumbnails are converted from their source profile to the monitor profile with `rawstride-colour` (ADR 0016). A disk cache is not built: the first measurement showed it is not needed for the test set |
+| `rawstride-tiff` | TIFF decoding to 8-bit RGB (`tiff` 0.9.1), one decode at a time in the process, an optional memory limit, and the box filter `fit` / `downscale`; shared by RawStride and the Tauri app (ADR 0015). For display, `decode_rgb8_for_display` reads the embedded ICC profile (tag 34675) and converts a 16-bit image before the reduction to 8 bit (ADR 0016) |
+| `rawstride-colour` | ICC profiles and transforms with `moxcms` 0.8.1 (relative colorimetric, 8 and 16 bit), the transform cache, and the JPEG source rule (APP2 ICC, else the Exif Adobe RGB marker, else sRGB); a profile that cannot be used falls back to sRGB (ADR 0016) |
+| `rawstride-resample` | Image reduction with a separable Lanczos-3 filter in linear light, 8 and 16 bit, the output rows split over up to 8 threads, without dependencies; shared by the view and the export (ADR 0027 §3.2, A-Q7) |
+| `rawstride` | The egui program, built as `rawstride.exe`: loupe, contact sheet, folder tabs, the import dialog with its worker (ADR 0009, 0010, 0011), and ratings and labels: the key map, the rating store with its ordered write queue, and the wait for pending writes at exit (ADR 0013), and filter and multi-selection: the filter and marking of each tab, the visible list, and one rating key on several images (ADR 0014), and TIFF files (ADR 0015), and the monitor profile read at start (named in the window title) and the status-line note for an unusable embedded profile (ADR 0016), and IPTC metadata: the metadata worker, journal recovery at start, the ExifTool check at start, the settings file and window (D10), and the metadata window (ADR 0007 D16, ADR 0017). Much UI logic is plain Rust in its library and tested, but the program also has seven modules of its own (`metadata.rs` the largest) and `main.rs` holds state logic besides the drawing; the map of 2026-12-02 (`docs/analyses/2026-12-02-pw-loupe-map.md`) shows which code is logic, interface or mixed. `crates/rawstride/build.rs` embeds the Common Controls 6 manifest that `rfd`'s message box needs |
+| `rawstride-viewcore` | The view core of the egui loupe: view model, plan, budgets and workers (ADR 0009). `set_files` takes a new file list (the loupe under a filter) and keeps the decoded views and sessions of the paths that remain (ADR 0014); a TIFF is opened whole with `rawstride-tiff` and shown as itself in both modes (ADR 0015); every session is converted from its source profile to the monitor profile, and reports when an embedded profile cannot be used (ADR 0016); views below 100 % reduced with `rawstride-resample` (Lanczos, linear light) and converted to the monitor profile after the reduction (ADR 0027 W1); the RAW sessions of a file are closed before it is written (T89) |
+| `rawstride-render` | Image presentation in egui: texture upload and residency within the budget, through eframe's renderer only (no separate wgpu pipelines) |
 
 ## Storage on the dev machine
 

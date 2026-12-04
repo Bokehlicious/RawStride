@@ -14,7 +14,7 @@ exactly these files at its top level:
 
 | File | What it is | Where it comes from |
 |---|---|---|
-| `rawstride.exe` | The program (eframe + egui). LibRaw with OpenMP, LittleCMS, JasPer, libjpeg-turbo, libspng and zlib are linked statically (vcpkg `x64-windows-static-md`). | `cargo build --release --locked -p pw-loupe` |
+| `rawstride.exe` | The program (eframe + egui). LibRaw with OpenMP, LittleCMS, JasPer, libjpeg-turbo, libspng and zlib are linked statically (vcpkg `x64-windows-static-md`). | `cargo build --release --locked -p rawstride` |
 | `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` | The Microsoft Visual C++ runtime | The Visual Studio or Build Tools redistributable folder, `VC\Redist\MSVC\<version>\x64\Microsoft.VC<nnn>.CRT` |
 | `VCOMP140.DLL` | The Microsoft OpenMP runtime; LibRaw's multithreaded demosaicing needs it | The same folder's `Microsoft.VC<nnn>.OpenMP` |
 | `exiftool.exe`, `exiftool_files\` | ExifTool 13.64, unmodified (`exiftool(-k).exe` renamed) | `exiftool-13.64_64.zip` from SourceForge, the same file and SHA-256 as CI |
@@ -107,7 +107,7 @@ in any of them is taken in, and tested, before the release.
    workflow runs no tests of its own.
 3. The tag `v<version>` (the workspace version, for example `v0.1.0`) is put on that `main`
    commit and pushed, on the owner's yes.
-4. The workflow `Release` checks that the tag is on `main` and names `pw-loupe`'s version, runs
+4. The workflow `Release` checks that the tag is on `main` and names `rawstride`'s version, runs
    `tools/release-build.ps1 -Section <version>`, and creates a **draft** GitHub Release (a
    regular release, also for `0.x`, ADR 0031 RL-Q14) with the zip, the MSI, `SHA256SUMS.txt` and
    the notes. The runner gets WiX 7.0.1 as a .NET tool first.
@@ -123,7 +123,7 @@ release.
 
 **What `tools/release-build.ps1 -Section <name>` checks**, stopping at the first failure:
 
-- a `-Section` other than `Unreleased` equals `pw-loupe`'s version, and `CHANGELOG.md` has exactly
+- a `-Section` other than `Unreleased` equals `rawstride`'s version, and `CHANGELOG.md` has exactly
   one non-empty section of that name (its text becomes `target\dist\release-notes.md`, followed by
   a fixed Download section);
 - `THIRD-PARTY-NOTICES.txt` is what `tools/third-party-notices.ps1` makes today (after

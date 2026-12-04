@@ -15,4 +15,4 @@ workspace = true
 # ADR 0033 Y0: approved by the owner on 2026-12-02 for this tool only, with no features
 # (docs/analyses/2026-12-02-rawler-dependencies.md). Not for the shipped crates.
 rawler = { version = "=0.8.0", default-features = false }
-pw-libraw = { path = "../../crates/pw-libraw" }
+rawstride-libraw = { path = "../../crates/rawstride-libraw" }

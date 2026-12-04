@@ -1,7 +1,7 @@
 # Builds a RawStride release (ADR 0031 RL6, task T229). In this order, stopping at the first
 # failure:
 #
-#   1. reads pw-loupe's version and the workspace root from cargo metadata; a -Section other than
+#   1. reads rawstride's version and the workspace root from cargo metadata; a -Section other than
 #      Unreleased must equal that version;
 #   2. writes the release notes, target\dist\release-notes.md, from CHANGELOG.md's section
 #      -Section and a fixed Download text;
@@ -160,19 +160,19 @@ try {
     $metadataLines = $null
     $null = Invoke-Native 'cargo' @('metadata', '--format-version', '1', '--no-deps', '--locked', '--offline') -Output ([ref]$metadataLines)
     $metadata = ($metadataLines -join "`n") | ConvertFrom-Json
-    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'pw-loupe' })
+    $loupePackages = @($metadata.packages | Where-Object { $_.name -eq 'rawstride' })
     if ($loupePackages.Count -ne 1) {
-        throw "cargo metadata lists $($loupePackages.Count) packages named pw-loupe, expected 1."
+        throw "cargo metadata lists $($loupePackages.Count) packages named rawstride, expected 1."
     }
     $version = $loupePackages[0].version
     # As cargo and rustc spell it: --remap-path-prefix matches with case.
     $repositoryRoot = $metadata.workspace_root
     if ([string]::IsNullOrWhiteSpace($version) -or [string]::IsNullOrWhiteSpace($repositoryRoot)) {
-        throw 'cargo metadata gives no version for pw-loupe or no workspace_root.'
+        throw 'cargo metadata gives no version for rawstride or no workspace_root.'
     }
     $repositoryRoot = $repositoryRoot.TrimEnd('\', '/')
     if ($Section -cne 'Unreleased' -and $Section -cne $version) {
-        throw "-Section '$Section' is neither 'Unreleased' nor pw-loupe's version $version."
+        throw "-Section '$Section' is neither 'Unreleased' nor rawstride's version $version."
     }
     Write-Output "RawStride $version, release notes from CHANGELOG.md section [$Section]"
 
@@ -256,10 +256,10 @@ The source code of this version is the tag's source archive below; how to build 
         "--remap-path-prefix=$cargoHome=cargo",
         '-Clink-arg=/PDBALTPATH:%_PDB%'
     )
-    Write-Output 'Building: cargo build --release --locked -p pw-loupe (paths remapped)'
+    Write-Output 'Building: cargo build --release --locked -p rawstride (paths remapped)'
     $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]0x1F
     try {
-        $null = Invoke-Native 'cargo' @('build', '--release', '--locked', '-p', 'pw-loupe')
+        $null = Invoke-Native 'cargo' @('build', '--release', '--locked', '-p', 'rawstride')
     }
     finally {
         Remove-Item -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS' -ErrorAction SilentlyContinue

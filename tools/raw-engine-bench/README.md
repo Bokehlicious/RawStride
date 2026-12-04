@@ -8,8 +8,8 @@ decisions of 2026-12-01 and 2026-12-02 in ADR 0033's header).
 - **`rawler` 0.8.0**, pinned (`=0.8.0`), with no features (`default-features = false`; `rawdb`,
   its network code, is off). LGPL-2.1-only; the crates it brings were approved by the owner on
   2026-12-02 (`docs/analyses/2026-12-02-rawler-dependencies.md`, "Follow-up", point 7).
-- **LibRaw** through `pw-libraw`'s own API, with the product's settings (camera white balance, no
-  auto brightness, 8 bits, sRGB primaries, not rotated). The tool changes nothing in `pw-libraw`.
+- **LibRaw** through `rawstride-libraw`'s own API, with the product's settings (camera white balance, no
+  auto brightness, 8 bits, sRGB primaries, not rotated). The tool changes nothing in `rawstride-libraw`.
 
 ## Running it
 
@@ -33,7 +33,7 @@ script.
 `run.ps1` writes everything to a new folder `D:\PhotoWorkflowData\analysis\raw-engine-<yyyyMMdd-HHmmss>`:
 `runs.csv`, `summary.csv`, `compare.csv`, `measure-info.txt`, `compare-info.txt` and the console
 output (`measure.txt`, `compare.txt`); with `-Save`, the TIFF images in `images\`. It needs the
-normal `vcpkg install --triplet x64-windows-static-md` of `docs/building.md` (for `pw-libraw`).
+normal `vcpkg install --triplet x64-windows-static-md` of `docs/building.md` (for `rawstride-libraw`).
 
 The program itself:
 
@@ -66,7 +66,7 @@ other). A configuration that does not apply to that sensor is one row with the r
 | `rawler-xtrans-markesteijn-step-pass1` and `-pass3` | rawler | **the demosaic step's cost only** (X-Trans): `XTransMarkesteijnDemosaic::new_pass_1` or `new_pass_3` on the whole active area | none kept |
 | `libraw-full-ahd`, `libraw-full-ppg` | LibRaw | `Session::open` (opens and unpacks), then `render_full_with(Demosaic::Ahd)` or `(Demosaic::Ppg)` | full size, 8-bit |
 | `libraw-half` | LibRaw | `Session::open`, then `render_half` (2 × 2 binning) | half size, 8-bit |
-| `libraw-region` | LibRaw | `Session::open`, then `render_region_with` of 2560 × 1440 at the centre, margin 16, `Demosaic::Ppg` (as `crates/pw-viewcore/src/native.rs` renders a region) | 2560 × 1440, 8-bit |
+| `libraw-region` | LibRaw | `Session::open`, then `render_region_with` of 2560 × 1440 at the centre, margin 16, `Demosaic::Ppg` (as `crates/rawstride-viewcore/src/native.rs` renders a region) | 2560 × 1440, 8-bit |
 
 **The step rows** (`step_only` = `yes` in the CSV) are not comparable with LibRaw's half size or
 region as they stand: `RawDevelop` offers neither a half size nor a region, and the colour step
@@ -149,7 +149,7 @@ the full images of `rawler-full`, `libraw-full-ahd` and `libraw-full-ppg` are ma
 `rawler-full/libraw-full-ppg` and, as the reference for what a different demosaic alone does,
 `libraw-full-ppg/libraw-full-ahd`. In each pair the first image is `a`, the second `b`.
 
-- **Orientation:** neither engine rotates (`pw-libraw` sets `user_flip = 0`; `rawler` only
+- **Orientation:** neither engine rotates (`rawstride-libraw` sets `user_flip = 0`; `rawler` only
   reports the orientation), so both are compared in the sensor's orientation.
 - **Alignment:** the images may differ in size and position (`rawler`'s active area against
   LibRaw's visible area). Every offset of up to ±16 pixels each way is tried, on a grid of about
@@ -165,7 +165,7 @@ the full images of `rawler-full`, `libraw-full-ahd` and `libraw-full-ppg` are ma
   - `rawler`: the **sRGB curve** (`rawler`'s `SRgb` step; undone with the IEC 61966-2-1 inverse:
     power 2.4, slope 12.92, linear crossover 0.0031308; `rawler`'s own code uses the crossover
     0.00304, which differs only in the darkest few levels);
-  - LibRaw as `pw-libraw` sets it: **LibRaw's default output curve**, power 0.45 with a linear
+  - LibRaw as `rawstride-libraw` sets it: **LibRaw's default output curve**, power 0.45 with a linear
     toe of slope 4.5, BT.709-like (`pwlr.cpp` sets no `gamm`), undone with the same curve solved
     for a toe that meets the power part with the same slope (toe ≈ 0.018, offset ≈ 0.099);
   - for `libraw-full-ppg/libraw-full-ahd` both sides use LibRaw's curve.
@@ -183,8 +183,8 @@ the full images of `rawler-full`, `libraw-full-ahd` and `libraw-full-ppg` are ma
   values, then a count) and white levels (`rawler_white`); the white balance as shot, raw and
   normalised to green = 1: `rawler`'s `wb_coeffs` (`rawler_wb`, R G B E) and LibRaw's camera
   multipliers (`libraw_wb`, `cam_mul`: R G B G2, from `white_balance_diagnostics`).
-  `libraw_levels` and `libraw_crop` are `n/a`: `pw-libraw`'s API does not offer LibRaw's black
-  and white levels or its crop, and the tool does not change `pw-libraw`.
+  `libraw_levels` and `libraw_crop` are `n/a`: `rawstride-libraw`'s API does not offer LibRaw's black
+  and white levels or its crop, and the tool does not change `rawstride-libraw`.
 - **Results** as in `measure`. A pair whose image could not be made is one row with the failing
   side's result and text.
 
@@ -206,7 +206,7 @@ writer, `src/tiff_out.rs`; sensor orientation, as compared):
 - **A full Markesteijn development:** `rawler`'s development uses bilinear for X-Trans; the
   Markesteijn rows time the demosaic step alone. A development with it needs RawStride's own colour
   step (T407 or Y3, ADR 0033).
-- **The camera matrices:** `pw-libraw` does not offer LibRaw's; comparing them with `rawler`'s is
+- **The camera matrices:** `rawstride-libraw` does not offer LibRaw's; comparing them with `rawler`'s is
   noted for Q-R11 (T407).
 - **LibRaw's levels and crops** (`n/a` above), a JPEG decoder comparison (Y4), the disk read (the
   file cache is warm).

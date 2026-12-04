@@ -72,7 +72,7 @@ The owner approved OpenMP for the app.
 - **Manifest:** the root `vcpkg.json` asks for `{ "name": "libraw", "features": ["openmp"] }`,
   with the same baseline and triplet. `vcpkg_installed\` therefore contains LibRaw 0.22.3 with
   OpenMP, which is the configuration measured as `vcpkg_installed_openmp\` (identical pixels to the
-  baseline, follow-up 3). `crates/pw-libraw/build.rs` refuses to build unless the vcpkg status
+  baseline, follow-up 3). `crates/rawstride-libraw/build.rs` refuses to build unless the vcpkg status
   lists `libraw` with `Feature: openmp`.
 - **Linking:** static `raw_r.lib` + `lcms2`, `jasper`, `jpeg`, `zs`, `ws2_32`. LibRaw's objects are
   compiled with `/openmp`, so the exe imports `vcomp140.dll`.
@@ -83,6 +83,6 @@ The owner approved OpenMP for the app.
   `…OpenMP`) and are shipped app-locally; a distribution folder for RawStride is still to be made
   (ADR 0002 §4).
 - **Back to the single-threaded LibRaw** (only if ever needed): change `vcpkg.json` back to
-  `"libraw"` and relax the check in `crates/pw-libraw/build.rs`. Pixels are identical either way.
+  `"libraw"` and relax the check in `crates/rawstride-libraw/build.rs`. Pixels are identical either way.
 - **`vcpkg_installed_openmp\` / `target-openmp\`** are no longer needed for the app. They are kept
   for the bench until the measurements are closed, and can be deleted at any time.

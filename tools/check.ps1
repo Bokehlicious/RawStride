@@ -136,7 +136,7 @@ try {
         'example.com',
         'example.org',
         'example.net',
-        'b.se', # test data in pw-metadata
+        'b.se', # test data in rawstride-metadata
         'users.noreply.github.com'
     )
     $emailPattern = '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}'

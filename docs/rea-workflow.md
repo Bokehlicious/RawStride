@@ -129,7 +129,7 @@ question justify a deeper look, then verify any improvement with new measurement
 ## 5. Running a performance comparison
 
 1. **State the question and the metric.** Example: "time from key press to a visible
-   preview for A1 ARW, p50/p95". Name the module (`pw-raw`, `pw-render`, …).
+   preview for A1 ARW, p50/p95". Name the module (`rawstride-raw`, `rawstride-render`, …).
 2. **Fix the conditions.** Same input set (`D:\PhotoWorkflowData\…`, list the files),
    same build profile (`--profile profiling`: release optimisations plus full debug info),
    AC power, no other heavy load, and caches either cold or warm as stated.
