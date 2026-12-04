@@ -259,6 +259,13 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   do on our side but wait for an `eframe` / `accesskit` release that moves off them, and take it
   in a normal egui update; until then the warning shows in the public CI log (plan
   `public-release.md` §3).
+  - **`chrono` 0.4.45** (RUSTSEC-2026-0543, unmaintained, no fixed version; added 2026-12-04)
+    comes only through `rawler` 0.8.0 in `tools/raw-engine-bench` (Y0's tool), not through a
+    shipped crate. The owner accepted the warning on 2026-12-02 (ADR 0033, Q-R10). With Y1–Y5
+    parked, taking the tool out of the workspace would drop it from `Cargo.lock`; that waits for
+    the owner's decision on Y1.
+  - The yanked `pin-project-lite` 0.2.17 (through the same D-Bus crates) was moved to 0.2.19 with
+    `cargo update -p pin-project-lite` on 2026-12-04 (`Cargo.lock` only).
 
 ## Reserved for outside contributors
 
