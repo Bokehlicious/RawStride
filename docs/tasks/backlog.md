@@ -290,7 +290,3 @@ code leaves them alone.
 - [#4](https://github.com/Bokehlicious/RawStride/issues/4): a new program icon; changing it is
   replacing `crates/rawstride/assets/rawstride.ico` and `rawstride-128.png`, no code change (T226
   brought back the old Tauri app's icon from M1).
-
-The issues' texts on GitHub still name `crates/pw-loupe/` (#2, #4) and `pw-metadata` (#3), as
-`main` on GitHub does. When `main` is moved past T433 (the crates renamed, 2026-12-04), the three
-issues are changed to the new names at the same time.
