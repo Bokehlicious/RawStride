@@ -72,12 +72,12 @@ dropped is removed; git history and `done/` keep it.
   the owner asks.
 - **ExifTool leftovers found by the survey** (T404, 2026-12-02;
   `docs/analyses/2026-12-02-exiftool-calls.md`; item (1), the import's process never replaced
-  once broken, was fixed by T429, 2026-12-04, and item (3), a stale doc comment at
-  `disk_listing_held`, by T430, 2026-12-04; the numbers are kept): (2) the template thread
-  checks no version, so a template is saved with an ExifTool older than 13.64; (4) ADR 0007
-  §9.1 point 3 gives the listing as `-a -G1 -s`, not the snapshot's arguments; (5) the `pw-loupe`
-  tests do not support `PW_EXIFTOOL_PL` (`docs/TESTING.md` §4.5). A task for (2) only if seen in
-  use.
+  once broken, was fixed by T429, 2026-12-04, item (3), a stale doc comment at
+  `disk_listing_held`, by T430, 2026-12-04, and item (4), ADR 0007 §9.1's listing arguments, in
+  the sort after H1, 2026-12-04; the numbers are kept): (2) the template thread checks no
+  version, so a template is saved with an ExifTool older than 13.64; it goes with ADR 0032 H3b,
+  which moves the template files off ExifTool (owner, 2026-12-04); (5) the `pw-loupe` tests do
+  not support `PW_EXIFTOOL_PL` (`docs/TESTING.md` §4.5). A task for (2) only if seen in use.
 
 ## Delete to the Recycle Bin
 

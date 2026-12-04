@@ -152,7 +152,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   `exiftool.rs`; a hung worker also holds a delete, a move and an "Open in"), and a check that the
   ExifTool `tools/package-dist.ps1` ships is not below `MIN_EXIFTOOL_VERSION` (chain review of
   T270–T272, 2026-11-22; a tooling change, so a task). Both become tasks if ADR 0032 keeps
-  ExifTool, and are dropped if it replaces it.
+  ExifTool, and are dropped if it replaces it. Stays until ADR 0032 H9, where ExifTool's removal
+  is decided (owner, 2026-12-04, sorted after H1).
 
 ## Technical work
 

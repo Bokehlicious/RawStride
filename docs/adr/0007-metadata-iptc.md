@@ -523,7 +523,10 @@ written original. [Product]
    - size, modification and creation times, attributes;
    - **`ImageDataHash`** (ExifTool: a hash of the image data only);
    - for DNG also the **preview list** read by pw-raw;
-   - a **complete metadata listing** (ExifTool `-a -G1 -s`, all groups).
+   - a **complete metadata listing**, all groups (ExifTool `-j -a -G1 -n -struct
+     -api structformat=jsonq -api ImageHashType=SHA256 -all -ImageDataHash -validate -warning`,
+     `SNAPSHOT_ARGS` in `pw-metadata`'s `verify.rs`; corrected 2026-12-04 from `-a -G1 -s`,
+     found by ADR 0032 H0).
 
 ### 9.2 Write to a temporary copy, never to the original
 
