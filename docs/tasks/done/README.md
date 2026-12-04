@@ -441,3 +441,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T432](T432-the-update-check-in-the-program.md) | ADR 0031 UC2: the check for a new version in the program |
 | [T433](T433-rename-the-crates-to-rawstride.md) | Rename the crates from `pw-*` to RawStride's name (ADR 0012 decision 6) |
 | [T434](T434-the-literal-check-reads-every-file.md) | ADR 0034 Q-Z10 step 0: the text-literal check reads every file of the program |
+| [T435](T435-read-an-editor-crop.md) | Read an editor crop |

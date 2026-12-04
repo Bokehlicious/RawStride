@@ -2212,6 +2212,7 @@ impl MetadataCache {
             WorkerEvent::FocusPointRead { id, result, .. } => {
                 self.focus_points.answered(id, result)
             }
+            WorkerEvent::EditorCropRead { .. } => {}
             WorkerEvent::CameraDataRead { id, result, .. } => self.camera_data.answered(id, result),
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.

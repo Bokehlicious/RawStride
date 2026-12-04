@@ -1,4 +1,4 @@
-# T436. Show the editor crop — Blocked
+# T436. Show the editor crop — Open
 
 - **Why:** W10b of ADR 0027 §3.10 and §4.9 (W10-Q2–Q7 and Q9–Q10). Assess the saved
   crop while looking at the whole image. Waits for T435.
@@ -134,3 +134,4 @@
 |---|---|---|
 | 2026-12-04 | Blocked | Drafted. Waits for T435, the cold read and the chain review. The owner decided to clip the angled frame at the image edge (ADR 0027 §4.9). |
 | 2026-12-04 | Blocked | Cold read: clarified worker stoppage for waiting and new paths, stale-image status lines, compare key dispatch and the hand-check order. Clarified the Codex inventory exception. No additional code files identified. |
+| 2026-12-04 | Open | T435 is Done. Opened after this task's cold read and the chain review recorded in T435. |

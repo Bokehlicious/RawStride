@@ -32,6 +32,7 @@
 //!   [`Event::MetadataRead`].
 //! - [`MetadataWorker::read_filter_values`] reads the reconciled filter values for many images.
 //! - [`MetadataWorker::read_focus_point`] reads the camera's focus point (ADR 0027 W9a).
+//! - [`MetadataWorker::read_editor_crop`] reads the editor's crop without ExifTool (ADR 0027 W10).
 //! - [`MetadataWorker::read_camera_data`] reads the grouped tags of one image file (ADR 0023 A1).
 //! - [`MetadataWorker::write_edits`] writes the editor's edits through
 //!   [`ExifTool::write_edits_safely`](crate::ExifTool::write_edits_safely) and answers with
@@ -106,7 +107,7 @@ use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
 };
-use crate::{CameraData, FilterValues, FocusPoint, Rating, Result, WriteError};
+use crate::{CameraData, EditorCrop, FilterValues, FocusPoint, Rating, Result, WriteError};
 
 const REQUEST_CAPACITY: usize = 8;
 
@@ -228,6 +229,12 @@ pub enum Event {
         path: PathBuf,
         result: std::result::Result<Option<FocusPoint>, String>,
     },
+    /// The answer to [`MetadataWorker::read_editor_crop`], including when ExifTool is unavailable.
+    EditorCropRead {
+        id: RequestId,
+        path: PathBuf,
+        result: std::result::Result<Option<EditorCrop>, String>,
+    },
     /// The answer to [`MetadataWorker::read_camera_data`] (ADR 0023 A1, T369): every tag of the
     /// file, or the error as text.
     CameraDataRead {
@@ -306,6 +313,10 @@ enum Request {
         path: PathBuf,
     },
     ReadFocusPoint {
+        id: RequestId,
+        path: PathBuf,
+    },
+    ReadEditorCrop {
         id: RequestId,
         path: PathBuf,
     },
@@ -505,6 +516,16 @@ impl MetadataWorker {
         Ok(id)
     }
 
+    /// Queues an editor crop read after earlier writes and answers with [`Event::EditorCropRead`].
+    pub fn read_editor_crop(
+        &mut self,
+        path: PathBuf,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::ReadEditorCrop { id, path })?;
+        Ok(id)
+    }
+
     /// Queues a camera data read without blocking (ADR 0023 A-Q2). The worker's own process
     /// runs it after every earlier write and answers with [`Event::CameraDataRead`].
     pub fn read_camera_data(
@@ -672,14 +693,17 @@ struct OwnProcess<'a> {
 }
 
 impl OwnProcess<'_> {
-    /// Runs `request` with the worker thread's backend. A failed start is retried with the next
-    /// request, and a broken instance is dropped after the request.
+    /// Runs `request` with the worker thread's backend when needed. A failed start is retried
+    /// with the next backend request, and a broken instance is dropped after the request.
     fn handle(
         &mut self,
         setup: Option<&WriteSetup>,
         options: &EditOptions,
         request: Request,
     ) -> Event {
+        if matches!(request, Request::ReadEditorCrop { .. }) {
+            return handle(None, None, setup, options, request);
+        }
         let mut start_error = None;
         if self.running.is_none() {
             match start_backend(self.factory.as_ref(), Some(self.first_version)) {
@@ -710,7 +734,7 @@ fn run(
     stopped: &AtomicBool,
 ) {
     // Start at once, so the version is known before the first request (T94). A failed start is
-    // tried again with the next request.
+    // tried again with the next request that uses the backend.
     let running = start_backend(factory.as_ref(), Some(first_version)).ok();
     let mut own = OwnProcess {
         factory,
@@ -1209,6 +1233,10 @@ fn handle(
                 None => Err(unavailable()),
             };
             Event::FocusPointRead { id, path, result }
+        }
+        Request::ReadEditorCrop { id, path } => {
+            let result = crate::editor_crop::read_editor_crop(&path);
+            Event::EditorCropRead { id, path, result }
         }
         Request::ReadCameraData { id, path } => {
             let result = match running {
@@ -1777,6 +1805,7 @@ mod tests {
                 Ok(
                     other @ (Event::MetadataRead { .. }
                     | Event::FocusPointRead { .. }
+                    | Event::EditorCropRead { .. }
                     | Event::CameraDataRead { .. }
                     | Event::FilterValuesRead { .. }
                     | Event::OrientationWritten { .. }
@@ -1820,6 +1849,78 @@ mod tests {
                 assert!(preserved_names.is_empty());
             }
             other => panic!("unexpected event {other:?}"),
+        }
+    }
+
+    #[test]
+    fn editor_crop_reads_answer_without_exiftool_in_both_worker_modes() {
+        let folder = TempDir::new("editor-crop");
+        let journal = TempDir::new("editor-crop-journal");
+        let crop = r#"Sidecar = { Source = { Items = {
+            { Name = "crop.tif", Settings = { Base = {
+                CropActive = true, CropRect = { 0, 0, 0.5, 0.5 },
+            } } },
+        } } }"#;
+        let malformed = "Sidecar = {";
+        let inputs = [
+            ("crop.tif", Some(crop)),
+            ("absent.jpg", None),
+            ("malformed.arw", Some(malformed)),
+        ];
+        let image_bytes = b"synthetic image bytes";
+        for (name, sidecar) in inputs {
+            std::fs::write(folder.path().join(name), image_bytes).unwrap();
+            if let Some(text) = sidecar {
+                std::fs::write(folder.path().join(format!("{name}.dop")), text).unwrap();
+            }
+        }
+
+        let pooled_setup = WriteSetup {
+            write_processes: 2,
+            ..test_setup(journal.path())
+        };
+        for setup in [None, Some(pooled_setup)] {
+            let mut worker = start_without_exiftool("editor-crop", setup);
+            let requests = inputs.map(|(name, sidecar)| {
+                let path = folder.path().join(name);
+                let id = worker.read_editor_crop(path.clone()).unwrap();
+                (id, path, sidecar)
+            });
+            for (id, path, sidecar) in requests {
+                let Event::EditorCropRead {
+                    id: event_id,
+                    path: event_path,
+                    result,
+                } = next_event(&worker)
+                else {
+                    panic!("expected editor crop reply");
+                };
+                assert_eq!(event_id, id);
+                assert_eq!(event_path, path);
+                match sidecar {
+                    None => assert_eq!(result, Ok(None)),
+                    Some(text) if text == crop => assert_eq!(
+                        result,
+                        Ok(Some(EditorCrop {
+                            rect: [0.0, 0.0, 0.5, 0.5],
+                            horizon_degrees: 0.0,
+                        }))
+                    ),
+                    Some(_) => assert!(result.is_err()),
+                }
+            }
+        }
+
+        for (name, sidecar) in inputs {
+            assert_eq!(
+                std::fs::read(folder.path().join(name)).unwrap(),
+                image_bytes
+            );
+            let sibling = folder.path().join(format!("{name}.dop"));
+            match sidecar {
+                Some(text) => assert_eq!(std::fs::read(sibling).unwrap(), text.as_bytes()),
+                None => assert!(!sibling.exists()),
+            }
         }
     }
 
@@ -3019,6 +3120,7 @@ mod tests {
                 | Event::CaptureTimeWritten { id, .. }
                 | Event::MetadataRead { id, .. }
                 | Event::FocusPointRead { id, .. }
+                | Event::EditorCropRead { id, .. }
                 | Event::CameraDataRead { id, .. }
                 | Event::EditsWritten { id, .. }
                 | Event::Moved { id, .. }

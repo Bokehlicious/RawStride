@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T435](T435-read-an-editor-crop.md) | Read an editor crop | Open | Opus |
-| [T436](T436-show-the-editor-crop.md) | Show the editor crop | Blocked | Opus |
+| [T436](T436-show-the-editor-crop.md) | Show the editor crop | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
