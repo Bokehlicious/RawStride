@@ -66,6 +66,8 @@ Panasonic (RW2), Fujifilm (RAF) and DNG files.
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
+- **A check for a new version:** from the Help menu, or at startup if you turn it on, with a link
+  to the release.
 - **A catalog across folders:** search all indexed images, including folders on drives that are
   not connected.
 - **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to

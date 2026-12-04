@@ -104,9 +104,10 @@ program folder (ADR 0002 §2.5; T120 looks there before PATH).
    commit it was built from, the licence notice the GPL asks for (copyright, no warranty, where
    the licence and the source are) and the third-party notices. This is also the backlog item
    "Licence notice in the program" (RL-Q9).
-10. **No update check over the network:** RawStride does not contact any server by itself
-    (lightweight, no background services); the Releases page and the change log are where a user
-    finds a new version (RL-Q10).
+10. **A check for a new version only on request:** RawStride contacts a server only when the user
+    asks for it, by the menu item or by turning on the check at startup (§9; lightweight, no
+    background services). [Changed by the owner 2026-12-04; RL-Q10 was: no update check over the
+    network.]
 11. **Exe properties:** the exe carries a Windows version resource (version, product name,
     copyright) and an icon, so Explorer's Properties and Task Manager show them (RL-Q11).
 12. **`docs/distribution.md`** is rewritten for RawStride when RL4 is done; the Tauri findings
@@ -194,7 +195,7 @@ a reputation takes time to build; RL9 stays at order 2c. RL10 was placed by the 
 
 - Linux and macOS packages (RawStride is Windows only today; backlog).
 - winget, MSIX or the Microsoft Store.
-- Automatic updates, crash reports or any telemetry.
+- Automatic download or installation of updates (§9 only tells), crash reports or any telemetry.
 - Publishing the crates to crates.io (`publish = false` stays).
 - SPDX headers in the source files (ADR 0002 §4, optional, decided separately).
 
@@ -205,6 +206,43 @@ a reputation takes time to build; RL9 stays at order 2c. RL10 was placed by the 
 - The reviewer's Done step gains one line in `CHANGELOG.md` for user-visible tasks.
 - Until signing is in place, every new version meets SmartScreen's warning on first start.
 - ADR 0002 §4's list is worked off by RL1, RL3 and RL4.
+
+## 9. Addition 1: a check for a new version (accepted 2026-12-04)
+
+Status: **accepted by the owner (2026-12-04):** UC-Q1–UC-Q10 approved as proposed, the
+`Cargo.toml` feature of UC-Q4 included (`AGENTS.md` §3).
+
+**Why:** a user learns of a new release only by visiting GitHub. The owner has been asked about
+this, wants it (2026-12-04), and has placed it before ADR 0030 K1 (order 10b in
+`docs/tasks/plans/adr-0018-0025-steps.md`).
+
+**What changed with it:** §3.10 (RL-Q10) became "RawStride contacts a server only when the
+user asks for it: by the menu item, or by turning on the check at startup". §7 keeps automatic
+download and installation, crash reports and telemetry out. ADR 0028 §1's "RawStride uses no
+network at all" has a note pointing here.
+
+**Checked 2026-12-04:** `Cargo.lock` has no HTTP or TLS crate. `serde_json` and `windows-sys` are
+already in the workspace.
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| UC-Q1 | **How far?** A link, a check that tells, or download and installation? | A check that tells, with a link to the release's page. Nothing is downloaded or installed; that waits for code signing (RL8) |
+| UC-Q2 | **When is it checked?** | Help ▸ "Check for Updates…" at any time; and a setting "Check for updates at startup", off by default |
+| UC-Q3 | **How often at startup?** | At most once in 24 hours, in the background; a check that failed counts too, so a PC without network is not retried at every start |
+| UC-Q4 | **The HTTPS call** | Windows' own WinHTTP through `windows-sys`: the feature `Win32_Networking_WinHttp` is added (a `Cargo.toml` change, `AGENTS.md` §3); no new crate, and Windows' certificates and proxy settings apply. The alternative is an HTTP crate with its TLS stack |
+| UC-Q5 | **What is asked, and what is sent?** | `GET` of GitHub's `releases/latest` for the repository (drafts and pre-releases are not in it). Sent: the request, with `RawStride` as the User-Agent; no version, no identifier. The setting's text says that GitHub sees the PC's IP address |
+| UC-Q6 | **What is "newer"?** | The release's tag `vMAJOR.MINOR.PATCH` is higher than the program's version, compared number by number. A tag of another form is a failed check. A local build with a higher version gets no message |
+| UC-Q7 | **How is a new version shown?** | At startup: a quiet line in the status line with a link, no window and no focus taken. From the menu: a small window with both versions and the link. The link is made from the repository's address and the checked tag, never taken from the answer's text |
+| UC-Q8 | **And when it goes wrong, or there is nothing new?** | At startup: nothing is shown. From the menu: "RawStride is up to date." or "Could not check for updates." with the reason |
+| UC-Q9 | **Can one release be silenced?** | No "skip this version": the line goes away when closed and comes back at the next day's check; the setting turns it all off |
+| UC-Q10 | **Zip and MSI copies** | The same check and the same link for both; the program does not find out which it is |
+
+**Steps:**
+
+| Step | Content |
+|---|---|
+| UC1 | Without a window: the call, reading the answer, comparing versions, the once-a-day rule; tests that use no network |
+| UC2 | The menu item, the setting, the status line and the window, the texts, `docs/distribution.md`; the owner's hand check |
 
 ## Revision history
 
@@ -219,3 +257,5 @@ a reputation takes time to build; RL9 stays at order 2c. RL10 was placed by the 
 | 7 | 2026-11-24 | RL9-Q11: the owner's hand check of T305 found that Windows does ask to close RawStride and ExifTool during an upgrade (Windows Installer's files-in-use box); the advice to close RawStride first stays |
 | 8 | 2026-11-24 | RL-Q14 (amends RL-Q2, §3.2): `0.x` published as regular releases, decided by the owner as proposed; step RL10 (T310, `v0.5.0` made Latest); §4's signing step named RL8 (it said RL10) |
 | 9 | 2026-11-27 | Revision 3's rule removed from `docs/tasks/README.md` (owner): the reviewer no longer suggests releases; the owner proposes them |
+| 10 | 2026-12-04 | §9 added as proposed: a check for a new version (UC-Q1–UC-Q10 open); the owner wants it and placed it before ADR 0030 K1 |
+| 11 | 2026-12-04 | §9 accepted: UC-Q1–UC-Q10 as proposed; §3.10 (RL-Q10) and §7 changed to match; ADR 0028 §1 notes it |

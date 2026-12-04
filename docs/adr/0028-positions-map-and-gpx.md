@@ -36,7 +36,8 @@ What exists today (code and ADRs read 2026-11-19):
   has none (T196, ADR 0007 §6.7). Only the first entry of Location Created is looked at.
 - The coordinates are shown, but read-only in the metadata window (ADR 0017 §2.3.1). There is no
   way to set, change or remove a position.
-- RawStride uses no network at all. Nothing in it fetches or sends anything.
+- RawStride uses no network at all. Nothing in it fetches or sends anything. [Since 2026-12-04
+  ADR 0031 §9 accepts one exception: a check for a new version, only when the user asks for it.]
 - There is no map, and no way to see where a set of images was taken.
 
 The owner wants to:
