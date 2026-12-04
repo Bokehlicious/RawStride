@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T430](T430-the-shell-chooses-the-backend.md) | ADR 0032 H1f: the shell chooses the backend in one place | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

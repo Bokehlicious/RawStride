@@ -182,7 +182,8 @@ use pw_metadata::journal::Journal;
 use pw_metadata::read::MetadataRead;
 use pw_metadata::template_file::{TemplateFile, TemplateFileError, TemplateRead};
 use pw_metadata::{
-    DeleteError, DeleteRefusal, MetadataWorker, PreparedDelete, Rating, WriteSetup, supports_rating,
+    BackendFactory, DeleteError, DeleteRefusal, ExifToolFactory, MetadataWorker, PreparedDelete,
+    Rating, WriteSetup, supports_rating,
 };
 use pw_render::{Textures, view_px};
 use pw_thumbcache::{ThumbWorker, ThumbnailRequest};
@@ -14986,10 +14987,10 @@ fn list_into_tab(
 /// running import or inside it (`inside_lexically`, no file access). These change the tabs
 /// themselves when they end (`replace_tab_files`, `relist_tabs`, an import's `Placed`), and
 /// while they run a file can be missing for a moment (a file on its way in a move, an import's
-/// `.pwpart` renamed and its template written with ExifTool's `-overwrite_original`), which a
-/// listing would report as removed by another program. While held, the tab's `changed_on_disk`
-/// is kept, and the folder is listed once the hold ends (`follow_disk_changes` runs every
-/// frame).
+/// `.pwpart` renamed and its template written by the safe write (a temporary copy that then
+/// replaces the file)), which a listing would report as removed by another program. While held,
+/// the tab's `changed_on_disk` is kept, and the folder is listed once the hold ends
+/// (`follow_disk_changes` runs every frame).
 fn disk_listing_held(
     moves_busy: bool,
     delete_busy: bool,
@@ -17706,8 +17707,15 @@ fn run(options: Options) -> Result<(), String> {
         options: settings.edit_options(),
         write_processes: WRITE_PROCESSES,
     });
-    let metadata_worker = MetadataWorker::start(setup).map_err(|e| e.to_string())?;
-    let import_worker = ImportWorker::start_with_processes(
+    // The metadata backend, chosen once for the metadata worker and the import
+    // (ADR 0032 Q-E2, Q-E11); today ExifTool.
+    let metadata_backend: std::sync::Arc<dyn BackendFactory> =
+        std::sync::Arc::new(ExifToolFactory::shipped());
+    let metadata_worker =
+        MetadataWorker::start_with_backend(std::sync::Arc::clone(&metadata_backend), setup)
+            .map_err(|e| e.to_string())?;
+    let import_worker = ImportWorker::start_with_backend(
+        metadata_backend,
         journal,
         std::sync::Arc::new(image_check(&core, &second_core, &histogram_reads, false)),
         WRITE_PROCESSES,

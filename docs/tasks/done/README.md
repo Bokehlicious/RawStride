@@ -436,3 +436,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T427](T427-the-write-pool-over-the-backend.md) | ADR 0032 H1c: the write pool over the backend |
 | [T428](T428-the-metadata-worker-over-the-backend.md) | ADR 0032 H1d: the metadata worker over the backend |
 | [T429](T429-the-import-over-the-backend.md) | ADR 0032 H1e: the import over the backend |
+| [T430](T430-the-shell-chooses-the-backend.md) | ADR 0032 H1f: the shell chooses the backend in one place |
