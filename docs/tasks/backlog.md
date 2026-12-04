@@ -247,6 +247,15 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     weeks came before the Recycle Bin, the watcher, Show in Explorer, the templates and the MSI);
     macOS about as much again, mostly packaging. Ongoing
     cost: every later change to files, cards or windows tested on three platforms.
+- **Rustdoc warnings** (owner, 2026-12-04, at T428's review; picked up when the owner chooses).
+  `cargo doc --workspace --no-deps` gives 28 warnings, none from a recent task's code and none
+  affecting the program: `pw-loupe` 23 (mostly public doc comments linking private items, for
+  example `property_tooltip` in `editor.rs` and `MIN_COLUMN_WIDTH` in `shell.rs`), `pw-metadata` 2
+  ("redundant explicit link" in `write_pool.rs`, left at T427), `raw-engine-bench` 2 (unresolved
+  `srgb_encode` and `Self::encode` in `compare.rs`), `pw-imagecheck` 1. `check.ps1` does not build
+  the docs, so new ones are not caught. Two steps: (1) one task that fixes all of them in doc
+  comments only (Sonnet); (2) after it, a tool task that adds `cargo doc` with warnings as errors
+  to `tools/check.ps1` (a tooling change, so a task; it lengthens every check run).
 
 ## Watched
 
