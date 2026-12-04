@@ -238,6 +238,10 @@ read the answer; no new package (`AGENTS.md` §3).
 | UC-Q8 | **And when it goes wrong, or there is nothing new?** | At startup: nothing is shown. From the menu: "RawStride is up to date." or "Could not check for updates." with the reason |
 | UC-Q9 | **Can one release be silenced?** | No "skip this version": the line goes away when closed and comes back at the next day's check; the setting turns it all off |
 | UC-Q10 | **Zip and MSI copies** | The same check and the same link for both; the program does not find out which it is |
+| UC-Q11 | **How is the link opened?** (owner, 2026-12-04, at the writing of UC2) | In the default browser through `explorer.exe` with the address, as "Show in Explorer" starts Explorer; no `Cargo.toml` change |
+| UC-Q12 | **The menu while a check runs** (owner, 2026-12-04) | No second check: the window opens with "Checking for updates…" and shows the running check's result; a startup check taken over this way gives no status line |
+| UC-Q13 | **The window closed while its check runs** (owner, 2026-12-04) | The check ends in the background and its result is dropped, shown nowhere; the menu item can be used again at once |
+| UC-Q14 | **The setting turned on** (owner, 2026-12-04) | Takes effect at the next start; saving the setting starts no check |
 
 **Steps:**
 
@@ -262,3 +266,4 @@ read the answer; no new package (`AGENTS.md` §3).
 | 10 | 2026-12-04 | §9 added as proposed: a check for a new version (UC-Q1–UC-Q10 open); the owner wants it and placed it before ADR 0030 K1 |
 | 11 | 2026-12-04 | §9: UC-Q1–UC-Q10 approved as proposed (§9's status); `serde_json` in `pw-loupe` for UC1 decided by the owner (T431) |
 | 11 | 2026-12-04 | §9 accepted: UC-Q1–UC-Q10 as proposed; §3.10 (RL-Q10) and §7 changed to match; ADR 0028 §1 notes it |
+| 12 | 2026-12-04 | §9: UC-Q11–UC-Q14 (the link through `explorer.exe`, the menu during a running check, the window closed during it, the setting at the next start) decided by the owner as proposed, at the writing of UC2 (T432) |
