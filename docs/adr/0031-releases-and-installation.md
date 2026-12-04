@@ -222,7 +222,9 @@ download and installation, crash reports and telemetry out. ADR 0028 §1's "RawS
 network at all" has a note pointing here.
 
 **Checked 2026-12-04:** `Cargo.lock` has no HTTP or TLS crate. `serde_json` and `windows-sys` are
-already in the workspace.
+already in the workspace. **Decided by the owner 2026-12-04** (at the writing of UC1, T431):
+`serde_json` (`=1.0.154`, as `pw-metadata` has it) is added to `pw-loupe`'s `[dependencies]` to
+read the answer; no new package (`AGENTS.md` §3).
 
 | # | Question | Answer (as proposed) |
 |---|---|---|
@@ -258,4 +260,5 @@ already in the workspace.
 | 8 | 2026-11-24 | RL-Q14 (amends RL-Q2, §3.2): `0.x` published as regular releases, decided by the owner as proposed; step RL10 (T310, `v0.5.0` made Latest); §4's signing step named RL8 (it said RL10) |
 | 9 | 2026-11-27 | Revision 3's rule removed from `docs/tasks/README.md` (owner): the reviewer no longer suggests releases; the owner proposes them |
 | 10 | 2026-12-04 | §9 added as proposed: a check for a new version (UC-Q1–UC-Q10 open); the owner wants it and placed it before ADR 0030 K1 |
+| 11 | 2026-12-04 | §9: UC-Q1–UC-Q10 approved as proposed (§9's status); `serde_json` in `pw-loupe` for UC1 decided by the owner (T431) |
 | 11 | 2026-12-04 | §9 accepted: UC-Q1–UC-Q10 as proposed; §3.10 (RL-Q10) and §7 changed to match; ADR 0028 §1 notes it |
