@@ -56,10 +56,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     the export has them). A straightened image (`P1240245.RW2`, `KeystoningHorizon =
     -23.9034042` in the same `Overrides`) has the fractions of the rotated image's bounding box:
     4592 × 3448 turned 23.9° gives 5595 × 5013, and the export's size divided by the fractions
-    gives 5595 × 5013. **Not explained yet:** `TN002512.DNG` was cropped by the owner, but its
-    `.dop` has empty `Overrides` and the base `CropRect = { 0, 0, 1, 1 }`, and its export is the
-    whole image (6000 × 4000, the DNG's `DefaultCropSize`); the DNG's own XMP holds `crs:Crop*`
-    for the full frame. Where DxO PhotoLab keeps a DNG's crop is to be found out before the ADR.
+    gives 5595 × 5013. `TN002512.DNG` has its crop in the same form in
+    its `.dop` (`CropRect = { 0.2418, 0.3830, 0.5608, 0.5632 }`, saved 2026-12-04 after the first
+    export, which is still the uncropped 6000 × 4000); the DNG's own XMP holds `crs:Crop*` for the
+    full frame and is not changed by DxO PhotoLab. A new export of it would check the fractions
+    against the DNG's `DefaultCropSize` 6000 × 4000 (expected about 3365 × 2253).
   - **Limits seen:** the fractions are of the developer's corrected image, whose size the `.dop`
     does not hold. For the ARW and RW2 files the export matches the camera's crop size within
     0.6 %; for the RAF the export is 2 % wider than the fractions of 6240 × 4160 give, though
