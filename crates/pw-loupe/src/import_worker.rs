@@ -15,7 +15,7 @@ use pw_metadata::safe_write::ImageCheck;
 use pw_metadata::template_file::TemplateFile;
 use pw_metadata::write_plan::WriteNotice;
 use pw_metadata::write_pool::{JobAnswer, Ticket, WritePool, write_key};
-use pw_metadata::{ExifTool, MIN_EXIFTOOL_VERSION, MetadataBackend};
+use pw_metadata::{BackendFactory, ExifToolFactory, MIN_EXIFTOOL_VERSION, MetadataBackend};
 
 use crate::editor::{WriteReason, write_reason_text};
 use crate::import_text::{
@@ -29,33 +29,15 @@ const REQUEST_CAPACITY: usize = 8;
 /// at the cancel flag again (T268).
 const ANSWER_WAIT: Duration = Duration::from_millis(50);
 
-/// What the safe write of the import's metadata template needs (ADR 0007 §9.5, T91): the ExifTool
-/// program (`None` for `exiftool` on PATH), the app's write journal (`None` when it could not be
-/// opened), its image checks and the number of ExifTool write processes (ADR 0007 §9.6 point 2,
-/// T268: with 1 the template is written by one process on the import's thread, with more by a
-/// [`WritePool`] of that many).
+/// What the safe write of the import's metadata template needs (ADR 0007 §9.5, T91): the backend
+/// factory, the app's write journal (`None` when it could not be opened), its image checks and
+/// the number of write processes (ADR 0007 §9.6 point 2, T268). With one process the template
+/// is written on the import thread. With more, a [`WritePool`] handles the writes.
 struct WriteContext {
-    exiftool_program: Option<ExifToolProgram>,
+    backend: Arc<dyn BackendFactory>,
     journal: Option<Journal>,
     checks: Arc<dyn ImageCheck + Send + Sync>,
     write_processes: usize,
-}
-
-/// An ExifTool program with the arguments put before ExifTool's own (T101: a test starts its
-/// fake ExifTool, the test program itself, this way).
-struct ExifToolProgram {
-    program: String,
-    args: Vec<String>,
-}
-
-impl WriteContext {
-    /// The arguments put before ExifTool's own; none for `exiftool` on PATH.
-    fn exiftool_args(&self) -> Vec<&str> {
-        self.exiftool_program
-            .as_ref()
-            .map(|tool| tool.args.iter().map(String::as_str).collect())
-            .unwrap_or_default()
-    }
 }
 
 pub type RequestId = u64;
@@ -169,7 +151,7 @@ impl std::fmt::Debug for ImportWorker {
 }
 
 impl ImportWorker {
-    /// Starts the single import worker thread with one ExifTool write process. The ingest
+    /// Starts the import worker with the shipped ExifTool factory and one write process. The ingest
     /// template is written safely with `journal` and `checks`; when `journal` is `None` (it could
     /// not be opened), every template write fails and nothing is written.
     pub fn start(
@@ -179,24 +161,21 @@ impl ImportWorker {
         Self::start_with_processes(journal, checks, 1)
     }
 
-    /// Starts the import worker thread; the import's metadata template is written by
-    /// `write_processes` ExifTool processes (ADR 0007 §9.6 point 2, T268): with 1 on the import's
-    /// thread as before, with more (at most 4) by a [`WritePool`] started at the import's first
-    /// template write.
+    /// Starts the import worker with the shipped ExifTool factory and `write_processes` writers.
     pub fn start_with_processes(
         journal: Option<Journal>,
         checks: Arc<dyn ImageCheck + Send + Sync>,
         write_processes: usize,
     ) -> io::Result<Self> {
-        Self::start_inner(WriteContext {
-            exiftool_program: None,
+        Self::start_with_backend(
+            Arc::new(ExifToolFactory::shipped()),
             journal,
             checks,
             write_processes,
-        })
+        )
     }
 
-    /// Starts the worker with a specific ExifTool program, primarily for tests.
+    /// Starts the worker with a factory for the given ExifTool program, primarily for tests.
     pub fn start_with_exiftool(
         program: &str,
         journal: Option<Journal>,
@@ -205,8 +184,8 @@ impl ImportWorker {
         Self::start_with_exiftool_args(program, &[], journal, checks)
     }
 
-    /// Starts the worker with a specific ExifTool program and arguments put before ExifTool's
-    /// own, primarily for tests (T101: a fake ExifTool); one write process.
+    /// Starts the worker with a factory for the given ExifTool program and leading arguments,
+    /// primarily for tests (T101: a fake ExifTool); one write process.
     pub fn start_with_exiftool_args(
         program: &str,
         args: &[&str],
@@ -225,18 +204,29 @@ impl ImportWorker {
         checks: Arc<dyn ImageCheck + Send + Sync>,
         write_processes: usize,
     ) -> io::Result<Self> {
-        Self::start_inner(WriteContext {
-            exiftool_program: Some(ExifToolProgram {
-                program: program.to_string(),
-                args: args.iter().map(|arg| (*arg).to_string()).collect(),
-            }),
+        Self::start_with_backend(
+            Arc::new(ExifToolFactory::new(program, args)),
             journal,
             checks,
             write_processes,
-        })
+        )
     }
 
-    fn start_inner(write: WriteContext) -> io::Result<Self> {
+    /// Starts the import worker. The factory supplies the backend for template writes, either on
+    /// the import thread with one write process or in a [`WritePool`] started at the first
+    /// template write with more (at most four, ADR 0007 §9.6 point 2, T268).
+    pub fn start_with_backend(
+        backend: Arc<dyn BackendFactory>,
+        journal: Option<Journal>,
+        checks: Arc<dyn ImageCheck + Send + Sync>,
+        write_processes: usize,
+    ) -> io::Result<Self> {
+        let write = WriteContext {
+            backend,
+            journal,
+            checks,
+            write_processes,
+        };
         let (request_sender, request_receiver) = mpsc::sync_channel(REQUEST_CAPACITY);
         let (event_sender, event_receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -351,7 +341,7 @@ fn run(
     write: WriteContext,
 ) {
     let mut cached_scan: Option<(PathBuf, Arc<Vec<pw_ingest::Shot>>)> = None;
-    let mut exiftool: Option<ExifTool> = None;
+    let mut backend_instance: Option<Box<dyn MetadataBackend>> = None;
     while let Ok(request) = requests.recv() {
         let event = match request {
             Request::Preview { id, form, rescan } => ImportEvent::Previewed {
@@ -377,7 +367,7 @@ fn run(
                     &cancel,
                     &mut cached_scan,
                     &events,
-                    &mut exiftool,
+                    &mut backend_instance,
                     &write,
                 )
             }
@@ -520,7 +510,7 @@ fn run_import(
     cancel: &AtomicBool,
     cached_scan: &mut Option<(PathBuf, Arc<Vec<pw_ingest::Shot>>)>,
     events: &mpsc::Sender<ImportEvent>,
-    exiftool: &mut Option<ExifTool>,
+    backend_instance: &mut Option<Box<dyn MetadataBackend>>,
     write: &WriteContext,
 ) -> ImportEvent {
     let started = Instant::now();
@@ -583,11 +573,7 @@ fn run_import(
             options,
             cancel,
             events,
-            exiftool,
-            exiftool_program: write
-                .exiftool_program
-                .as_ref()
-                .map(|tool| tool.program.as_str()),
+            backend_instance,
             write,
         },
     );
@@ -681,8 +667,7 @@ struct IptcRuntime<'a> {
     options: EditOptions,
     cancel: &'a AtomicBool,
     events: &'a mpsc::Sender<ImportEvent>,
-    exiftool: &'a mut Option<ExifTool>,
-    exiftool_program: Option<&'a str>,
+    backend_instance: &'a mut Option<Box<dyn MetadataBackend>>,
     write: &'a WriteContext,
 }
 
@@ -801,7 +786,7 @@ struct ShotWriter<'a> {
     next_shot: usize,
     options: &'a pw_ingest::Options,
     /// The import's metadata template (ADR 0017 U13-Q6, T294); `None` when there is none or its
-    /// `fields` are empty, so ExifTool is not started.
+    /// `fields` are empty, so no backend is started.
     template: Option<TemplateFile>,
     runtime: IptcRuntime<'a>,
     /// Set when the journal is missing or ExifTool cannot be used: listed once, and no template is
@@ -1050,12 +1035,8 @@ impl<'a> ShotWriter<'a> {
         let journal = journal.clone();
         if self.pool.is_none() {
             let processes = self.runtime.write.write_processes;
-            let started = match self.runtime.exiftool_program {
-                Some(program) => {
-                    WritePool::start_with(program, &self.runtime.write.exiftool_args(), processes)
-                }
-                None => WritePool::start(processes),
-            };
+            let started =
+                WritePool::start_with_backend(Arc::clone(&self.runtime.write.backend), processes);
             match started {
                 Ok(pool) => self.pool = Some(pool),
                 Err(error) => {
@@ -1128,12 +1109,8 @@ impl<'a> ShotWriter<'a> {
             self.writes_stopped = true;
             return;
         };
-        if self.runtime.exiftool.is_none() {
-            let started = match self.runtime.exiftool_program {
-                Some(program) => ExifTool::start_with(program, &self.runtime.write.exiftool_args()),
-                None => ExifTool::start(),
-            };
-            let mut tool = match started {
+        if self.runtime.backend_instance.is_none() {
+            let mut tool = match self.runtime.write.backend.start() {
                 Ok(tool) => tool,
                 Err(error) => {
                     self.iptc_errors
@@ -1147,7 +1124,7 @@ impl<'a> ShotWriter<'a> {
             // the next import starts and asks again; the copied files stay.
             match tool.version() {
                 Ok(version) if version >= MIN_EXIFTOOL_VERSION => {
-                    *self.runtime.exiftool = Some(tool);
+                    *self.runtime.backend_instance = Some(tool);
                 }
                 Ok(version) => {
                     self.iptc_errors
@@ -1163,7 +1140,7 @@ impl<'a> ShotWriter<'a> {
                 }
             }
         }
-        let Some(tool) = self.runtime.exiftool.as_mut() else {
+        let Some(tool) = self.runtime.backend_instance.as_mut() else {
             self.iptc_errors
                 .push(exiftool_unavailable_text(&file_name(target)));
             self.writes_stopped = true;
@@ -1177,6 +1154,10 @@ impl<'a> ShotWriter<'a> {
             &*self.runtime.write.checks,
             journal,
         );
+        // The next write starts a fresh instance if this one broke.
+        if tool.is_broken() {
+            *self.runtime.backend_instance = None;
+        }
         match written {
             Ok(report) => self.noticed(&file_name(target), &report.notices),
             Err(error) => self
@@ -1195,7 +1176,16 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pw_metadata::safe_write::NoImageCheck;
+    #[cfg(windows)]
+    use pw_metadata::ExifTool;
+    use pw_metadata::edit::{Edit, EditError, EditReport};
+    use pw_metadata::iim::Fallback;
+    use pw_metadata::read::MetadataRead;
+    use pw_metadata::safe_write::{NoImageCheck, WriteReport};
+    use pw_metadata::{
+        CameraData, CaptureTimeChange, CaptureTimeReport, FocusPoint, FolderValues, Rating,
+        ToolVersion,
+    };
     use std::fs;
 
     /// The small baseline JPEG of `pw-thumbcache`, shared as `pw-imagecheck` and `pw-libjpeg` do.
@@ -2190,7 +2180,7 @@ mod tests {
         let mut exiftool = None;
         let (events, receiver) = mpsc::channel();
         let write = WriteContext {
-            exiftool_program: None,
+            backend: Arc::new(ExifToolFactory::new("missing-exiftool", &[])),
             journal: Some(test_journal()),
             checks: Arc::new(NoImageCheck),
             write_processes: 1,
@@ -2204,8 +2194,7 @@ mod tests {
                 options: EditOptions::default(),
                 cancel: &cancel,
                 events: &events,
-                exiftool: &mut exiftool,
-                exiftool_program: Some("missing-exiftool"),
+                backend_instance: &mut exiftool,
                 write: &write,
             },
         );
@@ -2245,7 +2234,7 @@ mod tests {
             &events,
             &mut exiftool,
             &WriteContext {
-                exiftool_program: None,
+                backend: Arc::new(ExifToolFactory::shipped()),
                 journal: Some(test_journal()),
                 checks: Arc::new(NoImageCheck),
                 write_processes: 1,
@@ -2291,7 +2280,7 @@ mod tests {
             &events,
             &mut exiftool,
             &WriteContext {
-                exiftool_program: None,
+                backend: Arc::new(ExifToolFactory::shipped()),
                 journal: Some(test_journal()),
                 checks: Arc::new(NoImageCheck),
                 write_processes: 1,
@@ -2412,7 +2401,7 @@ mod tests {
             &events,
             &mut exiftool,
             &WriteContext {
-                exiftool_program: None,
+                backend: Arc::new(ExifToolFactory::shipped()),
                 journal: Some(test_journal()),
                 checks: Arc::new(NoImageCheck),
                 write_processes: 1,
@@ -2665,7 +2654,7 @@ mod tests {
         template: Option<TemplateFile>,
         cancel: &AtomicBool,
         write: &WriteContext,
-        exiftool: &mut Option<ExifTool>,
+        backend_instance: &mut Option<Box<dyn MetadataBackend>>,
     ) -> (Vec<Seen>, ImportDone) {
         let (events, receiver) = mpsc::channel();
         let ImportEvent::Done { done, .. } = run_import(
@@ -2679,7 +2668,7 @@ mod tests {
             cancel,
             &mut None,
             &events,
-            exiftool,
+            backend_instance,
             write,
         ) else {
             panic!("run_import did not return Done");
@@ -2707,13 +2696,14 @@ mod tests {
         (seen, done)
     }
 
-    /// A write context with the test journal and no image checks; `exiftool_program` as given.
+    /// A write context with the test journal, no image checks and a factory for the given program.
     fn write_context(exiftool_program: Option<&str>) -> WriteContext {
         WriteContext {
-            exiftool_program: exiftool_program.map(|program| ExifToolProgram {
-                program: program.to_string(),
-                args: Vec::new(),
-            }),
+            backend: Arc::new(
+                exiftool_program.map_or_else(ExifToolFactory::shipped, |program| {
+                    ExifToolFactory::new(program, &[])
+                }),
+            ),
             journal: Some(test_journal()),
             checks: Arc::new(NoImageCheck),
             write_processes: 1,
@@ -2855,8 +2845,7 @@ mod tests {
                 options: EditOptions::default(),
                 cancel: &cancel,
                 events: &events,
-                exiftool: &mut exiftool,
-                exiftool_program: None,
+                backend_instance: &mut exiftool,
                 write: &write,
             },
         );
@@ -3038,7 +3027,7 @@ mod tests {
         form.backup = backup.to_string_lossy().into_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         let write = WriteContext {
-            exiftool_program: None,
+            backend: Arc::new(ExifToolFactory::shipped()),
             journal: Some(Journal::open(&dirs.root.join("journal")).unwrap()),
             checks: Arc::new(CancelOnRelease(Arc::clone(&cancel))),
             write_processes: 1,
@@ -3081,7 +3070,7 @@ mod tests {
         assert!(output.contains("1 image files created"), "{output}");
         let form = dirs.form("");
         let write = WriteContext {
-            exiftool_program: None,
+            backend: Arc::new(ExifToolFactory::shipped()),
             journal: Some(Journal::open(&dirs.root.join("journal")).unwrap()),
             checks: Arc::new(NoImageCheck),
             write_processes: 1,
@@ -3150,14 +3139,11 @@ mod tests {
     ) -> (WriteContext, PathBuf, PathBuf) {
         let log = dirs.root.join("fake-log.txt");
         let hold_until = dirs.root.join("fake-go");
+        let program = std::env::current_exe().unwrap();
+        let args = fake_exiftool_args_observed(version, &log, &hold_until);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
         let write = WriteContext {
-            exiftool_program: Some(ExifToolProgram {
-                program: std::env::current_exe()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-                args: fake_exiftool_args_observed(version, &log, &hold_until),
-            }),
+            backend: Arc::new(ExifToolFactory::new(&program.to_string_lossy(), &args)),
             journal: Some(test_journal()),
             checks: Arc::new(NoImageCheck),
             write_processes: processes,
@@ -3190,6 +3176,239 @@ mod tests {
         )
     }
 
+    #[derive(Default)]
+    struct FakeBackendFactory {
+        starts: AtomicUsize,
+        writes: Arc<Mutex<Vec<String>>>,
+        break_first: bool,
+    }
+
+    impl BackendFactory for FakeBackendFactory {
+        fn start(&self) -> pw_metadata::Result<Box<dyn MetadataBackend>> {
+            let start = self.starts.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(FakeImportBackend {
+                writes: Arc::clone(&self.writes),
+                break_after_write: self.break_first && start == 0,
+                broken: false,
+            }))
+        }
+    }
+
+    struct FakeImportBackend {
+        writes: Arc<Mutex<Vec<String>>>,
+        break_after_write: bool,
+        broken: bool,
+    }
+
+    fn unexpected_backend_call() -> pw_metadata::Error {
+        pw_metadata::Error::ExifTool("unexpected call to the import test backend".into())
+    }
+
+    impl MetadataBackend for FakeImportBackend {
+        fn version(&mut self) -> pw_metadata::Result<ToolVersion> {
+            Ok(ToolVersion {
+                major: 13,
+                minor: 64,
+            })
+        }
+
+        fn is_broken(&self) -> bool {
+            self.broken
+        }
+
+        fn read_folder_values(&mut self, _images: &[PathBuf]) -> pw_metadata::Result<FolderValues> {
+            Err(unexpected_backend_call())
+        }
+
+        fn read_metadata(
+            &mut self,
+            _image: &Path,
+            _fallback: Fallback,
+        ) -> pw_metadata::Result<MetadataRead> {
+            Err(unexpected_backend_call())
+        }
+
+        fn read_metadata_many(
+            &mut self,
+            images: &[PathBuf],
+            _fallback: Fallback,
+        ) -> Vec<(PathBuf, pw_metadata::Result<MetadataRead>)> {
+            images
+                .iter()
+                .map(|image| (image.clone(), Err(unexpected_backend_call())))
+                .collect()
+        }
+
+        fn read_focus_point(&mut self, _image: &Path) -> pw_metadata::Result<Option<FocusPoint>> {
+            Err(unexpected_backend_call())
+        }
+
+        fn read_camera_data(&mut self, _image: &Path) -> pw_metadata::Result<CameraData> {
+            Err(unexpected_backend_call())
+        }
+
+        fn write_rating_safely(
+            &mut self,
+            _image: &Path,
+            _rating: &Rating,
+            _options: &EditOptions,
+            _checks: &dyn ImageCheck,
+            _journal: &Journal,
+        ) -> Result<WriteReport, EditError> {
+            Err(EditError::Read(unexpected_backend_call()))
+        }
+
+        fn write_orientation_safely(
+            &mut self,
+            _image: &Path,
+            _orientation: u16,
+            _checks: &dyn ImageCheck,
+            _journal: &Journal,
+        ) -> Result<WriteReport, EditError> {
+            Err(EditError::Read(unexpected_backend_call()))
+        }
+
+        fn write_capture_time_safely(
+            &mut self,
+            _image: &Path,
+            _change: &CaptureTimeChange,
+            _options: &EditOptions,
+            _checks: &dyn ImageCheck,
+            _journal: &Journal,
+        ) -> Result<CaptureTimeReport, EditError> {
+            Err(EditError::Read(unexpected_backend_call()))
+        }
+
+        fn write_edits_safely(
+            &mut self,
+            _image: &Path,
+            _edits: &[Edit],
+            _options: &EditOptions,
+            _checks: &dyn ImageCheck,
+            _journal: &Journal,
+        ) -> Result<EditReport, EditError> {
+            Err(EditError::Read(unexpected_backend_call()))
+        }
+
+        fn apply_template_file_safely(
+            &mut self,
+            image: &Path,
+            _template: &TemplateFile,
+            _options: &EditOptions,
+            _checks: &dyn ImageCheck,
+            _journal: &Journal,
+        ) -> Result<EditReport, EditError> {
+            if self.broken {
+                return Err(EditError::Read(unexpected_backend_call()));
+            }
+            self.writes.lock().unwrap().push(file_name(image));
+            self.broken = self.break_after_write;
+            Ok(EditReport {
+                report: WriteReport::Unchanged,
+                notices: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_broken_import_backend_is_replaced_before_the_next_write() {
+        let dirs = TempDirs::new("backend-restart");
+        dirs.write_image("A001.jpg", b"first image");
+        dirs.write_image("A002.jpg", b"second image");
+        let factory = Arc::new(FakeBackendFactory {
+            break_first: true,
+            ..FakeBackendFactory::default()
+        });
+        let mut worker = ImportWorker::start_with_backend(
+            factory.clone(),
+            Some(test_journal()),
+            Arc::new(NoImageCheck),
+            1,
+        )
+        .unwrap();
+        let id = worker
+            .run(
+                dirs.form(""),
+                EditOptions::default(),
+                Some(creator_template()),
+            )
+            .unwrap();
+
+        let done = done_event(&worker, id);
+        assert_eq!(done.copied, 2);
+        assert!(done.iptc_errors.is_empty(), "{:?}", done.iptc_errors);
+        assert_eq!(factory.starts.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            factory.writes.lock().unwrap().as_slice(),
+            ["A001.jpg", "A002.jpg"]
+        );
+    }
+
+    #[test]
+    fn a_healthy_import_backend_is_reused_across_imports() {
+        let first = TempDirs::new("backend-first-import");
+        let second = TempDirs::new("backend-second-import");
+        first.write_image("A001.jpg", b"first image");
+        first.write_image("A002.jpg", b"second image");
+        second.write_image("B001.jpg", b"third image");
+        second.write_image("B002.jpg", b"fourth image");
+        let factory = Arc::new(FakeBackendFactory::default());
+        let mut worker = ImportWorker::start_with_backend(
+            factory.clone(),
+            Some(test_journal()),
+            Arc::new(NoImageCheck),
+            1,
+        )
+        .unwrap();
+
+        for dirs in [&first, &second] {
+            let id = worker
+                .run(
+                    dirs.form(""),
+                    EditOptions::default(),
+                    Some(creator_template()),
+                )
+                .unwrap();
+            let done = done_event(&worker, id);
+            assert_eq!(done.copied, 2);
+            assert!(done.iptc_errors.is_empty(), "{:?}", done.iptc_errors);
+            assert_eq!(factory.starts.load(Ordering::Relaxed), 1);
+        }
+        assert_eq!(
+            factory.writes.lock().unwrap().as_slice(),
+            ["A001.jpg", "A002.jpg", "B001.jpg", "B002.jpg"],
+        );
+    }
+
+    #[test]
+    fn the_import_pool_writes_with_the_supplied_backend_factory() {
+        let dirs = TempDirs::new("backend-pooled-import");
+        dirs.write_image("A001.jpg", b"first image");
+        dirs.write_image("A002.jpg", b"second image");
+        let factory = Arc::new(FakeBackendFactory::default());
+        let write = WriteContext {
+            backend: factory.clone(),
+            journal: Some(test_journal()),
+            checks: Arc::new(NoImageCheck),
+            write_processes: 4,
+        };
+        let mut backend_instance = None;
+        let (_, done) = import_events(
+            &dirs.form(""),
+            Some(creator_template()),
+            &AtomicBool::new(false),
+            &write,
+            &mut backend_instance,
+        );
+
+        assert_eq!(done.copied, 2);
+        assert!(done.iptc_errors.is_empty(), "{:?}", done.iptc_errors);
+        assert!(backend_instance.is_none());
+        let mut writes = factory.writes.lock().unwrap().clone();
+        writes.sort();
+        assert_eq!(writes, ["A001.jpg", "A002.jpg"]);
+    }
+
     /// The images of the `Placed` events in `receiver`, in the order sent.
     fn placed_events(receiver: &Receiver<ImportEvent>) -> Vec<Vec<PathBuf>> {
         receiver
@@ -3208,7 +3427,6 @@ mod tests {
         let dirs = TempDirs::new("pool-placed-after-write");
         let (plan, options) = copied_jpegs(&dirs, &["A001pwhold.jpg"]);
         let (write, log, hold_until) = observed_write(&dirs, "13.64", 2);
-        let program = write.exiftool_program.as_ref().unwrap().program.clone();
         let cancel = AtomicBool::new(false);
         let mut exiftool = None;
         let (events, receiver) = mpsc::channel();
@@ -3221,8 +3439,7 @@ mod tests {
                 options: EditOptions::default(),
                 cancel: &cancel,
                 events: &events,
-                exiftool: &mut exiftool,
-                exiftool_program: Some(&program),
+                backend_instance: &mut exiftool,
                 write: &write,
             },
         );
@@ -3262,7 +3479,6 @@ mod tests {
         let dirs = TempDirs::new("pool-placed-order");
         let (plan, options) = copied_jpegs(&dirs, &["A001pwhold.jpg", "A002.jpg"]);
         let (write, log, hold_until) = observed_write(&dirs, "13.64", 2);
-        let program = write.exiftool_program.as_ref().unwrap().program.clone();
         let cancel = AtomicBool::new(false);
         let mut exiftool = None;
         let (events, receiver) = mpsc::channel();
@@ -3275,8 +3491,7 @@ mod tests {
                 options: EditOptions::default(),
                 cancel: &cancel,
                 events: &events,
-                exiftool: &mut exiftool,
-                exiftool_program: Some(&program),
+                backend_instance: &mut exiftool,
                 write: &write,
             },
         );
@@ -3328,7 +3543,6 @@ mod tests {
             ],
         );
         let (write, log, hold_until) = observed_write(&dirs, "13.64", 2);
-        let program = write.exiftool_program.as_ref().unwrap().program.clone();
         let cancel = AtomicBool::new(false);
         let mut exiftool = None;
         let (events, receiver) = mpsc::channel();
@@ -3341,8 +3555,7 @@ mod tests {
                 options: EditOptions::default(),
                 cancel: &cancel,
                 events: &events,
-                exiftool: &mut exiftool,
-                exiftool_program: Some(&program),
+                backend_instance: &mut exiftool,
                 write: &write,
             },
         );
@@ -3431,7 +3644,6 @@ mod tests {
         let dirs = TempDirs::new("pool-late-cancel");
         let (plan, options) = copied_jpegs(&dirs, &["A001.jpg", "A002.jpg"]);
         let (write, _log, _hold_until) = observed_write(&dirs, "13.64", 2);
-        let program = write.exiftool_program.as_ref().unwrap().program.clone();
         let cancel = AtomicBool::new(false);
         let mut exiftool = None;
         let (events, receiver) = mpsc::channel();
@@ -3444,8 +3656,7 @@ mod tests {
                 options: EditOptions::default(),
                 cancel: &cancel,
                 events: &events,
-                exiftool: &mut exiftool,
-                exiftool_program: Some(&program),
+                backend_instance: &mut exiftool,
                 write: &write,
             },
         );

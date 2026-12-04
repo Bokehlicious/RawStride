@@ -1,4 +1,4 @@
-# T430. ADR 0032 H1f: the shell chooses the backend in one place — Blocked: waits for T429
+# T430. ADR 0032 H1f: the shell chooses the backend in one place — Open
 
 - **Why:** after T428 and T429 the metadata worker and the import each take a `BackendFactory`.
   `main.rs` starts both with their default (`MetadataWorker::start`,
@@ -54,3 +54,4 @@
 | 2026-12-03 | Blocked | Added; waits for T429 |
 | 2026-12-03 | Blocked | Cold read: doable with `main.rs` only; fixed: the name `backend` is taken (`NativeBackend`), so `metadata_backend`; `std::sync::Arc` written out as the file does; the `pw_metadata` `use` list named; the doc comment's two lines named. Line numbers and quoted code matched |
 | 2026-12-03 | Blocked | Chain review (in T425's log): the reviewer's steps at the Done named (known-limits item (3), Q-E14, the plan row) |
+| 2026-12-04 | Open | T429 Done; cold read and chain review are in the log above |
