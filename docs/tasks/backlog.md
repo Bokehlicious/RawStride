@@ -152,6 +152,10 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   thumbnail. Not planned; taken up if the owner misses it in use, then with questions and an
   addition to ADR 0029. A mark or frame for an editor's crop in the contact sheet was dropped by
   the owner the same day: knowing that an image is cropped does not help.
+- **Search for images with an export, yes or no** (owner, 2026-12-04): once the catalog (ADR 0030)
+  is in place, a search condition that lists only the images that already have an export, or only
+  those that have none. To take up with the questions on the catalog's search and smart
+  collections.
 
 ## Technical work
 
