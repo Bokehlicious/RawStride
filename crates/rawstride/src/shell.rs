@@ -988,6 +988,7 @@ pub enum Command {
     FocusMarking,
     /// The camera's focus point drawn on the image, on ↔ off (ADR 0027 §3.9, W9-Q8, T367).
     FocusPoint,
+    ShowCrop,
     /// Fine details on ↔ off: below 50 %, the RAW view is made from the full-resolution
     /// rendering (View ▸ Show Fine Details, D; ADR 0027 §3.1, W2-Q4, T314). Not a setting: it
     /// lasts for the session.
@@ -1104,6 +1105,7 @@ impl Command {
             | Self::ClipShadows
             | Self::FocusMarking
             | Self::FocusPoint
+            | Self::ShowCrop
             | Self::FineDetails
             | Self::Sharpening
             | Self::Shadows
@@ -1164,6 +1166,7 @@ pub enum SubmenuKind {
     Exposure,
     WhiteBalance,
     Channel,
+    View,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1185,8 +1188,8 @@ pub enum MenuEntry {
     /// separator and Choose File…, or only Choose File… (ADR 0017 U13-Q8, U13-Q26, T303), drawn
     /// from the folder as it is when the menu opens. Not in the menu bar.
     Templates,
-    /// The White Balance submenu and a separator, drawn only in the preview.
-    PreviewWhiteBalance,
+    /// The White Balance and View submenus, drawn only in the preview.
+    PreviewViewMenus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1405,6 +1408,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::ClipShadows, shift(Key::J)),
             item(Command::FocusMarking, plain(Key::E)),
             item(Command::FocusPoint, shift(Key::E)),
+            MenuEntry::Item(SHOW_CROP_ITEM),
             item(Command::FineDetails, plain(Key::D)),
             item(Command::Sharpening, plain(Key::U)),
             item(Command::Shadows, plain(Key::O)),
@@ -1459,8 +1463,8 @@ pub const MENUS: &[Menu] = &[
 /// same key as its item in `MENUS` (E-Q18). Left out on purpose: Move to Subfolders, RAW ↔ JPEG,
 /// Delete Rejected Images, Reload Folder (ADR 0026 §3.1, T241) and Buttons on Thumbnails (ADR 0017
 /// §2.8, T245), which act on the folder or the view, not on the images clicked. Apply Template,
-/// right after Metadata…, is only here (ADR 0017 U13-Q8, T303). White Balance is drawn before
-/// Delete to Recycle Bin only in the preview (T351).
+/// right after Metadata…, is only here (ADR 0017 U13-Q8, T303). White Balance and View are drawn
+/// before Delete to Recycle Bin only in the preview (T351, T436).
 pub const IMAGE_CONTEXT_MENU: &[MenuEntry] = &[
     MenuEntry::ExternalPrograms,
     item(Command::ShowInExplorer, None),
@@ -1473,18 +1477,27 @@ pub const IMAGE_CONTEXT_MENU: &[MenuEntry] = &[
     item(Command::Metadata, plain(Key::M)),
     MenuEntry::Templates,
     MenuEntry::Separator,
-    MenuEntry::PreviewWhiteBalance,
+    MenuEntry::PreviewViewMenus,
     item(Command::DeleteToRecycleBin, plain(Key::Delete)),
 ];
+
+const SHOW_CROP_ITEM: MenuItem = MenuItem {
+    command: Command::ShowCrop,
+    key: shift(Key::C),
+};
+
+const PREVIEW_VIEW_ITEMS: &[MenuItem] = &[SHOW_CROP_ITEM];
 
 /// The right-click menu entries for the contact sheet or the preview (ADR 0019 E-Q17).
 pub fn image_context_entries(in_preview: bool) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     for &entry in IMAGE_CONTEXT_MENU {
-        if entry == MenuEntry::PreviewWhiteBalance {
+        if entry == MenuEntry::PreviewViewMenus {
             if in_preview {
                 entries.extend([
                     MenuEntry::Submenu(SubmenuKind::WhiteBalance, WHITE_BALANCE_ITEMS),
+                    MenuEntry::Separator,
+                    MenuEntry::Submenu(SubmenuKind::View, PREVIEW_VIEW_ITEMS),
                     MenuEntry::Separator,
                 ]);
             }
@@ -1508,7 +1521,7 @@ pub fn menu_items() -> Vec<MenuItem> {
                 | MenuEntry::Sort
                 | MenuEntry::ExternalPrograms
                 | MenuEntry::Templates
-                | MenuEntry::PreviewWhiteBalance => {}
+                | MenuEntry::PreviewViewMenus => {}
             }
         }
     }
@@ -2602,23 +2615,23 @@ mod tests {
                 item(Command::Metadata, plain(Key::M)),
                 MenuEntry::Templates,
                 MenuEntry::Separator,
-                MenuEntry::PreviewWhiteBalance,
+                MenuEntry::PreviewViewMenus,
                 item(Command::DeleteToRecycleBin, plain(Key::Delete)),
             ][..]
         );
     }
 
     #[test]
-    fn only_the_preview_context_menu_includes_white_balance() {
+    fn only_the_preview_context_menu_includes_white_balance_and_view() {
         let sheet: Vec<_> = IMAGE_CONTEXT_MENU
             .iter()
             .copied()
-            .filter(|entry| *entry != MenuEntry::PreviewWhiteBalance)
+            .filter(|entry| *entry != MenuEntry::PreviewViewMenus)
             .collect();
         assert_eq!(image_context_entries(false), sheet);
 
         let preview = image_context_entries(true);
-        let (prefix, suffix) = preview.split_at(preview.len() - 5);
+        let (prefix, suffix) = preview.split_at(preview.len() - 7);
         assert_eq!(prefix, &sheet[..sheet.len() - 3]);
         assert_eq!(
             suffix,
@@ -2626,6 +2639,8 @@ mod tests {
                 MenuEntry::Templates,
                 MenuEntry::Separator,
                 MenuEntry::Submenu(SubmenuKind::WhiteBalance, WHITE_BALANCE_ITEMS),
+                MenuEntry::Separator,
+                MenuEntry::Submenu(SubmenuKind::View, &[SHOW_CROP_ITEM]),
                 MenuEntry::Separator,
                 item(Command::DeleteToRecycleBin, plain(Key::Delete)),
             ]
@@ -2697,11 +2712,11 @@ mod tests {
                 MenuEntry::Filter | MenuEntry::Sort => {
                     panic!("{entry:?} is in the right-click menu");
                 }
-                // Apply Template is exclusive to this menu. White Balance comes from View.
+                // Apply Template is exclusive to this menu. The preview groups come from View.
                 MenuEntry::Separator
                 | MenuEntry::ExternalPrograms
                 | MenuEntry::Templates
-                | MenuEntry::PreviewWhiteBalance => {}
+                | MenuEntry::PreviewViewMenus => {}
             }
         }
     }
@@ -2823,7 +2838,7 @@ mod tests {
         }
         assert_eq!(Command::ClipHighlights.acts_in(), Where::Loupe);
         assert_eq!(Command::ClipShadows.acts_in(), Where::Loupe);
-        // The compare's keys: C, K, Shift+K, V and L, and no other item shows C, K, V or L.
+        // The compare's keys: C, K, Shift+K, V and L. Show Crop also uses Shift+C.
         let c = KeyChord { key: Key::C, ..j };
         let k = KeyChord { key: Key::K, ..j };
         let shift_k = KeyChord { shift: true, ..k };
@@ -2840,13 +2855,14 @@ mod tests {
             assert_eq!(key_of(command), Some(chord), "{command:?}");
             assert_eq!(command.acts_in(), Where::Loupe, "{command:?}");
         }
+        let crop_key = (Command::ShowCrop, KeyChord { shift: true, ..c });
         for item in &items {
             if item
                 .key
                 .is_some_and(|chord| matches!(chord.key, Key::C | Key::K | Key::V | Key::L))
             {
                 assert!(
-                    compare_items.iter().any(
+                    compare_items.iter().chain(std::iter::once(&crop_key)).any(
                         |(command, chord)| item.command == *command && item.key == Some(*chord)
                     ),
                     "{:?} has a key of the compare",
@@ -2869,13 +2885,14 @@ mod tests {
             panic!("the View menu has Zoom at Pointer");
         };
         assert_eq!(
-            view.entries.get(anchor + 1..anchor + 19),
+            view.entries.get(anchor + 1..anchor + 20),
             Some(
                 &[
                     item(Command::ClipHighlights, Some(j)),
                     item(Command::ClipShadows, Some(shift_j)),
                     item(Command::FocusMarking, Some(KeyChord { key: Key::E, ..j })),
                     item(Command::FocusPoint, shift(Key::E)),
+                    item(Command::ShowCrop, shift(Key::C)),
                     item(Command::FineDetails, Some(KeyChord { key: Key::D, ..j })),
                     item(Command::Sharpening, Some(KeyChord { key: Key::U, ..j })),
                     item(Command::Shadows, plain(Key::O)),
@@ -2971,10 +2988,27 @@ mod tests {
         );
     }
 
-    /// View ▸ Show Fine Details (D) comes right after Show Focus Point, acts in the preview, and
+    #[test]
+    fn show_crop_uses_shift_c_in_the_view_menu_and_acts_in_the_loupe() {
+        let crop = item(Command::ShowCrop, shift(Key::C));
+        assert_eq!(Command::ShowCrop.acts_in(), Where::Loupe);
+        assert!(
+            MENUS
+                .iter()
+                .any(|menu| menu.kind == MenuKind::View && menu.entries.contains(&crop))
+        );
+        let on_shift_c: Vec<_> = menu_items()
+            .into_iter()
+            .filter(|item| item.key == shift(Key::C))
+            .map(|item| item.command)
+            .collect();
+        assert_eq!(on_shift_c, [Command::ShowCrop]);
+    }
+
+    /// View ▸ Show Fine Details (D) follows the preview marks, acts in the preview, and
     /// no other item has the key D (ADR 0027 W2-Q4, T314).
     #[test]
-    fn the_fine_details_command_has_d_right_after_show_focus_point() {
+    fn the_fine_details_command_has_d_after_the_preview_marks() {
         let d = KeyChord {
             key: Key::D,
             ctrl: false,
@@ -3010,6 +3044,10 @@ mod tests {
         );
         assert_eq!(
             view.entries.get(focus + 2),
+            Some(&item(Command::ShowCrop, shift(Key::C)))
+        );
+        assert_eq!(
+            view.entries.get(focus + 3),
             Some(&item(Command::FineDetails, Some(d)))
         );
     }

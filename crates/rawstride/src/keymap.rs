@@ -101,6 +101,7 @@ pub enum KeyAction {
     FocusMarking,
     /// `Shift+E`: the camera's focus point drawn on the image, on ↔ off (ADR 0027 §3.9, W9-Q8, T367).
     FocusPoint,
+    ShowCrop,
     FineDetails,
     Sharpening,
     Shadows,
@@ -178,7 +179,7 @@ const fn with_alt(key: Key) -> Option<KeyChord> {
 
 impl KeyAction {
     /// Every action, in the order the Settings page lists them (T281) and `keys.txt` writes them.
-    pub const ALL: [KeyAction; 61] = [
+    pub const ALL: [KeyAction; 62] = [
         Self::OpenFolder,
         Self::ReloadFolder,
         Self::Import,
@@ -217,6 +218,7 @@ impl KeyAction {
         Self::DeepShadows,
         Self::FocusMarking,
         Self::FocusPoint,
+        Self::ShowCrop,
         Self::FineDetails,
         Self::Sharpening,
         Self::Shadows,
@@ -288,6 +290,7 @@ impl KeyAction {
             Self::DeepShadows => "deep_shadows",
             Self::FocusMarking => "focus_marking",
             Self::FocusPoint => "focus_point",
+            Self::ShowCrop => "show_crop",
             Self::FineDetails => "fine_details",
             Self::Sharpening => "sharpening",
             Self::Shadows => "shadows",
@@ -357,6 +360,7 @@ impl KeyAction {
             | Self::DeepShadows
             | Self::FocusMarking
             | Self::FocusPoint
+            | Self::ShowCrop
             | Self::FineDetails
             | Self::Sharpening
             | Self::Shadows
@@ -398,6 +402,7 @@ impl KeyAction {
             | Self::DeepShadows
             | Self::FocusMarking
             | Self::FocusPoint
+            | Self::ShowCrop
             | Self::FineDetails
             | Self::Sharpening
             | Self::Shadows
@@ -464,6 +469,7 @@ impl KeyAction {
             Self::DeepShadows => [with_shift(Key::J), None],
             Self::FocusMarking => [plain(Key::E), None],
             Self::FocusPoint => [with_shift(Key::E), None],
+            Self::ShowCrop => [with_shift(Key::C), None],
             Self::FineDetails => [plain(Key::D), None],
             Self::Sharpening => [plain(Key::U), None],
             Self::Shadows => [plain(Key::O), None],
@@ -534,6 +540,7 @@ impl KeyAction {
             Command::ClipShadows => Self::DeepShadows,
             Command::FocusMarking => Self::FocusMarking,
             Command::FocusPoint => Self::FocusPoint,
+            Command::ShowCrop => Self::ShowCrop,
             Command::FineDetails => Self::FineDetails,
             Command::Sharpening => Self::Sharpening,
             Command::Shadows => Self::Shadows,
@@ -601,6 +608,7 @@ impl KeyAction {
             Self::DeepShadows => Command::ClipShadows,
             Self::FocusMarking => Command::FocusMarking,
             Self::FocusPoint => Command::FocusPoint,
+            Self::ShowCrop => Command::ShowCrop,
             Self::FineDetails => Command::FineDetails,
             Self::Sharpening => Command::Sharpening,
             Self::Shadows => Command::Shadows,
@@ -1019,7 +1027,8 @@ struct KeyLine {
 /// line for the same action is skipped with a problem naming its line number. Then every action
 /// not named keeps its default keys, the named ones start with none and get their lines' keys in
 /// file order; a line with a key that is taken is skipped with a problem, and its action gets
-/// back those of its default keys that are free. The problems are English, for the log.
+/// back those of its default keys that are free. An omitted Show Crop gets its new default
+/// only if the existing bindings leave it free. The problems are English, for the log.
 pub fn load_key_map(path: &Path) -> (KeyMap, Vec<String>) {
     let mut map = KeyMap::default();
     let mut problems = Vec::new();
@@ -1097,6 +1106,12 @@ pub fn load_key_map(path: &Path) -> (KeyMap, Vec<String>) {
         });
     }
 
+    // Older files could assign Shift+C before Show Crop was added. Leave the new default
+    // available while loading them, without changing precedence among the earlier actions.
+    let crop_omitted = !lines.iter().any(|line| line.action == KeyAction::ShowCrop);
+    if crop_omitted {
+        map.clear_all(KeyAction::ShowCrop);
+    }
     for line in &lines {
         map.clear_all(line.action);
     }
@@ -1130,6 +1145,11 @@ pub fn load_key_map(path: &Path) -> (KeyMap, Vec<String>) {
             path.display(),
             line.number
         ));
+    }
+    if crop_omitted {
+        for chord in KeyAction::ShowCrop.default_keys().into_iter().flatten() {
+            let _ = map.set(KeyAction::ShowCrop, 1, chord);
+        }
     }
     (map, problems)
 }
@@ -1271,6 +1291,7 @@ mod tests {
                 PreviewKey::ClipShadows => Action(A::DeepShadows),
                 PreviewKey::FocusMarking => Action(A::FocusMarking),
                 PreviewKey::FocusPoint => Action(A::FocusPoint),
+                PreviewKey::ShowCrop => Action(A::ShowCrop),
                 PreviewKey::FineDetails => Action(A::FineDetails),
                 PreviewKey::Sharpening => Action(A::Sharpening),
                 PreviewKey::Shadows => Action(A::Shadows),
@@ -1844,6 +1865,29 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_shortcut_keeps_shift_c_when_show_crop_is_added() {
+        let (_dir, path) = TempDir::with_file("# RawStride keys\nfit = F, Shift+C\n");
+        let (map, problems) = load_key_map(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        let shift_c = chord(Key::C, false, true, false);
+        assert_eq!(map.keys(KeyAction::Fit), [Some(key(Key::F)), Some(shift_c)]);
+        assert_eq!(
+            map.action_of(shift_c, KeyView::Preview),
+            Some(KeyAction::Fit)
+        );
+        assert_eq!(map.keys(KeyAction::ShowCrop), [None, None]);
+        save_key_map(&path, &map).unwrap();
+        assert_eq!(load_key_map(&path), (map, Vec::new()));
+
+        let (map, problems) = read("# RawStride keys\nfit = F, Shift+F\n");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            map.action_of(shift_c, KeyView::Preview),
+            Some(KeyAction::ShowCrop)
+        );
+    }
+
+    #[test]
     fn modifiers_are_read_in_any_order_and_case_with_spaces() {
         let (map, problems) =
             read("  rotate_left  =  shift + CTRL + Left ,  alt+ k \nfit=F\n# a comment\n");
@@ -1992,6 +2036,24 @@ mod tests {
     }
 
     #[test]
+    fn show_crop_is_shift_c_in_the_preview_keymap() {
+        let action = KeyAction::ShowCrop;
+        let shift_c = KeyChord {
+            shift: true,
+            ..key(Key::C)
+        };
+        assert_eq!(KeyAction::from_name("show_crop"), Some(action));
+        assert_eq!(action.group(), KeyGroup::View);
+        assert_eq!(action.acts_in(), KeyView::Preview);
+        assert_eq!(action.default_keys(), [Some(shift_c), None]);
+        let map = KeyMap::default();
+        assert_eq!(map.action_of(shift_c, KeyView::Preview), Some(action));
+        assert_eq!(map.action_of(shift_c, KeyView::Sheet), None);
+        assert_eq!(action.command(), Some(Command::ShowCrop));
+        assert_eq!(KeyAction::of_command(Command::ShowCrop), Some(action));
+    }
+
+    #[test]
     fn show_export_is_shift_r_in_the_view_group_after_lock_zoom() {
         let action = KeyAction::ShowExport;
         assert_eq!(action.name(), "show_export");
@@ -2053,7 +2115,8 @@ mod tests {
             .position(|other| *other == KeyAction::FocusMarking)
             .unwrap();
         assert_eq!(KeyAction::ALL[place + 1], KeyAction::FocusPoint);
-        assert_eq!(KeyAction::ALL[place + 2], KeyAction::FineDetails);
+        assert_eq!(KeyAction::ALL[place + 2], KeyAction::ShowCrop);
+        assert_eq!(KeyAction::ALL[place + 3], KeyAction::FineDetails);
         assert_eq!(action.command(), Some(Command::FineDetails));
         assert_eq!(
             KeyAction::of_command(Command::FineDetails),

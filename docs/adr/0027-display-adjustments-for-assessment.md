@@ -1054,6 +1054,11 @@ it at the displayed image edge when an inverse-rotated corner falls outside the 
 image. A saved rectangle that goes past the edge of its own coordinate box still
 gives “The crop could not be read”.
 
+**W10-Q4 clarification (owner, 2026-12-04):** In the preview and on either side of the
+compare, the image's right-click menu offers **View ▸ Show Crop** (ADR 0019 §2.9). It uses the
+same command and check mark as the main View menu and shows the current shortcut if one is
+assigned. The preview keeps its layout without a menu bar (ADR 0017 U3-Q1).
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,

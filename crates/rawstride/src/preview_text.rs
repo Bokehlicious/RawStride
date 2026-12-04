@@ -24,6 +24,16 @@ pub fn focus_point_failed_text() -> &'static str {
     "The focus point could not be read"
 }
 
+/// There is no saved editor crop for this image.
+pub fn crop_none_text() -> &'static str {
+    "No crop saved for this image"
+}
+
+/// Reading or placing the saved crop failed.
+pub fn crop_failed_text() -> &'static str {
+    "The crop could not be read"
+}
+
 /// The instruction or measurement status shown in an image area.
 pub fn pick_line(picking: bool, pick: PickState) -> Option<String> {
     Some(
@@ -793,6 +803,12 @@ fn channel_mark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_crop_texts() {
+        assert_eq!(crop_none_text(), "No crop saved for this image");
+        assert_eq!(crop_failed_text(), "The crop could not be read");
+    }
 
     #[test]
     fn focus_point_texts() {

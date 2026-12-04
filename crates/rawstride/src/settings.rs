@@ -79,6 +79,7 @@ const PREVIEW_CAMERA_DATA: &str = "preview_camera_data";
 /// The key of the preview's focus marking, on or off (ADR 0017 §2.6, U9-Q1, T168).
 const FOCUS_MARKING: &str = "focus_marking";
 const FOCUS_POINT: &str = "focus_point";
+const SHOW_CROP: &str = "show_crop";
 /// The keys of the compare's layout (above and below instead of side by side) and of its lock of
 /// zoom and position (ADR 0017 §2.2, U6-Q7, U6-Q8, T151).
 const COMPARE_ABOVE_BELOW: &str = "compare_above_below";
@@ -277,6 +278,7 @@ pub struct ShellSettings {
     pub focus_marking: bool,
     /// Whether the preview shows the camera's focus point (ADR 0027 W9-Q8).
     pub focus_point: bool,
+    pub show_crop: bool,
     /// The Clipping section of the preview's column (T148, U7b-Q9).
     pub preview_clipping: ColumnState,
     /// The All Camera Data section of the inspector (ADR 0023 A-Q1, T371).
@@ -379,6 +381,7 @@ impl Default for ShellSettings {
             // The focus marking off (T168).
             focus_marking: false,
             focus_point: false,
+            show_crop: false,
             preview_clipping: ColumnState::Open,
             inspector_camera_data: ColumnState::Collapsed,
             preview_camera_data: ColumnState::Collapsed,
@@ -550,6 +553,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             | CLIP_SHADOWS
             | FOCUS_MARKING
             | FOCUS_POINT
+            | SHOW_CROP
             | COMPARE_ABOVE_BELOW
             | COMPARE_LOCKED
             | IMPORT_INCREMENTAL
@@ -567,6 +571,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     CLIP_SHADOWS => shell.clip_shadows = on,
                     FOCUS_MARKING => shell.focus_marking = on,
                     FOCUS_POINT => shell.focus_point = on,
+                    SHOW_CROP => shell.show_crop = on,
                     COMPARE_ABOVE_BELOW => shell.compare_above_below = on,
                     COMPARE_LOCKED => shell.compare_locked = on,
                     IMPORT_INCREMENTAL => shell.import_incremental = on,
@@ -979,11 +984,12 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.inspector_histogram)
     ));
     text.push_str(&format!(
-        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{PREVIEW_CLIPPING} = {}\n{INSPECTOR_CAMERA_DATA} = {}\n{PREVIEW_CAMERA_DATA} = {}\n",
+        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{SHOW_CROP} = {}\n{PREVIEW_CLIPPING} = {}\n{INSPECTOR_CAMERA_DATA} = {}\n{PREVIEW_CAMERA_DATA} = {}\n",
         shell.clip_highlights,
         shell.clip_shadows,
         shell.focus_marking,
         shell.focus_point,
+        shell.show_crop,
         column_value(shell.preview_clipping),
         column_value(shell.inspector_camera_data),
         column_value(shell.preview_camera_data)
@@ -1639,7 +1645,7 @@ mod tests {
              library_favourites = open\nlibrary_recent = open\nlibrary_tasks = open\n\
              sort = name\n\
              sort_descending = false\npreview_histogram = open\ninspector_histogram = open\n\
-             clip_highlights = false\nclip_shadows = false\nfocus_marking = false\nfocus_point = false\n\
+             clip_highlights = false\nclip_shadows = false\nfocus_marking = false\nfocus_point = false\nshow_crop = false\n\
              preview_clipping = open\n\
              inspector_camera_data = collapsed\npreview_camera_data = collapsed\n\
              compare_above_below = false\ncompare_locked = true\n\
@@ -1845,6 +1851,7 @@ mod tests {
             clip_shadows: true,
             focus_marking: true,
             focus_point: true,
+            show_crop: true,
             preview_clipping: ColumnState::Collapsed,
             inspector_camera_data: ColumnState::Open,
             preview_camera_data: ColumnState::Open,
@@ -2898,6 +2905,25 @@ mod tests {
     #[test]
     fn the_focus_marking_defaults_to_off() {
         assert!(!ShellSettings::default().focus_marking);
+    }
+
+    #[test]
+    fn show_crop_defaults_to_off_and_round_trips() {
+        assert!(!ShellSettings::default().show_crop);
+        for show_crop in [true, false] {
+            let (_dir, path) = TempDir::with_file("# RawStride\nfocus_point = true\n");
+            let (mut settings, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert!(!settings.shell.show_crop);
+            assert!(settings.shell.focus_point);
+            settings.shell.show_crop = show_crop;
+            save_settings(&path, &settings).unwrap();
+            let written = std::fs::read_to_string(&path).unwrap();
+            assert!(written.contains(&format!("\nshow_crop = {show_crop}\n")));
+            let (read, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(read.shell, settings.shell);
+        }
     }
 
     #[test]

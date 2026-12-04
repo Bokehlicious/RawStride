@@ -23,7 +23,7 @@ use rawstride_metadata::{
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
-use crate::focus_point::{FocusAnswer, FocusPoints};
+use crate::focus_point::{CropAnswer, EditorCrops, FocusAnswer, FocusPoints};
 use crate::inspector::{INSPECTOR_POLL_INTERVAL, INSPECTOR_READ_DELAY};
 
 pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
@@ -34,6 +34,9 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
 
     /// The camera's focus point of one image (ADR 0027 W9a).
     fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
+
+    /// The saved editor crop of one image (ADR 0027 W10).
+    fn read_editor_crop(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
 
     /// Every tag of one image (ADR 0023 A1).
     fn read_camera_data(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
@@ -109,6 +112,10 @@ impl MetadataSubmit for MetadataWorker {
 
     fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
         MetadataWorker::read_focus_point(self, image)
+    }
+
+    fn read_editor_crop(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+        MetadataWorker::read_editor_crop(self, image)
     }
 
     fn read_camera_data(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
@@ -492,6 +499,7 @@ pub(crate) struct MetadataCache {
     window: WindowRead,
     inspector: InspectorRead,
     focus_points: FocusPoints,
+    editor_crops: EditorCrops,
     camera_data: CameraDataCache,
     editor: EditorSave,
     /// The answers of RawStride's metadata writes since the inspector's Histogram last asked, in
@@ -1097,6 +1105,7 @@ impl MetadataCache {
                         self.inspector.arrived = true;
                     }
                     self.focus_points.fail_in_flight();
+                    self.editor_crops.worker_stopped();
                     self.camera_data.fail_in_flight(&message);
                     // Nor can the editor's write or the read after it.
                     if let Some((_, path)) = self.editor.writing.take() {
@@ -1371,6 +1380,28 @@ impl MetadataCache {
     /// The focus point answer for a path shown in the preview.
     pub fn focus_point(&self, path: &Path) -> Option<FocusAnswer> {
         self.focus_points.answer(path)
+    }
+
+    pub fn editor_crop(&self, path: &Path) -> Option<CropAnswer> {
+        self.editor_crops.answer(path)
+    }
+
+    pub fn invalidate_editor_crops(&mut self) {
+        self.editor_crops.invalidate();
+    }
+
+    pub fn editor_crop_request(
+        &mut self,
+        paths: [Option<&Path>; 2],
+        now: Instant,
+        worker: &mut impl MetadataSubmit,
+    ) -> Option<Duration> {
+        self.editor_crops
+            .request(paths, now, |path| worker.read_editor_crop(path))
+    }
+
+    pub fn editor_crop_reads_pending(&self) -> bool {
+        self.editor_crops.reads_pending()
     }
 
     /// Ask for the shown images' focus points and return when to repaint.
@@ -2212,7 +2243,9 @@ impl MetadataCache {
             WorkerEvent::FocusPointRead { id, result, .. } => {
                 self.focus_points.answered(id, result)
             }
-            WorkerEvent::EditorCropRead { .. } => {}
+            WorkerEvent::EditorCropRead { id, result, .. } => {
+                self.editor_crops.answered(id, result)
+            }
             WorkerEvent::CameraDataRead { id, result, .. } => self.camera_data.answered(id, result),
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.
@@ -2498,6 +2531,8 @@ pub(crate) mod tests {
         metadata_reads: Vec<(RequestId, PathBuf)>,
         focus_reads: Vec<PathBuf>,
         focus_responses: VecDeque<Result<RequestId, SubmitError>>,
+        crop_reads: Vec<PathBuf>,
+        crop_responses: VecDeque<Result<RequestId, SubmitError>>,
         camera_reads: Vec<PathBuf>,
         camera_responses: VecDeque<Result<RequestId, SubmitError>>,
         filter_reads: Vec<(RequestId, Vec<PathBuf>)>,
@@ -2635,6 +2670,143 @@ pub(crate) mod tests {
         let mut failures = Vec::new();
         cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
         assert_eq!(cache.focus_point(image), Some(FocusAnswer::Failed));
+    }
+
+    #[test]
+    fn editor_crop_retries_full_queue_and_uses_the_submitted_path() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        worker.crop_responses = VecDeque::from([Err(SubmitError::QueueFull), Ok(42)]);
+        let a = Path::new("a.ARW");
+        let other = PathBuf::from("other.jpg");
+        let paths = [Some(a), None];
+        let now = Instant::now();
+        let due = now + INSPECTOR_READ_DELAY;
+        assert_eq!(
+            cache.editor_crop_request(paths, now, &mut worker),
+            Some(INSPECTOR_READ_DELAY)
+        );
+        assert_eq!(
+            cache.editor_crop_request(paths, due, &mut worker),
+            Some(INSPECTOR_POLL_INTERVAL)
+        );
+        cache.editor_crop_request(paths, due, &mut worker);
+        assert_eq!(worker.crop_reads, [a]);
+        let retry = due + INSPECTOR_POLL_INTERVAL;
+        cache.editor_crop_request(paths, retry, &mut worker);
+        assert_eq!(worker.crop_reads, [a, a]);
+        worker.events.push_back(WorkerEvent::EditorCropRead {
+            id: 42,
+            path: other.clone(),
+            result: Ok(None),
+        });
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.editor_crop(a), Some(CropAnswer::NoCrop));
+        assert_eq!(cache.editor_crop(&other), None);
+        assert_eq!(cache.editor_crop_request(paths, retry, &mut worker), None);
+    }
+
+    #[test]
+    fn crop_invalidation_drops_both_sessions_and_rejects_late_answers() {
+        for reply_before_new in [true, false] {
+            let mut cache = MetadataCache::default();
+            let mut worker = FakeSubmit::new([]);
+            worker.crop_responses = VecDeque::from([Ok(1), Ok(2), Ok(3)]);
+            let [a, b] = ["a.ARW", "b.jpg"].map(Path::new);
+            let mut now = Instant::now();
+            cache.editor_crop_request([Some(a), Some(b)], now, &mut worker);
+            now += INSPECTOR_READ_DELAY;
+            cache.editor_crop_request([Some(a), Some(b)], now, &mut worker);
+            worker.events.push_back(WorkerEvent::EditorCropRead {
+                id: 2,
+                path: b.to_owned(),
+                result: Ok(None),
+            });
+            cache.poll(&mut worker);
+            assert_eq!(cache.editor_crop(b), Some(CropAnswer::NoCrop));
+
+            // Toggling off and reloading both invalidate the current and held sessions.
+            cache.invalidate_editor_crops();
+            assert_eq!(cache.editor_crop(b), None);
+            assert!(cache.editor_crop_reads_pending());
+            assert_eq!(
+                cache.editor_crop_request([Some(a), None], now, &mut worker),
+                Some(INSPECTOR_POLL_INTERVAL)
+            );
+            now += INSPECTOR_READ_DELAY;
+            cache.editor_crop_request([Some(a), None], now, &mut worker);
+            assert_eq!(worker.crop_reads, [a, b, a]);
+            let old = WorkerEvent::EditorCropRead {
+                id: 1,
+                path: a.to_owned(),
+                result: Ok(None),
+            };
+            if reply_before_new {
+                worker.events.push_back(old);
+                cache.poll(&mut worker);
+                assert_eq!(cache.editor_crop(a), None);
+            }
+            worker.events.push_back(WorkerEvent::EditorCropRead {
+                id: 3,
+                path: a.to_owned(),
+                result: Err("bad crop".to_owned()),
+            });
+            if !reply_before_new {
+                worker.events.push_back(WorkerEvent::EditorCropRead {
+                    id: 1,
+                    path: a.to_owned(),
+                    result: Ok(None),
+                });
+            }
+            cache.poll(&mut worker);
+            assert_eq!(cache.editor_crop(a), Some(CropAnswer::Failed));
+            assert!(!cache.editor_crop_reads_pending());
+        }
+    }
+
+    #[test]
+    fn disconnected_worker_fails_unanswered_crops_and_keeps_known_answers() {
+        for first_answered in [true, false] {
+            let mut cache = MetadataCache::default();
+            let mut worker = FakeSubmit::new([]);
+            worker.crop_responses.push_back(Ok(7));
+            let [a, b, c] = ["a.ARW", "b.jpg", "c.RW2"].map(Path::new);
+            let now = Instant::now();
+            cache.editor_crop_request([Some(a), None], now, &mut worker);
+            let due = now + INSPECTOR_READ_DELAY;
+            cache.editor_crop_request([Some(a), Some(b)], due, &mut worker);
+            if first_answered {
+                worker.events.push_back(WorkerEvent::EditorCropRead {
+                    id: 7,
+                    path: a.to_owned(),
+                    result: Ok(None),
+                });
+                cache.poll(&mut worker);
+            }
+            cache.drain(|| Err(TryRecvError::Disconnected), &mut Vec::new());
+            let expected = if first_answered {
+                CropAnswer::NoCrop
+            } else {
+                CropAnswer::Failed
+            };
+            assert_eq!(cache.editor_crop(a), Some(expected));
+            assert_eq!(cache.editor_crop(b), Some(CropAnswer::Failed));
+            assert!(!cache.editor_crop_reads_pending());
+            assert_eq!(
+                cache.editor_crop_request([Some(a), Some(b)], due, &mut worker),
+                None
+            );
+            assert_eq!(
+                cache.editor_crop_request([Some(a), Some(c)], due, &mut worker),
+                Some(Duration::ZERO)
+            );
+            assert_eq!(cache.editor_crop(c), Some(CropAnswer::Failed));
+            assert_eq!(
+                cache.editor_crop_request([Some(a), Some(c)], due, &mut worker),
+                None
+            );
+            assert_eq!(worker.crop_reads, [a]);
+        }
     }
 
     fn send_camera_read(
@@ -2798,6 +2970,8 @@ pub(crate) mod tests {
                 metadata_reads: Vec::new(),
                 focus_reads: Vec::new(),
                 focus_responses: VecDeque::new(),
+                crop_reads: Vec::new(),
+                crop_responses: VecDeque::new(),
                 camera_reads: Vec::new(),
                 camera_responses: VecDeque::new(),
                 filter_reads: Vec::new(),
@@ -2928,6 +3102,15 @@ pub(crate) mod tests {
         fn read_focus_point(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
             self.focus_reads.push(image);
             self.focus_responses.pop_front().unwrap_or_else(|| {
+                let id = self.next_metadata_id;
+                self.next_metadata_id += 1;
+                Ok(id)
+            })
+        }
+
+        fn read_editor_crop(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+            self.crop_reads.push(image);
+            self.crop_responses.pop_front().unwrap_or_else(|| {
                 let id = self.next_metadata_id;
                 self.next_metadata_id += 1;
                 Ok(id)

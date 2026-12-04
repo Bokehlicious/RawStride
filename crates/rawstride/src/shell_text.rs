@@ -776,6 +776,7 @@ pub fn submenu_text(submenu: SubmenuKind) -> &'static str {
         SubmenuKind::Exposure => "Exposure",
         SubmenuKind::WhiteBalance => "White Balance",
         SubmenuKind::Channel => "Channel",
+        SubmenuKind::View => menu_text(MenuKind::View),
     }
 }
 
@@ -831,6 +832,7 @@ pub fn command_text(command: Command) -> String {
         Command::ClipShadows => "Show Deep Shadows".to_owned(),
         Command::FocusMarking => "Show Focus Marking".to_owned(),
         Command::FocusPoint => "Show Focus Point".to_owned(),
+        Command::ShowCrop => "Show Crop".to_owned(),
         Command::FineDetails => "Show Fine Details".to_owned(),
         Command::Sharpening => "Show Sharpening".to_owned(),
         Command::Shadows => "Show Shadows".to_owned(),
@@ -1064,6 +1066,7 @@ mod tests {
         assert_eq!(submenu_text(SubmenuKind::Exposure), "Exposure");
         assert_eq!(submenu_text(SubmenuKind::WhiteBalance), "White Balance");
         assert_eq!(submenu_text(SubmenuKind::Channel), "Channel");
+        assert_eq!(submenu_text(SubmenuKind::View), "View");
         assert_eq!(theme_text(Theme::Dark), "Dark");
         assert_eq!(theme_text(Theme::Light), "Light");
     }
@@ -1137,6 +1140,7 @@ mod tests {
                 "Show Deep Shadows",
                 "Show Focus Marking",
                 "Show Focus Point",
+                "Show Crop",
                 "Show Fine Details",
                 "Show Sharpening",
                 "Show Shadows",
@@ -1231,6 +1235,7 @@ mod tests {
             Some("Shift+J"),
             Some("E"),
             Some("Shift+E"),
+            Some("Shift+C"),
             Some("D"),
             Some("U"),
             Some("O"),
@@ -1388,6 +1393,11 @@ mod tests {
             .and_then(|item| item.key)
             .map(key_text);
         assert_eq!(key.as_deref(), Some("E"));
+    }
+
+    #[test]
+    fn the_show_crop_menu_item() {
+        assert_eq!(command_text(Command::ShowCrop), "Show Crop");
     }
 
     #[test]

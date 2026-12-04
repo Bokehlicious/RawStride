@@ -133,9 +133,9 @@ use rawstride::{
 use rawstride::{
     FILMSTRIP_CELL_WIDTH, FILMSTRIP_IMAGE_HEIGHT, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_MARGIN,
     FILMSTRIP_SPACING, PreviewText, Restore, ThumbGate, WindowBefore, clamp_offset,
-    filmstrip_range, focus_point_failed_text, focus_point_none_text, hit_test, pick_line,
-    preview_info_shown, preview_parts, preview_text, scroll_target, thumbnail_gate,
-    toggle_preview_column, toggle_preview_hidden, zoom_value_text,
+    crop_failed_text, crop_none_text, filmstrip_range, focus_point_failed_text,
+    focus_point_none_text, hit_test, pick_line, preview_info_shown, preview_parts, preview_text,
+    scroll_target, thumbnail_gate, toggle_preview_column, toggle_preview_hidden, zoom_value_text,
 };
 use rawstride::{
     FieldValues, ValueChoice, ValueList, field_values_path, load_field_values, save_field_values,
@@ -212,7 +212,7 @@ mod metadata;
 use capture_summary::{
     CaptureEnd, CaptureSummary, apply_to_marked_enabled, capture_end, summary_waits_for_delete,
 };
-use focus_point::{FocusAnswer, FocusShape, focus_shape};
+use focus_point::{CropAnswer, FocusAnswer, FocusShape, crop_shade, crop_shape, focus_shape};
 
 /// Width of the narrow star-condition list ("≥", "=", "≤", ADR 0014 §5.2, amendment 1).
 const CONDITION_COMBO_WIDTH: f32 = 40.0;
@@ -1893,6 +1893,7 @@ fn pick_ends(picking: bool, event: PickEvent) -> bool {
                     | Command::ClipShadows
                     | Command::FocusMarking
                     | Command::FocusPoint
+                    | Command::ShowCrop
                     | Command::Compare
                     | Command::HoldImage
                     | Command::SwapImages
@@ -1921,6 +1922,17 @@ fn command_available_in_view(command: Command, view: Option<ViewMode>, can_pick:
 fn wb_to_send(target: &WbMode, sent: &Option<WbMode>, frame_mode: &WbMode) -> Option<WbMode> {
     (sent.as_ref() != Some(target) || (frame_mode != target && *frame_mode != WbMode::Grey))
         .then(|| target.clone())
+}
+
+fn preview_mark_checked(command: Command, shell: &ShellSettings) -> Option<bool> {
+    Some(match command {
+        Command::ClipHighlights => shell.clip_highlights,
+        Command::ClipShadows => shell.clip_shadows,
+        Command::FocusMarking => shell.focus_marking,
+        Command::FocusPoint => shell.focus_point,
+        Command::ShowCrop => shell.show_crop,
+        _ => return None,
+    })
 }
 
 fn wb_checked(command: Command, frame: &WhiteBalanceState) -> Option<bool> {
@@ -5408,6 +5420,7 @@ impl Loupe {
         }
         self.exif.folder_reloaded();
         self.histograms.folder_reloaded();
+        self.metadata.invalidate_editor_crops();
         if self.load_tab(true)
             && let Some(text) = removed
         {
@@ -5461,6 +5474,7 @@ impl Loupe {
             }
             ViewMode::Grid => {
                 self.show_export = false;
+                self.metadata.invalidate_editor_crops();
                 self.exposure.pick_event(PickEvent::LeftPreview);
                 self.shown_files.clear();
                 self.shown_export_times.clear();
@@ -7670,6 +7684,7 @@ impl Loupe {
             | A::DeepShadows
             | A::FocusMarking
             | A::FocusPoint
+            | A::ShowCrop
             | A::FineDetails
             | A::Sharpening
             | A::Shadows
@@ -7698,6 +7713,7 @@ impl Loupe {
                         A::DeepShadows => self.toggle_clip_shadows(),
                         A::FocusMarking => self.toggle_focus_marking(),
                         A::FocusPoint => self.toggle_focus_point(),
+                        A::ShowCrop => self.toggle_crop(),
                         A::FineDetails => self.toggle_fine_details(),
                         A::Sharpening => self.toggle_sharpening(),
                         A::Shadows => self.exposure.toggle_shadows(repeat),
@@ -7943,6 +7959,9 @@ impl Loupe {
     /// `switch_mode` opens and closes the preview; this follows it at the end of the frame, also
     /// when a file path opened the preview.
     fn sync_preview_window(&mut self) {
+        if !self.in_preview() {
+            self.metadata.invalidate_editor_crops();
+        }
         match (self.in_preview(), self.window_before) {
             (true, None) => {
                 self.window_before = Some(WindowBefore::of(&self.settings.shell));
@@ -8018,6 +8037,13 @@ impl Loupe {
     fn toggle_focus_point(&mut self) {
         let shell = &mut self.settings.shell;
         shell.focus_point = !shell.focus_point;
+    }
+
+    fn toggle_crop(&mut self) {
+        self.settings.shell.show_crop = !self.settings.shell.show_crop;
+        if !self.settings.shell.show_crop {
+            self.metadata.invalidate_editor_crops();
+        }
     }
 
     /// `D` and View ▸ Show Fine Details: below 50 %, the RAW view made from the full-resolution
@@ -10370,10 +10396,6 @@ impl Loupe {
         let shell = &self.settings.shell;
         match command {
             Command::ToggleAnchor => Some(self.anchor_at_pointer),
-            Command::ClipHighlights => Some(shell.clip_highlights),
-            Command::ClipShadows => Some(shell.clip_shadows),
-            Command::FocusMarking => Some(shell.focus_marking),
-            Command::FocusPoint => Some(shell.focus_point),
             Command::FineDetails => Some(self.fine_details),
             Command::Sharpening => Some(self.sharpening),
             Command::Shadows => Some(self.exposure.shadows),
@@ -10399,7 +10421,8 @@ impl Loupe {
             Command::Theme(theme) => Some(shell.theme == theme),
             Command::Sort(key) => Some(shell.sort.key == key),
             Command::SortDescending => Some(shell.sort.descending),
-            _ => wb_checked(command, &self.last_white_balance),
+            _ => preview_mark_checked(command, shell)
+                .or_else(|| wb_checked(command, &self.last_white_balance)),
         }
     }
 
@@ -10469,6 +10492,7 @@ impl Loupe {
             Command::ClipShadows => self.toggle_clip_shadows(),
             Command::FocusMarking => self.toggle_focus_marking(),
             Command::FocusPoint => self.toggle_focus_point(),
+            Command::ShowCrop => self.toggle_crop(),
             Command::FineDetails => self.toggle_fine_details(),
             Command::Sharpening => self.toggle_sharpening(),
             Command::Shadows => self.exposure.toggle_shadows(false),
@@ -10867,7 +10891,7 @@ impl Loupe {
                             }
                             // Only the right-click menu has Apply Template (U13-Q8, T303).
                             MenuEntry::Templates => {}
-                            MenuEntry::PreviewWhiteBalance => {}
+                            MenuEntry::PreviewViewMenus => {}
                         }
                     }
                 });
@@ -10898,7 +10922,7 @@ impl Loupe {
             MenuEntry::ExternalPrograms => self.external_programs_menu(ui, commands),
             MenuEntry::Templates => self.templates_menu(ui, commands),
             // The menu bar draws the filter and the sort itself; the right-click menu has neither.
-            MenuEntry::Filter | MenuEntry::Sort | MenuEntry::PreviewWhiteBalance => {}
+            MenuEntry::Filter | MenuEntry::Sort | MenuEntry::PreviewViewMenus => {}
         }
     }
 
@@ -10961,7 +10985,7 @@ impl Loupe {
     /// The right-click menu on an image in the contact sheet or the preview (ADR 0019 §2.9,
     /// E-Q17, E-Q18): every entry of `IMAGE_CONTEXT_MENU`, with the menu bar's texts, keys and
     /// greying. Its commands go into the frame's `commands`, as the menu bar's do; the popup
-    /// closes by itself after a click. White Balance is drawn only in the preview.
+    /// closes by itself after a click. White Balance and View are drawn only in the preview.
     fn image_context_menu(&self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         for entry in image_context_entries(self.in_preview()) {
             self.menu_entry(ui, entry, commands);
@@ -12086,6 +12110,7 @@ impl Loupe {
             },
             focus: self.settings.shell.focus_marking,
             focus_point: self.settings.shell.focus_point,
+            show_crop: self.settings.shell.show_crop,
             mark_colours: self.settings.shell.mark_colours,
             metadata: &self.metadata,
             rating_path: original.as_deref(),
@@ -12226,13 +12251,22 @@ impl Loupe {
                 self.second_focus_overlay.release();
             }
         }
+        let current = frame.path.as_deref();
+        let held = self
+            .compare
+            .as_ref()
+            .and_then(|open| open.last_held_path.as_deref());
+        if self.settings.shell.show_crop
+            && let Some(wait) = self.metadata.editor_crop_request(
+                [current, held],
+                Instant::now(),
+                &mut self.metadata_worker,
+            )
+        {
+            ctx.request_repaint_after(wait);
+        }
         if self.settings.shell.focus_point {
-            let current = frame.path.as_deref();
-            let held = self
-                .compare
-                .as_ref()
-                .and_then(|open| open.last_held_path.as_deref())
-                .filter(|path| Some(*path) != current);
+            let held = held.filter(|path| Some(*path) != current);
             let paths = [current, held].into_iter().flatten().collect::<Vec<_>>();
             if let Some(wait) = self
                 .metadata
@@ -12393,6 +12427,7 @@ struct ImageAreaShown<'a> {
     focus: bool,
     /// Show the camera's focus point (ADR 0027 W9a).
     focus_point: bool,
+    show_crop: bool,
     /// The saved colours shared by the preview and both sides of Compare.
     mark_colours: MarkColours,
     /// The shown ratings and focus points.
@@ -12499,6 +12534,38 @@ fn draw_image_area(
     // Clipped to `rect`, so one side of the compare never draws on the other (T153).
     let painter = ui.painter_at(rect);
     let image_shown = textures.paint(&painter, rect, ppp, &frame);
+    let dest = frame
+        .draw
+        .filter(|_| image_shown && (shown.show_crop || shown.focus_point))
+        .map(|draw| {
+            let [x0, y0, x1, y1] = draw.dest.map(|value| value / ppp);
+            egui::Rect::from_min_max(rect.min + egui::vec2(x0, y0), rect.min + egui::vec2(x1, y1))
+        });
+    let mut crop_text = None;
+    if shown.show_crop
+        && image_shown
+        && let (Some(dest), Some(path), Some(image_uv)) =
+            (dest, frame.path.as_deref(), frame.image_uv)
+    {
+        match shown.metadata.editor_crop(path) {
+            Some(CropAnswer::Crop(crop)) => {
+                if let Some(points) = frame
+                    .size
+                    .and_then(|size| crop_shape(crop, size, image_uv, dest))
+                {
+                    let clip = rect.intersect(dest);
+                    if clip.is_positive() {
+                        paint_crop(&ui.painter_at(clip), points, clip, ppp);
+                    }
+                } else {
+                    crop_text = Some(crop_failed_text());
+                }
+            }
+            Some(CropAnswer::NoCrop) => crop_text = Some(crop_none_text()),
+            Some(CropAnswer::Failed) => crop_text = Some(crop_failed_text()),
+            None => {}
+        }
+    }
     // The focus marking over the image (ADR 0017 §2.6, U9a, T168), drawn as the clipping marks
     // below and before them, so a clipping mark is on top; from this frame's map and `Draw` only.
     match (&frame.focus, frame.draw) {
@@ -12557,20 +12624,11 @@ fn draw_image_area(
     let mut focus_text = None;
     if shown.focus_point
         && image_shown
-        && let (Some(draw), Some(path), Some(size), Some(image_uv)) = (
-            frame.draw,
-            frame.path.as_deref(),
-            frame.size,
-            frame.image_uv,
-        )
+        && let (Some(dest), Some(path), Some(size), Some(image_uv)) =
+            (dest, frame.path.as_deref(), frame.size, frame.image_uv)
     {
         match shown.metadata.focus_point(path) {
             Some(FocusAnswer::Point(point)) => {
-                let [x0, y0, x1, y1] = draw.dest.map(|value| value / ppp);
-                let dest = egui::Rect::from_min_max(
-                    rect.min + egui::vec2(x0, y0),
-                    rect.min + egui::vec2(x1, y1),
-                );
                 if let Some(shape) = focus_shape(&point, size, image_uv, dest) {
                     let focus_painter = ui.painter_at(rect.intersect(dest));
                     let [r, g, b, a] = shown.mark_colours.focus_point.rgba();
@@ -12632,6 +12690,9 @@ fn draw_image_area(
     if let Some(text) = focus_text {
         line_bottom = paint_bottom_line(&painter, rect, line_bottom, text);
     }
+    if let Some(text) = crop_text {
+        line_bottom = paint_bottom_line(&painter, rect, line_bottom, text);
+    }
     let centre_text = |text: &str| {
         painter.text(
             rect.center(),
@@ -12661,6 +12722,29 @@ fn draw_image_area(
         Status::Ready => {}
     }
     (frame, response, line_bottom)
+}
+
+fn paint_crop(painter: &egui::Painter, points: [egui::Pos2; 4], clip: egui::Rect, ppp: f32) {
+    // A solid mesh has no feathering along the shared edges of the shade polygons.
+    let mut shade = egui::Mesh::default();
+    for polygon in crop_shade(points, clip) {
+        let start = shade.vertices.len() as u32;
+        let count = polygon.len() as u32;
+        for point in polygon {
+            shade.colored_vertex(point, egui::Color32::from_black_alpha(128));
+        }
+        for i in 1..count - 1 {
+            shade.add_triangle(start, start + i, start + i + 1);
+        }
+    }
+    if !shade.is_empty() {
+        painter.add(egui::Shape::mesh(shade));
+    }
+    // Let the painter clip the original edges. Closing a clipped polygon would add false edges.
+    painter.add(egui::Shape::closed_line(
+        points.to_vec(),
+        egui::Stroke::new(2.0 / ppp, egui::Color32::WHITE),
+    ));
 }
 
 /// The line at the top of one side of the compare (U6-Q10, T153): `text` centred at the top of
@@ -17531,6 +17615,9 @@ impl eframe::App for Loupe {
         self.follow_inspector(&ctx);
         self.gate_thumbnails();
         self.sync_preview_window();
+        if self.metadata.editor_crop_reads_pending() {
+            ctx.request_repaint_after(inspector::INSPECTOR_POLL_INTERVAL);
+        }
         for command in self.viewport_commands.drain(..) {
             ctx.send_viewport_cmd(command);
         }
@@ -17862,9 +17949,112 @@ fn run(options: Options) -> Result<(), String> {
         texture_budget: options.texture_mb << 20,
         ..Config::default()
     };
-    let indicator_after = config.indicator_after;
     let monitor_profile = load_monitor_profile(primary_monitor_profile_path());
     let title = window_title(&monitor_profile.source);
+    let theme = settings.shell.theme;
+    let start_window = start_window(&settings.shell, rect_on_a_screen);
+    let fullscreen = settings.shell.fullscreen;
+    let start_loupe = prepare_loupe(
+        config,
+        LoupeStartup {
+            monitor_profile,
+            settings,
+            settings_path,
+            key_map,
+            keys_path,
+            library,
+            journal,
+            field_values,
+            field_values_path,
+            template_folder: raw_stride_folder(),
+        },
+    )?;
+    // The window as it was left (ADR 0017 §2.5, T109): maximized unless a normal size on a
+    // screen was saved; full screen on top.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_drag_and_drop(true);
+    viewport = match start_window {
+        StartWindow::Maximized => viewport.with_maximized(true),
+        StartWindow::At { position, size } => {
+            viewport.with_position(position).with_inner_size(size)
+        }
+    };
+    if fullscreen {
+        viewport = viewport.with_fullscreen(true);
+    }
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    let native = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    let path = options.path;
+    eframe::run_native(
+        WINDOW_TITLE,
+        native,
+        Box::new(move |cc| {
+            // The fonts (Hack last for the arrows, T155), both themes, the text sizes, and the
+            // corners and spacing (U19-Q4, T395) before the first frame (ADR 0017 §2.5, T109).
+            cc.egui_ctx.set_fonts(font_definitions());
+            cc.egui_ctx
+                .set_visuals_of(egui::Theme::Dark, visuals(Theme::Dark));
+            cc.egui_ctx
+                .set_visuals_of(egui::Theme::Light, visuals(Theme::Light));
+            cc.egui_ctx.all_styles_mut(apply_text_sizes);
+            let shapes = LabValues::default();
+            cc.egui_ctx
+                .all_styles_mut(|style| apply_shapes(style, &shapes));
+            cc.egui_ctx.set_theme(egui_theme(theme));
+            // egui's own keys off (ADR 0017 U8-Q13, T280): Ctrl+Q does not quit, and Ctrl+plus,
+            // Ctrl+minus and Ctrl+0 do not scale the window (Ctrl+0 is only No Label).
+            cc.egui_ctx.options_mut(|options| {
+                options.zoom_with_keyboard = false;
+                options.quit_shortcuts.clear();
+            });
+            let mut loupe = start_loupe(&cc.egui_ctx);
+            if let Some(p) = path {
+                loupe.open(&p, false);
+            }
+            Ok(Box::new(loupe))
+        }),
+    )
+    .map_err(|e| format!("{e}"))
+}
+
+struct LoupeStartup {
+    monitor_profile: MonitorProfile,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    key_map: KeyMap,
+    keys_path: Option<PathBuf>,
+    library: Library,
+    journal: Option<Journal>,
+    field_values: FieldValues,
+    field_values_path: Option<PathBuf>,
+    template_folder: Option<PathBuf>,
+}
+
+/// Starts the workers and returns the UI state once its egui context is available.
+fn prepare_loupe(
+    config: Config,
+    startup: LoupeStartup,
+) -> Result<impl FnOnce(&egui::Context) -> Loupe, String> {
+    let LoupeStartup {
+        monitor_profile,
+        settings,
+        settings_path,
+        key_map,
+        keys_path,
+        library,
+        journal,
+        field_values,
+        field_values_path,
+        template_folder,
+    } = startup;
+    let indicator_after = config.indicator_after;
     // One backend for the view core and the inspector's histogram reader (U7c-Q2, T144).
     let backend =
         NativeBackend::with_tiff_limit(usize::try_from(config.core_budget).unwrap_or(usize::MAX))
@@ -17912,229 +18102,179 @@ fn run(options: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // The template window's thread (ADR 0017 U13c, T292, T293): ExifTool as the metadata
     // worker's, its config in %LOCALAPPDATA%\RawStride. Without it the program still starts.
-    let template_io = match TemplateIo::start(None, raw_stride_folder()) {
+    let template_io = match TemplateIo::start(None, template_folder) {
         Ok(io) => Some(io),
         Err(error) => {
             eprintln!("rawstride: the template thread could not be started: {error}");
             None
         }
     };
-    // The window as it was left (ADR 0017 §2.5, T109): maximized unless a normal size on a
-    // screen was saved; full screen on top.
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title(title)
-        .with_drag_and_drop(true);
-    viewport = match start_window(&settings.shell, rect_on_a_screen) {
-        StartWindow::Maximized => viewport.with_maximized(true),
-        StartWindow::At { position, size } => {
-            viewport.with_position(position).with_inner_size(size)
+    Ok(move |ctx: &egui::Context| {
+        let ctx = ctx.clone();
+        core.set_wake({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
+        second_core.set_wake({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
+        let mut folder_watcher = FolderWatcher::start(Box::new(move || ctx.request_repaint()));
+        folder_watcher.set_suffixes(watched_suffixes(&settings.external_programs));
+        let mut histograms = HistogramInspector::new(
+            inspector::INSPECTOR_READ_DELAY,
+            inspector::INSPECTOR_POLL_INTERVAL,
+        );
+        histograms.set_levels(settings.shell.levels);
+        Loupe {
+            core,
+            second_core,
+            second_textures: Textures::new(),
+            second_clip_overlay: OverlayCache::default(),
+            second_focus_overlay: FocusCache::default(),
+            compare: None,
+            metadata_worker,
+            exiftool_checked: false,
+            settings: settings.clone(),
+            settings_path,
+            key_map,
+            keys_path,
+            settings_window: None,
+            settings_keys: None,
+            key_wait: None,
+            key_refusal: None,
+            key_scroll_x: 0.0,
+            suffixes_text: String::new(),
+            profile_texts: Vec::new(),
+            settings_page: SettingsPage::General,
+            settings_opening: 0,
+            about_window: false,
+            update_checks: UpdateChecks::default(),
+            update_startup_done: false,
+            pending_options: None,
+            metadata: MetadataCache::default(),
+            inspector_camera_view: CameraDataView::default(),
+            preview_camera_view: CameraDataView::default(),
+            import_worker,
+            import_dialog: None,
+            tasks: Tasks::new(),
+            last_form: ImportForm {
+                incremental: settings.shell.import_incremental,
+                template: settings.shell.import_template.clone(),
+                ..ImportForm::default()
+            },
+            detected_cards: Vec::new(),
+            card_refresh: None,
+            import_submit_error: None,
+            import_template_wait: None,
+            import_template_edit: None,
+            apply_template_wait: None,
+            template_batch_name: None,
+            template_list: RefCell::new(None),
+            import_hidden: false,
+            thumb_worker,
+            thumb_grid: ThumbGrid::new(0, 0),
+            thumb_files: Vec::new(),
+            added_files: AddedFiles::default(),
+            thumb_generation: 0,
+            thumb_textures: HashMap::new(),
+            thumb_size: DEFAULT_THUMBNAIL_SIZE,
+            grid_columns: 1,
+            wheel_notches: 0.0,
+            textures: Textures::new(),
+            anchor_at_pointer: true,
+            fine_details: false,
+            show_export: false,
+            sharpening: false,
+            exposure: PreviewExposure::at_start(settings.shell.auto_exposure_at_start),
+            exif_reader: ExifReader::start(),
+            exif: ExifInspector::default(),
+            histogram_reader: HistogramReader::start(backend, histogram_reads),
+            histograms,
+            capture_reader: CaptureReader::start(),
+            capture_reads: EmbeddedCaptureReads::default(),
+            capture_read_arrived: false,
+            capture_window: None,
+            capture_left_out: None,
+            capture_done: None,
+            capture_summary: None,
+            capture_summary_focus: false,
+            capture_summary_buttons: Vec::new(),
+            capture_sort_due: false,
+            filter_read_paths: Vec::new(),
+            exif_arrived: false,
+            orientation_reader: EmbeddedOrientationReader::start(),
+            orientation_reads: 0,
+            status_bar: StatusBar::default(),
+            next_status: StatusBar::default(),
+            scroll_request: None,
+            search_edit: String::new(),
+            search_edited_at: None,
+            search_tab: None,
+            search_focus_wanted: false,
+            search_took_key: false,
+            grid_note: None,
+            grid_anchor: None,
+            library_took_f5: false,
+            library_has_focus: false,
+            thumb_button_clicked_at: None,
+            metadata_window: None,
+            metadata_window_shown: false,
+            image_area: None,
+            copied_fields: None,
+            field_values,
+            field_values_path,
+            template_window: None,
+            filter_window: None,
+            template_opening: 0,
+            template_io,
+            message: None,
+            moves: Moves::default(),
+            delete: DeleteStep::Idle,
+            delete_folder: None,
+            delete_rejected: false,
+            delete_partners: Vec::new(),
+            delete_ids: HashSet::new(),
+            delete_focus_cancel: false,
+            delete_button: None,
+            open: OpenStep::Idle,
+            open_focus_cancel: false,
+            open_button: None,
+            indicator_after,
+            tabs: Tabs::default(),
+            ratings_read: false,
+            last_ratings_ready: false,
+            last_frame_status: Status::Empty,
+            shown_files: Vec::new(),
+            shown_export_times: HashMap::new(),
+            last_preview_path: None,
+            last_preview_source: None,
+            last_white_balance: WhiteBalanceState::off(),
+            last_exposure_steps: 0,
+            last_zoom: None,
+            last_statistics: None,
+            last_clipping: ClippingState::NotWanted,
+            clip_overlay: OverlayCache::default(),
+            focus_overlay: FocusCache::default(),
+            display_mode: Source::Raw,
+            window_before: None,
+            window_settling: None,
+            viewport_commands: Vec::new(),
+            filmstrip_offset: 0.0,
+            filmstrip_followed: None,
+            monitor_profile,
+            library,
+            folder_watcher,
+            watched_folders: Vec::new(),
+            open_editor_folders: Vec::new(),
+            editor_files: Vec::new(),
+            editor_files_read: HashSet::new(),
+            exports_stale: true,
+            ejecting_drive: None,
+            import_destination: None,
+            import_tabs: None,
         }
-    };
-    if settings.shell.fullscreen {
-        viewport = viewport.with_fullscreen(true);
-    }
-    if let Some(icon) = window_icon() {
-        viewport = viewport.with_icon(std::sync::Arc::new(icon));
-    }
-    let native = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
-    let path = options.path;
-    eframe::run_native(
-        WINDOW_TITLE,
-        native,
-        Box::new(move |cc| {
-            // The fonts (Hack last for the arrows, T155), both themes, the text sizes, and the
-            // corners and spacing (U19-Q4, T395) before the first frame (ADR 0017 §2.5, T109).
-            cc.egui_ctx.set_fonts(font_definitions());
-            cc.egui_ctx
-                .set_visuals_of(egui::Theme::Dark, visuals(Theme::Dark));
-            cc.egui_ctx
-                .set_visuals_of(egui::Theme::Light, visuals(Theme::Light));
-            cc.egui_ctx.all_styles_mut(apply_text_sizes);
-            let shapes = LabValues::default();
-            cc.egui_ctx
-                .all_styles_mut(|style| apply_shapes(style, &shapes));
-            cc.egui_ctx.set_theme(egui_theme(settings.shell.theme));
-            // egui's own keys off (ADR 0017 U8-Q13, T280): Ctrl+Q does not quit, and Ctrl+plus,
-            // Ctrl+minus and Ctrl+0 do not scale the window (Ctrl+0 is only No Label).
-            cc.egui_ctx.options_mut(|options| {
-                options.zoom_with_keyboard = false;
-                options.quit_shortcuts.clear();
-            });
-            let ctx = cc.egui_ctx.clone();
-            core.set_wake({
-                let ctx = ctx.clone();
-                move || ctx.request_repaint()
-            });
-            second_core.set_wake({
-                let ctx = ctx.clone();
-                move || ctx.request_repaint()
-            });
-            let mut folder_watcher = FolderWatcher::start(Box::new(move || ctx.request_repaint()));
-            folder_watcher.set_suffixes(watched_suffixes(&settings.external_programs));
-            let mut histograms = HistogramInspector::new(
-                inspector::INSPECTOR_READ_DELAY,
-                inspector::INSPECTOR_POLL_INTERVAL,
-            );
-            histograms.set_levels(settings.shell.levels);
-            let mut loupe = Loupe {
-                core,
-                second_core,
-                second_textures: Textures::new(),
-                second_clip_overlay: OverlayCache::default(),
-                second_focus_overlay: FocusCache::default(),
-                compare: None,
-                metadata_worker,
-                exiftool_checked: false,
-                settings: settings.clone(),
-                settings_path,
-                key_map,
-                keys_path,
-                settings_window: None,
-                settings_keys: None,
-                key_wait: None,
-                key_refusal: None,
-                key_scroll_x: 0.0,
-                suffixes_text: String::new(),
-                profile_texts: Vec::new(),
-                settings_page: SettingsPage::General,
-                settings_opening: 0,
-                about_window: false,
-                update_checks: UpdateChecks::default(),
-                update_startup_done: false,
-                pending_options: None,
-                metadata: MetadataCache::default(),
-                inspector_camera_view: CameraDataView::default(),
-                preview_camera_view: CameraDataView::default(),
-                import_worker,
-                import_dialog: None,
-                tasks: Tasks::new(),
-                last_form: ImportForm {
-                    incremental: settings.shell.import_incremental,
-                    template: settings.shell.import_template.clone(),
-                    ..ImportForm::default()
-                },
-                detected_cards: Vec::new(),
-                card_refresh: None,
-                import_submit_error: None,
-                import_template_wait: None,
-                import_template_edit: None,
-                apply_template_wait: None,
-                template_batch_name: None,
-                template_list: RefCell::new(None),
-                import_hidden: false,
-                thumb_worker,
-                thumb_grid: ThumbGrid::new(0, 0),
-                thumb_files: Vec::new(),
-                added_files: AddedFiles::default(),
-                thumb_generation: 0,
-                thumb_textures: HashMap::new(),
-                thumb_size: DEFAULT_THUMBNAIL_SIZE,
-                grid_columns: 1,
-                wheel_notches: 0.0,
-                textures: Textures::new(),
-                anchor_at_pointer: true,
-                fine_details: false,
-                show_export: false,
-                sharpening: false,
-                exposure: PreviewExposure::at_start(settings.shell.auto_exposure_at_start),
-                exif_reader: ExifReader::start(),
-                exif: ExifInspector::default(),
-                histogram_reader: HistogramReader::start(backend, histogram_reads),
-                histograms,
-                capture_reader: CaptureReader::start(),
-                capture_reads: EmbeddedCaptureReads::default(),
-                capture_read_arrived: false,
-                capture_window: None,
-                capture_left_out: None,
-                capture_done: None,
-                capture_summary: None,
-                capture_summary_focus: false,
-                capture_summary_buttons: Vec::new(),
-                capture_sort_due: false,
-                filter_read_paths: Vec::new(),
-                exif_arrived: false,
-                orientation_reader: EmbeddedOrientationReader::start(),
-                orientation_reads: 0,
-                status_bar: StatusBar::default(),
-                next_status: StatusBar::default(),
-                scroll_request: None,
-                search_edit: String::new(),
-                search_edited_at: None,
-                search_tab: None,
-                search_focus_wanted: false,
-                search_took_key: false,
-                grid_note: None,
-                grid_anchor: None,
-                library_took_f5: false,
-                library_has_focus: false,
-                thumb_button_clicked_at: None,
-                metadata_window: None,
-                metadata_window_shown: false,
-                image_area: None,
-                copied_fields: None,
-                field_values,
-                field_values_path,
-                template_window: None,
-                filter_window: None,
-                template_opening: 0,
-                template_io,
-                message: None,
-                moves: Moves::default(),
-                delete: DeleteStep::Idle,
-                delete_folder: None,
-                delete_rejected: false,
-                delete_partners: Vec::new(),
-                delete_ids: HashSet::new(),
-                delete_focus_cancel: false,
-                delete_button: None,
-                open: OpenStep::Idle,
-                open_focus_cancel: false,
-                open_button: None,
-                indicator_after,
-                tabs: Tabs::default(),
-                ratings_read: false,
-                last_ratings_ready: false,
-                last_frame_status: Status::Empty,
-                shown_files: Vec::new(),
-                shown_export_times: HashMap::new(),
-                last_preview_path: None,
-                last_preview_source: None,
-                last_white_balance: WhiteBalanceState::off(),
-                last_exposure_steps: 0,
-                last_zoom: None,
-                last_statistics: None,
-                last_clipping: ClippingState::NotWanted,
-                clip_overlay: OverlayCache::default(),
-                focus_overlay: FocusCache::default(),
-                display_mode: Source::Raw,
-                window_before: None,
-                window_settling: None,
-                viewport_commands: Vec::new(),
-                filmstrip_offset: 0.0,
-                filmstrip_followed: None,
-                monitor_profile,
-                library,
-                folder_watcher,
-                watched_folders: Vec::new(),
-                open_editor_folders: Vec::new(),
-                editor_files: Vec::new(),
-                editor_files_read: HashSet::new(),
-                exports_stale: true,
-                ejecting_drive: None,
-                import_destination: None,
-                import_tabs: None,
-            };
-            if let Some(p) = path {
-                loupe.open(&p, false);
-            }
-            Ok(Box::new(loupe))
-        }),
-    )
-    .map_err(|e| format!("{e}"))
+    })
 }
 
 /// RawStride's icon for the title bar, the taskbar and Alt+Tab (ADR 0031 RL-Q11, T226), or
@@ -18847,8 +18987,9 @@ mod tests {
         };
 
         use super::super::{
-            PickEvent, PreviewExposure, command_available_in_view, exposure_buttons, pick_ends,
-            pointer_in_view, wb_checked, wb_on, wb_to_send,
+            PickEvent, PreviewExposure, ShellSettings, command_available_in_view, exposure_buttons,
+            paint_crop, pick_ends, pointer_in_view, preview_mark_checked, wb_checked, wb_on,
+            wb_to_send,
         };
 
         #[test]
@@ -18910,6 +19051,7 @@ mod tests {
                 Command::ClipShadows,
                 Command::FocusMarking,
                 Command::FocusPoint,
+                Command::ShowCrop,
                 Command::Compare,
                 Command::HoldImage,
                 Command::SwapImages,
@@ -18927,6 +19069,98 @@ mod tests {
             assert!(!pick_ends(true, PickEvent::FrameCanPick(true)));
             assert!(!pick_ends(true, PickEvent::Command(Command::PickGray)));
             assert!(!pick_ends(true, PickEvent::Command(Command::Metadata)));
+        }
+
+        #[test]
+        fn crop_menu_check_follows_its_setting_in_the_loupe() {
+            for show_crop in [false, true] {
+                let shell = ShellSettings {
+                    show_crop,
+                    ..ShellSettings::default()
+                };
+                assert_eq!(
+                    preview_mark_checked(Command::ShowCrop, &shell),
+                    Some(show_crop)
+                );
+            }
+            assert!(command_available_in_view(
+                Command::ShowCrop,
+                Some(ViewMode::Loupe),
+                false
+            ));
+            assert!(!command_available_in_view(
+                Command::ShowCrop,
+                Some(ViewMode::Grid),
+                false
+            ));
+        }
+
+        #[test]
+        fn crop_paints_only_original_edges_and_shades_the_clipped_outside_once() {
+            use egui::{Color32, LayerId, Order, Shape, pos2};
+
+            let clip = egui::Rect::from_min_max(pos2(10.0, 5.0), pos2(90.0, 75.0));
+            let [a, b, c, d] = [
+                pos2(50.0, -15.0),
+                pos2(95.0, 30.0),
+                pos2(50.0, 75.0),
+                pos2(5.0, 30.0),
+            ];
+            let ctx = egui::Context::default();
+            for points in [[a, b, c, d], [a, d, c, b]] {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    let layer = LayerId::new(Order::Foreground, egui::Id::unique("crop-test"));
+                    paint_crop(
+                        &ui.ctx().layer_painter(layer).with_clip_rect(clip),
+                        points,
+                        clip,
+                        2.0,
+                    );
+                });
+                out.textures_delta.clear();
+                let clipped: Vec<_> = out.shapes.iter().filter(|s| s.clip_rect == clip).collect();
+                let [shade, outline] = clipped.as_slice() else {
+                    panic!("expected a shade mesh and the original frame");
+                };
+                let (Shape::Mesh(mesh), Shape::Path(path)) = (&shade.shape, &outline.shape) else {
+                    panic!("expected the shade before the stroke");
+                };
+                assert!(path.closed);
+                assert_eq!(path.points, points);
+                assert_eq!(path.stroke.width, 1.0);
+                assert!(
+                    mesh.vertices
+                        .iter()
+                        .all(|v| clip.expand(0.001).contains(v.pos)
+                            && v.color == Color32::from_black_alpha(128))
+                );
+
+                // Sample away from shared edges and count how many triangles paint each point.
+                for x in 10..90 {
+                    for y in 5..75 {
+                        let point = pos2(x as f32 + 0.21, y as f32 + 0.37);
+                        let coverage = mesh
+                            .indices
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .filter(|&&indices| {
+                                let [a, b, c] =
+                                    indices.map(|index| mesh.vertices[index as usize].pos);
+                                let side = |start: egui::Pos2, end: egui::Pos2| {
+                                    let edge = end - start;
+                                    let offset = point - start;
+                                    edge.x * offset.y - edge.y * offset.x
+                                };
+                                let sides = [side(a, b), side(b, c), side(c, a)];
+                                sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0)
+                            })
+                            .count();
+                        let outside = (point.x - 50.0).abs() + (point.y - 30.0).abs() > 45.0;
+                        assert_eq!(coverage, usize::from(outside), "at {point:?}");
+                    }
+                }
+            }
         }
 
         #[test]
@@ -21830,14 +22064,19 @@ mod tests {
             finish_capture_sort, grid_note, leave_out_waiting, list_into_tab, opened_during_import,
             placed_tabs, preview_must_leave, relist_tab, reload_enabled, reload_tab, resolve_paths,
         };
+        use super::super::{
+            Config, Loupe, LoupeStartup, inspector, load_monitor_profile, prepare_loupe,
+        };
+        use crate::focus_point::CropAnswer;
         use crate::metadata::{CaptureAnswer, CaptureBatchDone};
         use rawstride::{
-            CaptureTime, ImportTabs, Relisted, SortFollow, SortKey, SortOrder, Tab, Tabs, ViewMode,
-            anchored_offset, folder_changed_text, folder_gone_text, list_folder,
-            removed_by_another_program_text,
+            CaptureTime, Command, ImportTabs, KeyAction, Relisted, SortFollow, SortKey, SortOrder,
+            Tab, Tabs, ViewMode, anchored_offset, folder_changed_text, folder_gone_text,
+            list_folder, load_key_map, removed_by_another_program_text,
         };
         use std::collections::{HashMap, HashSet};
         use std::path::{Path, PathBuf};
+        use std::time::Instant;
         use std::time::{Duration, SystemTime};
 
         const NAME: SortOrder = SortOrder {
@@ -21878,6 +22117,242 @@ mod tests {
 
         fn listing(dir: &Path) -> Result<Vec<PathBuf>, String> {
             list_folder(dir).map(|(files, _)| files)
+        }
+
+        fn previewing(ctx: &egui::Context, folder: &Path) -> (Loupe, [PathBuf; 2]) {
+            let start = prepare_loupe(
+                Config::default(),
+                LoupeStartup {
+                    monitor_profile: load_monitor_profile(Ok(None)),
+                    settings: Default::default(),
+                    settings_path: None,
+                    key_map: Default::default(),
+                    keys_path: None,
+                    library: Default::default(),
+                    journal: None,
+                    field_values: Default::default(),
+                    field_values_path: None,
+                    template_folder: None,
+                },
+            )
+            .unwrap();
+            let mut loupe = start(ctx);
+            let paths = ["a.jpg", "b.jpg"].map(|name| folder.join(name));
+            let jpeg = include_bytes!("../../rawstride-metadata/tests/golden/empty.jpg");
+            for path in &paths {
+                std::fs::write(path, jpeg).unwrap();
+            }
+            loupe
+                .tabs
+                .open_in_active(folder.to_owned(), paths.to_vec(), 0);
+            assert!(loupe.switch_mode(ViewMode::Loupe).is_some());
+            (loupe, paths)
+        }
+
+        fn comparing(ctx: &egui::Context, folder: &Path) -> (Loupe, [PathBuf; 2]) {
+            let (mut loupe, paths) = previewing(ctx, folder);
+            loupe.open_compare();
+            assert_eq!(loupe.compare.as_ref().unwrap().compare.held(), paths[0]);
+            assert_eq!(loupe.tabs.active().unwrap().current, 1);
+            (loupe, paths)
+        }
+
+        fn draw_frame(
+            ctx: &egui::Context,
+            loupe: &mut Loupe,
+            events: Vec<egui::Event>,
+        ) -> Vec<egui::epaint::ClippedShape> {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 650.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut commands = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| loupe.draw(ui, &mut commands));
+            for command in commands {
+                loupe.run_command(ctx, command);
+            }
+            output.textures_delta.clear();
+            output.shapes
+        }
+
+        fn press(
+            ctx: &egui::Context,
+            loupe: &mut Loupe,
+            key: egui::Key,
+            modifiers: egui::Modifiers,
+        ) {
+            let events = [true, false].map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+            draw_frame(ctx, loupe, events.into());
+        }
+
+        #[test]
+        fn shift_c_toggles_show_crop_while_comparing() {
+            let dir = folder("crop-compare", &["a.jpg", "b.jpg"]);
+            let ctx = egui::Context::default();
+            let (mut loupe, [held, _]) = comparing(&ctx, &dir);
+            assert!(!loupe.settings.shell.show_crop);
+            for enabled in [true, false] {
+                press(&ctx, &mut loupe, egui::Key::C, egui::Modifiers::SHIFT);
+                assert_eq!(loupe.settings.shell.show_crop, enabled);
+                assert_eq!(loupe.compare.as_ref().unwrap().compare.held(), held);
+                assert_eq!(loupe.tabs.active().unwrap().current, 1);
+            }
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
+        fn draw_until_both_crops_arrive(
+            ctx: &egui::Context,
+            loupe: &mut Loupe,
+            files: &[PathBuf; 2],
+        ) -> [CropAnswer; 2] {
+            let limit = Instant::now() + Duration::from_secs(10);
+            loop {
+                let shapes = draw_frame(ctx, loupe, Vec::new());
+                let images = shapes.iter().filter(|shape| matches!(
+                    &shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default()
+                )).count();
+                let [held, current] = files
+                    .each_ref()
+                    .map(|path| loupe.metadata.editor_crop(path));
+                if images == 2
+                    && let [Some(held), Some(current)] = [held, current]
+                {
+                    return [held, current];
+                }
+                assert!(
+                    Instant::now() < limit,
+                    "expected two drawn images and two crop answers, got {images} and {held:?}, {current:?}"
+                );
+                std::thread::sleep(inspector::INSPECTOR_POLL_INTERVAL);
+            }
+        }
+
+        #[test]
+        fn f5_reloads_the_folder_and_reads_both_compared_crops_again() {
+            use rawstride_metadata::EditorCrop;
+
+            let dir = folder("crop-f5", &["a.jpg", "b.jpg"]);
+            let ctx = egui::Context::default();
+            let (mut loupe, files) = comparing(&ctx, &dir);
+            loupe.settings.shell.show_crop = true;
+            let old = draw_until_both_crops_arrive(&ctx, &mut loupe, &files);
+            assert_eq!(old, [CropAnswer::NoCrop; 2]);
+
+            let updated = [("a.jpg", 0.1), ("b.jpg", 0.2)].map(|(name, left)| {
+                let sidecar = format!(
+                    "Sidecar = {{ Source = {{ Items = {{ {{ Name = \"{name}\", Settings = {{ \
+                    Base = {{ CropActive = true, CropRect = {{ {left}, 0.2, 0.4, 0.5 }} }} \
+                    }} }} }} }} }}"
+                );
+                std::fs::write(dir.join(format!("{name}.dop")), sidecar).unwrap();
+                CropAnswer::Crop(EditorCrop {
+                    rect: [left, 0.2, 0.4, 0.5],
+                    horizon_degrees: 0.0,
+                })
+            });
+            assert_eq!(
+                files
+                    .each_ref()
+                    .map(|path| loupe.metadata.editor_crop(path)),
+                old.map(Some)
+            );
+            let generation = loupe.thumb_generation;
+            press(&ctx, &mut loupe, egui::Key::F5, egui::Modifiers::NONE);
+            assert_ne!(loupe.thumb_generation, generation);
+            assert_eq!(loupe.compare.as_ref().unwrap().compare.held(), files[0]);
+            assert_eq!(
+                files
+                    .each_ref()
+                    .map(|path| loupe.metadata.editor_crop(path)),
+                [None; 2]
+            );
+            assert_eq!(
+                draw_until_both_crops_arrive(&ctx, &mut loupe, &files),
+                updated
+            );
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
+        fn click(
+            ctx: &egui::Context,
+            loupe: &mut Loupe,
+            pos: egui::Pos2,
+            button: egui::PointerButton,
+        ) {
+            for pressed in [true, false] {
+                draw_frame(
+                    ctx,
+                    loupe,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+
+        fn menu_label_position(ctx: &egui::Context, loupe: &mut Loupe, label: &str) -> egui::Pos2 {
+            draw_frame(ctx, loupe, Vec::new())
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected menu label {label}"))
+        }
+
+        #[test]
+        fn image_context_view_toggles_crop_without_a_shortcut_in_preview_and_on_both_compare_sides()
+        {
+            let dir = folder("crop-context-menu", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = previewing(&ctx, &dir);
+            let keys = dir.join("keys.txt");
+            std::fs::write(&keys, "fit = F, Shift+C\n").unwrap();
+            let (key_map, problems) = load_key_map(&keys);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(key_map.first_key(KeyAction::ShowCrop), None);
+            loupe.key_map = key_map;
+
+            draw_frame(&ctx, &mut loupe, Vec::new());
+            for (position, expected) in [
+                (egui::pos2(450.0, 325.0), true),
+                (egui::pos2(225.0, 325.0), false),
+                (egui::pos2(675.0, 325.0), true),
+            ] {
+                click(&ctx, &mut loupe, position, egui::PointerButton::Secondary);
+                let view = menu_label_position(&ctx, &mut loupe, "View");
+                click(&ctx, &mut loupe, view, egui::PointerButton::Primary);
+                let crop = menu_label_position(&ctx, &mut loupe, "Show Crop");
+                click(&ctx, &mut loupe, crop, egui::PointerButton::Primary);
+                assert_eq!(loupe.command_checked(Command::ShowCrop), Some(expected));
+                if loupe.compare.is_none() {
+                    loupe.open_compare();
+                    assert!(loupe.compare.is_some());
+                    draw_frame(&ctx, &mut loupe, Vec::new());
+                }
+            }
+            drop(loupe);
+            remove_folder(&dir);
         }
 
         /// The folder opened in a tab with file `current` current and `order` applied, as

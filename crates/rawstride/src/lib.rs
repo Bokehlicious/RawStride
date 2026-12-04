@@ -189,9 +189,10 @@ pub use preview::{
 };
 pub use preview_text::{
     AdjustmentMark, ClippingText, ExposureKeys, HistogramText, PreviewText, adjustment_marks,
-    clipped_text, clipping_state_text, clipping_text, clipping_text_with_key, deep_shadows_text,
-    focus_point_failed_text, focus_point_none_text, histogram_text, pick_line, preview_text,
-    preview_text_with_key, sharpening_values_text, zoom_value_text,
+    clipped_text, clipping_state_text, clipping_text, clipping_text_with_key, crop_failed_text,
+    crop_none_text, deep_shadows_text, focus_point_failed_text, focus_point_none_text,
+    histogram_text, pick_line, preview_text, preview_text_with_key, sharpening_values_text,
+    zoom_value_text,
 };
 pub use rating_text::{
     ROTATION_UNSUPPORTED_TEXT, UNSUPPORTED_TEXT, label_choice_text, label_filter_text, label_name,
@@ -554,6 +555,7 @@ pub enum PreviewKey {
     FocusMarking,
     /// `Shift+E`: the camera's focus point drawn on the image, on ↔ off (ADR 0027 §3.9, W9-Q8, T367).
     FocusPoint,
+    ShowCrop,
     /// `D`: fine details (below 50 %, the RAW view made from the full-resolution rendering), on
     /// ↔ off (ADR 0027 §3.1, W2-Q4, T314).
     FineDetails,
@@ -621,6 +623,7 @@ pub fn preview_key_action(
         (K::J, false, true, false) => Some(PreviewKey::ClipShadows),
         (K::E, false, false, false) => Some(PreviewKey::FocusMarking),
         (K::E, false, true, false) => Some(PreviewKey::FocusPoint),
+        (K::C, false, true, false) => Some(PreviewKey::ShowCrop),
         (K::D, false, false, false) => Some(PreviewKey::FineDetails),
         (K::U, false, false, false) => Some(PreviewKey::Sharpening),
         (K::O, false, false, false) => Some(PreviewKey::Shadows),
@@ -1306,6 +1309,7 @@ mod tests {
                     Some(PreviewKey::ClipShadows) => return Some(Command::ClipShadows),
                     Some(PreviewKey::FocusMarking) => return Some(Command::FocusMarking),
                     Some(PreviewKey::FocusPoint) => return Some(Command::FocusPoint),
+                    Some(PreviewKey::ShowCrop) => return Some(Command::ShowCrop),
                     Some(PreviewKey::FineDetails) => return Some(Command::FineDetails),
                     Some(PreviewKey::Sharpening) => return Some(Command::Sharpening),
                     Some(PreviewKey::Shadows) => return Some(Command::Shadows),
@@ -1753,7 +1757,7 @@ mod tests {
             preview_key_action(K::K, false, false, false),
             Some(PreviewKey::SwapImages)
         );
-        // With Ctrl or Alt none of them is a key of the preview; C and V have no Shift chord.
+        // With Ctrl or Alt none of them is a key of the preview.
         for key in [K::C, K::K, K::V] {
             for (ctrl, shift, alt) in [
                 (true, false, false),
@@ -1770,7 +1774,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(preview_key_action(K::C, false, true, false), None);
+        assert_eq!(
+            preview_key_action(K::C, false, true, false),
+            Some(PreviewKey::ShowCrop)
+        );
         assert_eq!(preview_key_action(K::V, false, true, false), None);
         // They are no keys of the loupe, the contact sheet, the ratings, the shell or the tabs.
         for key in [K::C, K::K, K::V] {
@@ -1954,6 +1961,29 @@ mod tests {
             shell::menu_items()
                 .iter()
                 .any(|item| item.command == Command::FocusPoint && item.key == Some(chord))
+        );
+    }
+
+    #[test]
+    fn shift_c_is_the_crop_key_of_the_preview() {
+        let chord = KeyChord {
+            key: egui::Key::C,
+            ctrl: false,
+            shift: true,
+            alt: false,
+        };
+        assert_eq!(
+            preview_key_action(chord.key, false, true, false),
+            Some(PreviewKey::ShowCrop)
+        );
+        assert_eq!(
+            command_of_key(chord, ViewMode::Loupe),
+            Some(Command::ShowCrop)
+        );
+        assert_eq!(command_of_key(chord, ViewMode::Grid), None);
+        assert_eq!(
+            preview_key_action(chord.key, false, false, false),
+            Some(PreviewKey::Compare)
         );
     }
 

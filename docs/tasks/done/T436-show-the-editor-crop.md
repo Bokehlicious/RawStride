@@ -1,4 +1,4 @@
-# T436. Show the editor crop — Open
+# T436. Show the editor crop — Done
 
 - **Why:** W10b of ADR 0027 §3.10 and §4.9 (W10-Q2–Q7 and Q9–Q10). Assess the saved
   crop while looking at the whole image. Waits for T435.
@@ -13,6 +13,10 @@
      Shift+C, the View menu item “Show Crop” and the Loupe action scope, including
      dispatch in compare. Wire both key and menu to the same toggle in `main.rs`,
      with the View menu check mark.
+     Offer **View ▸ Show Crop** in the image's right-click menu in the preview and on both
+     sides of the compare. Reuse the same command, check mark and current shortcut, including
+     when no key is assigned. Keep the menu bar and the contact sheet's right-click menu as
+     before (owner, 2026-12-04, ADR 0027 W10-Q4 clarification and ADR 0019 §2.9).
      Use `command_text` in `shell_text.rs` for the label. Save the boolean as
      `show_crop` in shell settings, default off for existing settings files.
   2. Add `EditorCrops` and `CropAnswer` in `focus_point.rs` alongside the existing
@@ -98,6 +102,11 @@
   - Default, settings round trip and old settings; default Shift+C dispatch in
     preview and compare, action scope and View menu registration/check state;
     the two exact status texts.
+  - Verify that the preview and both compare sides offer an enabled, checkable Show Crop
+    command through the image's right-click View submenu, including when a saved shortcut
+    takes Shift+C. Verify that the contact sheet's right-click menu omits it.
+  - Run the F5 regression through the shell's draw path with drawable test images. Verify
+    that both compared paths are submitted again and receive their updated crop answers.
 - **Owner's hand check after T436 is Done, before W10 is done:** On copies of
   the ADR 0027 §4.9 files, compare at fit and zoom against the supplied exports, including orientation
   8 and the straightened crop with the clipped corner. Test preview and both
@@ -135,3 +144,9 @@
 | 2026-12-04 | Blocked | Drafted. Waits for T435, the cold read and the chain review. The owner decided to clip the angled frame at the image edge (ADR 0027 §4.9). |
 | 2026-12-04 | Blocked | Cold read: clarified worker stoppage for waiting and new paths, stale-image status lines, compare key dispatch and the hand-check order. Clarified the Codex inventory exception. No additional code files identified. |
 | 2026-12-04 | Open | T435 is Done. Opened after this task's cold read and the chain review recorded in T435. |
+| 2026-12-04 | Ready for review | Added Show Crop (Shift+C), its saved setting, bounded reads for both shown paths, and the clipped frame, shading and status texts. Added tests for reads, invalidation, geometry, painting, keys, menu and settings. Ran `check.ps1` outside the Windows sandbox with process-local `LC_ALL`, `LC_CTYPE` and `LANG` set to `C` on every run. `Mode: ordinary`. `PW_TESTDATA: set`. At start and end, `Tested state: HEAD 95fbc4f7d025e3e5f56dc22e5f0fc39a02568ab1` and `Tested state: files 07a7311774f2244196a9a6127b55660423eb7e7d23c5487504d2913c5b4656cd`. `Tested state: unchanged during the run`. `cargo fmt --all --check: OK`, `personal data: OK`, `cargo audit: OK`, `cargo test --workspace: OK`, `cargo clippy --workspace --all-targets: OK`. Clippy emitted no code warnings. The owner's hand check and latency measurement remain for W10. |
+| 2026-12-04 | Ready for review | Review follow-up: preserved valid saved shortcuts when the new Shift+C default is taken and added a load and save regression test. Exercised Shift+C in an active compare and F5 through the shell's folder reload, verifying both sides read the changed sidecars. Ran `check.ps1` outside the Windows sandbox with process-local `LC_ALL`, `LC_CTYPE` and `LANG` set to `C` on every run. `Mode: ordinary`. `PW_TESTDATA: set`. At start and end, `Tested state: HEAD 95fbc4f7d025e3e5f56dc22e5f0fc39a02568ab1` and `Tested state: files 5714566c7974d4c747f49a029811c9c84eb245a3783ecd4e6916b9d0fa832baa`. `Tested state: unchanged during the run`. `cargo fmt --all --check: OK`, `personal data: OK`, `cargo audit: OK`, `cargo test --workspace: OK`, `cargo clippy --workspace --all-targets: OK`. Clippy emitted no code warnings. |
+| 2026-12-04 | Ready for review | Re-review: saved shortcuts keep Shift+C and the compare keyboard and F5 tests pass. The ordinary reviewer run used the same tested HEAD and files fingerprint as the follow-up run. All five checks passed, with 3,485 tests passed, 123 ignored and no Clippy code warnings. Independent review: Show Crop has no enabled menu entry. The menu bar is visible only in the contact sheet, where the command is disabled, and the preview's right-click menu omits it. The F5 test checks shell invalidation, then submits the two paths directly to the cache, so it leaves production scheduling for the held side uncovered. Menu placement awaits the owner's decision before the task goes back for a fix. |
+| 2026-12-04 | Open | Sent back after independent review. The owner approved View ▸ Show Crop in the image's right-click menu in the preview and compare. Recorded in ADR 0027 §4.9 and ADR 0019 §2.9. Added regression requirements for menu access without a shortcut and for draw-driven scheduling after F5. |
+| 2026-12-04 | Ready for review | Took over from the previous agent, whose uncommitted fix adds View ▸ Show Crop to the image's right-click menu in the preview and compare, a test of it with Shift+C taken by a saved shortcut, and an F5 test that schedules both reads through the draw path. Added the T436 tests to `docs/test-inventory.md` (Claude session, so README rule 12 applies). Ran `check.ps1` with process-local `LC_ALL`, `LC_CTYPE` and `LANG` set to `C`. `Mode: ordinary`. `PW_TESTDATA: set`. At start and end, `Tested state: HEAD 95fbc4f7d025e3e5f56dc22e5f0fc39a02568ab1` and `Tested state: files 90087eaa62edb21e422042917a6871cd317a04fc634e50a75333c02c141a12bd`. `Tested state: unchanged during the run`. `cargo fmt --all --check: OK`, `personal data: OK`, `cargo audit: OK`, `cargo test --workspace: OK` (3486 passed, 123 ignored), `cargo clippy --workspace --all-targets: OK`. No Clippy code warnings. The owner's hand check and latency measurement remain for W10. |
+| 2026-12-04 | Done | Reviewed again after the menu fix: View ▸ Show Crop is in the image's right-click menu in the preview and compare, and the F5 test schedules both reads through the draw path. The move of the program's start into `prepare_loupe` (for that test) changes no behaviour. Reviewer's ordinary `check.ps1`: all five OK, 3486 passed, 123 ignored, no Clippy code warnings, tested files `90087eaa…`, unchanged during the run. The independent review is the one in the row above that sent the task back. The owner's hand check and latency measurement follow (plans row 10c), also noting what an export shows with Show Export on. |

@@ -123,6 +123,8 @@
   before Delete to Recycle Bin; it sets the session's white balance (ADR 0027 §4.6), not a value
   of the image clicked. The contact sheet's right-click menu is unchanged. Left out: the setting "Move Rejected and Picked Images to Subfolders", RAW ↔ JPEG
   and "Delete Rejected Images", which act on the folder or the view, not on the images clicked.
+  **Added by the owner (2026-12-04, ADR 0027 W10, T436):** the preview and both sides of the
+  compare also offer **View ▸ Show Crop**, with a check mark that follows the shared setting.
 - **How it looks** (E-Q18): the same texts as the menu bar, each command's key shown on the right
   and greyed by the same rules (a missing program, no current image, Move to Picked while the
   setting is off). The menu is drawn from the same entries as the menu bar, so the two cannot

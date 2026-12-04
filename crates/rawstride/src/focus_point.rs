@@ -1,10 +1,10 @@
-//! The preview's focus point reads and their placement on the drawn image (ADR 0027 W9a).
+//! The preview's focus points and editor crops (ADR 0027 W9 and W10).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rawstride_metadata::{FocusPoint, RequestId, SubmitError, reads_focus_point};
+use rawstride_metadata::{EditorCrop, FocusPoint, RequestId, SubmitError, reads_focus_point};
 use rawstride_viewcore::ImageSize;
 
 use crate::inspector::{INSPECTOR_POLL_INTERVAL, INSPECTOR_READ_DELAY};
@@ -162,6 +162,127 @@ fn earlier(wait: Option<Duration>, next: Duration) -> Option<Duration> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CropAnswer {
+    Crop(EditorCrop),
+    NoCrop,
+    Failed,
+}
+
+#[derive(Debug)]
+enum CropRead {
+    Waiting(Instant),
+    Pending(RequestId),
+    Answer(CropAnswer),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct EditorCrops {
+    shown: Vec<(PathBuf, CropRead)>,
+    // Invalidating a shown path drops its state, but its request still occupies a worker slot.
+    in_flight: Vec<RequestId>,
+    stopped: bool,
+}
+
+impl EditorCrops {
+    pub(crate) fn answer(&self, path: &Path) -> Option<CropAnswer> {
+        self.shown.iter().find_map(|(shown, read)| match read {
+            CropRead::Answer(answer) if shown == path => Some(*answer),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.shown.clear();
+    }
+
+    pub(crate) fn reads_pending(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        paths: [Option<&Path>; 2],
+        now: Instant,
+        mut send: impl FnMut(PathBuf) -> Result<RequestId, SubmitError>,
+    ) -> Option<Duration> {
+        self.shown
+            .retain(|(path, _)| paths.contains(&Some(path.as_path())));
+        let mut wait = None;
+        for path in paths.into_iter().flatten() {
+            if self.shown.iter().any(|(shown, _)| shown == path) {
+                continue;
+            }
+            let read = if self.stopped {
+                wait = Some(Duration::ZERO);
+                CropRead::Answer(CropAnswer::Failed)
+            } else {
+                CropRead::Waiting(now + INSPECTOR_READ_DELAY)
+            };
+            self.shown.push((path.to_path_buf(), read));
+        }
+
+        for (path, read) in &mut self.shown {
+            let CropRead::Waiting(ready) = read else {
+                continue;
+            };
+            let delay = ready.saturating_duration_since(now);
+            if !delay.is_zero() {
+                wait = earlier(wait, delay);
+                continue;
+            }
+            if self.in_flight.len() >= MAX_IN_FLIGHT {
+                break;
+            }
+            match send(path.clone()) {
+                Ok(id) => {
+                    self.in_flight.push(id);
+                    *read = CropRead::Pending(id);
+                }
+                Err(SubmitError::QueueFull) => {
+                    *ready = now + INSPECTOR_POLL_INTERVAL;
+                    wait = earlier(wait, INSPECTOR_POLL_INTERVAL);
+                }
+                Err(SubmitError::Stopped) => {
+                    self.worker_stopped();
+                    return Some(Duration::ZERO);
+                }
+            }
+        }
+        if self.in_flight.is_empty() {
+            wait
+        } else {
+            earlier(wait, INSPECTOR_POLL_INTERVAL)
+        }
+    }
+
+    pub(crate) fn answered(&mut self, id: RequestId, result: Result<Option<EditorCrop>, String>) {
+        self.in_flight.retain(|pending| *pending != id);
+        // The pending id belongs to the originally submitted path and is lost on invalidation.
+        if let Some((_, read)) = self
+            .shown
+            .iter_mut()
+            .find(|(_, read)| matches!(read, CropRead::Pending(pending) if *pending == id))
+        {
+            *read = CropRead::Answer(match result {
+                Ok(Some(crop)) => CropAnswer::Crop(crop),
+                Ok(None) => CropAnswer::NoCrop,
+                Err(_) => CropAnswer::Failed,
+            });
+        }
+    }
+
+    pub(crate) fn worker_stopped(&mut self) {
+        self.stopped = true;
+        self.in_flight.clear();
+        for (_, read) in &mut self.shown {
+            if !matches!(read, CropRead::Answer(_)) {
+                *read = CropRead::Answer(CropAnswer::Failed);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum FocusShape {
     /// The camera's frame, in screen points.
     Frame(egui::Rect),
@@ -185,21 +306,7 @@ pub(crate) fn focus_shape(
         return None;
     }
 
-    let [[left, top], [right_u, right_v], _, [down_u, down_v]] =
-        image_uv.map(|uv| uv.map(f64::from));
-    let across = [right_u - left, right_v - top];
-    let down = [down_u - left, down_v - top];
-    let determinant = across[0] * down[1] - across[1] * down[0];
-    if determinant.abs() < 1e-9 {
-        return None;
-    }
-    let screen = |u: f64, v: f64| {
-        let u = u - left;
-        let v = v - top;
-        let s = (u * down[1] - v * down[0]) / determinant;
-        let t = (across[0] * v - across[1] * u) / determinant;
-        dest.min + egui::vec2(s as f32 * dest.width(), t as f32 * dest.height())
-    };
+    let screen = image_mapping(image_uv, dest)?;
     let [x, y] = point.at.map(f64::from);
     let (u, v) = (x / w, y / h);
     Some(match point.size {
@@ -213,6 +320,122 @@ pub(crate) fn focus_shape(
         }
         None => FocusShape::Spot(screen(u, v)),
     })
+}
+
+fn image_mapping(
+    image_uv: [[f32; 2]; 4],
+    dest: egui::Rect,
+) -> Option<impl Fn(f64, f64) -> egui::Pos2> {
+    let [[left, top], [right_u, right_v], _, [down_u, down_v]] =
+        image_uv.map(|uv| uv.map(f64::from));
+    let across = [right_u - left, right_v - top];
+    let down = [down_u - left, down_v - top];
+    let determinant = across[0] * down[1] - across[1] * down[0];
+    if determinant.abs() < 1e-9 {
+        return None;
+    }
+    Some(move |u: f64, v: f64| {
+        let u = u - left;
+        let v = v - top;
+        let s = (u * down[1] - v * down[0]) / determinant;
+        let t = (across[0] * v - across[1] * u) / determinant;
+        dest.min + egui::vec2(s as f32 * dest.width(), t as f32 * dest.height())
+    })
+}
+
+pub(crate) fn crop_shape(
+    crop: EditorCrop,
+    size: ImageSize,
+    image_uv: [[f32; 2]; 4],
+    dest: egui::Rect,
+) -> Option<[egui::Pos2; 4]> {
+    let [left, top, width, height] = crop.rect;
+    let (right, bottom) = (left + width, top + height);
+    if !crop.rect.into_iter().all(f64::is_finite)
+        || !crop.horizon_degrees.is_finite()
+        || left < 0.0
+        || top < 0.0
+        || right > 1.0
+        || bottom > 1.0
+        || width <= 0.0
+        || height <= 0.0
+        || size.w == 0
+        || size.h == 0
+        || !image_uv.into_iter().flatten().all(f32::is_finite)
+        || !dest.is_finite()
+        || !dest.is_positive()
+    {
+        return None;
+    }
+    let screen = image_mapping(image_uv, dest)?;
+    let (w, h) = (f64::from(size.w), f64::from(size.h));
+    let (sin, cos) = crop.horizon_degrees.to_radians().sin_cos();
+    let box_w = w * cos.abs() + h * sin.abs();
+    let box_h = w * sin.abs() + h * cos.abs();
+    let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    let points = corners.map(|[u, v]| {
+        if crop.horizon_degrees == 0.0 {
+            return screen(u, v);
+        }
+        // Undo the forward rotation about the centre in x-right, y-down coordinates.
+        let x = (u - 0.5) * box_w;
+        let y = (v - 0.5) * box_h;
+        screen(
+            0.5 + (cos * x + sin * y) / w,
+            0.5 + (-sin * x + cos * y) / h,
+        )
+    });
+    let [a, b, _, d] = points;
+    let winding = cross(b - a, d - a);
+    (points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+        && winding.is_finite()
+        && winding != 0.0)
+        .then_some(points)
+}
+
+fn cross(a: egui::Vec2, b: egui::Vec2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Partitions the visible image along the crop edges. Each outside polygon is convex and
+/// covers a disjoint area, including when a mirrored image reverses the crop's winding.
+pub(crate) fn crop_shade(
+    points: [egui::Pos2; 4],
+    clip: egui::Rect,
+) -> impl Iterator<Item = Vec<egui::Pos2>> {
+    let [a, b, c, d] = points;
+    let winding = cross(b - a, d - a).signum();
+    let mut inside = vec![
+        clip.left_top(),
+        clip.right_top(),
+        clip.right_bottom(),
+        clip.left_bottom(),
+    ];
+    [(a, b), (b, c), (c, d), (d, a)]
+        .into_iter()
+        .filter_map(move |(start, end)| {
+            let distance = |p: egui::Pos2| cross(end - start, p - start) * winding;
+            let mut next = Vec::new();
+            let mut outside = Vec::new();
+            let mut previous = *inside.last()?;
+            for &point in &inside {
+                let before = distance(previous);
+                let after = distance(point);
+                if (before < 0.0) != (after < 0.0) {
+                    let crossing = previous.lerp(point, before / (before - after));
+                    next.push(crossing);
+                    outside.push(crossing);
+                }
+                if after < 0.0 {
+                    outside.push(point);
+                } else {
+                    next.push(point);
+                }
+                previous = point;
+            }
+            inside = next;
+            (outside.len() >= 3).then_some(outside)
+        })
 }
 
 #[cfg(test)]
@@ -230,6 +453,78 @@ mod tests {
         flip: 0,
     };
     const WHOLE: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    const CROP: EditorCrop = EditorCrop {
+        rect: [0.2, 0.3, 0.4, 0.5],
+        horizon_degrees: 0.0,
+    };
+
+    #[test]
+    fn crop_waits_for_each_continuously_shown_path_across_compare_changes() {
+        let mut crops = EditorCrops::default();
+        let mut reads = Reads {
+            responses: VecDeque::from([Ok(1), Ok(2), Ok(3)]),
+            ..Reads::default()
+        };
+        let [a, b, c] = ["a.ARW", "b.jpg", "c.RW2"].map(Path::new);
+        let t0 = Instant::now();
+        let early = t0 + Duration::from_millis(199);
+        let due = t0 + Duration::from_millis(200);
+        crops.request([Some(a), Some(b)], t0, |p| reads.send(p));
+        crops.request([Some(b), Some(a)], early, |p| reads.send(p));
+        assert!(reads.paths.is_empty());
+        crops.request([Some(a), Some(a)], early, |p| reads.send(p));
+        crops.request([Some(a), None], due, |p| reads.send(p));
+        assert_eq!(reads.paths, [a]);
+        crops.request([Some(b), Some(a)], due, |p| reads.send(p));
+        crops.answered(1, Ok(Some(CROP)));
+        assert_eq!(crops.answer(a), Some(CropAnswer::Crop(CROP)));
+        let later = due + INSPECTOR_READ_DELAY;
+        crops.request([Some(b), Some(a)], later, |p| reads.send(p));
+        crops.answered(2, Ok(None));
+        crops.request([Some(c), Some(b)], later, |p| reads.send(p));
+        assert_eq!(crops.answer(a), None);
+        let end = later + INSPECTOR_READ_DELAY;
+        crops.request([Some(b), Some(c)], end, |p| reads.send(p));
+        crops.answered(3, Err("bad crop".into()));
+        assert_eq!(crops.answer(b), Some(CropAnswer::NoCrop));
+        assert_eq!(crops.answer(c), Some(CropAnswer::Failed));
+        assert_eq!(
+            crops.request([Some(c), Some(b)], end, |p| reads.send(p)),
+            None
+        );
+        assert_eq!(reads.paths, [a, b, c]);
+    }
+
+    #[test]
+    fn invalidated_crop_reads_hold_slots_until_they_answer() {
+        let mut crops = EditorCrops::default();
+        let mut reads = Reads {
+            responses: VecDeque::from([Ok(11), Ok(12), Ok(13)]),
+            ..Reads::default()
+        };
+        let [a, b, c] = ["a.ARW", "b.jpg", "c.RW2"].map(Path::new);
+        let t0 = Instant::now();
+        let due = t0 + INSPECTOR_READ_DELAY;
+        crops.request([Some(a), Some(b)], t0, |p| reads.send(p));
+        crops.request([Some(a), Some(b)], due, |p| reads.send(p));
+        crops.request([Some(c), None], due, |p| reads.send(p));
+        crops.request([Some(a), None], due, |p| reads.send(p));
+        let later = due + INSPECTOR_READ_DELAY;
+        assert_eq!(
+            crops.request([Some(a), None], later, |p| reads.send(p)),
+            Some(INSPECTOR_POLL_INTERVAL),
+        );
+        assert_eq!(reads.paths, [a, b]);
+        crops.answered(11, Ok(Some(CROP)));
+        assert_eq!(crops.answer(a), None);
+        crops.request([Some(a), None], later, |p| reads.send(p));
+        assert_eq!(reads.paths, [a, b, a]);
+        crops.answered(13, Ok(None));
+        crops.answered(12, Err("bad crop".into()));
+        assert_eq!(crops.answer(a), Some(CropAnswer::NoCrop));
+        assert_eq!(crops.answer(b), None);
+        assert!(!crops.reads_pending());
+    }
 
     #[derive(Default)]
     struct Reads {
@@ -484,6 +779,96 @@ mod tests {
 
     fn close(actual: f32, expected: f32) {
         assert!((actual - expected).abs() <= 0.01, "{actual} vs {expected}");
+    }
+
+    fn assert_corners(actual: [egui::Pos2; 4], expected: [[f32; 2]; 4]) {
+        for (point, [x, y]) in actual.into_iter().zip(expected) {
+            close(point.x, x);
+            close(point.y, y);
+        }
+    }
+
+    #[test]
+    fn straight_crop_uses_the_rendered_destination_at_fit_and_zoom() {
+        let fit = dest(600.0, 400.0).translate(egui::vec2(20.0, 30.0));
+        assert_corners(
+            crop_shape(CROP, SIZE, WHOLE, fit).unwrap(),
+            [
+                [140.0, 150.0],
+                [380.0, 150.0],
+                [380.0, 350.0],
+                [140.0, 350.0],
+            ],
+        );
+        let zoom = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]];
+        assert_corners(
+            crop_shape(CROP, SIZE, zoom, fit).unwrap(),
+            [[-40.0, 70.0], [440.0, 70.0], [440.0, 470.0], [-40.0, 470.0]],
+        );
+    }
+
+    #[test]
+    fn crop_follows_orientation_eight_and_mirrored_orientation() {
+        let turned = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        assert_corners(
+            crop_shape(CROP, SIZE, turned, dest(400.0, 600.0)).unwrap(),
+            [
+                [120.0, 480.0],
+                [120.0, 240.0],
+                [320.0, 240.0],
+                [320.0, 480.0],
+            ],
+        );
+        let mirrored = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        assert_corners(
+            crop_shape(CROP, SIZE, mirrored, dest(600.0, 400.0)).unwrap(),
+            [
+                [480.0, 120.0],
+                [240.0, 120.0],
+                [240.0, 320.0],
+                [480.0, 320.0],
+            ],
+        );
+    }
+
+    #[test]
+    fn negative_horizon_angle_uses_the_nonsquare_source_and_allows_outside_corners() {
+        let crop = EditorCrop {
+            rect: [0.0, 0.25, 0.5, 0.5],
+            horizon_degrees: -30.0,
+        };
+        let size = ImageSize {
+            w: 200,
+            h: 100,
+            flip: 0,
+        };
+        // The envelope is (100√3 + 50, 100 + 50√3). Rotating (-half width, -quarter
+        // height) back by 30° and adding (100, 50) gives (26.675, −46.202),
+        // and the top edge runs at +30° with length half the envelope width.
+        assert_corners(
+            crop_shape(crop, size, WHOLE, dest(200.0, 100.0)).unwrap(),
+            [
+                [26.675, -46.202],
+                [123.325, 9.599],
+                [76.675, 90.401],
+                [-19.976, 34.599],
+            ],
+        );
+    }
+
+    #[test]
+    fn crop_rejects_unusable_geometry() {
+        let area = dest(600.0, 400.0);
+        for rect in [
+            [0.0, 0.0, 0.0, 0.5],
+            [0.9, 0.0, 0.5, 0.5],
+            [0.0, 0.0, f64::NAN, 0.5],
+        ] {
+            assert!(crop_shape(EditorCrop { rect, ..CROP }, SIZE, WHOLE, area).is_none());
+        }
+        assert!(crop_shape(CROP, ImageSize { w: 0, ..SIZE }, WHOLE, area).is_none());
+        assert!(crop_shape(CROP, SIZE, [[0.0, 0.0]; 4], area).is_none());
+        assert!(crop_shape(CROP, SIZE, WHOLE, dest(0.0, 400.0)).is_none());
     }
 
     #[test]
