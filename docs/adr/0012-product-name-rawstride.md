@@ -29,11 +29,20 @@
    be called `RawStride`.
 3. **Later (step 2, its own task):** the binary is renamed from `pw-loupe` to `rawstride`, at the
    latest when the egui program replaces the Tauri app (GR8).
-4. **Unchanged:** the crate names (`pw-core`, `pw-raw`, …, `pw-loupe`), the folders
+4. **Unchanged:** the crate names (`pw-core`, `pw-raw`, …, `pw-loupe`; **changed 2026-12-04, see
+   decision 6**), the folders
    `C:\Development\PhotoWorkflow` and `PhotoWorkflow-GUI`, the branch names, `PW_TESTDATA` and
    `D:\PhotoWorkflowData`. Renaming them gives no benefit to the user and would break paths and
    scripts. The Tauri app keeps its title "PhotoWorkflow" until it is retired.
 5. Earlier ADRs keep the old name as written; they are records of their time.
+6. **The crates are renamed (owner, 2026-12-04; T433).** Renaming them was meant from the start of
+   the name change, and is done before outside contributors join:
+   - the program's crate `pw-loupe` becomes `rawstride`;
+   - every other crate `pw-<x>` becomes `rawstride-<x>`, and new crates follow that pattern
+     (a "working name" `pw-<x>` in an earlier ADR reads `rawstride-<x>`);
+   - **unchanged:** the rest of decision 4 (folders, branches, `PW_TESTDATA`, `D:\PhotoWorkflowData`),
+     the other `PW_*` variables, the `.pwtmp-…` and `.pwbak-…` file names the safe write puts on
+     disk, the C++ shim's own names, and finished documents (decision 5).
 
 ## Consequences
 
