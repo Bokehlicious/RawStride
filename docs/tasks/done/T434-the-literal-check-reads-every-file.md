@@ -1,4 +1,4 @@
-# T434. The text-literal check reads every file of the program — Open
+# T434. The text-literal check reads every file of the program — Done
 
 - **Why:** ADR 0034 Q-Z10, step 0 of splitting `main.rs` (owner, 2026-12-03: "`main.rs` split
   area by area, its step 0 first"). The test
@@ -70,3 +70,5 @@
 |---|---|---|
 | 2026-12-04 | Blocked | Added; waits for the cold read. The 19 `property_label(` places were found by running the same check over every file of `src/` before writing the task |
 | 2026-12-04 | Open | Cold read: no other file needed. Fixed: the identifier rule would have dropped `small_button(`, `menu_button(` and `colored_label(` (23 calls in `main.rs`), so they are added to `TEXT_CALLS` (point 3; with them the check over every file finds nothing); the test module also ends at `pub(crate) mod tests` (point 4); `info_panel.rs`'s file walk named as the way to copy; exact expected findings in the new tests; "Done when" allows the task file and earlier changes |
+| 2026-12-04 | Ready for review | The scanner reads all Rust sources under `crates/rawstride/src/` and reported no findings. Both new tests passed, bringing the `rawstride` total to 1964. All five steps of `check.ps1` passed.<br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD e0594aeb0ffc4d5cb9995aae64aa5dfaf391a054`<br>`Tested state: files 1b0a8af978c769a43b57b4b4ec3c20699723e2ff89193eb4bd2613810f8a236a`<br>`Tested state at end:`<br>`Tested state: HEAD e0594aeb0ffc4d5cb9995aae64aa5dfaf391a054`<br>`Tested state: files 1b0a8af978c769a43b57b4b4ec3c20699723e2ff89193eb4bd2613810f8a236a`<br>`Tested state: unchanged during the run` |
+| 2026-12-04 | Done | Review: points 1–7 and both tests as written; `literal_text_calls` skips a match after an identifier byte, the walk copies `info_panel.rs`'s, and the check over every file of `src/` finds nothing. `docs/test-inventory.md`: the `rawstride` row 1962 → 1964 and its sentence on the check. Reviewer's `.\tools\check.ps1` all OK (same `files` state as the agent's run), only the incremental cache's hard-link warnings. No leftovers. The later steps of splitting `main.rs` stay with ADR 0034 Q-Z10 |

@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T434](T434-the-literal-check-reads-every-file.md) | The text-literal check reads every file of the program | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

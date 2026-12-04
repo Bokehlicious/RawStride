@@ -21131,8 +21131,8 @@ mod tests {
 
     // --- no user-visible string literal in the drawing code (T116, rule 13) ---
 
-    /// The calls whose text argument must come from a text module, not a string literal.
-    const TEXT_CALLS: [&str; 9] = [
+    /// Drawing calls checked in every Rust source file for direct string literal arguments.
+    const TEXT_CALLS: [&str; 12] = [
         "label(",
         "button(",
         "Button::new(",
@@ -21142,21 +21142,27 @@ mod tests {
         "selectable_label(",
         "selectable_value(",
         "pick_folder(",
+        "small_button(",
+        "menu_button(",
+        "colored_label(",
     ];
 
-    /// The lines of `source` (before its `#[cfg(test)]` module, comment lines left out) where a
-    /// string literal is passed straight to one of [`TEXT_CALLS`]: as one of the call's own
-    /// arguments, also on a later line of the call. A literal inside a nested call (for example
-    /// `format!`) is not passed straight. Each finding names its line.
-    fn literal_text_calls(source: &str) -> Vec<String> {
-        let code = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(source);
+    /// Finds direct string literal arguments to [`TEXT_CALLS`] before the first private or
+    /// `pub(crate)` test module in `source`. It skips comment lines, longer identifiers and
+    /// literals in nested calls. Each finding names the file and the line where the call starts.
+    fn literal_text_calls(file: &str, source: &str) -> Vec<String> {
+        let code_end = [
+            "\n#[cfg(test)]\nmod tests",
+            "\n#[cfg(test)]\npub(crate) mod tests",
+        ]
+        .iter()
+        .filter_map(|marker| source.find(marker))
+        .min()
+        .unwrap_or(source.len());
         // The non-comment lines as one text, and the 1-based line number of each byte in it.
         let mut text = String::new();
         let mut line_of = Vec::new();
-        for (index, line) in code.lines().enumerate() {
+        for (index, line) in source[..code_end].lines().enumerate() {
             if line.trim_start().starts_with("//") {
                 continue;
             }
@@ -21168,13 +21174,18 @@ mod tests {
         let mut found = Vec::new();
         for call in TEXT_CALLS {
             for (start, _) in text.match_indices(call) {
+                if start > 0
+                    && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+                {
+                    continue;
+                }
                 let mut at = start + call.len();
                 let mut depth = 1;
                 while at < bytes.len() && depth > 0 {
                     match bytes[at] {
                         b'"' if depth == 1 => {
                             found.push(format!(
-                                "main.rs:{}: a string literal is passed to `{call}`",
+                                "{file}:{}: a string literal is passed to `{call}`",
                                 line_of[start]
                             ));
                             break;
@@ -21212,7 +21223,7 @@ mod tests {
                       }\n\
                       #[cfg(test)]\nmod tests {\n    ui.label(\"test\");\n}\n";
         assert_eq!(
-            literal_text_calls(source),
+            literal_text_calls("main.rs", source),
             [
                 "main.rs:2: a string literal is passed to `label(`",
                 "main.rs:3: a string literal is passed to `checkbox(`",
@@ -21221,8 +21232,65 @@ mod tests {
     }
 
     #[test]
+    fn the_check_ignores_a_longer_name_that_ends_in_a_text_call() {
+        let source = "fn f() {\n    property_label(\"dc:title\", Language::En);\n    my_button(\"x\");\n    ui.colored_label(red, \"x\");\n    ui.label(\"x\");\n}\n";
+        assert_eq!(
+            literal_text_calls("a.rs", source),
+            [
+                "a.rs:5: a string literal is passed to `label(`",
+                "a.rs:4: a string literal is passed to `colored_label(`",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_check_names_the_file_it_reads() {
+        assert_eq!(
+            literal_text_calls("shell/menu.rs", "ui.button(\"x\");\n"),
+            ["shell/menu.rs:1: a string literal is passed to `button(`"]
+        );
+    }
+
+    /// Adds the `.rs` files under `folder`, with their sources, to `out`, sorted by path.
+    fn rust_sources(folder: &Path, out: &mut Vec<(PathBuf, String)>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(folder)
+            .unwrap_or_else(|error| panic!("read {}: {error}", folder.display()))
+            .map(|entry| entry.unwrap_or_else(|error| panic!("{error}")).path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                out.push((path, source));
+            }
+        }
+    }
+
+    #[test]
     fn the_drawing_code_passes_no_string_literal_to_a_text_call() {
-        let found = literal_text_calls(include_str!("main.rs"));
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut sources = Vec::new();
+        rust_sources(root, &mut sources);
+        let sources: Vec<_> = sources
+            .into_iter()
+            .map(|(path, source)| {
+                let name = path.strip_prefix(root).expect("source is under src");
+                (name.display().to_string().replace('\\', "/"), source)
+            })
+            .collect();
+        for required in ["main.rs", "lib.rs", "editor.rs"] {
+            assert!(
+                sources.iter().any(|(name, _)| name == required),
+                "did not read {required}"
+            );
+        }
+        let found: Vec<_> = sources
+            .iter()
+            .flat_map(|(name, source)| literal_text_calls(name, source))
+            .collect();
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
