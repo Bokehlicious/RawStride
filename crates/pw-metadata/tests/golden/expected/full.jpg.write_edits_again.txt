@@ -1,0 +1,55 @@
+EditReport {
+    report: Unchanged,
+    notices: [],
+}
+
+full.jpg
+{
+  "ExifIFD:ColorSpace": 65535,
+  "ExifIFD:ComponentsConfiguration": "1 2 3 0",
+  "ExifIFD:DateTimeOriginal": "2026:05:17 10:20:30",
+  "ExifIFD:ExifImageHeight": 8,
+  "ExifIFD:ExifImageWidth": 16,
+  "ExifIFD:ExifVersion": "0232",
+  "ExifIFD:OffsetTimeOriginal": "+02:00",
+  "File:FileType": "JPEG",
+  "IFD0:Artist": "Example Photographer",
+  "IFD0:Copyright": "Copyright 2026 Example Photographer",
+  "IFD0:Orientation": 6,
+  "IFD0:ResolutionUnit": 1,
+  "IFD0:XResolution": 1,
+  "IFD0:YCbCrPositioning": 1,
+  "IFD0:YResolution": 1,
+  "IPTC:ApplicationRecordVersion": 4,
+  "IPTC:By-line": "Example Photographer",
+  "IPTC:City": "Uppsala",
+  "IPTC:CodedCharacterSet": "\u001b%G",
+  "IPTC:CopyrightNotice": "Copyright 2026 Example Photographer",
+  "IPTC:EnvelopeRecordVersion": 4,
+  "IPTC:Headline": "Example headline",
+  "IPTC:Keywords": [
+    "replacement",
+    "golden"
+  ],
+  "IPTC:ObjectName": "Edited title",
+  "JFIF:JFIFVersion": "1 1",
+  "JFIF:ResolutionUnit": 0,
+  "JFIF:XResolution": 1,
+  "JFIF:YResolution": 1,
+  "Photoshop:IPTCDigest": "903864748dc5d437981f86995b4071e4",
+  "XMP-dc:Creator": "Example Photographer",
+  "XMP-dc:Rights": "Copyright 2026 Example Photographer",
+  "XMP-dc:Subject": [
+    "replacement",
+    "golden"
+  ],
+  "XMP-dc:Title": "Edited title",
+  "XMP-dc:Title-sv": "Syntetiskt exempel",
+  "XMP-iptcExt:DigitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture",
+  "XMP-lr:HierarchicalSubject": "Places|Sweden|Stockholm",
+  "XMP-photoshop:City": "Uppsala",
+  "XMP-photoshop:Headline": "Example headline",
+  "XMP-plus:ModelReleaseStatus": "MR-NON",
+  "XMP-xmp:Label": "Red",
+  "XMP-xmp:Rating": 3
+}

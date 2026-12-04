@@ -233,6 +233,15 @@ Tests must not silently substitute synthetic files for required real-file verifi
 
 Synthetic fixtures and real camera files serve different purposes and must be reported separately.
 
+The metadata seam's golden files (ADR 0032 Q-E16) are small synthetic inputs in
+`crates/pw-metadata/tests/golden/`. Generate them with the `make_golden` example.
+Use `PW_GOLDEN_UPDATE=1` when running the golden tests to generate their expected answers.
+Every change to an expected answer is reviewed as a behavior change. The reference answers
+were generated with ExifTool 13.64, the version used for the local `tools/check.ps1` verification
+and in CI. If an answer differs only with another ExifTool version, fix the filter for
+version-dependent output and keep the reference answers. Never create or edit the inputs or
+expected answers by hand.
+
 ## 10. Test Integrity
 
 - Do not weaken assertions to make tests pass.

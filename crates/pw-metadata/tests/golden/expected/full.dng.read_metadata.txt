@@ -1,0 +1,226 @@
+MetadataRead {
+    reconciled: Reconciled {
+        metadata: Metadata {
+            values: {
+                "Iptc4xmpExt:DigitalSourceType": PropertyValue {
+                    value: Text(
+                        "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture",
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "dc:creator": PropertyValue {
+                    value: List(
+                        [
+                            "Example Photographer",
+                        ],
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "dc:description": PropertyValue {
+                    value: LangAlt(
+                        LangAlt {
+                            entries: [
+                                (
+                                    "x-default",
+                                    "A synthetic metadata fixture",
+                                ),
+                            ],
+                        },
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "dc:rights": PropertyValue {
+                    value: LangAlt(
+                        LangAlt {
+                            entries: [
+                                (
+                                    "x-default",
+                                    "Copyright 2026 Example Photographer",
+                                ),
+                            ],
+                        },
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "dc:subject": PropertyValue {
+                    value: List(
+                        [
+                            "sample",
+                            "metadata",
+                            "åäö",
+                        ],
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "dc:title": PropertyValue {
+                    value: LangAlt(
+                        LangAlt {
+                            entries: [
+                                (
+                                    "x-default",
+                                    "Synthetic sample",
+                                ),
+                                (
+                                    "sv",
+                                    "Syntetiskt exempel",
+                                ),
+                            ],
+                        },
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "photoshop:City": PropertyValue {
+                    value: Text(
+                        "Stockholm",
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "photoshop:Headline": PropertyValue {
+                    value: Text(
+                        "Example headline",
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "plus:ModelReleaseStatus": PropertyValue {
+                    value: Text(
+                        "MR-NON",
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "xmp:Label": PropertyValue {
+                    value: Text(
+                        "Red",
+                    ),
+                    origin: XmpEmbedded,
+                },
+                "xmp:Rating": PropertyValue {
+                    value: Number(
+                        "3",
+                    ),
+                    origin: XmpEmbedded,
+                },
+            },
+            conflicts: [],
+            changed: {},
+            qualified: {},
+        },
+        notices: [],
+        suggested_date_created: Some(
+            IptcDate {
+                year: 2026,
+                month: Some(
+                    5,
+                ),
+                day: Some(
+                    17,
+                ),
+                time: Some(
+                    Time {
+                        hour: 10,
+                        minute: 20,
+                        second: Some(
+                            30,
+                        ),
+                        fraction: None,
+                        zone: Some(
+                            Offset(
+                                120,
+                            ),
+                        ),
+                    },
+                ),
+            },
+        ),
+    },
+    file_notices: [],
+    state: FileState {
+        kind: Dng,
+        iim_present: true,
+        iim_charset: Utf8,
+        iim_values: [
+            (
+                "dc:title",
+                LangAlt(
+                    LangAlt {
+                        entries: [
+                            (
+                                "x-default",
+                                "Synthetic sample",
+                            ),
+                        ],
+                    },
+                ),
+            ),
+            (
+                "dc:subject",
+                List(
+                    [
+                        "sample",
+                        "metadata",
+                        "åäö",
+                    ],
+                ),
+            ),
+            (
+                "dc:creator",
+                List(
+                    [
+                        "Example Photographer",
+                    ],
+                ),
+            ),
+            (
+                "photoshop:City",
+                Text(
+                    "Stockholm",
+                ),
+            ),
+            (
+                "photoshop:Headline",
+                Text(
+                    "Example headline",
+                ),
+            ),
+            (
+                "dc:rights",
+                LangAlt(
+                    LangAlt {
+                        entries: [
+                            (
+                                "x-default",
+                                "Copyright 2026 Example Photographer",
+                            ),
+                        ],
+                    },
+                ),
+            ),
+            (
+                "dc:description",
+                LangAlt(
+                    LangAlt {
+                        entries: [
+                            (
+                                "x-default",
+                                "A synthetic metadata fixture",
+                            ),
+                        ],
+                    },
+                ),
+            ),
+        ],
+        digest: Missing,
+        exif_present: ExifPresent {
+            image_description: true,
+            copyright: true,
+            artist: true,
+            photographer: false,
+            image_editor: false,
+            rating: false,
+            rating_percent: false,
+        },
+        xmp_present: XmpPresent {
+            rating_percent: false,
+            flat_hierarchical_subject: false,
+        },
+    },
+}

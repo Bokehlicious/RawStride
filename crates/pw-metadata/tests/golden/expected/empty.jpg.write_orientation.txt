@@ -1,0 +1,17 @@
+Written {
+    target: "<dir>/empty.jpg",
+}
+
+empty.jpg
+{
+  "File:FileType": "JPEG",
+  "IFD0:Orientation": 8,
+  "IFD0:ResolutionUnit": 1,
+  "IFD0:XResolution": 1,
+  "IFD0:YCbCrPositioning": 1,
+  "IFD0:YResolution": 1,
+  "JFIF:JFIFVersion": "1 1",
+  "JFIF:ResolutionUnit": 0,
+  "JFIF:XResolution": 1,
+  "JFIF:YResolution": 1
+}

@@ -1,0 +1,41 @@
+ratings: {
+    "<dir>/full.dng": Rating {
+        stars: Some(
+            3,
+        ),
+        label: Some(
+            "Red",
+        ),
+    },
+    "<dir>/full.jpg": Rating {
+        stars: Some(
+            3,
+        ),
+        label: Some(
+            "Red",
+        ),
+    },
+    "<dir>/full.tif": Rating {
+        stars: Some(
+            3,
+        ),
+        label: Some(
+            "Red",
+        ),
+    },
+    "<dir>/raw.ARW": Rating {
+        stars: Some(
+            3,
+        ),
+        label: Some(
+            "Red",
+        ),
+    },
+}
+orientations: {
+    "<dir>/raw.ARW": 6,
+}
+capture_times: {
+    "<dir>/raw.ARW": "2026:05:17 10:20:30",
+}
+preserved_names: {}

@@ -1,0 +1,382 @@
+TN005701.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4698,
+            2460,
+        ],
+        size: Some(
+            [
+                513,
+                516,
+            ],
+        ),
+    },
+)
+TN005956.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            5143,
+            2772,
+        ],
+        size: Some(
+            [
+                567,
+                564,
+            ],
+        ),
+    },
+)
+TN005960.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            5697,
+            3324,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN005978.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4725,
+            2664,
+        ],
+        size: Some(
+            [
+                216,
+                216,
+            ],
+        ),
+    },
+)
+TN005979.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4860,
+            2496,
+        ],
+        size: Some(
+            [
+                148,
+                144,
+            ],
+        ),
+    },
+)
+TN005983.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4671,
+            2184,
+        ],
+        size: Some(
+            [
+                432,
+                432,
+            ],
+        ),
+    },
+)
+TN005993.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4644,
+            2364,
+        ],
+        size: Some(
+            [
+                216,
+                216,
+            ],
+        ),
+    },
+)
+TN006061.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4428,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006062.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4428,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006063.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4428,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006064.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4428,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006065.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4428,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006066.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4428,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006067.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            3861,
+            3132,
+        ],
+        size: Some(
+            [
+                648,
+                648,
+            ],
+        ),
+    },
+)
+TN006331.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4725,
+            2400,
+        ],
+        size: None,
+    },
+)
+TN006332.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4725,
+            2400,
+        ],
+        size: None,
+    },
+)
+TN100423.ARW: Some(
+    FocusPoint {
+        image: [
+            9504,
+            6336,
+        ],
+        at: [
+            5197,
+            3168,
+        ],
+        size: None,
+    },
+)
+TN100424.ARW: Some(
+    FocusPoint {
+        image: [
+            9504,
+            6336,
+        ],
+        at: [
+            5197,
+            3168,
+        ],
+        size: None,
+    },
+)
+TN100426.ARW: Some(
+    FocusPoint {
+        image: [
+            9504,
+            6336,
+        ],
+        at: [
+            5197,
+            3168,
+        ],
+        size: None,
+    },
+)
+TN100433.ARW: Some(
+    FocusPoint {
+        image: [
+            9504,
+            6336,
+        ],
+        at: [
+            5197,
+            3168,
+        ],
+        size: None,
+    },
+)
+TN100439.ARW: Some(
+    FocusPoint {
+        image: [
+            9504,
+            6336,
+        ],
+        at: [
+            5197,
+            3168,
+        ],
+        size: None,
+    },
+)
+_TN06333.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4725,
+            2400,
+        ],
+        size: None,
+    },
+)
+_TN06334.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4725,
+            2400,
+        ],
+        size: None,
+    },
+)
+_TN06335.ARW: Some(
+    FocusPoint {
+        image: [
+            8640,
+            5760,
+        ],
+        at: [
+            4725,
+            2400,
+        ],
+        size: None,
+    },
+)

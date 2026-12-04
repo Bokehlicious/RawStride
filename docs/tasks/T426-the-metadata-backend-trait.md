@@ -1,4 +1,4 @@
-# T426. ADR 0032 H1b: the `MetadataBackend` trait — Blocked: waits for T425
+# T426. ADR 0032 H1b: the `MetadataBackend` trait — Open
 
 - **Why:** the seam of ADR 0032 (Q-E2): one trait over the `ExifTool` methods that the metadata
   worker, its write pool and the import use, one instance per process, and a factory that starts
@@ -112,3 +112,4 @@
 | 2026-12-03 | Blocked | Added; waits for T425 |
 | 2026-12-03 | Blocked | Cold read: all twelve signatures, the types' places, `Send`, object safety and the fake's types match the code; fixed: the fake ExifTool's mode `version=13.64` (`normal` answers no version); `pre_args()` left to T427 (dead code here); `"fake backend".to_string()`; the fake's log, count and broken state made exact; the listings' second process named |
 | 2026-12-03 | Blocked | Chain review (in T425's log): the fake's constructor and its `starts()` and `log()` named; `broken_after` counts per instance |
+| 2026-12-04 | Open | T425 Done; cold read and chain review are in the log above |

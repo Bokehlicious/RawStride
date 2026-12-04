@@ -1,0 +1,26 @@
+EditReport {
+    report: Written {
+        target: "<dir>/raw.xmp",
+    },
+    notices: [],
+}
+
+raw.ARW
+{
+  "File:FileType": "TXT"
+}
+
+raw.xmp
+{
+  "File:FileType": "XMP",
+  "XMP-dc:Subject": [
+    "replacement",
+    "golden"
+  ],
+  "XMP-dc:Title": "Edited title",
+  "XMP-exif:DateTimeOriginal": "2026:05:17 10:20:30+02:00",
+  "XMP-photoshop:City": "Uppsala",
+  "XMP-tiff:Orientation": 6,
+  "XMP-xmp:Label": "Red",
+  "XMP-xmp:Rating": 3
+}

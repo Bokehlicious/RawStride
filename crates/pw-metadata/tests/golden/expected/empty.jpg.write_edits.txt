@@ -1,0 +1,21 @@
+EditReport {
+    report: Written {
+        target: "<dir>/empty.jpg",
+    },
+    notices: [],
+}
+
+empty.jpg
+{
+  "File:FileType": "JPEG",
+  "JFIF:JFIFVersion": "1 1",
+  "JFIF:ResolutionUnit": 0,
+  "JFIF:XResolution": 1,
+  "JFIF:YResolution": 1,
+  "XMP-dc:Subject": [
+    "replacement",
+    "golden"
+  ],
+  "XMP-dc:Title": "Edited title",
+  "XMP-photoshop:City": "Uppsala"
+}

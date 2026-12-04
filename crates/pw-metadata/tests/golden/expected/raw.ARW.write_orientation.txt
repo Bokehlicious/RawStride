@@ -1,0 +1,23 @@
+Written {
+    target: "<dir>/raw.xmp",
+}
+
+raw.ARW
+{
+  "File:FileType": "TXT"
+}
+
+raw.xmp
+{
+  "File:FileType": "XMP",
+  "XMP-dc:Subject": [
+    "sample",
+    "metadata",
+    "åäö"
+  ],
+  "XMP-dc:Title": "Synthetic sample",
+  "XMP-exif:DateTimeOriginal": "2026:05:17 10:20:30+02:00",
+  "XMP-tiff:Orientation": 8,
+  "XMP-xmp:Label": "Red",
+  "XMP-xmp:Rating": 3
+}

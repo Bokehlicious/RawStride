@@ -1,0 +1,14 @@
+Written {
+    target: "<dir>/empty.jpg",
+}
+
+empty.jpg
+{
+  "File:FileType": "JPEG",
+  "JFIF:JFIFVersion": "1 1",
+  "JFIF:ResolutionUnit": 0,
+  "JFIF:XResolution": 1,
+  "JFIF:YResolution": 1,
+  "XMP-xmp:Label": "Green",
+  "XMP-xmp:Rating": 4
+}

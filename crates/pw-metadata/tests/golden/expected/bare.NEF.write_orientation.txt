@@ -1,0 +1,14 @@
+Written {
+    target: "<dir>/bare.xmp",
+}
+
+bare.NEF
+{
+  "File:FileType": "TXT"
+}
+
+bare.xmp
+{
+  "File:FileType": "XMP",
+  "XMP-tiff:Orientation": 8
+}

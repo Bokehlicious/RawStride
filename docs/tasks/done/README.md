@@ -431,3 +431,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T422](T422-preview-follows-a-new-export.md) | Editor profiles: the preview with Show Export follows a new export |
 | [T423](T423-view-core-renders-changed-files-anew.md) | Editor profiles: the view core renders changed files anew |
 | [T424](T424-preview-follows-a-rewritten-export.md) | Editor profiles: the preview follows an export written again under the same name |
+| [T425](T425-golden-files-for-the-metadata-seam.md) | ADR 0032 H1a: golden files for the metadata seam |

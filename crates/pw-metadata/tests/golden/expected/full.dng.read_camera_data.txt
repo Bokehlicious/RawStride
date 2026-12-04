@@ -1,0 +1,332 @@
+CameraData {
+    groups: [
+        CameraGroup {
+            name: "File",
+            tags: [
+                CameraTag {
+                    name: "FileType",
+                    value: Text(
+                        "DNG",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "IFD0",
+            tags: [
+                CameraTag {
+                    name: "ImageWidth",
+                    value: Text(
+                        "2",
+                    ),
+                },
+                CameraTag {
+                    name: "ImageHeight",
+                    value: Text(
+                        "2",
+                    ),
+                },
+                CameraTag {
+                    name: "BitsPerSample",
+                    value: Text(
+                        "8 8 8",
+                    ),
+                },
+                CameraTag {
+                    name: "Compression",
+                    value: Text(
+                        "Uncompressed",
+                    ),
+                },
+                CameraTag {
+                    name: "PhotometricInterpretation",
+                    value: Text(
+                        "RGB",
+                    ),
+                },
+                CameraTag {
+                    name: "ImageDescription",
+                    value: Text(
+                        "A synthetic metadata fixture",
+                    ),
+                },
+                CameraTag {
+                    name: "Orientation",
+                    value: Text(
+                        "Rotate 90 CW",
+                    ),
+                },
+                CameraTag {
+                    name: "SamplesPerPixel",
+                    value: Text(
+                        "3",
+                    ),
+                },
+                CameraTag {
+                    name: "RowsPerStrip",
+                    value: Text(
+                        "2",
+                    ),
+                },
+                CameraTag {
+                    name: "StripByteCounts",
+                    value: Text(
+                        "12",
+                    ),
+                },
+                CameraTag {
+                    name: "XResolution",
+                    value: Text(
+                        "72",
+                    ),
+                },
+                CameraTag {
+                    name: "YResolution",
+                    value: Text(
+                        "72",
+                    ),
+                },
+                CameraTag {
+                    name: "Artist",
+                    value: Text(
+                        "Example Photographer",
+                    ),
+                },
+                CameraTag {
+                    name: "Copyright",
+                    value: Text(
+                        "Copyright 2026 Example Photographer",
+                    ),
+                },
+                CameraTag {
+                    name: "DNGVersion",
+                    value: Text(
+                        "1.4.0.0",
+                    ),
+                },
+                CameraTag {
+                    name: "UniqueCameraModel",
+                    value: Text(
+                        "RawStride Synthetic Camera",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "ExifIFD",
+            tags: [
+                CameraTag {
+                    name: "ExifVersion",
+                    value: Text(
+                        "0232",
+                    ),
+                },
+                CameraTag {
+                    name: "DateTimeOriginal",
+                    value: Text(
+                        "2026:05:17 10:20:30",
+                    ),
+                },
+                CameraTag {
+                    name: "OffsetTimeOriginal",
+                    value: Text(
+                        "+02:00",
+                    ),
+                },
+                CameraTag {
+                    name: "FlashpixVersion",
+                    value: Text(
+                        "0100",
+                    ),
+                },
+                CameraTag {
+                    name: "ColorSpace",
+                    value: Text(
+                        "Uncalibrated",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "XMP-iptcExt",
+            tags: [
+                CameraTag {
+                    name: "DigitalSourceType",
+                    value: Text(
+                        "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "XMP-dc",
+            tags: [
+                CameraTag {
+                    name: "Creator",
+                    value: Text(
+                        "Example Photographer",
+                    ),
+                },
+                CameraTag {
+                    name: "Description",
+                    value: Text(
+                        "A synthetic metadata fixture",
+                    ),
+                },
+                CameraTag {
+                    name: "Rights",
+                    value: Text(
+                        "Copyright 2026 Example Photographer",
+                    ),
+                },
+                CameraTag {
+                    name: "Subject",
+                    value: List(
+                        [
+                            "sample",
+                            "metadata",
+                            "åäö",
+                        ],
+                    ),
+                },
+                CameraTag {
+                    name: "Title",
+                    value: Text(
+                        "Synthetic sample",
+                    ),
+                },
+                CameraTag {
+                    name: "Title-sv",
+                    value: Text(
+                        "Syntetiskt exempel",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "XMP-lr",
+            tags: [
+                CameraTag {
+                    name: "HierarchicalSubject",
+                    value: Text(
+                        "Places|Sweden|Stockholm",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "XMP-photoshop",
+            tags: [
+                CameraTag {
+                    name: "City",
+                    value: Text(
+                        "Stockholm",
+                    ),
+                },
+                CameraTag {
+                    name: "Headline",
+                    value: Text(
+                        "Example headline",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "XMP-plus",
+            tags: [
+                CameraTag {
+                    name: "ModelReleaseStatus",
+                    value: Text(
+                        "None",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "XMP-xmp",
+            tags: [
+                CameraTag {
+                    name: "Label",
+                    value: Text(
+                        "Red",
+                    ),
+                },
+                CameraTag {
+                    name: "Rating",
+                    value: Text(
+                        "3",
+                    ),
+                },
+            ],
+        },
+        CameraGroup {
+            name: "IPTC",
+            tags: [
+                CameraTag {
+                    name: "CodedCharacterSet",
+                    value: Text(
+                        "UTF8",
+                    ),
+                },
+                CameraTag {
+                    name: "EnvelopeRecordVersion",
+                    value: Text(
+                        "4",
+                    ),
+                },
+                CameraTag {
+                    name: "ObjectName",
+                    value: Text(
+                        "Synthetic sample",
+                    ),
+                },
+                CameraTag {
+                    name: "Keywords",
+                    value: List(
+                        [
+                            "sample",
+                            "metadata",
+                            "åäö",
+                        ],
+                    ),
+                },
+                CameraTag {
+                    name: "By-line",
+                    value: Text(
+                        "Example Photographer",
+                    ),
+                },
+                CameraTag {
+                    name: "City",
+                    value: Text(
+                        "Stockholm",
+                    ),
+                },
+                CameraTag {
+                    name: "Headline",
+                    value: Text(
+                        "Example headline",
+                    ),
+                },
+                CameraTag {
+                    name: "CopyrightNotice",
+                    value: Text(
+                        "Copyright 2026 Example Photographer",
+                    ),
+                },
+                CameraTag {
+                    name: "Caption-Abstract",
+                    value: Text(
+                        "A synthetic metadata fixture",
+                    ),
+                },
+                CameraTag {
+                    name: "ApplicationRecordVersion",
+                    value: Text(
+                        "4",
+                    ),
+                },
+            ],
+        },
+    ],
+}

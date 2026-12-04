@@ -1,0 +1,33 @@
+MetadataRead {
+    reconciled: Reconciled {
+        metadata: Metadata {
+            values: {},
+            conflicts: [],
+            changed: {},
+            qualified: {},
+        },
+        notices: [],
+        suggested_date_created: None,
+    },
+    file_notices: [],
+    state: FileState {
+        kind: Raw,
+        iim_present: false,
+        iim_charset: Absent,
+        iim_values: [],
+        digest: Missing,
+        exif_present: ExifPresent {
+            image_description: false,
+            copyright: false,
+            artist: false,
+            photographer: false,
+            image_editor: false,
+            rating: false,
+            rating_percent: false,
+        },
+        xmp_present: XmpPresent {
+            rating_percent: false,
+            flat_hierarchical_subject: false,
+        },
+    },
+}

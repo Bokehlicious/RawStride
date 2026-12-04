@@ -1,0 +1,59 @@
+Written {
+    target: "<dir>/full.jpg",
+}
+
+full.jpg
+{
+  "ExifIFD:ColorSpace": 65535,
+  "ExifIFD:ComponentsConfiguration": "1 2 3 0",
+  "ExifIFD:DateTimeOriginal": "2026:05:17 10:20:30",
+  "ExifIFD:ExifImageHeight": 8,
+  "ExifIFD:ExifImageWidth": 16,
+  "ExifIFD:ExifVersion": "0232",
+  "ExifIFD:OffsetTimeOriginal": "+02:00",
+  "File:FileType": "JPEG",
+  "IFD0:Artist": "Example Photographer",
+  "IFD0:Copyright": "Copyright 2026 Example Photographer",
+  "IFD0:ImageDescription": "A synthetic metadata fixture",
+  "IFD0:Orientation": 6,
+  "IFD0:ResolutionUnit": 1,
+  "IFD0:XResolution": 1,
+  "IFD0:YCbCrPositioning": 1,
+  "IFD0:YResolution": 1,
+  "IPTC:ApplicationRecordVersion": 4,
+  "IPTC:By-line": "Example Photographer",
+  "IPTC:Caption-Abstract": "A synthetic metadata fixture",
+  "IPTC:City": "Stockholm",
+  "IPTC:CodedCharacterSet": "\u001b%G",
+  "IPTC:CopyrightNotice": "Copyright 2026 Example Photographer",
+  "IPTC:EnvelopeRecordVersion": 4,
+  "IPTC:Headline": "Example headline",
+  "IPTC:Keywords": [
+    "sample",
+    "metadata",
+    "åäö"
+  ],
+  "IPTC:ObjectName": "Synthetic sample",
+  "JFIF:JFIFVersion": "1 1",
+  "JFIF:ResolutionUnit": 0,
+  "JFIF:XResolution": 1,
+  "JFIF:YResolution": 1,
+  "Photoshop:IPTCDigest": "f75191e61fbf3d4808aebffa1a7f54f2",
+  "XMP-dc:Creator": "Example Photographer",
+  "XMP-dc:Description": "A synthetic metadata fixture",
+  "XMP-dc:Rights": "Copyright 2026 Example Photographer",
+  "XMP-dc:Subject": [
+    "sample",
+    "metadata",
+    "åäö"
+  ],
+  "XMP-dc:Title": "Synthetic sample",
+  "XMP-dc:Title-sv": "Syntetiskt exempel",
+  "XMP-iptcExt:DigitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture",
+  "XMP-lr:HierarchicalSubject": "Places|Sweden|Stockholm",
+  "XMP-photoshop:City": "Stockholm",
+  "XMP-photoshop:Headline": "Example headline",
+  "XMP-plus:ModelReleaseStatus": "MR-NON",
+  "XMP-xmp:Label": "Green",
+  "XMP-xmp:Rating": 4
+}

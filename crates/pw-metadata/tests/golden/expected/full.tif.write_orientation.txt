@@ -1,0 +1,58 @@
+Written {
+    target: "<dir>/full.tif",
+}
+
+full.tif
+{
+  "ExifIFD:ColorSpace": 65535,
+  "ExifIFD:DateTimeOriginal": "2026:05:17 10:20:30",
+  "ExifIFD:ExifVersion": "0232",
+  "ExifIFD:FlashpixVersion": "0100",
+  "ExifIFD:OffsetTimeOriginal": "+02:00",
+  "File:FileType": "TIFF",
+  "IFD0:Artist": "Example Photographer",
+  "IFD0:BitsPerSample": "8 8 8",
+  "IFD0:Compression": 1,
+  "IFD0:Copyright": "Copyright 2026 Example Photographer",
+  "IFD0:ImageDescription": "A synthetic metadata fixture",
+  "IFD0:ImageHeight": 2,
+  "IFD0:ImageWidth": 2,
+  "IFD0:Orientation": 8,
+  "IFD0:PhotometricInterpretation": 2,
+  "IFD0:RowsPerStrip": 2,
+  "IFD0:SamplesPerPixel": 3,
+  "IFD0:StripByteCounts": 12,
+  "IFD0:XResolution": 72,
+  "IFD0:YResolution": 72,
+  "IPTC:ApplicationRecordVersion": 4,
+  "IPTC:By-line": "Example Photographer",
+  "IPTC:Caption-Abstract": "A synthetic metadata fixture",
+  "IPTC:City": "Stockholm",
+  "IPTC:CodedCharacterSet": "\u001b%G",
+  "IPTC:CopyrightNotice": "Copyright 2026 Example Photographer",
+  "IPTC:EnvelopeRecordVersion": 4,
+  "IPTC:Headline": "Example headline",
+  "IPTC:Keywords": [
+    "sample",
+    "metadata",
+    "åäö"
+  ],
+  "IPTC:ObjectName": "Synthetic sample",
+  "XMP-dc:Creator": "Example Photographer",
+  "XMP-dc:Description": "A synthetic metadata fixture",
+  "XMP-dc:Rights": "Copyright 2026 Example Photographer",
+  "XMP-dc:Subject": [
+    "sample",
+    "metadata",
+    "åäö"
+  ],
+  "XMP-dc:Title": "Synthetic sample",
+  "XMP-dc:Title-sv": "Syntetiskt exempel",
+  "XMP-iptcExt:DigitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture",
+  "XMP-lr:HierarchicalSubject": "Places|Sweden|Stockholm",
+  "XMP-photoshop:City": "Stockholm",
+  "XMP-photoshop:Headline": "Example headline",
+  "XMP-plus:ModelReleaseStatus": "MR-NON",
+  "XMP-xmp:Label": "Red",
+  "XMP-xmp:Rating": 3
+}

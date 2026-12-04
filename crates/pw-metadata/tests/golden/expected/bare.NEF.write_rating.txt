@@ -1,0 +1,15 @@
+Written {
+    target: "<dir>/bare.xmp",
+}
+
+bare.NEF
+{
+  "File:FileType": "TXT"
+}
+
+bare.xmp
+{
+  "File:FileType": "XMP",
+  "XMP-xmp:Label": "Green",
+  "XMP-xmp:Rating": 4
+}

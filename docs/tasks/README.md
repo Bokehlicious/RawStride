@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T425](T425-golden-files-for-the-metadata-seam.md) | ADR 0032 H1a: golden files for the metadata seam | Open | Opus |
-| [T426](T426-the-metadata-backend-trait.md) | ADR 0032 H1b: the `MetadataBackend` trait | Blocked: waits for T425 | Opus |
+| [T426](T426-the-metadata-backend-trait.md) | ADR 0032 H1b: the `MetadataBackend` trait | Open | Opus |
 | [T427](T427-the-write-pool-over-the-backend.md) | ADR 0032 H1c: the write pool over the backend | Blocked: waits for T426 | Opus |
 | [T428](T428-the-metadata-worker-over-the-backend.md) | ADR 0032 H1d: the metadata worker over the backend | Blocked: waits for T427 | Opus |
 | [T429](T429-the-import-over-the-backend.md) | ADR 0032 H1e: the import over the backend | Blocked: waits for T428 | Opus |

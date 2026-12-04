@@ -1,0 +1,26 @@
+Written {
+    old: "2026:05:17 10:20:30",
+    new: "2026:05:17 10:22:00",
+    date_created: NotPresent,
+    notices: [],
+}
+
+raw.ARW
+{
+  "File:FileType": "TXT"
+}
+
+raw.xmp
+{
+  "File:FileType": "XMP",
+  "XMP-dc:Subject": [
+    "sample",
+    "metadata",
+    "åäö"
+  ],
+  "XMP-dc:Title": "Synthetic sample",
+  "XMP-exif:DateTimeOriginal": "2026:05:17 10:22:00+02:00",
+  "XMP-tiff:Orientation": 6,
+  "XMP-xmp:Label": "Red",
+  "XMP-xmp:Rating": 3
+}
