@@ -87,10 +87,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T435](T435-read-an-editor-crop.md) | Read an editor crop | Open | Opus |
+| [T436](T436-show-the-editor-crop.md) | Show the editor crop | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T435 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T437 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

@@ -1014,8 +1014,13 @@ editor's output files only):
   people where the export has them). A straightened image (`P1240245.RW2`, `KeystoningHorizon =
   -23.9034042` with `KeystoningHorizonActive = true` in `Overrides`) has the fractions of the
   rotated image's bounding box: 4592 × 3448 turned 23.9° gives 5595 × 5013, and the export's
-  size divided by the fractions gives 5595 × 5013. Which way a negative angle turns is not known
-  yet [T]; it is checked before W10's drawing task is written.
+  size divided by the fractions gives 5595 × 5013. **Measured 2026-12-04:** a negative angle
+  rotates the image counterclockwise about its centre in the editor's frame (x right, y down).
+  Mapping the crop back uses the inverse, clockwise rotation. Sampling the JPEG export against
+  the camera's embedded preview gave brightness correlations of 0.989 for the counterclockwise
+  forward rotation and 0.135 for clockwise, using a 49 × 49 grid before excluding samples
+  outside the image. With the 4592 × 3448 image dimensions, the top corner maps about 1.6 %
+  above the source image's top edge.
 - **How close:** the fractions are of the editor's corrected image, whose size the `.dop` does
   not hold. The ARW, RW2 and DNG exports match the camera's crop size within 0.6 % (the DNG
   3379 × 2253 against 3365 × 2253 from its `DefaultCropSize` 6000 × 4000); the RAF export is 2 %
@@ -1038,11 +1043,16 @@ editor's output files only):
 | W10-Q3 | How it is drawn | A thin line in the focus point's stroke (about 2 screen pixels at every zoom); the image outside the frame dimmed (about 50 % black). The frame's corners are placed as the focus point's are (`focus_shape`'s mapping: orientation, borders, a turned view), as fractions of the shown image. **A straightened crop is drawn as an angled frame**: its four corners are turned back from the rotated bounding box into the image, so the frame shows the area the edit keeps. Close, not pixel exact (about 1 %, above). |
 | W10-Q4 | Key, menu and colour | **Shift+C**, "Show Crop" in the View menu, kept between sessions as the focus point is; can be on together with the other marks. The line is white, with no colour setting. |
 | W10-Q5 | Where it is shown | In the preview and the compare (each side its own image's crop), in RAW and JPEG mode, for every image with a `.dop` (RAW, JPEG, TIFF alike). Not in the contact sheet. |
-| W10-Q6 | When it is missing or goes wrong | No `.dop`, no item for the image, or no crop in it (`CropActive = false`, or the rect `{ 0, 0, 1, 1 }`): the image area says "No crop saved for this image". A file that cannot be read or parsed, or values outside 0–1, a width or height of 0, or a frame that goes past the image's edge: "The crop could not be read". Nothing crashes, and RawStride never writes to the `.dop`. |
+| W10-Q6 | When it is missing or goes wrong | No `.dop`, no item for the image, or no crop in it (`CropActive = false`, or the rect `{ 0, 0, 1, 1 }`): the image area says "No crop saved for this image". A file that cannot be read or parsed, or values outside 0–1, a width or height of 0, or a saved rectangle that goes past the edge of its coordinate box: "The crop could not be read". See the edge clarification below for an angled frame. Nothing crashes, and RawStride never writes to the `.dop`. |
 | W10-Q7 | When the user crops again in the editor | The crop is read again when the image is shown again after leaving it, or after F5 (Reload); not while it is shown. |
 | W10-Q8 | Several items in one `.dop` (virtual copies) | **The first item** whose `Name` is the image's file name (the original). Not tested [T]: a `.dop` with a virtual copy is a point of the owner's hand check. |
 | W10-Q9 | The camera's crop frame (W8) | When W8 is made it uses the same key and drawing; the editor's crop wins when both exist. |
 | W10-Q10 | Steps and place in the plan | **Two tasks in a chain:** (a) the `.dop` read in `rawstride-metadata` and its request to the worker, with tests; (b) the shell: the kept answers, the key, the menu, the drawing, the texts and `latency.ps1` with the frame off and on; then the owner's hand check. **First in the step plan** (owner, 2026-12-04): order 10c, after ADR 0031 UC2 and before ADR 0030 K1. |
+
+**W10-Q3 and W10-Q6 clarification (owner, 2026-12-04):** Show the angled frame and clip
+it at the displayed image edge when an inverse-rotated corner falls outside the source
+image. A saved rectangle that goes past the edge of its own coordinate box still
+gives “The crop could not be read”.
 
 ## 5. Steps
 
