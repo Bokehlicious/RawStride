@@ -2,8 +2,9 @@
 //! §15; I9a, T87; I9b, T88).
 //!
 //! [`ExifTool::write_rating_safely`] writes a star rating and a colour label the way §15 asks for
-//! embedded writes: no longer with `-overwrite_original_in_place`, but as a [`WritePlan`] applied
-//! by [`ExifTool::write_safely`] (§9: a verified temporary copy replaces the original):
+//! embedded writes: no longer with `-overwrite_original_in_place`, but as a
+//! [`WritePlan`](crate::write_plan::WritePlan) applied by [`ExifTool::write_safely`]
+//! (§9: a verified temporary copy replaces the original):
 //!
 //! 1. A file kind that cannot hold ratings, or stars outside −1…5, is
 //!    [`EditError::Unsupported`] ("ratings are not supported for …", "rating … is outside -1..5",

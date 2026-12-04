@@ -433,3 +433,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T424](T424-preview-follows-a-rewritten-export.md) | Editor profiles: the preview follows an export written again under the same name |
 | [T425](T425-golden-files-for-the-metadata-seam.md) | ADR 0032 H1a: golden files for the metadata seam |
 | [T426](T426-the-metadata-backend-trait.md) | ADR 0032 H1b: the `MetadataBackend` trait |
+| [T427](T427-the-write-pool-over-the-backend.md) | ADR 0032 H1c: the write pool over the backend |

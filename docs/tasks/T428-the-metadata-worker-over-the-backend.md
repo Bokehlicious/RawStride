@@ -1,4 +1,4 @@
-# T428. ADR 0032 H1d: the metadata worker over the backend — Blocked: waits for T427
+# T428. ADR 0032 H1d: the metadata worker over the backend — Open
 
 - **Why:** the metadata worker keeps a program name and leading arguments, and starts its own
   process and its write pool from them (`worker.rs`: `MetadataWorker::start_with`, `run`,
@@ -66,3 +66,4 @@
 | 2026-12-03 | Blocked | Added; waits for T427 |
 | 2026-12-03 | Blocked | Cold read: doable with the named files; names, line numbers, events and the `FAIL_START_WHILE` flow match; `MetadataWorker::start_with` (pw-imagecheck's example, pw-loupe's tests) keeps its signature. Fixed: exact event fields and texts (`"ExifTool: fake backend: …"`, `"I/O error: …"`), the test helpers named, the counter and log cloned before the `Arc`, too old tested with one and four processes, unused imports after `start_tool` goes |
 | 2026-12-03 | Blocked | Chain review (in T425's log): `write_pool.rs`'s `ExifTool` import moved to T427; the golden tests' limit as proof named |
+| 2026-12-04 | Open | T427 Done; cold read and chain review are in the log above |

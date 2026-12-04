@@ -15,7 +15,7 @@ use pw_metadata::safe_write::ImageCheck;
 use pw_metadata::template_file::TemplateFile;
 use pw_metadata::write_plan::WriteNotice;
 use pw_metadata::write_pool::{JobAnswer, Ticket, WritePool, write_key};
-use pw_metadata::{ExifTool, MIN_EXIFTOOL_VERSION};
+use pw_metadata::{ExifTool, MIN_EXIFTOOL_VERSION, MetadataBackend};
 
 use crate::editor::{WriteReason, write_reason_text};
 use crate::import_text::{
@@ -1075,7 +1075,7 @@ impl<'a> ShotWriter<'a> {
         // §9.5: the template is written to the verified copy with the safe write.
         let ticket = pool.submit(
             write_key(target),
-            Box::new(move |tool: &mut ExifTool| {
+            Box::new(move |tool: &mut dyn MetadataBackend| {
                 tool.apply_template_file_safely(&image, &template, &options, &*checks, &journal)
                     .map(|report| report.notices)
                     .map_err(|error| error.to_string())

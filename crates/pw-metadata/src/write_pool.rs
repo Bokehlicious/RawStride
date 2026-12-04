@@ -1,18 +1,17 @@
-//! A pool of ExifTool write processes (ADR 0007 §9.6 point 2, Q18; T266).
+//! A pool of metadata write processes (ADR 0007 §9.6 point 2, Q18; ADR 0032 Q-E2).
 //!
-//! Writes are shared among up to four ExifTool processes, each owned by its own thread, and every
+//! Writes are shared among up to four backend instances, each owned by its own thread, and every
 //! file is still its own safe-write transaction (§9.1–§9.5): a job is one closure that gets the
-//! thread's [`ExifTool`] and runs one file's whole safe write with it. Nothing of a transaction
-//! is shared between the threads except what the closure itself brings (the journal folder and
-//! the image check).
+//! thread's [`MetadataBackend`] and runs one file's whole safe write with it. The threads share
+//! only what the closure itself brings (the journal folder and the image check).
 //!
-//! - **Processes:** [`WritePool::start`] (the ExifTool of [`exiftool_program`]) or
-//!   [`WritePool::start_with`] starts `n` threads, `n` clamped to 2..=4 (a caller with one
-//!   process uses no pool). A thread starts its ExifTool process when it first needs it, so its
-//!   first job pays for the start; it asks the version, and a process older than
+//! - **Processes:** [`WritePool::start_with_backend`] starts `n` threads, `n` clamped to 2..=4
+//!   (a caller with one process uses no pool). [`WritePool::start`] and [`WritePool::start_with`]
+//!   select an [`ExifToolFactory`]. A thread uses the factory when it first needs an instance, so
+//!   its first job pays for starting it and asking its version. A process older than
 //!   [`MIN_EXIFTOOL_VERSION`](crate::MIN_EXIFTOOL_VERSION), or whose version cannot be read,
 //!   answers [`JobAnswer::TooOld`] without running the job (D9). A process that breaks
-//!   ([`ExifTool::is_broken`]) is dropped and the thread's next job starts a new one.
+//!   ([`MetadataBackend::is_broken`]) is dropped and the thread's next job starts a new one.
 //! - **Order:** every job has a [`WriteKey`] ([`write_key`]: the image's folder and its file stem
 //!   in lower case, so the files that may share one sidecar have one key). Two jobs with one key
 //!   never run at the same time and run in the order given: a job is held back while an earlier
@@ -38,8 +37,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::exiftool::{MIN_EXIFTOOL_VERSION, exiftool_program};
-use crate::{ExifTool, Result, ToolVersion};
+use crate::backend::{BackendFactory, ExifToolFactory, MetadataBackend};
+use crate::{MIN_EXIFTOOL_VERSION, Result, ToolVersion};
 
 /// The fewest and the most processes of a pool (§9.6 point 2).
 const MIN_PROCESSES: usize = 2;
@@ -48,22 +47,30 @@ const MAX_PROCESSES: usize = 4;
 /// The result of a start's version question: the version, or the start or version error as text.
 pub(crate) type VersionResult = std::result::Result<ToolVersion, String>;
 
-/// A started ExifTool process, its version and whether that version allows writes (D9).
+/// A started backend, its version and whether that version allows writes (D9).
 pub(crate) struct Running {
-    pub(crate) tool: ExifTool,
+    pub(crate) tool: Box<dyn MetadataBackend>,
     pub(crate) may_write: bool,
     pub(crate) version: VersionResult,
 }
 
-/// Starts ExifTool and asks its version. With `first`, the first result (the version, the version
-/// error or the start error) is kept there. A process that broke while answering is dropped and
-/// its error returned, so the next request starts a new one.
+/// Starts the worker's own ExifTool process and asks its version.
 pub(crate) fn start_tool(
     program: &str,
     pre_args: &[&str],
     first: Option<&OnceLock<VersionResult>>,
 ) -> std::result::Result<Running, String> {
-    let mut tool = match ExifTool::start_with(program, pre_args) {
+    start_backend(&ExifToolFactory::new(program, pre_args), first)
+}
+
+/// Starts a backend and asks its version. With `first`, the first result (the version, the version
+/// error or the start error) is kept there. A process that broke while answering is dropped and
+/// its error returned, so the next request starts a new one.
+pub(crate) fn start_backend(
+    factory: &dyn BackendFactory,
+    first: Option<&OnceLock<VersionResult>>,
+) -> std::result::Result<Running, String> {
+    let mut tool = match factory.start() {
         Ok(tool) => tool,
         Err(error) => {
             let text = error.to_string();
@@ -117,8 +124,8 @@ pub fn write_key(image: &Path) -> WriteKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ticket(u64);
 
-/// A job: one file's safe write with the thread's ExifTool process.
-pub type Job<T> = Box<dyn FnOnce(&mut ExifTool) -> T + Send>;
+/// A job: one file's safe write with the thread's backend.
+pub type Job<T> = Box<dyn FnOnce(&mut dyn MetadataBackend) -> T + Send>;
 
 /// The answer to one job.
 #[derive(Debug, PartialEq, Eq)]
@@ -167,7 +174,7 @@ impl<T> Shared<T> {
 
 type Answer<T> = (Ticket, JobAnswer<T>);
 
-/// A pool of 2 to 4 threads, each with its own ExifTool process (module comment).
+/// A pool of 2 to 4 threads, each with its own backend instance.
 pub struct WritePool<T: Send + 'static> {
     shared: Arc<Shared<T>>,
     answers_tx: Sender<Answer<T>>,
@@ -189,17 +196,24 @@ impl<T: Send + 'static> fmt::Debug for WritePool<T> {
 
 impl<T: Send + 'static> WritePool<T> {
     /// Starts a pool of `n` threads (clamped to 2..=4) using the ExifTool given by
-    /// [`exiftool_program`], as [`MetadataWorker::start`](crate::MetadataWorker::start) does.
+    /// [`exiftool_program`](crate::exiftool_program), as
+    /// [`MetadataWorker::start`](crate::MetadataWorker::start) does.
     pub fn start(n: usize) -> Result<Self> {
-        Self::start_with(&exiftool_program(), &[], n)
+        Self::start_with_backend(Arc::new(ExifToolFactory::shipped()), n)
     }
 
     /// Starts a pool of `n` threads (clamped to 2..=4) using an explicit ExifTool program and
     /// leading arguments. The processes start when their threads first need them. A thread that
     /// cannot be spawned is an error; the threads already spawned are ended first.
     pub fn start_with(program: &str, pre_args: &[&str], n: usize) -> Result<Self> {
+        Self::start_with_backend(Arc::new(ExifToolFactory::new(program, pre_args)), n)
+    }
+
+    /// Starts a pool of `n` threads (clamped to 2..=4). Each thread starts a backend from the
+    /// factory when it first needs one. If a thread cannot be spawned, the previous ones end first.
+    pub fn start_with_backend(factory: Arc<dyn BackendFactory>, n: usize) -> Result<Self> {
         #[cfg(test)]
-        tests::fail_start_if_asked(pre_args)?;
+        factory.fails_pool_start()?;
         let processes = n.clamp(MIN_PROCESSES, MAX_PROCESSES);
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
@@ -222,11 +236,10 @@ impl<T: Send + 'static> WritePool<T> {
         for index in 0..processes {
             let shared = Arc::clone(&pool.shared);
             let answers = pool.answers_tx.clone();
-            let program = program.to_string();
-            let pre_args: Vec<String> = pre_args.iter().map(|arg| (*arg).to_string()).collect();
+            let factory = Arc::clone(&factory);
             let thread = std::thread::Builder::new()
                 .name(format!("pw-metadata-write-{}", index + 1))
-                .spawn(move || work(&program, &pre_args, &shared, &answers))?;
+                .spawn(move || work(factory.as_ref(), &shared, &answers))?;
             // On an error above, `pool` is dropped: the threads spawned so far are ended.
             pool.threads.push(thread);
         }
@@ -330,9 +343,8 @@ fn next_job<T>(queue: &mut Queue<T>) -> Option<Pending<T>> {
     Some(pending)
 }
 
-/// One pool thread: takes jobs until the pool stops, with its own ExifTool process.
-fn work<T>(program: &str, pre_args: &[String], shared: &Shared<T>, answers: &Sender<Answer<T>>) {
-    let pre_args: Vec<&str> = pre_args.iter().map(String::as_str).collect();
+/// One pool thread: takes jobs until the pool stops, with its own backend instance.
+fn work<T>(factory: &dyn BackendFactory, shared: &Shared<T>, answers: &Sender<Answer<T>>) {
     let mut running: Option<Running> = None;
     loop {
         let pending = {
@@ -351,7 +363,7 @@ fn work<T>(program: &str, pre_args: &[String], shared: &Shared<T>, answers: &Sen
             }
         };
         let Pending { ticket, key, job } = pending;
-        let answer = run_job(program, &pre_args, &mut running, job);
+        let answer = run_job(factory, &mut running, job);
         // The answer first, then the key: a later job with the key starts after this answer.
         let _ = answers.send((ticket, answer));
         shared.lock().running.remove(&key);
@@ -361,13 +373,12 @@ fn work<T>(program: &str, pre_args: &[String], shared: &Shared<T>, answers: &Sen
 
 /// Runs `job` with the thread's process, starting one if there is none.
 fn run_job<T>(
-    program: &str,
-    pre_args: &[&str],
+    factory: &dyn BackendFactory,
     running: &mut Option<Running>,
     job: Job<T>,
 ) -> JobAnswer<T> {
     if running.is_none() {
-        match start_tool(program, pre_args, None) {
+        match start_backend(factory, None) {
             Ok(process) => *running = Some(process),
             Err(error) => return JobAnswer::StartFailed(error),
         }
@@ -378,8 +389,7 @@ fn run_job<T>(
     if !process.may_write {
         return JobAnswer::TooOld(process.version.clone());
     }
-    let tool = &mut process.tool;
-    match catch_unwind(AssertUnwindSafe(move || job(tool))) {
+    match catch_unwind(AssertUnwindSafe(|| job(&mut *process.tool))) {
         Ok(value) => {
             if running
                 .as_ref()
@@ -415,7 +425,8 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_support::{EXIT_MARKER, SLOW_MARKER, fake_exiftool};
+    use crate::test_support::{EXIT_MARKER, FakeFactory, SLOW_MARKER, fake_exiftool};
+    use std::sync::Barrier;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::ThreadId;
     use std::time::Instant;
@@ -424,7 +435,7 @@ pub(crate) mod tests {
     /// exists (T266: a failed pool start, which only a failed thread spawn gives otherwise).
     pub(crate) const FAIL_START_WHILE: &str = "pw-test-pool-start-fails-while=";
 
-    pub(super) fn fail_start_if_asked(pre_args: &[&str]) -> Result<()> {
+    pub(crate) fn fail_start_if_asked(pre_args: &[&str]) -> Result<()> {
         let asked = pre_args
             .iter()
             .find_map(|arg| arg.strip_prefix(FAIL_START_WHILE));
@@ -462,10 +473,15 @@ pub(crate) mod tests {
     /// A job that runs one fake command naming `file` and gives back `name`.
     fn command(file: &str, name: &'static str) -> Job<std::result::Result<&'static str, String>> {
         let file = file.to_string();
-        Box::new(move |tool: &mut ExifTool| {
-            tool.execute(&[file])
-                .map(|_| name)
-                .map_err(|error| error.to_string())
+        Box::new(move |tool: &mut dyn MetadataBackend| {
+            let result = tool.read_camera_data(Path::new(&file));
+            if tool.is_broken() {
+                Err(result
+                    .expect_err("a broken fake should return an error")
+                    .to_string())
+            } else {
+                Ok(name)
+            }
         })
     }
 
@@ -475,6 +491,108 @@ pub(crate) mod tests {
 
     fn slow(name: &str) -> String {
         format!("C:/photos/{name}-{SLOW_MARKER}.jpg")
+    }
+
+    #[test]
+    fn a_factory_starts_one_backend_for_each_busy_thread() {
+        let factory = FakeFactory::new(Ok(MIN_EXIFTOOL_VERSION));
+        let starts = factory.starts();
+        let log = factory.log();
+        let mut pool = WritePool::start_with_backend(Arc::new(factory), 2).unwrap();
+        assert_eq!(starts.load(Ordering::Relaxed), 0);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let (ready, arrivals) = mpsc::channel();
+        let mut releases = Vec::new();
+        let mut expected = Vec::new();
+        for file in ["first.jpg", "second.jpg"] {
+            let barrier = Arc::clone(&barrier);
+            let ready = ready.clone();
+            let (release, proceed) = mpsc::channel();
+            releases.push(release);
+            let ticket = pool.submit(
+                key(file),
+                Box::new(move |tool| {
+                    ready.send(()).unwrap();
+                    // Enter the barrier only once both jobs are running, so a scheduling
+                    // regression can fail the test without blocking the pool's shutdown.
+                    proceed.recv().unwrap();
+                    barrier.wait();
+                    tool.read_focus_point(Path::new(file)).unwrap();
+                    file
+                }),
+            );
+            expected.push((ticket, JobAnswer::Done(file)));
+        }
+        for _ in 0..2 {
+            arrivals
+                .recv_timeout(LIMIT)
+                .expect("both jobs should start");
+        }
+        for release in releases {
+            release.send(()).unwrap();
+        }
+
+        let mut got = answers(&mut pool, 2);
+        got.sort_by_key(|(ticket, _)| *ticket);
+        assert_eq!(got, expected);
+        assert_eq!(starts.load(Ordering::Relaxed), 2);
+        let mut calls = log.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(
+            calls,
+            ["read_focus_point first.jpg", "read_focus_point second.jpg"]
+        );
+    }
+
+    #[test]
+    fn an_old_backend_answers_too_old_without_running_the_job() {
+        let version = ToolVersion {
+            major: 13,
+            minor: 0,
+        };
+        let factory = FakeFactory::new(Ok(version));
+        let log = factory.log();
+        let mut pool = WritePool::start_with_backend(Arc::new(factory), 2).unwrap();
+        let image = Path::new("first.jpg");
+        let ticket = pool.submit(
+            write_key(image),
+            Box::new(move |tool| tool.read_focus_point(image).unwrap()),
+        );
+        assert_eq!(answer(&mut pool), (ticket, JobAnswer::TooOld(Ok(version))));
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_next_job_on_a_thread_retries_a_failed_backend_start() {
+        let factory = FakeFactory::new(Ok(MIN_EXIFTOOL_VERSION)).with_start_error("start failed");
+        let starts = factory.starts();
+        let mut running = None;
+        // The same slot is used by successive jobs on one pool thread.
+        for _ in 0..2 {
+            assert_eq!(
+                run_job(&factory, &mut running, Box::new(|_| ())),
+                JobAnswer::StartFailed("I/O error: start failed".to_string()),
+            );
+            assert!(running.is_none());
+        }
+        assert_eq!(starts.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_next_job_on_a_thread_replaces_a_broken_backend() {
+        let factory = FakeFactory::new(Ok(MIN_EXIFTOOL_VERSION)).with_broken_after(1);
+        let starts = factory.starts();
+        let mut running = None;
+        for count in 1..=2 {
+            let job = Box::new(|tool: &mut dyn MetadataBackend| {
+                assert!(!tool.is_broken());
+                tool.read_focus_point(Path::new("first.jpg")).unwrap()
+            });
+            assert_eq!(run_job(&factory, &mut running, job), JobAnswer::Done(None));
+            assert!(running.is_none(), "the broken backend should be dropped");
+            assert_eq!(starts.load(Ordering::Relaxed), count);
+        }
     }
 
     #[test]
@@ -505,9 +623,9 @@ pub(crate) mod tests {
         let spans: Arc<Mutex<Vec<Span>>> = Arc::default();
         let job = |file: String, name: &'static str| -> Job<&'static str> {
             let spans = Arc::clone(&spans);
-            Box::new(move |tool: &mut ExifTool| {
+            Box::new(move |tool: &mut dyn MetadataBackend| {
                 let start = Instant::now();
-                let _ = tool.execute(&[file]);
+                let _ = tool.read_camera_data(Path::new(&file));
                 spans
                     .lock()
                     .expect("the spans")
@@ -547,8 +665,9 @@ pub(crate) mod tests {
         // Keeps one thread busy while the other's process breaks.
         let busy = pool.submit(key("C:/photos/busy.jpg"), command(&slow("busy"), "busy"));
         let breaking: Job<std::result::Result<&'static str, String>> =
-            Box::new(|tool: &mut ExifTool| {
-                let result = tool.execute(&[format!("C:/photos/{EXIT_MARKER}.jpg")]);
+            Box::new(|tool: &mut dyn MetadataBackend| {
+                let result =
+                    tool.read_camera_data(Path::new(&format!("C:/photos/{EXIT_MARKER}.jpg")));
                 assert!(tool.is_broken(), "the fake should have exited: {result:?}");
                 Err("broken".to_string())
             });
@@ -593,7 +712,7 @@ pub(crate) mod tests {
             let flag = Arc::clone(&ran);
             let ticket = pool.submit(
                 key("C:/photos/a.jpg"),
-                Box::new(move |_tool: &mut ExifTool| flag.store(true, Ordering::SeqCst)),
+                Box::new(move |_tool: &mut dyn MetadataBackend| flag.store(true, Ordering::SeqCst)),
             );
             assert_eq!(answer(&mut pool), (ticket, JobAnswer::TooOld(expected)));
         }
@@ -611,7 +730,10 @@ pub(crate) mod tests {
         ));
         let mut pool: WritePool<()> =
             WritePool::start_with(&program.to_string_lossy(), &[], 2).expect("the pool");
-        let ticket = pool.submit(key("C:/photos/a.jpg"), Box::new(|_tool: &mut ExifTool| ()));
+        let ticket = pool.submit(
+            key("C:/photos/a.jpg"),
+            Box::new(|_tool: &mut dyn MetadataBackend| ()),
+        );
         match answer(&mut pool) {
             (got, JobAnswer::StartFailed(error)) => {
                 assert_eq!(got, ticket);
@@ -628,7 +750,7 @@ pub(crate) mod tests {
         let noted = Arc::clone(&panicked);
         let ticket = pool.submit(
             key("C:/photos/a.jpg"),
-            Box::new(move |_tool: &mut ExifTool| -> ThreadId {
+            Box::new(move |_tool: &mut dyn MetadataBackend| -> ThreadId {
                 *noted.lock().expect("the thread") = Some(std::thread::current().id());
                 panic!("the test job panics");
             }),
@@ -646,7 +768,7 @@ pub(crate) mod tests {
             .expect("the job noted its thread");
         // Two jobs at once, so each of the two threads takes one.
         let sleeper = || -> Job<ThreadId> {
-            Box::new(|_tool: &mut ExifTool| {
+            Box::new(|_tool: &mut dyn MetadataBackend| {
                 std::thread::sleep(Duration::from_millis(300));
                 std::thread::current().id()
             })
@@ -677,7 +799,7 @@ pub(crate) mod tests {
         let job = |number: usize| -> Job<usize> {
             let started = Arc::clone(started);
             let finished = Arc::clone(finished);
-            Box::new(move |_tool: &mut ExifTool| {
+            Box::new(move |_tool: &mut dyn MetadataBackend| {
                 started.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(ms));
                 finished.fetch_add(1, Ordering::SeqCst);

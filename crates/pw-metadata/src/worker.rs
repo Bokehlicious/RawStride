@@ -11,38 +11,42 @@
 //! has been sent.
 //!
 //! A rating is written through the write plan and the safe write (ADR 0007 §9, §15; T91):
-//! [`ExifTool::write_rating_safely`] with the [`WriteSetup`] given at the start. Without a setup
-//! (the program could not open its write journal) every rating write fails with
-//! [`WriteError::NoJournal`] and nothing is written; reading ratings works either way.
+//! [`ExifTool::write_rating_safely`](crate::ExifTool::write_rating_safely) with the [`WriteSetup`]
+//! given at the start. Without a setup (the program could not open its write journal), every
+//! rating write fails with [`WriteError::NoJournal`] and nothing is written; reading ratings works
+//! either way.
 //!
 //! The ExifTool version (ADR 0007 §11, D9; T94): the worker thread starts ExifTool at once and
-//! asks [`ExifTool::version`] each time it starts a process. The first result is kept for
-//! [`MetadataWorker::exiftool_version`]. While the running process is older than
+//! asks [`ExifTool::version`](crate::ExifTool::version) each time it starts a process. The first
+//! result is kept for [`MetadataWorker::exiftool_version`]. While the running process is older than
 //! [`MIN_EXIFTOOL_VERSION`] or its version could not be read, every rating write fails with
 //! [`WriteError::ExifToolTooOld`] and nothing is written; reading ratings works as before.
 //!
 //! All metadata, edits and options (ADR 0007 I10e; T98):
 //! - [`MetadataWorker::read_metadata`] reads and reconciles all metadata of one image
-//!   ([`ExifTool::read_metadata`]) and answers with [`Event::MetadataRead`].
+//!   ([`ExifTool::read_metadata`](crate::ExifTool::read_metadata)) and answers with
+//!   [`Event::MetadataRead`].
 //! - [`MetadataWorker::read_filter_values`] reads the reconciled filter values for many images.
 //! - [`MetadataWorker::read_focus_point`] reads the camera's focus point (ADR 0027 W9a).
 //! - [`MetadataWorker::read_camera_data`] reads the grouped tags of one image file (ADR 0023 A1).
 //! - [`MetadataWorker::write_edits`] writes the editor's edits through
-//!   [`ExifTool::write_edits_safely`] and answers with [`Event::EditsWritten`]. It fails as a
-//!   rating write does: [`WriteError::NoJournal`] without a setup, [`WriteError::ExifToolTooOld`]
-//!   with a too old ExifTool.
+//!   [`ExifTool::write_edits_safely`](crate::ExifTool::write_edits_safely) and answers with
+//!   [`Event::EditsWritten`]. It fails as a rating write does: [`WriteError::NoJournal`] without a
+//!   setup, [`WriteError::ExifToolTooOld`] with a too old ExifTool.
 //! - [`MetadataWorker::apply_template`] applies a [`TemplateFile`] through
-//!   [`ExifTool::apply_template_file_safely`] (ADR 0017 U13-Q8, U13-Q27; T299) and answers with
-//!   the same [`Event::EditsWritten`] and [`EditReport`], so a batch can take both kinds. It is a
-//!   write like the edits: in the same queue and pool, one image's writes in order, with the
-//!   current options, and it fails as an edit write does.
+//!   [`ExifTool::apply_template_file_safely`](crate::ExifTool::apply_template_file_safely)
+//!   (ADR 0017 U13-Q8, U13-Q27; T299) and answers with the same [`Event::EditsWritten`] and
+//!   [`EditReport`], so a batch can take both kinds. It is a write like the edits: in the same
+//!   queue and pool, one image's writes in order, with the current options, and it fails as an
+//!   edit write does.
 //! - [`MetadataWorker::write_orientation`] writes an Exif orientation through
-//!   [`ExifTool::write_orientation_safely`] in the same queue as the ratings (ADR 0024 §2.5) and
-//!   answers with [`Event::OrientationWritten`]; it fails as a rating write does.
+//!   [`ExifTool::write_orientation_safely`](crate::ExifTool::write_orientation_safely) in the same
+//!   queue as the ratings (ADR 0024 §2.5) and answers with [`Event::OrientationWritten`]; it fails
+//!   as a rating write does.
 //! - [`MetadataWorker::write_capture_time`] corrects the capture time through
-//!   [`ExifTool::write_capture_time_safely`] in the same queue and pool (ADR 0020 C3-Q13), with the
-//!   current options, and answers with [`Event::CaptureTimeWritten`]; it fails as a rating write
-//!   does.
+//!   [`ExifTool::write_capture_time_safely`](crate::ExifTool::write_capture_time_safely) in the
+//!   same queue and pool (ADR 0020 C3-Q13), with the current options, and answers with
+//!   [`Event::CaptureTimeWritten`]; it fails as a rating write does.
 //! - [`MetadataWorker::set_options`] changes the [`EditOptions`] without an event. The worker
 //!   starts with the setup's options (the default without a setup); every request queued after
 //!   `set_options` uses the new options for rating writes, capture time writes, edits, template
@@ -85,6 +89,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::backend::MetadataBackend;
 use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
 use crate::edit::{Edit, EditOptions, EditReport};
 use crate::exiftool::{ToolVersion, exiftool_program};
@@ -97,7 +102,7 @@ use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_tool, write_key,
 };
-use crate::{CameraData, ExifTool, FilterValues, FocusPoint, Rating, Result, WriteError};
+use crate::{CameraData, FilterValues, FocusPoint, Rating, Result, WriteError};
 
 const REQUEST_CAPACITY: usize = 8;
 
@@ -112,7 +117,7 @@ const ANSWER_POLL: Duration = Duration::from_millis(5);
 pub const NO_JOURNAL: &str = "the write journal could not be opened";
 
 /// The text of [`WriteError::ExifToolTooOld`]: a write while the running ExifTool is older than
-/// [`MIN_EXIFTOOL_VERSION`] or its version could not be read (D9).
+/// [`MIN_EXIFTOOL_VERSION`](crate::MIN_EXIFTOOL_VERSION) or its version could not be read (D9).
 pub const EXIFTOOL_TOO_OLD: &str = "ExifTool is older than 13.64";
 
 /// What a rating write needs (T91): the app's write journal, its image checks and the edit
@@ -458,8 +463,9 @@ impl MetadataWorker {
     }
 
     /// Queues a correction of the capture time without blocking (ADR 0020 C3-Q13, T382), run with
-    /// [`ExifTool::write_capture_time_safely`] and the current options, and answered with
-    /// [`Event::CaptureTimeWritten`]. Writes of one image run in request order.
+    /// [`ExifTool::write_capture_time_safely`](crate::ExifTool::write_capture_time_safely) and the
+    /// current options, and answered with [`Event::CaptureTimeWritten`]. Writes of one image run in
+    /// request order.
     pub fn write_capture_time(
         &mut self,
         path: PathBuf,
@@ -513,9 +519,10 @@ impl MetadataWorker {
     }
 
     /// Queues a safe write of the metadata template `template` to `path` without blocking
-    /// (ADR 0017 U13-Q8, U13-Q27; T299), run with [`ExifTool::apply_template_file_safely`] and the
-    /// current options, and answered with [`Event::EditsWritten`] as an edit write is. Writes of
-    /// one image run in request order.
+    /// (ADR 0017 U13-Q8, U13-Q27; T299), run with
+    /// [`ExifTool::apply_template_file_safely`](crate::ExifTool::apply_template_file_safely) and
+    /// the current options, and answered with [`Event::EditsWritten`] as an edit write is.
+    /// Writes of one image run in request order.
     pub fn apply_template(
         &mut self,
         path: PathBuf,
@@ -835,7 +842,7 @@ fn run_pooled(
                 let write_options = options;
                 let ticket = pool.submit(
                     key,
-                    Box::new(move |tool: &mut ExifTool| {
+                    Box::new(move |tool: &mut dyn MetadataBackend| {
                         write.run(tool, &*checks, &journal, &write_options)
                     }),
                 );
@@ -1021,7 +1028,7 @@ impl Write {
     /// Runs the write's safe write with `tool` and gives its event.
     fn run(
         self,
-        tool: &mut ExifTool,
+        tool: &mut dyn MetadataBackend,
         checks: &dyn ImageCheck,
         journal: &Journal,
         options: &EditOptions,
@@ -1307,9 +1314,12 @@ fn handle_write(
     match (setup, running) {
         (None, _) => write.failed(WriteError::NoJournal),
         (Some(_), Some(running)) if !running.may_write => write.failed(WriteError::ExifToolTooOld),
-        (Some(setup), Some(running)) => {
-            write.run(&mut running.tool, &*setup.checks, &setup.journal, options)
-        }
+        (Some(setup), Some(running)) => write.run(
+            running.tool.as_mut(),
+            &*setup.checks,
+            &setup.journal,
+            options,
+        ),
         (Some(_), None) => write.failed(WriteError::Other(unavailable())),
     }
 }
@@ -3180,6 +3190,7 @@ mod tests {
     mod real_exiftool {
         use super::*;
         use crate::DateCreatedChange;
+        use crate::ExifTool;
         use crate::MIN_EXIFTOOL_VERSION;
         use crate::iim::Fallback;
         use crate::reconcile::FileKind;

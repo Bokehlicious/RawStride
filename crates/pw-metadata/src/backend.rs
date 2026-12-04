@@ -86,6 +86,11 @@ pub trait MetadataBackend: Send {
 pub trait BackendFactory: Send + Sync {
     /// Starts one instance (today one ExifTool process).
     fn start(&self) -> Result<Box<dyn MetadataBackend>>;
+
+    #[cfg(test)]
+    fn fails_pool_start(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Starts ExifTool with the selected program and leading arguments.
@@ -117,6 +122,12 @@ impl BackendFactory for ExifToolFactory {
     fn start(&self) -> Result<Box<dyn MetadataBackend>> {
         let pre_args: Vec<_> = self.pre_args.iter().map(String::as_str).collect();
         Ok(Box::new(ExifTool::start_with(&self.program, &pre_args)?))
+    }
+
+    #[cfg(test)]
+    fn fails_pool_start(&self) -> Result<()> {
+        let pre_args: Vec<_> = self.pre_args.iter().map(String::as_str).collect();
+        crate::write_pool::tests::fail_start_if_asked(&pre_args)
     }
 }
 
