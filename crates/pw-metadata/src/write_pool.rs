@@ -54,15 +54,6 @@ pub(crate) struct Running {
     pub(crate) version: VersionResult,
 }
 
-/// Starts the worker's own ExifTool process and asks its version.
-pub(crate) fn start_tool(
-    program: &str,
-    pre_args: &[&str],
-    first: Option<&OnceLock<VersionResult>>,
-) -> std::result::Result<Running, String> {
-    start_backend(&ExifToolFactory::new(program, pre_args), first)
-}
-
 /// Starts a backend and asks its version. With `first`, the first result (the version, the version
 /// error or the start error) is kept there. A process that broke while answering is dropped and
 /// its error returned, so the next request starts a new one.

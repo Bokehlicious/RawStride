@@ -1,4 +1,4 @@
-# T429. ADR 0032 H1e: the import over the backend — Blocked: waits for T428
+# T429. ADR 0032 H1e: the import over the backend — Open
 
 - **Why:** the import worker writes a template to each copied image with ExifTool, which it
   starts itself from a program name (`import_worker.rs`: `WriteContext`, `ExifToolProgram`,
@@ -83,3 +83,4 @@
 | 2026-12-03 | Blocked | Added; waits for T428 |
 | 2026-12-03 | Blocked | Cold read: doable with the named files; line numbers match; only `main.rs` calls a constructor outside the tests; every trait type is public, so a fake in `pw-loupe` works; T427's `cfg(test)` method is not seen. Fixed: the tests' setup that builds `WriteContext` and `IptcRuntime` named as part of the task (point 8), the `use` lines (point 7), the fake's `read_metadata_many` and constructible types, the second import needs new images |
 | 2026-12-03 | Blocked | Chain review (in T425's log): the known-limits item's removal at Done and the program found once by the factory (accepted) named |
+| 2026-12-04 | Open | T428 Done; cold read and chain review are in the log above |

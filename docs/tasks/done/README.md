@@ -434,3 +434,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T425](T425-golden-files-for-the-metadata-seam.md) | ADR 0032 H1a: golden files for the metadata seam |
 | [T426](T426-the-metadata-backend-trait.md) | ADR 0032 H1b: the `MetadataBackend` trait |
 | [T427](T427-the-write-pool-over-the-backend.md) | ADR 0032 H1c: the write pool over the backend |
+| [T428](T428-the-metadata-worker-over-the-backend.md) | ADR 0032 H1d: the metadata worker over the backend |

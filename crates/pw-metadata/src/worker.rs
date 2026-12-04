@@ -1,4 +1,8 @@
-//! A background thread that owns the ExifTool process and runs metadata requests.
+//! A background thread that owns a metadata backend and runs metadata requests.
+//!
+//! [`MetadataWorker::start_with_backend`] supplies the [`BackendFactory`] for the worker's own
+//! instance and the write pool's instances (ADR 0032 Q-E2). The ExifTool constructors select an
+//! [`ExifToolFactory`].
 //!
 //! Several write processes (ADR 0007 §9.6 point 2, Q18; T266): [`WriteSetup::write_processes`]
 //! is the number of ExifTool processes that write (1..=4). With 1 the worker thread runs every
@@ -89,10 +93,10 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::backend::MetadataBackend;
+use crate::backend::{BackendFactory, ExifToolFactory, MetadataBackend};
 use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
 use crate::edit::{Edit, EditOptions, EditReport};
-use crate::exiftool::{ToolVersion, exiftool_program};
+use crate::exiftool::ToolVersion;
 use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
@@ -100,7 +104,7 @@ use crate::relocate::{self, Moved};
 use crate::safe_write::ImageCheck;
 use crate::template_file::TemplateFile;
 use crate::write_pool::{
-    JobAnswer, Running, Ticket, VersionResult, WritePool, start_tool, write_key,
+    JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
 };
 use crate::{CameraData, FilterValues, FocusPoint, Rating, Result, WriteError};
 
@@ -367,19 +371,26 @@ pub struct MetadataWorker {
 }
 
 impl MetadataWorker {
-    /// Starts a worker using the ExifTool given by [`exiftool_program`]: the copy in the program
-    /// folder, or `exiftool` from PATH. `setup` is `None` when the write journal could not be
-    /// opened; rating writes then fail with [`WriteError::NoJournal`].
+    /// Starts a worker with [`ExifToolFactory::shipped`], using the program selected by
+    /// [`exiftool_program`](crate::exiftool_program).
     pub fn start(setup: Option<WriteSetup>) -> Result<Self> {
-        Self::start_with(&exiftool_program(), &[], setup)
+        Self::start_with_backend(Arc::new(ExifToolFactory::shipped()), setup)
     }
 
-    /// Starts a worker using an explicit ExifTool program and leading arguments.
+    /// Starts a worker with an [`ExifToolFactory`] for the given program and leading arguments.
     pub fn start_with(program: &str, pre_args: &[&str], setup: Option<WriteSetup>) -> Result<Self> {
+        Self::start_with_backend(Arc::new(ExifToolFactory::new(program, pre_args)), setup)
+    }
+
+    /// Starts a worker using one factory for its own backend and the write pool.
+    /// `setup` is `None` when the write journal could not be opened; rating writes then fail
+    /// with [`WriteError::NoJournal`].
+    pub fn start_with_backend(
+        factory: Arc<dyn BackendFactory>,
+        setup: Option<WriteSetup>,
+    ) -> Result<Self> {
         let (request_tx, request_rx) = mpsc::sync_channel(REQUEST_CAPACITY);
         let (event_tx, event_rx) = mpsc::sync_channel(REQUEST_CAPACITY);
-        let program = program.to_string();
-        let pre_args: Vec<String> = pre_args.iter().map(|arg| (*arg).to_string()).collect();
         let version = Arc::new(OnceLock::new());
         let first_version = Arc::clone(&version);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -388,8 +399,7 @@ impl MetadataWorker {
             .name("pw-metadata".into())
             .spawn(move || {
                 run(
-                    &program,
-                    &pre_args,
+                    factory,
                     setup.as_ref(),
                     &first_version,
                     &request_rx,
@@ -654,18 +664,16 @@ impl Drop for MetadataWorker {
     }
 }
 
-/// The worker thread's own ExifTool process (T266: kept apart from the pool's).
+/// The worker thread's own backend instance (T266: kept apart from the pool's).
 struct OwnProcess<'a> {
-    program: &'a str,
-    pre_args: Vec<&'a str>,
+    factory: Arc<dyn BackendFactory>,
     first_version: &'a OnceLock<VersionResult>,
-    exiftool: Option<Running>,
+    running: Option<Running>,
 }
 
 impl OwnProcess<'_> {
-    /// Runs `request` with the worker thread's process, as the worker always has: the process is
-    /// started again when needed, so a missing or crashed ExifTool is retried with each request,
-    /// and a broken one is dropped after the request.
+    /// Runs `request` with the worker thread's backend. A failed start is retried with the next
+    /// request, and a broken instance is dropped after the request.
     fn handle(
         &mut self,
         setup: Option<&WriteSetup>,
@@ -673,20 +681,20 @@ impl OwnProcess<'_> {
         request: Request,
     ) -> Event {
         let mut start_error = None;
-        if self.exiftool.is_none() {
-            match start_tool(self.program, &self.pre_args, Some(self.first_version)) {
-                Ok(running) => self.exiftool = Some(running),
+        if self.running.is_none() {
+            match start_backend(self.factory.as_ref(), Some(self.first_version)) {
+                Ok(running) => self.running = Some(running),
                 Err(error) => start_error = Some(error),
             }
         }
-        let event = handle(self.exiftool.as_mut(), start_error, setup, options, request);
+        let event = handle(self.running.as_mut(), start_error, setup, options, request);
         // A broken process cannot be trusted with another command; dropping it shuts it down.
         if self
-            .exiftool
+            .running
             .as_ref()
             .is_some_and(|running| running.tool.is_broken())
         {
-            self.exiftool = None;
+            self.running = None;
         }
         event
     }
@@ -694,23 +702,20 @@ impl OwnProcess<'_> {
 
 /// The worker loop: runs until the request sender is dropped or the event receiver is gone.
 fn run(
-    program: &str,
-    pre_args: &[String],
+    factory: Arc<dyn BackendFactory>,
     setup: Option<&WriteSetup>,
     first_version: &OnceLock<VersionResult>,
     requests: &Receiver<Command>,
     events: &SyncSender<Event>,
     stopped: &AtomicBool,
 ) {
-    let pre_args: Vec<&str> = pre_args.iter().map(String::as_str).collect();
     // Start at once, so the version is known before the first request (T94). A failed start is
     // tried again with the next request.
-    let exiftool = start_tool(program, &pre_args, Some(first_version)).ok();
+    let running = start_backend(factory.as_ref(), Some(first_version)).ok();
     let mut own = OwnProcess {
-        program,
-        pre_args,
+        factory,
         first_version,
-        exiftool,
+        running,
     };
     // Without a setup there is no pool: writes answer `NoJournal` (T266).
     let processes = setup.map_or(1, |setup| {
@@ -820,7 +825,7 @@ fn run_pooled(
                     continue;
                 }
                 if pool.is_none() {
-                    match WritePool::start_with(own.program, &own.pre_args, processes) {
+                    match WritePool::start_with_backend(Arc::clone(&own.factory), processes) {
                         Ok(started) => pool = Some(started),
                         Err(error) => {
                             // Tried again with the next write.
@@ -1432,7 +1437,7 @@ fn delete_image(
 mod tests {
     use super::*;
     use crate::safe_write::NoImageCheck;
-    use crate::test_support::{fake_args, fake_exiftool};
+    use crate::test_support::{FakeFactory, fake_args, fake_exiftool};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -2016,6 +2021,126 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_factory_supplies_the_worker_and_its_write_pool() {
+        let journal = TempDir::new("backend-factory-journal");
+        let path = journal.path().join("photo.jpg");
+        let version = ToolVersion {
+            major: 13,
+            minor: 64,
+        };
+        for (processes, expected_starts) in [(1, 1), (4, 2)] {
+            let factory = FakeFactory::new(Ok(version));
+            let starts = factory.starts();
+            let log = factory.log();
+            let mut setup = test_setup(journal.path());
+            setup.write_processes = processes;
+            let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), Some(setup))
+                .expect("worker should start");
+            assert_eq!(
+                wait_for_version(&worker, Duration::from_secs(10)),
+                Some(Ok(version)),
+            );
+            assert_eq!(starts.load(Ordering::Relaxed), 1);
+
+            let id = worker.read_ratings(vec![path.clone()]).unwrap();
+            let Event::RatingsRead {
+                id: event_id,
+                result,
+                orientations,
+                capture_times,
+                preserved_names,
+            } = next_event(&worker)
+            else {
+                panic!("expected a RatingsRead event");
+            };
+            assert_eq!(event_id, id);
+            assert_eq!(result, Ok(HashMap::new()));
+            assert!(orientations.is_empty());
+            assert!(capture_times.is_empty());
+            assert!(preserved_names.is_empty());
+
+            assert_eq!(
+                write_result(&mut worker, &path),
+                Err(WriteError::Other(
+                    "ExifTool: fake backend: write_rating_safely".into(),
+                )),
+            );
+            assert_eq!(
+                starts.load(Ordering::Relaxed),
+                expected_starts,
+                "{processes} processes"
+            );
+            assert_eq!(
+                log.lock().unwrap().as_slice(),
+                [
+                    "read_folder_values photo.jpg",
+                    "write_rating_safely photo.jpg",
+                ],
+            );
+            assert_eq!(worker.exiftool_version(), Some(Ok(version)));
+        }
+    }
+
+    #[test]
+    fn an_old_backend_refuses_writes_but_the_worker_still_reads() {
+        let journal = TempDir::new("backend-factory-old-journal");
+        let path = journal.path().join("photo.jpg");
+        let version = ToolVersion {
+            major: 13,
+            minor: 0,
+        };
+        for processes in [1, 4] {
+            let factory = FakeFactory::new(Ok(version));
+            let log = factory.log();
+            let mut setup = test_setup(journal.path());
+            setup.write_processes = processes;
+            let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), Some(setup))
+                .expect("worker should start");
+            assert_eq!(
+                wait_for_version(&worker, Duration::from_secs(10)),
+                Some(Ok(version)),
+            );
+            assert_eq!(
+                write_result(&mut worker, &path),
+                Err(WriteError::ExifToolTooOld),
+            );
+            assert_eq!(
+                read_result(&mut worker, std::slice::from_ref(&path)),
+                Ok(HashMap::new()),
+            );
+            assert_eq!(
+                log.lock().unwrap().as_slice(),
+                ["read_folder_values photo.jpg"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_retries_a_failed_backend_start_and_reports_the_error() {
+        let factory = FakeFactory::new(Ok(ToolVersion {
+            major: 13,
+            minor: 64,
+        }))
+        .with_start_error("text");
+        let starts = factory.starts();
+        let log = factory.log();
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None)
+            .expect("worker should start");
+        assert_eq!(
+            wait_for_version(&worker, Duration::from_secs(10)),
+            Some(Err("I/O error: text".into())),
+        );
+        assert_eq!(starts.load(Ordering::Relaxed), 1);
+
+        assert_eq!(
+            read_result(&mut worker, &[PathBuf::from("photo.jpg")]),
+            Err("I/O error: text".into()),
+        );
+        assert_eq!(starts.load(Ordering::Relaxed), 2);
+        assert!(log.lock().unwrap().is_empty());
     }
 
     /// A worker with a fake ExifTool that answers `-ver` with `answer`, and a journal in `journal`.

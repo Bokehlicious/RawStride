@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T428](T428-the-metadata-worker-over-the-backend.md) | ADR 0032 H1d: the metadata worker over the backend | Open | Opus |
-| [T429](T429-the-import-over-the-backend.md) | ADR 0032 H1e: the import over the backend | Blocked: waits for T428 | Opus |
+| [T429](T429-the-import-over-the-backend.md) | ADR 0032 H1e: the import over the backend | Open | Opus |
 | [T430](T430-the-shell-chooses-the-backend.md) | ADR 0032 H1f: the shell chooses the backend in one place | Blocked: waits for T429 | Sonnet |
 
 ## Writing a task (owner and reviewer)
