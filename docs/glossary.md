@@ -127,7 +127,8 @@ Every other property already uses IPTC's English name in both languages.
 |---|---|---|
 | Arkiv, Redigera, Bild, Visa | File, Edit, Image, View | menu titles (Windows convention) |
 | Öppna mapp… / Importera… / Stäng flik / Inställningar… / Avsluta | Open Folder… / Import… / Close Tab / Settings… / Exit | |
-| – | Help; About RawStride… | the fifth menu and its one item, which opens the window "About RawStride" (ADR 0031 RL-Q9); added by T225 |
+| – | Help; About RawStride… | the fifth menu and its last item, which opens the window "About RawStride" (ADR 0031 RL-Q9); added by T225 |
+| – | Check for Updates…; Check for updates at startup; Release Page | the Help menu's first item and its window, the General page's setting (off), and the link in the window and in the status bar's line "RawStride {version} is available." (ADR 0031 UC-Q2, UC-Q7); added by T432 |
 | Nästa flik / Föregående flik | Next Tab / Previous Tab | |
 | – | Search | the command bar's search box's hint text and the key action Ctrl+F (ADR 0022 S3-Q1, S3-Q2); added by T342. Also the hint of the All Camera Data section's search box (ADR 0023 A2-Q2), added by T370. |
 | – | Filter… | the View ▸ Filter menu item and the key action Ctrl+Shift+F (ADR 0022 S4-Q2), added by T344 |

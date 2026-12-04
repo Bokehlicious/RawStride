@@ -544,6 +544,16 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
+## The check for a new version (ADR 0031 §9)
+
+- *The notice is not shown in the preview* (T432, 2026-12-04): the status bar's line "RawStride
+  {version} is available." is drawn only in the main window; the preview's title line passes no
+  notice, so a user who starts in the preview sees it when the preview closes. A task only if it
+  is seen in use.
+- *A taken-over startup check closed with the window* (T432, intended): Help ▸ Check for Updates…
+  while the startup check runs takes it over (UC-Q12); closing the window before its answer drops
+  the result (UC-Q13), so no notice is shown and that day's startup check is used.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

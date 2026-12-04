@@ -33,6 +33,8 @@ use crate::sort::{SortKey, SortOrder};
 const CREATE_IIM: &str = "create_iim";
 /// The key of the fallback encoding.
 const FALLBACK_ENCODING: &str = "fallback_encoding";
+/// The key of the startup update check (ADR 0031 UC-Q2, T432).
+const CHECK_UPDATES_AT_STARTUP: &str = "check_updates_at_startup";
 /// The value of [`FALLBACK_ENCODING`] for Windows-1252.
 const WINDOWS_1252: &str = "windows-1252";
 /// The value of [`FALLBACK_ENCODING`] for ISO 8859-1 (Latin-1).
@@ -161,6 +163,8 @@ pub struct Settings {
     pub create_iim: bool,
     /// The encoding for IIM and Exif text that is neither ASCII nor UTF-8 (§5.4, Q10).
     pub fallback: Fallback,
+    /// Check for updates at startup when due (ADR 0031 UC-Q2, T432).
+    pub check_updates_at_startup: bool,
     /// The main window's remembered state (ADR 0017 §2.5, T109).
     pub shell: ShellSettings,
     /// The external programs in the list's order, the first the default program; at most
@@ -176,6 +180,7 @@ impl Default for Settings {
         Self {
             create_iim: false,
             fallback: Fallback::Windows1252,
+            check_updates_at_startup: false,
             shell: ShellSettings::default(),
             external_programs: Vec::new(),
             editor_layout: EditorLayout::default(),
@@ -519,6 +524,10 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                      {FALLBACK_ENCODING} (expected {WINDOWS_1252} or {ISO_8859_1}), default used",
                     path.display()
                 )),
+            },
+            CHECK_UPDATES_AT_STARTUP => match parse_bool(value) {
+                Some(on) => settings.check_updates_at_startup = on,
+                None => problems.push(bad("true or false")),
             },
             THEME => match parse_theme(value) {
                 Some(theme) => shell.theme = theme,
@@ -883,6 +892,9 @@ pub fn save_settings_with_library(
         settings.create_iim,
         fallback_value(settings.fallback)
     );
+    if settings.check_updates_at_startup {
+        text.push_str(&format!("{CHECK_UPDATES_AT_STARTUP} = true\n"));
+    }
     text.push_str(&shell_lines(&settings.shell));
     text.push_str(&editor_layout_lines(&settings.editor_layout));
     text.push_str(&external_program_lines(&settings.external_programs));
@@ -1523,6 +1535,48 @@ mod tests {
             "{:?} does not name line {line}",
             problems[0]
         );
+    }
+
+    #[test]
+    fn startup_update_checks_default_to_off_with_or_without_a_settings_file() {
+        assert!(!Settings::default().check_updates_at_startup);
+        let (_dir, path) = TempDir::with_file("# RawStride\nfallback_encoding = iso-8859-1\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(!settings.check_updates_at_startup);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn startup_update_check_opt_in_is_saved_after_the_encoding_and_false_is_omitted() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let mut settings = Settings {
+            check_updates_at_startup: true,
+            fallback: Fallback::Latin1,
+            ..Settings::default()
+        };
+        save_settings_with_library(&path, &settings, &SavedLibrary::default()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("\nfallback_encoding = iso-8859-1\ncheck_updates_at_startup = true\n")
+        );
+        let (loaded, problems) = load_settings(&path);
+        assert!(loaded.check_updates_at_startup);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        settings.check_updates_at_startup = false;
+        save_settings_with_library(&path, &settings, &SavedLibrary::default()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("check_updates_at_startup"));
+    }
+
+    #[test]
+    fn an_invalid_startup_update_setting_keeps_it_off_and_reports_the_key() {
+        let (_dir, path) = TempDir::with_file("# RawStride\ncheck_updates_at_startup = yes\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(!settings.check_updates_at_startup);
+        assert_one_problem_on_line(&problems, 2);
+        assert!(problems[0].contains("check_updates_at_startup"));
     }
 
     #[test]

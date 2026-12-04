@@ -161,8 +161,8 @@ unchanged. That PC has the Build Tools and its own graphics driver, so two point
 - **With the MSI:** run it; RawStride is then in the Start menu. Remove it in Installed apps; that
   keeps `%LOCALAPPDATA%\RawStride`, which can be deleted by hand afterwards.
 - **With the zip:** unpack it anywhere and start `rawstride.exe`. Remove it by deleting the folder
-  and `%LOCALAPPDATA%\RawStride` (`settings.txt`, `field-values.txt` and the write journal
-  `journal\`).
+  and `%LOCALAPPDATA%\RawStride` (`settings.txt`, `field-values.txt`, `update-check.txt` and the write
+  journal `journal\`).
 
 ## What it writes, and where
 
@@ -171,6 +171,17 @@ unchanged. That PC has the Build Tools and its own graphics driver, so two point
 - **Per user:** only `%LOCALAPPDATA%\RawStride\`.
 - **Next to the images:** only what the user asks for: XMP sidecars, embedded metadata, copies on
   import, and deleting to the Recycle Bin.
+
+## The network
+
+RawStride contacts a server only when the user asks for an update check through Help ▸ Check for
+Updates… or enables "Check for updates at startup". The startup setting is off by default and
+checks at most once a day.
+
+Each check sends one `GET` to `api.github.com` for the repository's latest release, with
+`RawStride` as the User-Agent and no other information about the PC or the user. GitHub sees the
+PC's IP address. Nothing is downloaded or installed. Windows' proxy settings and certificates
+apply (ADR 0031 §9).
 
 ## Not signed
 

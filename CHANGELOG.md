@@ -32,6 +32,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   of the original, with the same zoom, and the status line names the export and its program.
   Ratings, labels and the metadata still belong to the original. Show Export turns off when the
   preview closes.
+- Help ▸ Check for Updates… asks GitHub whether a newer RawStride has been published and links to
+  its release page. Settings ▸ General has "Check for updates at startup" (off by default; at most
+  once a day), which shows a newer version in the status bar. Nothing is downloaded or installed.
 
 ### Fixed
 

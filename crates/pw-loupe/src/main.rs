@@ -41,7 +41,14 @@ use pw_loupe::library_text::{LibraryText, library_text, refresh_hover_text};
 use pw_loupe::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
 };
-use pw_loupe::{AUTHORS, AboutText, COMMIT, REPOSITORY, VERSION, about_text};
+use pw_loupe::update_check::{
+    CheckOutcome, UpdateChecks, UpdateWindow, last_check_path, load_last_check, open_release_page,
+    save_last_check, start_check, startup_check_time, unix_now,
+};
+use pw_loupe::{
+    AUTHORS, AboutText, COMMIT, REPOSITORY, UpdateText, VERSION, about_text, update_error_text,
+    update_text, update_window_title, version_text,
+};
 use pw_loupe::{
     Action, AddedFiles, CardRefresh, CellState, CopiedFields, DEFAULT_THUMBNAIL_SIZE, DialogKey,
     DialogRequest, EditorField, EditorForm, EditorItem, EditorKeyAction, EditorLayout,
@@ -235,6 +242,10 @@ const WINDOW_BUTTON_SPACING: f32 = 4.0;
 const BACKDROP: egui::Color32 = egui::Color32::from_black_alpha(60);
 /// How often a frame is asked for while the metadata window waits for the worker.
 const WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a frame is requested while an update check is running (T432).
+const UPDATE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// The fixed width of the About and Check for Updates windows, where long sentences wrap.
+const ABOUT_WINDOW_WIDTH: f32 = 440.0;
 /// How often a frame is asked for while a batch of moves or an undo runs (ADR 0017 U9b, T174).
 const MOVE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The widest the confirmation of a delete to the Recycle Bin grows; its texts wrap within it
@@ -550,6 +561,14 @@ fn filter_window_opening(active: bool, dialog: bool, preview: bool) -> (bool, bo
 fn filter_window_tab_matches(window: &FilterWindowState, tabs: &Tabs) -> bool {
     tabs.active_index() == window.index
         && tabs.active().is_some_and(|tab| tab.folder == window.folder)
+}
+
+/// A click on the status bar's update notice, acted on after the bar is drawn (T432).
+enum NoticeClick {
+    /// Release Page: open the release page.
+    OpenPage,
+    /// ×: hide the notice until the next check.
+    Hide,
 }
 
 /// A choice in View ▸ Filter: a star or label filter, Show All, which also empties the search
@@ -2028,6 +2047,10 @@ struct Loupe {
     /// The window "About RawStride" is open (ADR 0031 RL-Q9, T225). It blocks nothing, so it is not
     /// part of `dialog_open`; only its Close button closes it.
     about_window: bool,
+    /// The update check, its window and the status bar's notice (ADR 0031 §9, T432).
+    update_checks: UpdateChecks,
+    /// The startup check has been decided on, so it runs at most once per start (UC-Q14).
+    update_startup_done: bool,
     /// New options not yet taken by the metadata worker (its queue was full).
     pending_options: Option<EditOptions>,
     metadata: MetadataCache,
@@ -2342,6 +2365,32 @@ impl Loupe {
         }
     }
 
+    /// Starts a due check on the first frame and polls the worker on subsequent frames.
+    fn poll_update_check(&mut self, ctx: &egui::Context) {
+        if !self.update_startup_done {
+            self.update_startup_done = true;
+            if self.settings.check_updates_at_startup
+                && let Some(path) = last_check_path()
+                && let Some(now) = startup_check_time(
+                    self.settings.check_updates_at_startup,
+                    load_last_check(&path),
+                    unix_now(),
+                )
+            {
+                if let Err(error) = save_last_check(&path, now) {
+                    eprintln!("pw-loupe: the update check time could not be saved: {error}");
+                }
+                match start_check() {
+                    Ok(receiver) => self.update_checks.start_at_startup(receiver),
+                    Err(error) => eprintln!("pw-loupe: the update check could not start: {error}"),
+                }
+            }
+        }
+        if self.update_checks.poll() {
+            ctx.request_repaint_after(UPDATE_POLL_INTERVAL);
+        }
+    }
+
     /// Opens the settings window with the settings in use, on `page` (T278). Not while the
     /// metadata window holds the program (D16), and not while it is open already, so an open
     /// window keeps its page.
@@ -2519,8 +2568,6 @@ impl Loupe {
     /// rows are selectable labels that wrap. No ✕ and no key: only Close closes it. Nothing is
     /// opened, read from disk or from the network.
     fn draw_about_window(&mut self, ctx: &egui::Context) {
-        /// The window's fixed width in points, so the long sentences wrap (T225).
-        const ABOUT_WINDOW_WIDTH: f32 = 440.0;
         if !self.about_window {
             return;
         }
@@ -2553,6 +2600,68 @@ impl Loupe {
             });
         if close {
             self.about_window = false;
+        }
+    }
+
+    /// Draws the non-modal window for a check requested from the Help menu (T432).
+    fn draw_update_window(&mut self, ctx: &egui::Context) {
+        let Some(window) = self.update_checks.window().cloned() else {
+            return;
+        };
+        let mut open_page = None;
+        let mut close = false;
+        egui::Window::new(update_window_title())
+            .collapsible(false)
+            .resizable(false)
+            .default_width(ABOUT_WINDOW_WIDTH)
+            .max_width(ABOUT_WINDOW_WIDTH)
+            .show(ctx, |ui| {
+                let label = |ui: &mut egui::Ui, text| {
+                    ui.add(egui::Label::new(update_text(text)).wrap());
+                };
+                match window {
+                    UpdateWindow::Checking => {
+                        label(ui, UpdateText::Checking);
+                        ui.spinner();
+                    }
+                    UpdateWindow::Done(Ok(CheckOutcome::Newer {
+                        current,
+                        latest,
+                        page,
+                    })) => {
+                        label(
+                            ui,
+                            UpdateText::Newer {
+                                latest: &version_text(latest),
+                                current: &version_text(current),
+                            },
+                        );
+                        if ui.button(update_text(UpdateText::OpenPage)).clicked() {
+                            open_page = Some(page);
+                        }
+                    }
+                    UpdateWindow::Done(Ok(CheckOutcome::UpToDate { current, .. })) => {
+                        label(
+                            ui,
+                            UpdateText::UpToDate {
+                                current: &version_text(current),
+                            },
+                        );
+                    }
+                    UpdateWindow::Done(Err(error)) => {
+                        label(ui, UpdateText::Failed);
+                        ui.add(egui::Label::new(update_error_text(&error)).wrap());
+                    }
+                }
+                ui.add_space(PANEL_ROW_SPACING);
+                close = ui.button(update_text(UpdateText::Close)).clicked();
+            });
+        if let Some(page) = open_page {
+            open_update_page(&page);
+        }
+        if close {
+            self.update_checks.close_window();
+            ctx.request_repaint();
         }
     }
 
@@ -8278,7 +8387,7 @@ impl Loupe {
     fn draw_preview(&mut self, ui: &mut egui::Ui, blocked: bool, commands: &mut Vec<Command>) {
         let parts = preview_parts(&self.settings.shell);
         egui::Panel::top("preview-title").show(ui, |ui| {
-            self.draw_status_bar(ui, blocked, commands);
+            self.draw_status_bar(ui, blocked, commands, None);
         });
         if parts.filmstrip {
             egui::Panel::bottom("filmstrip")
@@ -10304,6 +10413,7 @@ impl Loupe {
             Command::NextTab => self.tab_action(TabAction::Next),
             Command::PreviousTab => self.tab_action(TabAction::Previous),
             Command::Settings => self.open_settings_window(SettingsPage::General),
+            Command::CheckForUpdates => self.update_checks.open_window(start_check),
             Command::About => self.about_window = true,
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::SelectAll => select_all(self.tabs.active_mut()),
@@ -11153,9 +11263,15 @@ impl Loupe {
     }
 
     /// The status bar (ADR 0017 §2.1, T109): the RAW/JPEG control in the loupe (G4) and the
-    /// line of the last frame, wrapped when it is long. The control is disabled while a dialog
-    /// holds the program; the text stays readable.
-    fn draw_status_bar(&self, ui: &mut egui::Ui, blocked: bool, commands: &mut Vec<Command>) {
+    /// line of the last frame, followed in the main window by any startup update notice (T432).
+    /// The controls are disabled while a dialog holds the program.
+    fn draw_status_bar(
+        &self,
+        ui: &mut egui::Ui,
+        blocked: bool,
+        commands: &mut Vec<Command>,
+        notice_click: Option<&mut Option<NoticeClick>>,
+    ) {
         ui.horizontal_wrapped(|ui| {
             if let Some(mode) = &self.status_bar.mode
                 && ui
@@ -11198,6 +11314,33 @@ impl Loupe {
                 }
             }
             ui.label(egui::RichText::new(&self.status_bar.line).size(STATUS_TEXT_SIZE));
+            if let (Some(click), Some(notice)) = (notice_click, self.update_checks.notice()) {
+                ui.label(
+                    egui::RichText::new(update_text(UpdateText::Notice {
+                        latest: &version_text(notice.latest),
+                    }))
+                    .size(STATUS_TEXT_SIZE),
+                );
+                if ui
+                    .add_enabled(
+                        !blocked,
+                        egui::Link::new(update_text(UpdateText::NoticePage)),
+                    )
+                    .clicked()
+                {
+                    *click = Some(NoticeClick::OpenPage);
+                }
+                if ui
+                    .add_enabled(
+                        !blocked,
+                        egui::Button::new(update_text(UpdateText::HideNotice)).small(),
+                    )
+                    .on_hover_text(update_text(UpdateText::HideNoticeHover))
+                    .clicked()
+                {
+                    *click = Some(NoticeClick::Hide);
+                }
+            }
         });
     }
 
@@ -12831,6 +12974,17 @@ fn draw_general_settings(ui: &mut egui::Ui, chosen: &mut Settings, suffixes: &mu
         )
     });
     draw_settings_note(ui, SettingsText::CreateIimNote);
+    ui.add_space(PANEL_ROW_SPACING);
+    with_field_border(ui, |ui| {
+        ui.checkbox(
+            &mut chosen.check_updates_at_startup,
+            update_text(UpdateText::StartupSetting),
+        )
+    });
+    ui.add(
+        egui::Label::new(egui::RichText::new(update_text(UpdateText::StartupSettingNote)).small())
+            .wrap(),
+    );
 }
 
 /// The section Sharpening of the Settings window's page Preview (ADR 0027 §3.3, W3-Q7, T317).
@@ -17235,6 +17389,7 @@ impl eframe::App for Loupe {
         self.follow_tab_folders();
         self.follow_hidden_exports();
         self.check_exiftool(&ctx);
+        self.poll_update_check(&ctx);
         if self.send_pending_options() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
@@ -17301,9 +17456,22 @@ impl eframe::App for Loupe {
                     self.draw_command_bar(ui, &mut commands)
                 });
             });
+            let mut click = None;
             egui::Panel::bottom("status-bar").show(ui, |ui| {
-                self.draw_status_bar(ui, blocked, &mut commands);
+                self.draw_status_bar(ui, blocked, &mut commands, Some(&mut click));
             });
+            match click {
+                Some(NoticeClick::OpenPage) => {
+                    if let Some(notice) = self.update_checks.notice() {
+                        open_update_page(&notice.page);
+                    }
+                }
+                Some(NoticeClick::Hide) => {
+                    self.update_checks.close_notice();
+                    ctx.request_repaint();
+                }
+                None => {}
+            }
             self.draw_columns(ui);
             let fill = ui.visuals().panel_fill;
             let central = egui::CentralPanel::default()
@@ -17318,6 +17486,7 @@ impl eframe::App for Loupe {
         self.draw_import_dialog(&ctx);
         self.draw_settings_window(&ctx);
         self.draw_about_window(&ctx);
+        self.draw_update_window(&ctx);
         self.draw_metadata_window(&ctx);
         self.draw_template_window(&ctx);
         self.draw_filter_window(&ctx);
@@ -17574,6 +17743,16 @@ fn start_key_map(path: Option<&Path>) -> KeyMap {
     map
 }
 
+/// Opens the checked release page and reports a failure the same way from either entry point.
+fn open_update_page(page: &str) {
+    if let Err(error) = open_release_page(page) {
+        show_warning(
+            update_window_title(),
+            update_text(UpdateText::OpenFailed { error: &error }),
+        );
+    }
+}
+
 /// Shows a warning box from its own thread, so the frame is not held up.
 fn show_warning(title: &'static str, text: String) {
     let shown = std::thread::Builder::new()
@@ -17816,6 +17995,8 @@ fn run(options: Options) -> Result<(), String> {
                 settings_page: SettingsPage::General,
                 settings_opening: 0,
                 about_window: false,
+                update_checks: UpdateChecks::default(),
+                update_startup_done: false,
                 pending_options: None,
                 metadata: MetadataCache::default(),
                 inspector_camera_view: CameraDataView::default(),

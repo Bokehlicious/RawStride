@@ -1066,6 +1066,8 @@ pub enum Command {
     Sort(SortKey),
     /// Descending ↔ ascending (View ▸ Sort By ▸ Descending and the command bar's ↑/↓ button).
     SortDescending,
+    /// Opens "Check for Updates…" from Help, without a key (ADR 0031 UC-Q2, T432).
+    CheckForUpdates,
     /// The window "About RawStride" opened: the version, the commit and the licence notice (Help ▸
     /// About RawStride…, no key; ADR 0031 RL-Q9, T225).
     About,
@@ -1149,7 +1151,7 @@ pub enum MenuKind {
     Edit,
     Image,
     View,
-    /// The fifth menu, last, with "About RawStride…" (ADR 0031 RL-Q9, T225).
+    /// The fifth menu, last, with "Check for Updates…" and "About RawStride…" (ADR 0031).
     Help,
 }
 
@@ -1331,7 +1333,8 @@ const THEME_ITEMS: &[MenuItem] = &[
     },
 ];
 
-/// The menu bar (U1-Q1): Arkiv, Redigera, Bild, Visa, and Help last (ADR 0031 RL-Q9, T225).
+/// The menu bar (U1-Q1): Arkiv, Redigera, Bild, Visa, and Help last. Help holds
+/// "Check for Updates…" and "About RawStride…" (ADR 0031 UC-Q2 and RL-Q9).
 pub const MENUS: &[Menu] = &[
     Menu {
         kind: MenuKind::File,
@@ -1443,7 +1446,11 @@ pub const MENUS: &[Menu] = &[
     },
     Menu {
         kind: MenuKind::Help,
-        entries: &[item(Command::About, None)],
+        entries: &[
+            item(Command::CheckForUpdates, None),
+            MenuEntry::Separator,
+            item(Command::About, None),
+        ],
     },
 ];
 
@@ -2170,20 +2177,26 @@ mod tests {
         );
     }
 
-    /// The Help menu is the last menu and holds only "About RawStride…", with no key (ADR 0031
-    /// RL-Q9, T225).
+    /// Help is last and contains the two unkeyed items with a separator (ADR 0031, T432).
     #[test]
-    fn the_help_menu_is_last_and_holds_only_about_with_no_key() {
+    fn the_help_menu_is_last_and_holds_check_for_updates_and_about() {
         let Some(last) = MENUS.last() else {
             panic!("the menu bar has no menus");
         };
         assert_eq!(last.kind, MenuKind::Help);
         assert_eq!(
             last.entries,
-            &[MenuEntry::Item(MenuItem {
-                command: Command::About,
-                key: None,
-            })]
+            &[
+                MenuEntry::Item(MenuItem {
+                    command: Command::CheckForUpdates,
+                    key: None,
+                }),
+                MenuEntry::Separator,
+                MenuEntry::Item(MenuItem {
+                    command: Command::About,
+                    key: None,
+                }),
+            ]
         );
     }
 

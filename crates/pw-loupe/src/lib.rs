@@ -219,7 +219,7 @@ pub use shell::{
     text_pairs, visuals,
 };
 pub use shell_text::{
-    AboutText, KeyPageGroup, SettingsText, ShellText, about_text, command_text,
+    AboutText, KeyPageGroup, SettingsText, ShellText, UpdateText, about_text, command_text,
     edit_marks_hover_text, exiftool_message, external_program_limit_text, fallback_text,
     folder_changed_text, folder_gone_text, key_action_text, key_group_text, key_page_groups,
     key_refusal_text, key_text, keys_save_error_text, mark_colour_name, menu_text, no_images_text,
@@ -227,7 +227,7 @@ pub use shell_text::{
     recovery_text, removed_by_another_program_text, settings_save_error_text, settings_text,
     shell_text, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
     sorting_text, status_line_text, submenu_text, theme_text, thumb_button_hover_text,
-    window_title,
+    update_error_text, update_text, update_window_title, version_text, window_title,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,

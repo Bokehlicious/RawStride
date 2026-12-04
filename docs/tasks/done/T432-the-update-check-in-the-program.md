@@ -1,4 +1,4 @@
-# T432. ADR 0031 UC2: the check for a new version in the program — Open
+# T432. ADR 0031 UC2: the check for a new version in the program — Done
 
 - **Why:** ADR 0031 §9 (UC-Q1–UC-Q14) lets RawStride tell the user that a newer release exists,
   only when the user asks for it. T431 (UC1) made the call, the comparison and the once-a-day rule
@@ -75,7 +75,10 @@
      `MenuKind::Help` saying so. The test `the_help_menu_is_last_and_holds_only_about_with_no_key`
      states the old requirement (UC-Q2 changes it): rename it
      `the_help_menu_is_last_and_holds_check_for_updates_and_about` and make it expect exactly
-     these three entries; this is the only existing test the task changes.
+     these three entries. The two tests in `shell_text.rs` that list every menu item in order,
+     `every_menu_item_text_in_menu_order` and `every_menu_key_text_in_menu_order`, each get the
+     new item before About: `"Check for Updates…"` and one more `None` (owner, 2026-12-04). These
+     three are the only existing tests the task changes.
   6. **`shell_text.rs`** (rule 13; every text below exactly as written):
      - `command_text`: `Command::CheckForUpdates => "Check for Updates…"`.
      - `pub fn update_window_title() -> &'static str`: `"Check for Updates"` (`&'static` because
@@ -216,7 +219,8 @@
      - a dropped sender before any result → for the window's check `Done(Err(NoResult))`; for a
        startup check no window and no notice;
      - `close_notice` clears the notice.
-  3. `shell.rs`: the renamed Help menu test of point 5.
+  3. `shell.rs`: the renamed Help menu test of point 5; `shell_text.rs`: the two menu-order
+     tests of point 5.
   4. `shell_text.rs`: `command_text(Command::CheckForUpdates)`, `update_window_title()`, every
      `UpdateText` variant with sample values, `version_text`, and `update_error_text` for every
      case listed in point 6 (the four named codes, one other code, 404, 403, 429, 500, each other
@@ -248,3 +252,5 @@
 |---|---|---|
 | 2026-12-04 | Open | Added (ADR 0031 §9, UC2); UC-Q11–UC-Q14 decided by the owner the same day (ADR 0031 §9) |
 | 2026-12-04 | Open | Cold read: doable; every `Command` match outside `command_text` and `run_command` has a `_` arm, `Loupe` is built once, no `Settings` literal lists every field, `UpdateChecks` can derive `Debug, Default`. Fixed: `lib.rs` added to the files (the texts are re-exported through `pub use shell_text::{…}`); the preview draws the status bar as its title line, so `draw_status_bar` takes `Option<&mut Option<NoticeClick>>` and the preview passes `None`; the link disabled with `add_enabled(…, egui::Link::new(…))`; `ABOUT_WINDOW_WIDTH` moved to module level for both windows; `Failed` without a reason placeholder (the reason is a label of its own, rule 13); the non-Windows stub's text from `UpdateText::OpenUnsupported`; the window's state cloned before `close_window`; a taken-over startup check closed with the window stated as intended; the glossary's About row's "one item" changed |
+| 2026-12-04 | Open | Review: the agent left the task without a report or status; its `check.ps1` failed on the two menu-order tests in `shell_text.rs`, which list every menu item and key and so must take the new item (the cold read missed them; point 5 said only the Help test changes). Everything else matches points 1–10 and the tests to add. Owner, 2026-12-04: the two tests get "Check for Updates…" and one more `None`; written into point 5 and test 3. The reviewer made that change, added the missing doc comments (`UpdateWindow`'s variants, `UpdateNotice`'s fields, `open_window`'s start failure, `NoticeClick`, `Loupe`'s two fields, `CHECK_UPDATES_AT_STARTUP`) and set `docs/test-inventory.md` to 3451 passed, 0 failed (pw-loupe 1948 → 1962). No extra code review: one crate, six code files |
+| 2026-12-04 | Done | `.\tools\check.ps1` all OK, no clippy warnings; Mode: ordinary; PW_TESTDATA: set; Tested state: HEAD 4c7c030, files 62d5fb73…, unchanged during the run. Leftovers: the notice not shown in the preview and the taken-over startup check closed with the window → `known-limits.md`, "The check for a new version". `CHANGELOG.md` Added. Plan row UC2: awaiting the owner's hand check (above) |

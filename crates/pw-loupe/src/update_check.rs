@@ -1,12 +1,12 @@
 //! Update checks against GitHub releases (ADR 0031 §9, UC1, T431).
 //!
-//! This module displays nothing. UC2 supplies the user-facing text in a text module.
+//! The check state is independent of the GUI. User-facing text comes from the shell text module.
 //! Only [`check_now`] and [`start_check`] contact the network.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The host of the GitHub release API.
@@ -126,6 +126,105 @@ pub enum CheckError {
     BadAnswer,
     /// The tag did not encode a version. This holds up to its first 64 characters.
     BadTag(String),
+    /// The check could not start or its thread ended without sending a result.
+    NoResult,
+}
+
+/// What the window opened from the Help menu displays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateWindow {
+    /// The check runs; the window shows "Checking for updates…".
+    Checking,
+    /// The check ended with this result.
+    Done(Result<CheckOutcome, CheckError>),
+}
+
+/// A newer release found by a startup check, shown in the status bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateNotice {
+    /// The newer release's version.
+    pub latest: Version,
+    /// Its release page, made by [`release_page`].
+    pub page: String,
+}
+
+/// Coordinates the background worker, the window and the startup notice.
+#[derive(Debug, Default)]
+pub struct UpdateChecks {
+    running: Option<Receiver<Result<CheckOutcome, CheckError>>>,
+    belongs_to_window: bool,
+    window: Option<UpdateWindow>,
+    notice: Option<UpdateNotice>,
+}
+
+impl UpdateChecks {
+    /// Tracks a startup check when idle, dropping the supplied receiver if busy.
+    pub fn start_at_startup(&mut self, receiver: Receiver<Result<CheckOutcome, CheckError>>) {
+        if self.running.is_none() {
+            self.running = Some(receiver);
+            self.belongs_to_window = false;
+        }
+    }
+
+    /// Opens the window once, adopting a running check or starting a new one. When `start`
+    /// fails, the window shows `Done(Err(CheckError::NoResult))`.
+    pub fn open_window<F>(&mut self, start: F)
+    where
+        F: FnOnce() -> io::Result<Receiver<Result<CheckOutcome, CheckError>>>,
+    {
+        if self.window.is_some() {
+            return;
+        }
+        self.window = Some(UpdateWindow::Checking);
+        self.belongs_to_window = true;
+        if self.running.is_none() {
+            match start() {
+                Ok(receiver) => self.running = Some(receiver),
+                Err(_) => self.window = Some(UpdateWindow::Done(Err(CheckError::NoResult))),
+            }
+        }
+    }
+
+    /// Routes a completed result and returns whether a check is still running.
+    pub fn poll(&mut self) -> bool {
+        let Some(receiver) = &self.running else {
+            return false;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => Err(CheckError::NoResult),
+        };
+        self.running = None;
+        if self.belongs_to_window {
+            if self.window.is_some() {
+                self.window = Some(UpdateWindow::Done(result));
+            }
+        } else if let Ok(CheckOutcome::Newer { latest, page, .. }) = result {
+            self.notice = Some(UpdateNotice { latest, page });
+        }
+        false
+    }
+
+    /// Closes the window while leaving its running check to finish in the background.
+    pub fn close_window(&mut self) {
+        self.window = None;
+    }
+
+    /// Hides the startup notice.
+    pub fn close_notice(&mut self) {
+        self.notice = None;
+    }
+
+    /// Returns the current contents of the update window, if open.
+    pub fn window(&self) -> Option<&UpdateWindow> {
+        self.window.as_ref()
+    }
+
+    /// Returns the startup notice, if visible.
+    pub fn notice(&self) -> Option<&UpdateNotice> {
+        self.notice.as_ref()
+    }
 }
 
 /// Checks for an update using the supplied fetch function.
@@ -357,6 +456,34 @@ pub fn startup_check_due(last: Option<u64>, now: u64) -> bool {
     last.is_none_or(|last| now < last || now - last >= CHECK_INTERVAL_SECS)
 }
 
+/// Returns the time of a due, enabled startup check. Save it with [`save_last_check`] before
+/// calling [`start_check`], since a failed check counts too.
+pub fn startup_check_time(setting: bool, last: Option<u64>, now: Option<u64>) -> Option<u64> {
+    now.filter(|&now| setting && startup_check_due(last, now))
+}
+
+/// Opens the page built by [`release_page`] in the default browser.
+#[cfg(windows)]
+pub fn open_release_page(page: &str) -> Result<(), String> {
+    let explorer = match std::env::var_os("SystemRoot") {
+        Some(root) => Path::new(&root).join("explorer.exe"),
+        None => PathBuf::from("explorer.exe"),
+    };
+    std::process::Command::new(explorer)
+        .arg(page)
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Returns the reason opening a release page is unavailable on this platform.
+#[cfg(not(windows))]
+pub fn open_release_page(_page: &str) -> Result<(), String> {
+    use crate::shell_text::{UpdateText, update_text};
+
+    Err(update_text(UpdateText::OpenUnsupported))
+}
+
 /// Returns the current Unix time in seconds, or `None` before the Unix epoch.
 pub fn unix_now() -> Option<u64> {
     Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
@@ -431,6 +558,190 @@ mod tests {
             minor,
             patch,
         }
+    }
+
+    #[test]
+    fn startup_check_time_requires_opt_in_a_clock_and_a_due_check() {
+        let last = 100;
+        assert_eq!(startup_check_time(false, None, Some(last)), None);
+        assert_eq!(startup_check_time(true, None, Some(last)), Some(last));
+        assert_eq!(
+            startup_check_time(true, Some(last), Some(last + 86_399)),
+            None
+        );
+        assert_eq!(
+            startup_check_time(true, Some(last), Some(last + 86_400)),
+            Some(last + 86_400)
+        );
+        assert_eq!(startup_check_time(true, None, None), None);
+    }
+
+    #[test]
+    fn startup_check_reports_a_newer_release_as_a_dismissible_notice() {
+        let mut checks = UpdateChecks::default();
+        let (sender, receiver) = mpsc::channel();
+        checks.start_at_startup(receiver);
+        assert!(checks.poll());
+        sender.send(Ok(newer())).unwrap();
+        assert!(!checks.poll());
+        assert_eq!(checks.window(), None);
+        assert_eq!(
+            checks.notice(),
+            Some(&UpdateNotice {
+                latest: version(0, 10, 0),
+                page: RELEASE_PAGE.to_owned(),
+            })
+        );
+        checks.close_notice();
+        assert_eq!(checks.notice(), None);
+    }
+
+    #[test]
+    fn startup_check_is_quiet_when_up_to_date_or_failed() {
+        for result in [
+            Ok(CheckOutcome::UpToDate {
+                current: version(0, 9, 0),
+                latest: version(0, 9, 0),
+            }),
+            Err(CheckError::Network { code: 12007 }),
+        ] {
+            let mut checks = UpdateChecks::default();
+            let (sender, receiver) = mpsc::channel();
+            checks.start_at_startup(receiver);
+            sender.send(result).unwrap();
+            assert!(!checks.poll());
+            assert_eq!(checks.window(), None);
+            assert_eq!(checks.notice(), None);
+        }
+    }
+
+    #[test]
+    fn opening_the_window_starts_one_check_and_shows_its_result() {
+        let mut checks = UpdateChecks::default();
+        let (sender, receiver) = mpsc::channel();
+        let mut starts = 0;
+        checks.open_window(|| {
+            starts += 1;
+            Ok(receiver)
+        });
+        assert_eq!(starts, 1);
+        assert_eq!(checks.window(), Some(&UpdateWindow::Checking));
+        sender.send(Ok(newer())).unwrap();
+        assert!(!checks.poll());
+        let done = UpdateWindow::Done(Ok(newer()));
+        assert_eq!(checks.window(), Some(&done));
+        assert_eq!(checks.notice(), None);
+
+        checks.open_window(|| {
+            starts += 1;
+            Ok(mpsc::channel().1)
+        });
+        assert_eq!(starts, 1);
+        assert_eq!(checks.window(), Some(&done));
+    }
+
+    #[test]
+    fn the_window_can_take_over_a_running_startup_check() {
+        let mut checks = UpdateChecks::default();
+        let (sender, receiver) = mpsc::channel();
+        checks.start_at_startup(receiver);
+        let mut called = false;
+        checks.open_window(|| {
+            called = true;
+            Ok(mpsc::channel().1)
+        });
+        assert!(!called);
+        assert_eq!(checks.window(), Some(&UpdateWindow::Checking));
+        sender.send(Ok(newer())).unwrap();
+        assert!(!checks.poll());
+        assert_eq!(checks.window(), Some(&UpdateWindow::Done(Ok(newer()))));
+        assert_eq!(checks.notice(), None);
+    }
+
+    #[test]
+    fn closing_the_window_discards_its_result_and_can_be_opened_again() {
+        for startup in [false, true] {
+            let mut checks = UpdateChecks::default();
+            let (sender, receiver) = mpsc::channel();
+            if startup {
+                checks.start_at_startup(receiver);
+                checks.open_window(|| panic!("startup check is already running"));
+            } else {
+                checks.open_window(|| Ok(receiver));
+            }
+            checks.close_window();
+            assert!(checks.poll());
+            sender.send(Ok(newer())).unwrap();
+            assert!(!checks.poll());
+            assert_eq!(checks.window(), None);
+            assert_eq!(checks.notice(), None);
+
+            let mut called = false;
+            checks.open_window(|| {
+                called = true;
+                Ok(mpsc::channel().1)
+            });
+            assert!(called);
+            assert_eq!(checks.window(), Some(&UpdateWindow::Checking));
+        }
+    }
+
+    #[test]
+    fn the_window_shows_a_failure_to_start() {
+        let mut checks = UpdateChecks::default();
+        checks.open_window(|| Err(io::Error::other("could not start")));
+        assert_eq!(
+            checks.window(),
+            Some(&UpdateWindow::Done(Err(CheckError::NoResult)))
+        );
+        assert!(!checks.poll());
+        assert_eq!(checks.notice(), None);
+    }
+
+    #[test]
+    fn a_disconnected_worker_is_reported_only_in_its_open_window() {
+        let mut checks = UpdateChecks::default();
+        let (sender, receiver) = mpsc::channel();
+        checks.start_at_startup(receiver);
+        drop(sender);
+        assert!(!checks.poll());
+        assert_eq!(checks.window(), None);
+        assert_eq!(checks.notice(), None);
+
+        let (sender, receiver) = mpsc::channel();
+        checks.open_window(|| Ok(receiver));
+        drop(sender);
+        assert!(!checks.poll());
+        assert_eq!(
+            checks.window(),
+            Some(&UpdateWindow::Done(Err(CheckError::NoResult)))
+        );
+        assert_eq!(checks.notice(), None);
+    }
+
+    #[test]
+    fn a_busy_check_ignores_another_startup_receiver_and_a_menu_check_keeps_the_notice() {
+        let mut checks = UpdateChecks::default();
+        let (sender, receiver) = mpsc::channel();
+        checks.start_at_startup(receiver);
+        let (extra, receiver) = mpsc::channel();
+        checks.start_at_startup(receiver);
+        assert!(extra.send(Ok(newer())).is_err());
+        sender.send(Ok(newer())).unwrap();
+        assert!(!checks.poll());
+        let notice = checks.notice().cloned().unwrap();
+
+        let (sender, receiver) = mpsc::channel();
+        checks.open_window(|| Ok(receiver));
+        sender
+            .send(Ok(CheckOutcome::Newer {
+                current: version(0, 9, 0),
+                latest: version(1, 0, 0),
+                page: release_page(REPOSITORY, version(1, 0, 0)),
+            }))
+            .unwrap();
+        assert!(!checks.poll());
+        assert_eq!(checks.notice(), Some(&notice));
     }
 
     #[test]

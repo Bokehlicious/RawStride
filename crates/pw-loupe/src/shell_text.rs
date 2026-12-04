@@ -22,6 +22,108 @@ use crate::monitor_profile::ProfileSource;
 use crate::rating_text::label_name;
 use crate::shell::{Command, KeyChord, MenuKind, SettingsPage, SubmenuKind, Theme, UNKNOWN_COMMIT};
 use crate::sort::SortKey;
+use crate::update_check::{CheckError, Version};
+
+/// Title of the update check window.
+pub fn update_window_title() -> &'static str {
+    "Check for Updates"
+}
+
+/// Texts for the update window, startup notice and setting (ADR 0031 §9, T432).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateText<'a> {
+    /// Progress while the worker is running.
+    Checking,
+    /// A newer version is available.
+    Newer { latest: &'a str, current: &'a str },
+    /// The installed version is up to date.
+    UpToDate { current: &'a str },
+    /// The check failed, with the reason displayed separately.
+    Failed,
+    /// Button that opens the release page from the window.
+    OpenPage,
+    /// Button that closes the update window.
+    Close,
+    /// Startup notice about an available version.
+    Notice { latest: &'a str },
+    /// Link to the release page in the notice.
+    NoticePage,
+    /// Button that dismisses the notice.
+    HideNotice,
+    /// Explanation of how long the notice stays hidden.
+    HideNoticeHover,
+    /// Warning when opening the release page fails.
+    OpenFailed { error: &'a str },
+    /// Reason opening a page is unavailable on this platform.
+    OpenUnsupported,
+    /// Label of the startup check box.
+    StartupSetting,
+    /// Network and privacy information for startup checks.
+    StartupSettingNote,
+}
+
+/// Returns the selected update text in English.
+pub fn update_text(text: UpdateText<'_>) -> String {
+    match text {
+        UpdateText::Checking => "Checking for updates…".to_owned(),
+        UpdateText::Newer { latest, current } => {
+            format!("RawStride {latest} is available. You have version {current}.")
+        }
+        UpdateText::UpToDate { current } => {
+            format!("RawStride is up to date (version {current}).")
+        }
+        UpdateText::Failed => "Could not check for updates.".to_owned(),
+        UpdateText::OpenPage => "Open the Release Page".to_owned(),
+        UpdateText::Close => "Close".to_owned(),
+        UpdateText::Notice { latest } => format!("RawStride {latest} is available."),
+        UpdateText::NoticePage => "Release Page".to_owned(),
+        UpdateText::HideNotice => "×".to_owned(),
+        UpdateText::HideNoticeHover => "Hide until the next check".to_owned(),
+        UpdateText::OpenFailed { error } => format!("Could not open the release page: {error}"),
+        UpdateText::OpenUnsupported => "Opening a web page is possible only on Windows.".to_owned(),
+        UpdateText::StartupSetting => "Check for updates at startup".to_owned(),
+        UpdateText::StartupSettingNote => {
+            "At most once a day, RawStride asks GitHub whether a newer version \
+            has been published. GitHub sees this PC's IP address. Nothing is downloaded or \
+            installed."
+                .to_owned()
+        }
+    }
+}
+
+/// Formats a release version without its tag prefix.
+pub fn version_text(version: Version) -> String {
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
+}
+
+/// Returns the reason the update window displays after a failed check.
+pub fn update_error_text(error: &CheckError) -> String {
+    match error {
+        CheckError::Unsupported => "Checking for updates works only on Windows.".to_owned(),
+        CheckError::BadRepository | CheckError::BadProgramVersion => {
+            "This copy of RawStride has no valid version or address to check.".to_owned()
+        }
+        CheckError::Network { code: 12007 } => {
+            "GitHub could not be found. Is the PC connected to the internet?".to_owned()
+        }
+        CheckError::Network { code: 12002 } => "GitHub did not answer in time.".to_owned(),
+        CheckError::Network { code: 12029 } => "Could not connect to GitHub.".to_owned(),
+        CheckError::Network { code: 12175 } => "The secure connection to GitHub failed.".to_owned(),
+        CheckError::Network { code } => format!("Network error {code}."),
+        CheckError::Status(404) => "No release has been published yet.".to_owned(),
+        CheckError::Status(403 | 429) => {
+            "GitHub's limit on checks has been reached. Try again later.".to_owned()
+        }
+        CheckError::Status(status) => format!("GitHub answered with status {status}."),
+        CheckError::TooLarge | CheckError::BadAnswer => {
+            "GitHub's answer could not be read.".to_owned()
+        }
+        CheckError::BadTag(tag) => {
+            format!("The latest release's tag \"{tag}\" is not a version number.")
+        }
+        CheckError::NoResult => "The check could not be run.".to_owned(),
+    }
+}
 
 /// The separator between the parts of the status line.
 const STATUS_SEPARATOR: &str = "  ·  ";
@@ -772,6 +874,7 @@ pub fn command_text(command: Command) -> String {
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
+        Command::CheckForUpdates => "Check for Updates…".to_owned(),
         Command::About => "About RawStride…".to_owned(),
         // Never shown in the menu, which draws each template file's name.
         Command::ApplyTemplate(_) => "Apply Template".to_owned(),
@@ -1071,6 +1174,7 @@ mod tests {
                 "Show Exports as Own Images",
                 "Dark",
                 "Light",
+                "Check for Updates…",
                 "About RawStride…",
             ]
         );
@@ -1163,6 +1267,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            // Check for Updates… (T432)
             None,
             None,
         ];
@@ -1835,6 +1941,119 @@ mod tests {
         ];
         for (text, expected) in texts {
             assert_eq!(settings_text(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn update_check_texts_are_in_english() {
+        assert_eq!(command_text(Command::CheckForUpdates), "Check for Updates…");
+        assert_eq!(update_window_title(), "Check for Updates");
+        assert_eq!(
+            version_text(Version {
+                major: 2,
+                minor: 10,
+                patch: 3
+            }),
+            "2.10.3"
+        );
+        for (text, expected) in [
+            (UpdateText::Checking, "Checking for updates…"),
+            (
+                UpdateText::Newer {
+                    latest: "2.10.3",
+                    current: "1.0.0",
+                },
+                "RawStride 2.10.3 is available. You have version 1.0.0.",
+            ),
+            (
+                UpdateText::UpToDate { current: "1.0.0" },
+                "RawStride is up to date (version 1.0.0).",
+            ),
+            (UpdateText::Failed, "Could not check for updates."),
+            (UpdateText::OpenPage, "Open the Release Page"),
+            (UpdateText::Close, "Close"),
+            (
+                UpdateText::Notice { latest: "2.10.3" },
+                "RawStride 2.10.3 is available.",
+            ),
+            (UpdateText::NoticePage, "Release Page"),
+            (UpdateText::HideNotice, "×"),
+            (UpdateText::HideNoticeHover, "Hide until the next check"),
+            (
+                UpdateText::OpenFailed {
+                    error: "access denied",
+                },
+                "Could not open the release page: access denied",
+            ),
+            (
+                UpdateText::OpenUnsupported,
+                "Opening a web page is possible only on Windows.",
+            ),
+            (UpdateText::StartupSetting, "Check for updates at startup"),
+            (
+                UpdateText::StartupSettingNote,
+                "At most once a day, RawStride asks GitHub whether a newer version has been \
+                 published. GitHub sees this PC's IP address. Nothing is downloaded or installed.",
+            ),
+        ] {
+            assert_eq!(update_text(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn update_check_error_texts_explain_each_reason() {
+        for (error, expected) in [
+            (
+                CheckError::Unsupported,
+                "Checking for updates works only on Windows.",
+            ),
+            (
+                CheckError::BadRepository,
+                "This copy of RawStride has no valid version or address to check.",
+            ),
+            (
+                CheckError::BadProgramVersion,
+                "This copy of RawStride has no valid version or address to check.",
+            ),
+            (
+                CheckError::Network { code: 12007 },
+                "GitHub could not be found. Is the PC connected to the internet?",
+            ),
+            (
+                CheckError::Network { code: 12002 },
+                "GitHub did not answer in time.",
+            ),
+            (
+                CheckError::Network { code: 12029 },
+                "Could not connect to GitHub.",
+            ),
+            (
+                CheckError::Network { code: 12175 },
+                "The secure connection to GitHub failed.",
+            ),
+            (CheckError::Network { code: 42 }, "Network error 42."),
+            (
+                CheckError::Status(404),
+                "No release has been published yet.",
+            ),
+            (
+                CheckError::Status(403),
+                "GitHub's limit on checks has been reached. Try again later.",
+            ),
+            (
+                CheckError::Status(429),
+                "GitHub's limit on checks has been reached. Try again later.",
+            ),
+            (CheckError::Status(500), "GitHub answered with status 500."),
+            (CheckError::TooLarge, "GitHub's answer could not be read."),
+            (CheckError::BadAnswer, "GitHub's answer could not be read."),
+            (
+                CheckError::BadTag("latest".to_owned()),
+                "The latest release's tag \"latest\" is not a version number.",
+            ),
+            (CheckError::NoResult, "The check could not be run."),
+        ] {
+            assert_eq!(update_error_text(&error), expected, "{error:?}");
         }
     }
 

@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T432](T432-the-update-check-in-the-program.md) | ADR 0031 UC2: the check for a new version in the program | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
