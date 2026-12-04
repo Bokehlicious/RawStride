@@ -40,14 +40,38 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   by the owner after U17's other changes; the owner's decision before any task.
 - **An image editor's crop shown on the image** (owner, 2026-11-29, at W8's survey; not ADR
   0027 W8, which is the camera's own aspect ratio from the maker note): a crop the user has made
-  in an image editor and saved in the XMP sidecar or the file's XMP is shown as a frame, the rest
-  dimmed. Reading such a crop is new (ADR 0027 §6 leaves out development settings, and RawStride
-  reads none today); none of the owner's XMP sidecars in the test-data folder held a crop on
-  2026-11-29, so test files with crops are needed. Open questions for an ADR (or an ADR 0027
-  amendment) before any task: which XMP properties are read and how a rotated or angled crop is
-  shown; sidecar against embedded XMP when both exist; the mapping to the shown image
-  (orientation, borders, half size, as the clipping overlay); the key and the mark; a file
-  without a crop; a value that cannot be read.
+  in an image editor is shown as a frame, the rest dimmed. Reading such a crop is new (ADR 0027
+  §6 leaves out development settings, and RawStride reads none today).
+  - **Test files** (owner, 2026-12-04): `D:\PhotoWorkflowData\RAW\Dxo-crop`, five RAW files
+    cropped in DxO PhotoLab 10.3.2 (RW2, DNG, two ARW, RAF), each with its `<name>.<ext>.dop`
+    and a full-size JPEG export of the crop in `export\`. No XMP sidecar was written, and the
+    crop is not in any XMP: DxO PhotoLab keeps it only in its `.dop` file.
+  - **What the reviewer measured** (2026-12-04, level C of `docs/clean-room.md`: the program's
+    output files only). The `.dop` is plain text; an edited crop is in the image's
+    `Overrides = { … CropRect = { x, y, w, h } }`, four fractions of the whole image (left, top,
+    width, height); the base `CropRect = { 0, 0, 1, 1 }` with `CropAuto = true` is "no crop".
+    The origin is the top left (`_DSF4248.RAF`, `{ 0, 0, … }`, keeps the sky and loses the
+    bottom left). The fractions are in the sensor's frame, before the Exif orientation
+    (`TN100423.ARW`, `Orientation = 8`: only that reading puts the bridge and the people where
+    the export has them). A straightened image (`P1240245.RW2`, `KeystoningHorizon =
+    -23.9034042` in the same `Overrides`) has the fractions of the rotated image's bounding box:
+    4592 × 3448 turned 23.9° gives 5595 × 5013, and the export's size divided by the fractions
+    gives 5595 × 5013. **Not explained yet:** `TN002512.DNG` was cropped by the owner, but its
+    `.dop` has empty `Overrides` and the base `CropRect = { 0, 0, 1, 1 }`, and its export is the
+    whole image (6000 × 4000, the DNG's `DefaultCropSize`); the DNG's own XMP holds `crs:Crop*`
+    for the full frame. Where DxO PhotoLab keeps a DNG's crop is to be found out before the ADR.
+  - **Limits seen:** the fractions are of the developer's corrected image, whose size the `.dop`
+    does not hold. For the ARW and RW2 files the export matches the camera's crop size within
+    0.6 %; for the RAF the export is 2 % wider than the fractions of 6240 × 4160 give, though
+    the frame on the camera's preview lands within about 1 %. A frame is therefore close, not
+    pixel exact. Lens-distortion correction may move the edges a little.
+  - **Open questions for an ADR** (or an ADR 0027 amendment) before any task: `.dop` against
+    XMP (`crs:CropLeft`, `CropTop`, `CropRight`, `CropBottom`, `CropAngle`, from other
+    editors; untested), and which wins when both exist, also sidecar against embedded XMP; how a
+    straightened crop is shown on the unstraightened preview (an angled frame, or a plain mark);
+    a `.dop` with more than one item (virtual copies); the mapping to the shown image
+    (orientation, borders, half size, as the clipping overlay); the key and the mark; a file
+    without a crop; a value that cannot be read.
 - **Sony's phase-detect points on the image** (owner, 2026-11-29, ADR 0027 W9-Q11): some Sony
   files hold `FocalPlaneAFPointsUsed` and up to 15 `FocalPlaneAFPointLocation` values in a
   640 × 428 area (one ILCE-1 file of the owner's, mode Multi, has 6). W9a draws only
