@@ -145,6 +145,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   ExifTool, and are dropped if it replaces it. Stays until ADR 0032 H9, where ExifTool's removal
   is decided (owner, 2026-12-04, sorted after H1).
 
+- **A sign of an editor's crop in the contact sheet** (owner, 2026-12-04, at W10's hand check):
+  W10-Q5 keeps the frame out of the contact sheet. Proposed instead of a frame: a third mark in a
+  thumbnail's corner for an image with a crop saved. Showing the export as the thumbnail was also
+  raised. Needs the owner's answers and an addition to ADR 0027 §4.9.
+
 ## Technical work
 
 - **Large TIFF files that stutter when dragged between 50 % and 100 % in RAW mode** (T394,
