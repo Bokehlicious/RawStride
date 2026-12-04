@@ -13,7 +13,9 @@
 questions (§4.5) were answered on 2026-11-26 and W6's W6-Q1–W6-Q8 on 2026-11-28, all as proposed
 (§4.6); W6 hand-checked and approved by the owner on 2026-11-28 with no change (§4.6). W7's
 W7-Q1–W7-Q10 answered by the owner on 2026-11-28, all as proposed (§4.7); W7 hand-checked and
-approved by the owner on 2026-11-28 with no change (§4.7).
+approved by the owner on 2026-11-28 with no change (§4.7). **Amended by the owner on 2026-12-04:**
+a new step W10, an image editor's crop shown on the image (§3.10); W10-Q1–W10-Q10 answered, all
+as proposed (§4.9).
 - Date: 2026-11-18
 - Related:
   - ADR 0006 §2 (decode settings identical everywhere; the view already uses PPG instead of its
@@ -292,8 +294,8 @@ A prerequisite: `Session::render_region_with` fails on every RAF file tried (bac
     ILCE-1 and the Panasonic DMC-GM1 write no aspect-ratio tag that ExifTool shows in these files,
     so which tag they use for another ratio is not known [T]. **Not closed (owner, 2026-11-29):**
     W8 is kept and moved to the end of the step plan (§5), to be taken up if it proves useful,
-    with new test files in 16:9 and 1:1 first. A crop made in an image editor (from XMP) is a
-    separate idea, in `backlog.md`.
+    with new test files in 16:9 and 1:1 first. A crop made in an image editor is a separate
+    step, W10 (§3.10); W8 uses its key and drawing (W10-Q9).
 
 ### 3.9 The focus point
 
@@ -311,6 +313,15 @@ A prerequisite: `Session::render_region_with` fails on every RAF file tried (bac
   - **The survey (2026-11-29)** and W9's answers are in §4.8: Sony first (W9a), then one step per
     maker with files, Olympus/OM System, Canon and Ricoh included, since the owner's test-data
     folder now has files from them.
+
+### 3.10 An image editor's crop
+
+- **Added by the owner on 2026-12-04** (from `backlog.md`, where it was put at W8's survey on
+  2026-11-29): a crop the user has made in an image editor is shown on the image as a frame, the
+  rest dimmed, so the user sees while culling which part of the image the edit keeps. RawStride
+  reads the crop and draws it; it never changes the crop or the editor's file. This is the only
+  development setting RawStride reads (§6 is unchanged otherwise). Step W10; the questions and
+  answers are in §4.9.
 
 ## 4. Questions (answered by the owner, 2026-11-18)
 
@@ -978,6 +989,61 @@ test-data folder and a code read):
 | W9-Q11 | Sony's phase-detect points (`FocalPlaneAFPointLocation`) | **Not drawn in W9a**: their 640 × 428 area does not certainly match the image's 3:2 [T]. An item in `backlog.md`. |
 | W9-Q12 | Speed | No prefetch for the neighbours; the values of the last images read are kept. `latency.ps1` with the focus point off and on. |
 
+### 4.9 W10's questions (answered by the owner, 2026-12-04, all as proposed)
+
+An image editor's crop (§3.10). W10 changes no render and writes nothing: it reads a file beside
+the image and draws a frame. Batch, import and a failed write do not apply; a value the user typed
+does not exist.
+
+What the files and the code say (reviewer, 2026-12-04; level C of `docs/clean-room.md`: the
+editor's output files only):
+
+- **Test files** (owner, 2026-12-04): `D:\PhotoWorkflowData\RAW\Dxo-crop`, five RAW files (RW2,
+  DNG, two ARW, RAF) cropped in DxO PhotoLab 10.3.2, each with its `<name>.<ext>.dop` and a
+  full-size JPEG export of the crop in `export\`. The editor wrote no XMP sidecar, and the crop is
+  in no XMP: it is only in the `.dop` file.
+- **The `.dop` file** is plain text (UTF-8, CRLF or LF), nested `Name = value` blocks in braces,
+  one value per line. Each image is an entry of `Sidecar` → `Source` → `Items`, with `Name` (the
+  image's file name) and `Settings` → `Base` and `Overrides`; a value in `Overrides` replaces the
+  one in `Base`. The crop is `CropRect = { x, y, w, h }` with `CropActive`: four fractions of the
+  whole image, left, top, width and height. `Base` holds `{ 0, 0, 1, 1 }` (no crop); an edited
+  crop is in `Overrides`, with `CropAuto = false`.
+- **Measured against the exports:** the origin is the top left (`_DSF4248.RAF`, `{ 0, 0, … }`,
+  keeps the sky and loses the bottom left). The fractions are in the sensor's frame, before the
+  Exif orientation (`TN100423.ARW`, `Orientation = 8`: only that reading puts the bridge and the
+  people where the export has them). A straightened image (`P1240245.RW2`, `KeystoningHorizon =
+  -23.9034042` with `KeystoningHorizonActive = true` in `Overrides`) has the fractions of the
+  rotated image's bounding box: 4592 × 3448 turned 23.9° gives 5595 × 5013, and the export's
+  size divided by the fractions gives 5595 × 5013. Which way a negative angle turns is not known
+  yet [T]; it is checked before W10's drawing task is written.
+- **How close:** the fractions are of the editor's corrected image, whose size the `.dop` does
+  not hold. The ARW, RW2 and DNG exports match the camera's crop size within 0.6 % (the DNG
+  3379 × 2253 against 3365 × 2253 from its `DefaultCropSize` 6000 × 4000); the RAF export is 2 %
+  wider than the fractions of 6240 × 4160 give, though the frame on the camera's preview lands
+  within about 1 %. Lens-distortion correction may move the edges a little. A frame is therefore
+  close, not pixel exact.
+- **The DNG's own XMP** holds `crs:CropLeft`/`Top`/`Right`/`Bottom` for the full frame, from the
+  program that made the DNG; the editor did not change it.
+- **The code:** the focus point (W9a) is read by a request to the metadata worker
+  (`read_focus_point`, `worker.rs`), kept per path in `FocusPoints` (`focus_point.rs` in the
+  shell) and placed by `focus_shape` from fractions in the sensor's frame through the image's
+  `image_uv` (orientation, borders, a turned view), drawn in `draw_image_area` (`main.rs`). The
+  worker answers requests also when ExifTool is not running. `relocate.rs` already moves a
+  `.dop` with its image. Shift+C is free in the key map (`keymap.rs`).
+
+| # | Question | Answer |
+|---|---|---|
+| W10-Q1 | Where the crop is read | **Only from DxO PhotoLab's `.dop` file**, `<name>.<ext>.dop` beside the image (ADR 0017's note on edit files). XMP crops from other editors (`crs:Crop*`) are not read: there are no test files; listed in §6. The DNG's own `crs:Crop*` is not read either. |
+| W10-Q2 | How it is read | **In Rust by RawStride itself** (ExifTool does not read `.dop`, and the file is plain text), as a request to the metadata worker like the focus point, once per image and only while the frame is on, with the same 200 ms wait; the read needs no ExifTool and is answered also without it. **The tests use `.dop` files written by hand**: the owner's files hold a name, a place and a copyright notice, and are not copied into the repository. |
+| W10-Q3 | How it is drawn | A thin line in the focus point's stroke (about 2 screen pixels at every zoom); the image outside the frame dimmed (about 50 % black). The frame's corners are placed as the focus point's are (`focus_shape`'s mapping: orientation, borders, a turned view), as fractions of the shown image. **A straightened crop is drawn as an angled frame**: its four corners are turned back from the rotated bounding box into the image, so the frame shows the area the edit keeps. Close, not pixel exact (about 1 %, above). |
+| W10-Q4 | Key, menu and colour | **Shift+C**, "Show Crop" in the View menu, kept between sessions as the focus point is; can be on together with the other marks. The line is white, with no colour setting. |
+| W10-Q5 | Where it is shown | In the preview and the compare (each side its own image's crop), in RAW and JPEG mode, for every image with a `.dop` (RAW, JPEG, TIFF alike). Not in the contact sheet. |
+| W10-Q6 | When it is missing or goes wrong | No `.dop`, no item for the image, or no crop in it (`CropActive = false`, or the rect `{ 0, 0, 1, 1 }`): the image area says "No crop saved for this image". A file that cannot be read or parsed, or values outside 0–1, a width or height of 0, or a frame that goes past the image's edge: "The crop could not be read". Nothing crashes, and RawStride never writes to the `.dop`. |
+| W10-Q7 | When the user crops again in the editor | The crop is read again when the image is shown again after leaving it, or after F5 (Reload); not while it is shown. |
+| W10-Q8 | Several items in one `.dop` (virtual copies) | **The first item** whose `Name` is the image's file name (the original). Not tested [T]: a `.dop` with a virtual copy is a point of the owner's hand check. |
+| W10-Q9 | The camera's crop frame (W8) | When W8 is made it uses the same key and drawing; the editor's crop wins when both exist. |
+| W10-Q10 | Steps and place in the plan | **Two tasks in a chain:** (a) the `.dop` read in `rawstride-metadata` and its request to the worker, with tests; (b) the shell: the kept answers, the key, the menu, the drawing, the texts and `latency.ps1` with the frame off and on; then the owner's hand check. **First in the step plan** (owner, 2026-12-04): order 10c, after ADR 0031 UC2 and before ADR 0030 K1. |
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,
@@ -995,6 +1061,7 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **W7** | Thresholds, colours and the EV histogram (§3.7) |
 | **W8** | The camera's crop frame (§3.8), after a survey of the owner's files |
 | **W9** | The focus point (§3.9), after a survey of the owner's files; one step per maker (W9-Q1): **W9a** Sony, with the shared read, drawing, key, setting and colour; **W9b** Panasonic, **W9c** Fujifilm, **W9d** Olympus/OM System, **W9e** Canon, **W9f** Ricoh, each after its own survey |
+| **W10** | An image editor's crop (§3.10, §4.9): the `.dop` read, then the shell; the owner's hand check (added 2026-12-04) |
 
 Order: W0, W1, W2, W3, W5, W4, W6, W7, W8, W9.
 
@@ -1024,9 +1091,16 @@ Olympus/OM System, Canon, Ricoh) are not a priority; they leave this ADR and are
 H4, in Rust without ExifTool. If the owner misses Panasonic's focus point before that, the owner
 moves it forward.
 
+**Added by the owner on 2026-12-04 (W10-Q10):** W10 as order 10c of the step plan, after ADR 0031
+UC2 and before ADR 0030 K1.
+
 ## 6. Not included
 
-- Saving any adjustment into the file, a sidecar or XMP; development settings of any kind.
+- Saving any adjustment into the file, a sidecar or XMP; development settings of any kind, except
+  reading an image editor's crop (§3.10).
+- An image editor's crop from XMP (`crs:CropLeft`, `CropTop`, `CropRight`, `CropBottom`,
+  `CropAngle`, written by other editors), and which source wins when a `.dop` and XMP both hold
+  one (W10-Q1, 2026-12-04): no test files; taken up if such a file is seen in use.
 - Noise reduction, lens corrections, local adjustments, temperature/tint sliders, generic white
   balance presets other than "Daylight (LibRaw)".
 - Adjustments in the export (A-Q14).
