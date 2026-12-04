@@ -2610,7 +2610,10 @@ impl Loupe {
         };
         let mut open_page = None;
         let mut close = false;
+        // In the middle of the program's window (owner's hand check, 2026-12-04); still movable.
         egui::Window::new(update_window_title())
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .collapsible(false)
             .resizable(false)
             .default_width(ABOUT_WINDOW_WIDTH)
