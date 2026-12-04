@@ -41,6 +41,7 @@
   - **Still open, decided later:** Q-E6's list (before H5) and Q-E10 (before H3).
 - **Decided by the owner, 2026-12-03, before H1's tasks were written:** H1's questions Q-E16–Q-E22
   (§5.1), all as proposed. H1 is the chain T425–T430 (H1a–H1f).
+- **H1 done, 2026-12-04:** T425–T430 done; the owner's hand check (Q-E22) passed (§4).
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -145,7 +146,7 @@ when every step before is done and hand-checked.
 | # | Step | Result |
 |---|---|---|
 | H0 | A survey: every ExifTool call (its arguments, its answer, who reads it), in a document | No code; the list the trait is made from |
-| H1 | Golden files and `MetadataBackend` around ExifTool | Same behaviour, a seam |
+| H1 | Golden files and `MetadataBackend` around ExifTool | Same behaviour, a seam; done (T425–T430), hand-checked and approved by the owner on 2026-12-04 (Q-E22's five points; `latency.ps1` median 5.7 ms, every step seen) |
 | H2 | XMP sidecar write in Rust (a round-trip XML engine), atomic write | Sidecars without ExifTool |
 | H3 | XMP sidecar and standard-tag read in Rust | Read without ExifTool for the usual cases |
 | H3b | The template files on H2's and H3's XMP engine (owner, 2026-12-03; H0's proposal below) | Templates without the Perl config |
