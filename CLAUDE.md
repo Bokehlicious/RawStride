@@ -19,7 +19,8 @@ contributor follows `CONTRIBUTING.md` and `AGENTS.md` §2's first point instead 
 ## 2. Scope
 - Change only what the task or the owner's request covers, with the smallest change that does it.
   No unrelated refactoring.
-- Ask before changing a file the owner has not asked about.
+- Ask before changing a file that neither the owner's request nor the project's rules for the work
+  cover.
 
 ## 3. Shell Scripts
 - Code is never passed inline through a shell, on the first attempt as well as after a failure.

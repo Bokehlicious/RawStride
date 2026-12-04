@@ -34,8 +34,10 @@ Follow [docs/building.md](docs/building.md). Before you open a pull request, run
 .\tools\check.ps1
 ```
 
-and make sure every step (format, tests, clippy) is OK. Say in the pull request which tests you
-ran, and whether you ran the ignored real-file tests (`-Ignored`).
+and make sure every step (format, personal data, `cargo audit`, tests, clippy) is OK; without the
+optional cargo-audit that step is reported as `SKIPPED`, which is fine
+([docs/building.md](docs/building.md)). Say in the pull request which tests you ran, and whether you
+ran the ignored real-file tests (`-Ignored`).
 
 ## Rules for the code
 
@@ -51,6 +53,8 @@ ran, and whether you ran the ignored real-file tests (`-Ignored`).
   pass. [docs/TESTING.md](docs/TESTING.md) explains the tests.
 - **Metadata:** RawStride follows the IPTC standards ([docs/references.md](docs/references.md)) and
   never modifies a proprietary RAW file; see ADR 0007 before changing anything that writes.
+- **No personal data in files:** never a real user folder (write `%USERPROFILE%`, `%LOCALAPPDATA%`
+  or `C:\Users\…`) or a real e-mail address (test data uses `example.com`).
 - Code, comments, documentation and commit messages are in English.
 
 ## Clean room
@@ -79,6 +83,7 @@ not carry the line.
 ## How the project itself works
 
 The maintainer works with coding agents. Their rules are in [AGENTS.md](AGENTS.md), and their tasks
-are in [docs/tasks/](docs/tasks/README.md). You do not need to follow that workflow, but the tasks
+are in [docs/tasks/](docs/tasks/README.md). You do not need to follow that workflow, but
+`AGENTS.md` §3–§8 and its rule on personal data (§2) apply to every change, yours too. The tasks
 show what is planned, and the backlog ([docs/tasks/backlog.md](docs/tasks/backlog.md)) what is
 waiting for a decision.

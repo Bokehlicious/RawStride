@@ -128,40 +128,13 @@ Manual tests must document:
 
 ## 5. Test Execution Profiles
 
-The testing strategy should define separate execution profiles.
+There are two runs of `.\tools\check.ps1` (`AGENTS.md` §5, `docs/building.md`):
 
-### Fast Regression
+- **Ordinary:** `.\tools\check.ps1`: format, personal data, `cargo audit`, the tests that are not
+  ignored, and clippy.
+- **Ignored:** `.\tools\check.ps1 -Ignored`, with `PW_TESTDATA` set for the real-file tests (§4.4).
 
-Purpose:
-- Quickly detect common regressions.
-- Run suitable unit and integration tests.
-- Avoid requiring large external datasets where possible.
-
-### Metadata Integration
-
-Purpose:
-- Verify metadata behavior using ExifTool.
-- Test DNG, JPEG, TIFF, and RAW sidecar behavior according to the storage policy.
-
-### Real RAW Verification
-
-Purpose:
-- Verify behavior using the external RAW test dataset.
-- Cover supported cameras and formats represented in the dataset.
-
-### Rendering and Memory Verification
-
-Purpose:
-- Verify rendering engine behavior, scheduling, memory limits, cache behavior, and resource cleanup.
-
-### Full Verification
-
-Purpose:
-- Combine all applicable automated tests, real-file tests, performance measurements, and manual acceptance checks.
-
-Exact commands and prerequisites must be verified against the repository before being documented.
-
-Do not invent a unified test runner if none exists.
+Performance measurements (§4.6) and manual acceptance checks (§4.7) are done separately.
 
 ### 5.1 What check.ps1 records
 
@@ -192,19 +165,8 @@ A test command that exits successfully does not prove that all intended tests ac
 
 ## 7. Requirement Traceability
 
-Every important product requirement must be traceable to its verification method.
-
-The traceability matrix should contain:
-
-| Field | Description |
-|---|---|
-| Requirement ID | Exact identifier from the requirement or ADR |
-| Requirement | Short description |
-| Source | Requirement document or ADR |
-| Verification method | Automated, real-file, performance, or manual |
-| Existing test | Exact test file or test name, if present |
-| Coverage status | Verified, partially verified, not verified, or blocked |
-| Notes | Limitations and outstanding work |
+Every important product requirement must be traceable to its verification: a test or a check by
+hand.
 
 The existence of a related test does not automatically mean that the complete requirement is verified.
 
@@ -273,7 +235,7 @@ until free test files are in `tests/fixtures/` (`docs/tasks/plans/public-release
 ## 12. Test Documentation Maintenance
 
 When tests are added, removed, or materially changed:
-- Update the relevant test inventory.
+- Update the test inventory (`docs/test-inventory.md`).
 - Update requirement traceability where necessary.
 - Document new external dependencies.
 - Document new environment variables.

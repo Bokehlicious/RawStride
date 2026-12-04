@@ -8,7 +8,7 @@
   - **Owner:** decides, approves and does the hand checks.
   - **Task agent:** carries out one task from `docs/tasks/` and reports back; it follows `docs/tasks/README.md` and its task's file.
   - **Reviewer:** an agent or person the owner asks to write tasks, review a task agent's work, record decisions (§6) and commit after the owner's approval.
-- **Precedence:** this file comes first, then `CLAUDE.md`, `docs/TESTING.md` and `docs/tasks/README.md`. When two rules differ, the stricter one applies.
+- **Precedence:** this file comes first, then `CLAUDE.md`, `docs/TESTING.md`, `docs/tasks/README.md` and, for the reviewer, `docs/tasks/reviewing.md`. When two rules differ, the stricter one applies, unless this file states the exception.
 
 ## 2. Worktree and Git
 - **Outside contributors and their agents:** §1's roles and the rest of this section describe the
@@ -18,7 +18,7 @@
 - The work happens on `feature/gui-workspace` in its own worktree. Never commit to `main`; the owner moves `main` forward after review.
 - Never push to a remote repository or merge into `main`.
 - **Task agents never commit.** They leave their changes uncommitted for review (`docs/tasks/README.md`, rule 8).
-- **The reviewer** may create a local commit on `feature/gui-workspace` only after the owner has approved the change and `.\tools\check.ps1` (§5) is all OK.
+- **The reviewer** may create a local commit on `feature/gui-workspace` only after the owner has approved the change and `.\tools\check.ps1` (§5) is all OK. Exception (owner, 2026-12-04): a commit that changes only documents needs no `check.ps1`; `docs/tasks/reviewing.md` §2 says what is searched before it.
 - Staged changes (`git diff --staged`) are touched only when the owner says so for the task at hand. Otherwise they are the owner's work, like any other uncommitted or untracked change outside the task: leave them as they are.
 - **No personal data in files** (owner, 2026-11-19): never write a real user folder (write `%USERPROFILE%`, `%LOCALAPPDATA%` or `C:\Users\…`, never a session's own scratchpad path) or a real e-mail address (test data uses `example.com`) into a file in the repository.
 

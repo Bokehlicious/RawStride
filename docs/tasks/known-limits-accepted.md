@@ -1,7 +1,7 @@
 # Known Limits Accepted for Good
 
 Items of [`known-limits.md`](known-limits.md) that the owner accepted for good when an ADR's area
-was gone through (`README.md`, "Known limits after an ADR"). They are records of how RawStride
+was gone through (`reviewing.md`, "Known limits after an ADR"). They are records of how RawStride
 behaves and are not asked about again. One is read only when what it describes is seen in use; it
 then becomes a task and is removed from here. Ordered by the same areas as `known-limits.md`
 (moved here 2026-12-01; git history keeps where each was before).
