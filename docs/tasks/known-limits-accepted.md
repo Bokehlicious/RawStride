@@ -333,6 +333,18 @@ seen in the hand check, so each becomes a task only if it is noticed in use.)
   does nothing then, as Ctrl+F; the button or View ▸ Filter ▸ Filter… opens the window. A task
   only if it is seen in use.
 
+## The check for a new version (ADR 0031 §9)
+
+**Accepted for good, 2026-12-04** (owner, at the sort after ADR 0031 §9's hand check): every item
+below; not asked about again unless seen in use.
+
+- *The notice is not shown in the preview* (T432): the status bar's line "RawStride {version} is
+  available." is drawn only in the main window; the preview's title line passes no notice, so a
+  user who starts in the preview sees it when the preview closes.
+- *A taken-over startup check closed with the window* (T432, intended): Help ▸ Check for Updates…
+  while the startup check runs takes it over (UC-Q12); closing the window before its answer drops
+  the result (UC-Q13), so no notice is shown and that day's startup check is used.
+
 ## Editor profiles (ADR 0029)
 
 **Accepted for good, 2026-12-03** (owner, at the sort after ADR 0029 P4): every item below; not
