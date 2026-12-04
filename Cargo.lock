@@ -2651,6 +2651,7 @@ dependencies = [
  "pw-thumbcache",
  "pw-viewcore",
  "rfd",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

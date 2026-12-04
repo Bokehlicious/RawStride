@@ -59,6 +59,7 @@ mod template_form;
 mod template_io;
 mod thumb_buttons;
 mod thumbs;
+pub mod update_check;
 mod watcher;
 
 use std::path::{Path, PathBuf};

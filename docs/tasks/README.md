@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T431](T431-the-update-check-without-a-window.md) | ADR 0031 UC1: the check for a new version, without a window | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
