@@ -101,6 +101,12 @@ LibRaw and libjpeg-turbo against the versions that vcpkg's `builtin-baseline` in
 gives, and against each project's list of releases and published vulnerabilities. A security fix
 in any of them is taken in, and tested, before the release.
 
+**Exception for 0.10.0** (the owner, 2026-12-05): it is released with LibRaw 0.22.3 unchanged,
+since no LibRaw release has the fixes. CVE-2026-135167 (a crafted ARW or TIFF file can crash the
+program) is fixed only in the unreleased commit `d270dbf`; CVE-2026-135176 (open, LibRaw issue
+894) needs wavelet denoising or chromatic aberration correction. Also not taken in: libjpeg-turbo
+3.2.1, whose fixes are in functions or settings that RawStride was not found to use.
+
 1. The `[Unreleased]` section of [`CHANGELOG.md`](../CHANGELOG.md) is renamed to
    `[<version>] - <date>`, with an empty `[Unreleased]` above it.
 2. `main` is fast-forwarded to that commit and pushed, and its CI run is green. The release

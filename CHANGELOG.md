@@ -9,6 +9,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-05
+
 ### Added
 
 - An "Open in" program's line in `settings.txt` can carry an editor profile: an edit file rule and
@@ -346,7 +348,8 @@ safely into DNG, JPEG and TIFF files. Folders open in tabs, with filters and mul
 selection; images can be moved, deleted to the Recycle Bin and opened in another program.
 ExifTool and the Microsoft Visual C++ runtime are included; the program is not signed yet.
 
-[Unreleased]: https://github.com/Bokehlicious/RawStride/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Bokehlicious/RawStride/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Bokehlicious/RawStride/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Bokehlicious/RawStride/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Bokehlicious/RawStride/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Bokehlicious/RawStride/compare/v0.6.0...v0.7.0

@@ -147,6 +147,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Technical work
 
+- **The next LibRaw release, and libjpeg-turbo 3.2.1** (release check for 0.10.0, 2026-12-05;
+  `docs/distribution.md`, "Making a release"). Take the next LibRaw release when it is out: it
+  should hold the fix for CVE-2026-135167 (commit `d270dbf`) and the later checks in the CR3 and
+  Nikon decoders; see whether LibRaw issue 894 (CVE-2026-135176) is fixed in it. libjpeg-turbo
+  3.2.1 comes with a newer vcpkg `builtin-baseline`; ExifTool 13.65 has no security fix.
 - **Large TIFF files that stutter when dragged between 50 % and 100 % in RAW mode** (T394,
   2026-12-02; waits for the owner's checks). T394's analysis
   (`docs/analyses/2026-12-02-pw-viewcore-tiff-drag.md`) found the cause for the small TIFFs (C1,

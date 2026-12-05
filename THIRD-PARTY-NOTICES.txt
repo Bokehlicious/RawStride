@@ -1,4 +1,4 @@
-Third-party notices for RawStride 0.9.0
+Third-party notices for RawStride 0.10.0
 
 RawStride itself is licensed under the GNU General Public License, version 3 or later
 (GPL-3.0-or-later); see the file LICENSE. This file holds the notices of the software and data in
@@ -4181,7 +4181,7 @@ Used by:
   adler2 2.0.1 (https://github.com/oyvindln/adler2)
   itoa 1.0.18 (https://github.com/dtolnay/itoa)
   once_cell 1.21.4 (https://github.com/matklad/once_cell)
-  pin-project-lite 0.2.17 (https://github.com/taiki-e/pin-project-lite)
+  pin-project-lite 0.2.19 (https://github.com/taiki-e/pin-project-lite)
   proc-macro2 1.0.107 (https://github.com/dtolnay/proc-macro2)
   quote 1.0.47 (https://github.com/dtolnay/quote)
   serde_core 1.0.229 (https://github.com/serde-rs/serde)

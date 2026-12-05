@@ -9,7 +9,7 @@
 A fast and lightweight photo culling and ingest program for Windows: copy the photos off the card,
 step through them quickly, rate and label them, and add IPTC metadata.
 
-> **Status: in development; latest release `0.9.0` (2026-12-01), an early version, with an
+> **Status: in development; latest release `0.10.0` (2026-12-05), an early version, with an
 > installer and a portable zip for Windows on the
 > [Releases page](https://github.com/Bokehlicious/RawStride/releases/latest).** The program
 > (`rawstride.exe`, built from the crate `rawstride`; eframe + egui) has the loupe and preview, the
@@ -50,7 +50,8 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
   image of an import; text fields can hold variables such as `{date}` and `{name}`.
 - **Editor profiles:** see which images have been edited or exported in another program (a
   profile for DxO PhotoLab is built in), with the exports kept under their original, and switch
-  the preview between an original and its export.
+  the preview between an original and its export. The crop saved by DxO PhotoLab can be shown
+  on the original.
 - **Settings:** choose which sections and fields the metadata window shows and in which order,
   and change the keyboard shortcuts.
 - **A check for a new version:** from the Help menu, or at startup if you turn it on (at most once
