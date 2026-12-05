@@ -88,7 +88,9 @@ dropped is removed; git history and `done/` keep it.
   running is not waited for, and `finish_open_checked` keeps its session even if the release
   happened meanwhile, so the write may meet a file the view core holds open. T446 closes the
   same gap for its own JPEG read (`reading`). A task only if a write is seen failing on a file
-  that was just stepped to.
+  that was just stepped to. Kept in the sort after W11 (owner, 2026-12-05): T450's short retry
+  in the precheck is the owner's answer to such a refused write (DNG, T447's hand check point 4);
+  waiting for the view's reads is not chosen.
 
 ## Delete to the Recycle Bin
 
