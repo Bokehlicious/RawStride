@@ -61,7 +61,7 @@ fn test_file(prefix: &str) -> PathBuf {
                     .is_some_and(|ext| {
                         matches!(
                             ext.to_ascii_lowercase().as_str(),
-                            "arw" | "rw2" | "dng" | "raf"
+                            "arw" | "rw2" | "dng" | "raf" | "orf" | "cr2"
                         )
                     })
         })
@@ -265,6 +265,42 @@ fn a1_regions_are_identical_to_full() {
 #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
 fn panasonic_regions_are_identical_to_full() {
     check_regions_identical("P124");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn om_1_regions_are_identical_to_full() {
+    check_regions_identical("P7310404");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn om_1_ppg_regions_are_identical_to_full() {
+    check_ppg_regions_identical("P7310404");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn om_1_methods_switch_cleanly() {
+    check_methods_switch_cleanly("P7310404");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn eos_1d_x_mark_ii_regions_are_identical_to_full() {
+    check_regions_identical("TN_180311_2336");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn eos_1d_x_mark_ii_ppg_regions_are_identical_to_full() {
+    check_ppg_regions_identical("TN_180311_2336");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn eos_1d_x_mark_ii_methods_switch_cleanly() {
+    check_methods_switch_cleanly("TN_180311_2336");
 }
 
 #[test]

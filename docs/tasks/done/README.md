@@ -448,5 +448,6 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T439](T439-fit-view-engine-test-timing.md) | The sharpened fit view engine test no longer depends on timing |
 | [T440](T440-fine-details-engine-test-timing.md) | The fine details engine test no longer depends on timing |
 | [T441](T441-orf-and-cr2-previews.md) | ORF and CR2 previews in `rawstride-raw` |
+| [T442](T442-libraw-tests-take-orf-and-cr2.md) | The LibRaw tests take ORF and CR2 files |
 | [T443](T443-filter-timing-test-folder.md) | The filter timing test falls back to `PW_TESTDATA` |
 | [T444](T444-orf-raw-not-called-damaged.md) | A complete ORF is not called damaged |

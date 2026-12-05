@@ -64,7 +64,10 @@ fn raws(dir: &Path) -> Vec<PathBuf> {
         .filter(|p| {
             p.is_file()
                 && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    matches!(e.to_ascii_lowercase().as_str(), "arw" | "rw2" | "dng")
+                    matches!(
+                        e.to_ascii_lowercase().as_str(),
+                        "arw" | "rw2" | "dng" | "orf" | "cr2"
+                    )
                 })
         })
         .collect();

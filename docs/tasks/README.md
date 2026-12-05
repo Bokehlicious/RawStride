@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T442](T442-libraw-tests-take-orf-and-cr2.md) | The LibRaw tests take ORF and CR2 files | Open | Sonnet |
+| – | No open tasks | – | – |
 
 ## Writing a task (owner and reviewer)
 
