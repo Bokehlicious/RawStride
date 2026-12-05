@@ -582,9 +582,6 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   half the bytes (1.7 M and 3.1 M of 19.5 M in two runs); a whole-image PPG render of the same
   file and every ARW render are identical. `tests/stop.rs` compares only the size there. A task if
   it is seen in use (for example a flicker when the same RAF is shown again at fit).
-- *A panic path in `pw-libraw/src/lib.rs` from before T197* (AGENTS.md §3): `Rgb8::crop` is a
-  public function with an `assert!`. (The `u32` overflow of `r.x + r.w` and of the margin in the
-  region renders was removed by T348, 2026-11-28: the check saturates.)
 - *A DNG's daylight from the matrix* (T348's independent review, 2026-11-28): when a DNG has no
   `pre_mul` equal to the D65 matrix's multipliers, "Daylight (LibRaw)" is worked out from
   LibRaw's `cam_xyz`; if that came from a ColorMatrix for another illuminant (for example
@@ -644,17 +641,12 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
 
 ## The measuring examples (`pw-imagecheck`, `pw-metadata`)
 
-- **The check of the work folder** (T393, 2026-12-01): `check_timing` and `write_timing`
-  compare for equality, so they accept a new folder inside a source folder; `dng_damage` and
-  `digest_and_restart` refuse it. `planned_path` takes an ancestor that exists but cannot be
-  canonicalized (for example on some RAM disks) as missing, so a folder the old check refused
-  may be accepted there. On Unix a source given as `new/../a.dng`, where `new` is the missing
+- **The check of the work folder** (T393, 2026-12-01; the folder inside a source folder is
+  refused since pull request #11, 2026-12-05): `planned_path` takes an ancestor that exists but
+  cannot be canonicalized (for example on some RAM disks) as missing, so a folder the old check
+  refused may be accepted there. On Unix a source given as `new/../a.dng`, where `new` is the missing
   work folder, is not compared. On Windows a missing part that reads as a drive (`c::…`)
   replaces the path. All found by a code read, none seen.
-- **"As the app runs it"** (T393's independent review, 2026-12-01): `check_timing.rs` (lines
-  7–8) and `dng_damage.rs` (the whole check, near its end) say that `check_copy` is the check
-  as the app runs it. Since T275 the app leaves LibRaw out for a DNG whose original has an
-  image data hash. To be corrected when those examples are next changed.
 
 ## The test inventory (`docs/test-inventory.md`)
 

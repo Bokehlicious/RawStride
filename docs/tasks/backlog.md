@@ -259,8 +259,9 @@ code leaves them alone.
 - [#4](https://github.com/Bokehlicious/RawStride/issues/4): a new program icon; changing it is
   replacing `crates/rawstride/assets/rawstride.ico` and `rawstride-128.png`, no code change (T226
   brought back the old Tauri app's icon from M1).
-- [#9](https://github.com/Bokehlicious/RawStride/issues/9): `check_timing` and `write_timing`
-  (`rawstride-imagecheck`'s examples) accept a work folder inside a source folder (T393,
-  2026-12-01), and two comments there and in `dng_damage` say "as the app runs it".
-- [#10](https://github.com/Bokehlicious/RawStride/issues/10): `Rgb8::crop` in `rawstride-libraw`
-  panics on a region outside the image (T197's review, 2026-11-19); to return an error instead.
+- [#12](https://github.com/Bokehlicious/RawStride/issues/12): unchecked indexing in
+  `rawstride-raw`'s `jpeg.rs` (`neutralize_orientation`) and `tiff.rs` (`read_ifd`, `ascii`, the
+  Panasonic values); each guarded by an earlier check, none known to panic (2026-12-05).
+- [#13](https://github.com/Bokehlicious/RawStride/issues/13): the same in `rawstride-ingest`
+  (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata` (`lib.rs`); `editor.rs`'s
+  `const` block is left as it is (2026-12-05).
