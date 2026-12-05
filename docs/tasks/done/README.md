@@ -443,3 +443,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T434](T434-the-literal-check-reads-every-file.md) | ADR 0034 Q-Z10 step 0: the text-literal check reads every file of the program |
 | [T435](T435-read-an-editor-crop.md) | Read an editor crop |
 | [T436](T436-show-the-editor-crop.md) | Show the editor crop |
+| [T437](T437-a-tolerance-for-the-crop-limits.md) | A tolerance for the editor crop's limits |

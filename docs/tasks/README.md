@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T437](T437-a-tolerance-for-the-crop-limits.md) | A tolerance for the editor crop's limits | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

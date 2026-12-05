@@ -5,6 +5,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+const TOLERANCE: f64 = 1e-9;
+const RECT_AREA_ERROR: &str = "CropRect must have positive area and stay within the image envelope";
+
 /// A saved editor crop in sensor orientation, before Exif orientation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorCrop {
@@ -59,9 +62,24 @@ fn parse_editor_crop(text: &str, name: &OsStr) -> Result<Option<EditorCrop>, Str
     if active == Some(false) || (active.is_none() && rect.is_none()) {
         return Ok(None);
     }
-    let [left, top, width, height] = read_rect(&document, rect)?;
-    if left.is_zero() && top.is_zero() && width.is_one() && height.is_one() {
+    let [left, top, mut width, mut height] = read_rect(&document, rect)?;
+    if left.abs() <= TOLERANCE
+        && top.abs() <= TOLERANCE
+        && (width - 1.0).abs() <= TOLERANCE
+        && (height - 1.0).abs() <= TOLERANCE
+    {
         return Ok(None);
+    }
+    let left = left.clamp(0.0, 1.0);
+    let top = top.clamp(0.0, 1.0);
+    if left + width > 1.0 {
+        width = 1.0 - left;
+    }
+    if top + height > 1.0 {
+        height = 1.0 - top;
+    }
+    if width <= TOLERANCE || height <= TOLERANCE {
+        return Err(RECT_AREA_ERROR.into());
     }
     if active.is_none() {
         return Err("Missing CropActive for a saved rectangle".into());
@@ -78,27 +96,23 @@ fn parse_editor_crop(text: &str, name: &OsStr) -> Result<Option<EditorCrop>, Str
         0.0
     };
     Ok(Some(EditorCrop {
-        rect: [left.value, top.value, width.value, height.value],
+        rect: [left, top, width, height],
         horizon_degrees,
     }))
 }
 
-fn read_rect<'text>(
-    document: &Document<'text>,
-    value: Option<&Value<'text>>,
-) -> Result<[CropFraction<'text>; 4], String> {
+fn read_rect(document: &Document<'_>, value: Option<&Value<'_>>) -> Result<[f64; 4], String> {
     let Some([left, top, width, height]) = value.and_then(|value| block(document, value)) else {
         return Err("Expected four CropRect numbers".into());
     };
-    let fraction = |entry: &Entry<'text>| {
-        match entry {
-            Entry {
-                key: None,
-                value: Value::Atom(text),
-            } => CropFraction::parse(text),
+    let fraction = |entry: &Entry<'_>| {
+        let value = match entry {
+            Entry { key: None, value } => number(value),
             _ => None,
-        }
-        .ok_or("Expected a CropRect number between 0 and 1")
+        };
+        value
+            .filter(|value| (-TOLERANCE..=1.0 + TOLERANCE).contains(value))
+            .ok_or("Expected a CropRect number between 0 and 1")
     };
     let (left, top, width, height) = (
         fraction(left)?,
@@ -106,106 +120,14 @@ fn read_rect<'text>(
         fraction(width)?,
         fraction(height)?,
     );
-    if !left.fits_with(&width) || !top.fits_with(&height) {
-        return Err("CropRect must have positive area and stay within the image envelope".into());
+    if width <= TOLERANCE
+        || height <= TOLERANCE
+        || left + width > 1.0 + TOLERANCE
+        || top + height > 1.0 + TOLERANCE
+    {
+        return Err(RECT_AREA_ERROR.into());
     }
     Ok([left, top, width, height])
-}
-
-struct CropFraction<'text> {
-    value: f64,
-    significant_digits: &'text str,
-    integer_places: i128,
-}
-
-impl<'text> CropFraction<'text> {
-    fn parse(text: &'text str) -> Option<Self> {
-        let value = text.parse::<f64>().ok()?;
-        if !(0.0..=1.0).contains(&value) {
-            return None;
-        }
-        let unsigned = text.trim_start_matches(['+', '-']);
-        let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
-        let significant_digits = mantissa.trim_start_matches(['0', '.']);
-        if significant_digits.is_empty() {
-            return Some(Self {
-                value,
-                significant_digits,
-                integer_places: 0,
-            });
-        }
-        if text.starts_with('-') {
-            return None;
-        }
-        // An exponent outside i64 cannot be brought back into range by the mantissa's length.
-        let exponent = exponent.parse::<i64>().unwrap_or_else(|_| {
-            if exponent.starts_with('-') {
-                i64::MIN
-            } else {
-                i64::MAX
-            }
-        });
-        let point = mantissa.find('.').unwrap_or(mantissa.len());
-        let leading_zeros = mantissa
-            .bytes()
-            .filter(|&byte| byte != b'.')
-            .take_while(|&byte| byte == b'0')
-            .count();
-        let integer_places = point as i128 - leading_zeros as i128 + i128::from(exponent);
-        if integer_places > 0
-            && (integer_places != 1 || significant_digits.trim_end_matches(['0', '.']) != "1")
-        {
-            return None;
-        }
-        Some(Self {
-            value,
-            significant_digits,
-            integer_places,
-        })
-    }
-
-    fn fractional_digits(&self) -> impl Iterator<Item = u8> + '_ {
-        let padding = usize::try_from(-self.integer_places).unwrap_or(usize::MAX);
-        std::iter::repeat_n(0, padding).chain(
-            self.significant_digits
-                .bytes()
-                .filter(|&byte| byte != b'.')
-                .map(|byte| byte - b'0'),
-        )
-    }
-
-    fn is_zero(&self) -> bool {
-        self.significant_digits.is_empty()
-    }
-
-    fn is_one(&self) -> bool {
-        self.integer_places == 1
-    }
-
-    fn fits_with(&self, size: &Self) -> bool {
-        if size.value == 0.0 || self.is_one() {
-            return false;
-        }
-        if size.is_one() {
-            return self.is_zero();
-        }
-
-        // Use the decimal digits from the file. A float sum can round an overrun
-        // to 1, and an exact decimal boundary such as 0.1 + 0.9 must still fit.
-        let mut start = self.fractional_digits();
-        let mut extent = size.fractional_digits();
-        // A sum of 9 keeps the edge undecided. At the first other digit, 10
-        // reaches the edge exactly if every remaining digit is zero.
-        while let Some(extent_digit) = extent.next() {
-            match start.next().unwrap_or(0) + extent_digit {
-                0..=8 => return true,
-                9 => (),
-                10 => return start.all(|digit| digit == 0) && extent.all(|digit| digit == 0),
-                _ => return false,
-            }
-        }
-        true
-    }
 }
 
 fn flag(value: Option<&Value<'_>>, key: &str) -> Result<Option<bool>, String> {
@@ -557,68 +479,97 @@ mod tests {
     }
 
     #[test]
-    fn a_full_axis_cannot_start_at_a_positive_offset() {
-        for rect in ["{ 1e-20, 0, 1, 0.5 }", "{ 0, 1e-20, 0.5, 1 }"] {
-            let settings = format!("Base = {{ CropActive = true, CropRect = {rect} }}");
-            assert!(parse_settings(&settings).is_err(), "{rect}");
+    fn rounding_is_accepted_and_exact_boundaries_are_preserved() {
+        for (start, size, expected_start, expected_size) in [
+            ("0.5", "0.5000000000000001", 0.5, 0.5000000000000001),
+            ("0.5", "0.500000000001", 0.5, 0.5),
+            ("1e-20", "1", 1e-20, 1.0),
+            ("-1e-12", "0.5", 0.0, 0.5),
+            ("0", "1", 0.0, 1.0),
+        ] {
+            for (rect, expected) in [
+                (
+                    format!("{{ {start}, 0, {size}, 0.5 }}"),
+                    [expected_start, 0.0, expected_size, 0.5],
+                ),
+                (
+                    format!("{{ 0, {start}, 0.5, {size} }}"),
+                    [0.0, expected_start, 0.5, expected_size],
+                ),
+            ] {
+                let settings = format!("Base = {{ CropActive = true, CropRect = {rect} }}");
+                let crop = parse_settings(&settings).unwrap().unwrap();
+                let [left, top, width, height] = crop.rect;
+                assert!(left >= 0.0 && left + width <= 1.0, "{rect}");
+                assert!(top >= 0.0 && top + height <= 1.0, "{rect}");
+                assert_eq!(
+                    crop.rect.map(f64::to_bits),
+                    expected.map(f64::to_bits),
+                    "{rect}"
+                );
+            }
         }
-        assert_eq!(
-            parse_settings("Base = { CropActive = true, CropRect = { 0, 0, 1, 0.5 } }"),
-            Ok(Some(EditorCrop {
-                rect: [0.0, 0.0, 1.0, 0.5],
-                horizon_degrees: 0.0,
-            }))
-        );
-    }
-
-    #[test]
-    fn a_partial_axis_cannot_overrun_by_an_amount_that_rounds_away() {
-        for rect in [
-            "{ 0.5, 0, 0.5000000000000001, 0.5 }",
-            "{ 0, 0.5, 0.5, 0.5000000000000001 }",
-            "{ 0.5, 0, 0.50000000000000001, 0.5 }",
+        for (rect, expected) in [
+            ("{ 0.1, 0.8, 0.9, 0.2 }", [0.1, 0.8, 0.9, 0.2]),
+            ("{ +01e-1, 8E-1, .90, 2e-1 }", [0.1, 0.8, 0.9, 0.2]),
+            ("{ 0.8, 0.1, 0.2, 0.9 }", [0.8, 0.1, 0.2, 0.9]),
+            ("{ 8E-1, +01e-1, 2e-1, .90 }", [0.8, 0.1, 0.2, 0.9]),
         ] {
             let settings = format!("Base = {{ CropActive = true, CropRect = {rect} }}");
-            assert!(parse_settings(&settings).is_err(), "{rect}");
-        }
-        for rect in [
-            "{ 0.1, 0.8, 0.9, 0.2 }",
-            "{ +01e-1, 8E-1, .90, 2e-1 }",
-            "{ 0.1, 0.80, 0.90, 0.20 }",
-        ] {
-            let settings = format!("Base = {{ CropActive = true, CropRect = {rect} }}");
+            let crop = parse_settings(&settings).unwrap().unwrap();
             assert_eq!(
-                parse_settings(&settings),
-                Ok(Some(EditorCrop {
-                    rect: [0.1, 0.8, 0.9, 0.2],
-                    horizon_degrees: 0.0
-                })),
+                crop.rect.map(f64::to_bits),
+                expected.map(f64::to_bits),
                 "{rect}"
             );
         }
     }
 
     #[test]
-    fn only_an_exact_full_frame_skips_an_active_horizon() {
+    fn rejects_rectangles_outside_tolerance_or_without_area_after_clamping() {
+        for (start, size, error) in [
+            ("1", "1.00000001e-9", RECT_AREA_ERROR),
+            ("0.5", "0.500001", RECT_AREA_ERROR),
+            ("-1e-6", "0.5", "Expected a CropRect number between 0 and 1"),
+            ("0", "1e-12", RECT_AREA_ERROR),
+        ] {
+            for rect in [
+                format!("{{ {start}, 0, {size}, 0.5 }}"),
+                format!("{{ 0, {start}, 0.5, {size} }}"),
+            ] {
+                let settings = format!("Base = {{ CropActive = true, CropRect = {rect} }}");
+                assert_eq!(parse_settings(&settings), Err(error.into()), "{rect}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_frame_within_tolerance_skips_an_active_horizon() {
         let settings = |rect| {
             format!(
                 "Base = {{ CropActive = true, CropRect = {rect},
                            KeystoningHorizonActive = true, KeystoningHorizon = -3.25 }}"
             )
         };
-        assert_eq!(parse_settings(&settings("{ 0, 0, 1, 1 }")), Ok(None));
-        assert_eq!(
-            parse_settings(&settings("{ -0, 0.0, 10e-1, 1.00 }")),
-            Ok(None)
-        );
         for rect in [
+            "{ 0, 0, 1, 1 }",
+            "{ -0, 0.0, 10e-1, 1.00 }",
+            "{ 0.0, -0, 1.00, 10e-1 }",
             "{ 0, 0, 0.99999999999999999, 1 }",
             "{ 0, 0, 1, 0.99999999999999999 }",
+            "{ 1e-12, 0, 1, 1 }",
+            "{ 0, 1e-12, 1, 1 }",
+        ] {
+            assert_eq!(parse_settings(&settings(rect)), Ok(None), "{rect}");
+        }
+        for (rect, expected) in [
+            ("{ 0, 0, 0.999999, 1 }", [0.0, 0.0, 0.999999, 1.0]),
+            ("{ 0, 0, 1, 0.999999 }", [0.0, 0.0, 1.0, 0.999999]),
         ] {
             assert_eq!(
                 parse_settings(&settings(rect)),
                 Ok(Some(EditorCrop {
-                    rect: [0.0, 0.0, 1.0, 1.0],
+                    rect: expected,
                     horizon_degrees: -3.25,
                 })),
                 "{rect}"

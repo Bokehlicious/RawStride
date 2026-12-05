@@ -1,4 +1,4 @@
-# T437. A tolerance for the editor crop's limits — Open
+# T437. A tolerance for the editor crop's limits — Done
 
 - **Why:** ADR 0027 §4.9, "W10-Q6 clarification, tolerance" (owner, 2026-12-05). T435 compares the
   limits of `CropRect` exactly, digit by digit. A rounding in the editor's file would then give
@@ -54,3 +54,5 @@
 |---|---|---|
 | 2026-12-05 | Blocked | Added. Waits for the cold read. |
 | 2026-12-05 | Open | Cold read: rule 5's clamp changed `{ 0.1, 0.8, 0.9, 0.2 }` and could leave no area; rewritten. Exact expressions and error messages named, and the replaced tests' cases kept. No other files or failing tests found. |
+| 2026-12-05 | Ready for review | Implemented the crop tolerance and replaced the three exact-limit tests with cases on both axes. Ran `check.ps1` outside the sandbox with process-local `LC_ALL`, `LC_CTYPE` and `LANG` set to `C`. All checks OK. Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD 85be3a3670f554ed661d02fe07082c46e003e5b8<br>Tested state: files d5e124be37d012d60a4f91e141791f7a7d044745b05b43544bb43dd7ff83153a<br>Tested state at end:<br>Tested state: HEAD 85be3a3670f554ed661d02fe07082c46e003e5b8<br>Tested state: files d5e124be37d012d60a4f91e141791f7a7d044745b05b43544bb43dd7ff83153a<br>Tested state: unchanged during the run |
+| 2026-12-05 | Done | Reviewed: points 1–5 and every listed test case, on both axes, are in the diff; only the three named tests replaced; `invalid_rectangles_are_errors` unchanged; no panic path (`clamp` has constant bounds, the values are finite). The clamp's area error comes before "Missing CropActive", as point 5 asks. Reviewer's `check.ps1`: all five checks OK, 3486 passed, 123 ignored, no Clippy code warnings, same files hash as the agent's run. Test count unchanged; `docs/test-inventory.md`'s `rawstride-metadata` text updated by the reviewer. No leftovers. No change log line: Show Crop is still under Unreleased. |
