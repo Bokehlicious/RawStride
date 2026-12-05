@@ -30,7 +30,7 @@
   (`cargo test --workspace`). Remove the sleep and say both results in the log, and what other
   tests did under the sleep (they are not to be changed).
 - **Not in this task:** production code; `the_fit_view_made_with_sharpening_on_is_sharpened`
-  (`known-limits.md`); other tests.
+  (T439); other tests.
 - **Rules:** if the test cannot be made deterministic this way, or another assertion in it turns out
   to depend on timing too, stop and say so. `AGENTS.md` §5: never weaken a test.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the file above (and

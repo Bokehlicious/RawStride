@@ -433,11 +433,6 @@ only if it is seen in use.)
   is left only for a 100 % ring kept from zooming out of 100 %: the mark says shown while that
   ring is drawn meanwhile, since the ring carries the sharpening, as below 50 % with the
   half-size view.
-- *The engine test `the_fit_view_made_with_sharpening_on_is_sharpened` failed once* (seen at
-  T366's review, 2026-11-29; passed on the next `check.ps1` with no change): the sharpened and
-  the plain fit view had different sizes (1440 × 1080 against 1000 × 750), so one of
-  `fit_view`'s two waits took the first ready frame before the 1000 × 750 reduced fit view was
-  drawn. A task if it fails again.
 
 ## Exposure and shadows (ADR 0027 W5)
 
