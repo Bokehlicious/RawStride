@@ -27,7 +27,8 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
   file name templates, and can write a metadata template into the copies and eject the card.
 - **Culling:** a contact sheet and a loupe built for speed: RAW files are shown from their embedded
   preview or rendered with LibRaw, and the next image is prepared ahead.
-- **Assessment:** temporary exposure, shadow lifting, white balance, sharpening and a channel view
+- **Assessment:** temporary exposure (also the camera's own brightness, worked out from the
+  embedded JPEG for every RAW format), shadow lifting, white balance, sharpening and a channel view
   in the preview, clipping and focus marks with their own levels and colours, an EV histogram, and
   the camera's focus point for Sony; nothing is written to the file.
 - **Ratings and labels:** stars, reject and colour labels in XMP (`xmp:Rating`, `xmp:Label`), read
@@ -76,8 +77,6 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **The camera's brightness for every RAW format:** worked out from the embedded JPEG, so the
-  RAW view can be compared fairly with the camera's own JPEG.
 - **A catalog across folders:** search all indexed images, including folders on drives that are
   not connected.
 - **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to
