@@ -227,7 +227,26 @@ try {
     # --no-fail-fast: run every test binary even after a failure, so the report covers all crates.
     $testArguments = @('test', '--workspace', '--no-fail-fast')
     if ($Ignored) {
-        $testArguments += @('--', '--ignored')
+        # Skip time measurements run by hand with --release and Recycle Bin tests run by hand
+        # in the review (ADR 0018 B-Q15).
+        $skippedIgnoredTests = @(
+            'timing_of_white_balance'
+            'timing_of_exposure'
+            'timing_of_a_stop'
+            'timing_of_a_fine_view'
+            'timing_of_channel_view'
+            'timing_of_sharpening'
+            'timing_of_a_61_mpix_half_size_render_reduced_to_fit'
+            'a_read_in_a_large_folder'
+            'the_filter_read_of_a_real_folder'
+            'delete_group_puts_the_three_files_in_the_recycle_bin'
+            'a_held_file_stops_the_windows_call_and_left_holds_what_still_exists'
+            'delete_to_recycle_bin_sends_the_image_and_its_dop_and_releases_the_image'
+        )
+        $testArguments += @('--profile', 'opt-checked', '--', '--ignored')
+        foreach ($name in $skippedIgnoredTests) {
+            $testArguments += @('--skip', $name)
+        }
     }
     Invoke-CheckStep -Name 'cargo test --workspace' -Arguments $testArguments
     Invoke-CheckStep -Name 'cargo clippy --workspace --all-targets' -Arguments @('clippy', '--workspace', '--all-targets')

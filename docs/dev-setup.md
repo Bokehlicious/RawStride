@@ -91,7 +91,8 @@ $env:PW_TESTDATA = 'D:\PhotoWorkflowData\RAW'
 .\tools\check.ps1 -Ignored
 ```
 
-The `-Ignored` switch passes `-- --ignored` to the workspace test run. To run the regular formatting,
+The `-Ignored` switch runs the ignored tests in the `opt-checked` profile, without the time
+measurements and the Recycle Bin tests (`docs/TESTING.md` §5). To run the regular formatting,
 test and clippy checks without the ignored real-file tests, use:
 
 ```powershell

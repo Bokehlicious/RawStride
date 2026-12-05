@@ -453,3 +453,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T444](T444-orf-raw-not-called-damaged.md) | A complete ORF is not called damaged |
 | [T445](T445-preview-commands-in-the-right-click-view-menu.md) | The preview's commands in the right-click menu's View, not in the menu bar |
 | [T446](T446-camera-brightness-from-jpeg-core.md) | The camera's brightness from the embedded JPEG: the view core |
+| [T448](T448-a-shorter-ignored-run.md) | A shorter ignored run: no timings, no Recycle Bin, an optimised test profile |

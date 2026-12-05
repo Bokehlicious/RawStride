@@ -88,7 +88,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status | Model |
 |---|---|---|---|
 | [T447](T447-camera-brightness-from-jpeg-texts.md) | The camera's brightness from the embedded JPEG: the hover texts | Open | Sonnet |
-| [T448](T448-a-shorter-ignored-run.md) | A shorter ignored run: no timings, no Recycle Bin, an optimised test profile | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

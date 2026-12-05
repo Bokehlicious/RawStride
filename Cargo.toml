@@ -52,6 +52,18 @@ opt-level = 3
 # target folder excluded from scanning.
 debug = false
 
+[profile.opt-checked]
+# The ignored run of tools/check.ps1 (docs/TESTING.md §5): optimised, but with the checks of a
+# debug build kept (owner, 2026-12-05).
+inherits = "dev"
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+
+[profile.opt-checked.build-override]
+# As in [profile.dev.build-override]: build scripts without debug info.
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

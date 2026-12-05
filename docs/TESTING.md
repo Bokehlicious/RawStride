@@ -133,6 +133,15 @@ There are two runs of `.\tools\check.ps1` (`AGENTS.md` §5, `docs/building.md`):
 - **Ordinary:** `.\tools\check.ps1`: format, personal data, `cargo audit`, the tests that are not
   ignored, and clippy.
 - **Ignored:** `.\tools\check.ps1 -Ignored`, with `PW_TESTDATA` set for the real-file tests (§4.4).
+  It builds with the `opt-checked` profile (`opt-level = 3` with `debug-assertions` and
+  `overflow-checks` kept, owner, 2026-12-05) in `target\opt-checked\`, so its first run builds
+  the workspace again. It skips time measurements and Recycle Bin tests by name using the list in
+  `check.ps1`. A skipped test is not a passed test (§6). Run time measurements by hand with
+  `cargo test --workspace --release -- --ignored --nocapture <name>` (§4.6). Without `--nocapture`,
+  a passing test's numbers are hidden. The `the_filter_read_of_a_real_folder` test also needs
+  `PW_FILTER_TIMING_DIR` or `PW_TESTDATA`. Run Recycle Bin tests by hand during review with
+  `cargo test --workspace -- --ignored <name>` (ADR 0018 B-Q15). Add new ignored tests of either
+  kind to the list in the same task.
 
 Performance measurements (§4.6) and manual acceptance checks (§4.7) are done separately.
 
