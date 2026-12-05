@@ -1,19 +1,15 @@
-# T442. The LibRaw tests take ORF and CR2 files — Open
+# T442. The LibRaw tests take ORF and CR2 files — Blocked: waits for T444
 
 - **Why:** (owner, 2026-12-05, from `backlog.md`, "ORF and CR2 in `pw-raw`") LibRaw renders
   `.orf` and `.cr2`, and T441 has the owner move five ORF and three CR2 files into the
   `PW_TESTDATA` folder. The LibRaw tests that run on every RAW in that folder still pick files by an
-  extension list without `orf` and `cr2`, so the render, the statistics and the check that a
-  complete file is never called damaged are not tested on those formats. Both formats have a Bayer
-  mosaic.
-- **Crates:** `rawstride-libraw`. **Files:** `crates/rawstride-libraw/tests/damaged.rs`,
-  `crates/rawstride-libraw/tests/regions.rs`, `crates/rawstride-libraw/tests/statistics.rs`,
-  `docs/test-inventory.md`.
+  extension list without `orf` and `cr2`, so the render and the statistics are not tested on those
+  formats (the damaged-file tests take them in T444). Both formats have a Bayer mosaic.
+- **Crates:** `rawstride-libraw`. **Files:** `crates/rawstride-libraw/tests/regions.rs`,
+  `crates/rawstride-libraw/tests/statistics.rs`, `docs/test-inventory.md`.
 - **Model:** Sonnet — one crate, test files only, lines named, no design choice left.
 - **What:**
-  1. `damaged.rs`, `raws`: add `orf` and `cr2` to the extension list (`arw`, `rw2`, `dng`). This
-     widens `complete_files_are_never_called_damaged` only; the cut-file cases (named prefixes)
-     stay as they are.
+  1. (Moved to T444, 2026-12-05: `damaged.rs` takes ORF and CR2 there, with the shim's fix.)
   2. `statistics.rs`, `raws`: add `orf` and `cr2` to the extension list. This widens
      `every_test_file_has_statistics_that_add_up` and
      `default_levels_match_the_plain_statistics_and_map_on_every_file`. Their Bayer checks (`check`:
@@ -28,15 +24,14 @@
      `panasonic_methods_switch_cleanly`). Names: `om_1_…` and `eos_1d_x_mark_ii_…` with the same
      endings. One ORF is enough here: the two ORF cameras differ only in the maker note, which
      LibRaw's render does not depend on. Both prefixes match exactly one file in the folder.
-- **Tests to add:** the six regions tests of point 3; points 1 and 2 widen existing tests to the new
-  files. `docs/test-inventory.md`: the counts and descriptions of the three files' rows.
-- **Not in this task:** production code, the shim (`csrc/pwlr.cpp`); cut-file (damaged) cases for
-  ORF or CR2; `exposure.rs`, `stop.rs` and `white_balance.rs` (each picks files of one format on
+- **Tests to add:** the six regions tests of point 3; point 2 widens existing tests to the new
+  files. `docs/test-inventory.md`: the counts and descriptions of the two files' rows.
+- **Not in this task:** production code, the shim (`csrc/pwlr.cpp`); `damaged.rs` (T444); `exposure.rs`, `stop.rs` and `white_balance.rs` (each picks files of one format on
   purpose); the tests of other crates (`rawstride-libjpeg`, `rawstride-viewcore`,
   `rawstride-metadata`).
 - **Rules:** `docs/tasks/README.md`; `AGENTS.md` §5: never weaken a test. If an ORF or CR2 file
-  fails one of the widened or new tests (for example a complete file called damaged, an odd width
-  or height, or a region that differs from the whole render), stop and report the file, the test
+  fails one of the widened or new tests (for example a file that does not open, an odd width or
+  height, or a region that differs from the whole render), stop and report the file, the test
   and the values; do not change the test's checks or leave the file out on your own.
 - **Done when:** `.\tools\check.ps1` is all OK, and `.\tools\check.ps1 -Ignored` with
   `PW_TESTDATA` set is all OK; both runs' `Mode`, `PW_TESTDATA` and `Tested state` lines go in the
@@ -47,3 +42,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-05 | Blocked | Added; waits for T441. Cold read: the damaged-file claim narrowed to complete files (cut cases stay out, noted in Not in this task); the second widened statistics test and the even-size assumption named; the header-comment point dropped (no header lists the formats); the prefixes checked unique |
+| 2026-12-05 | Blocked | Waits for T444: the owner's hand check of T441 found every ORF called damaged in RAW mode (the shim counts LibRaw's read past the end of the file). Point 1 (`damaged.rs`) moved to T444, so a complete ORF is tested there with the fix |
