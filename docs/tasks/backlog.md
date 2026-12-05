@@ -16,6 +16,12 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
+- **DNG ratings can still fail while stepping very fast** (T450 hand check, 2026-12-05).
+  The short retry helps at a moderate pace. The lock precheck still refuses some writes during
+  very fast stepping, reproduced on copies. Decide whether to coordinate preview reads with
+  pending metadata writes (ADR 0007 §9.1 point 2). The steps and both observed messages are in
+  [T450's hand check](done/T450-a-short-wait-for-a-locked-file.md#log).
+
 - **An Android version** (owner, 2026-11-30; taken out of ADR 0034 the same day, for the owner to
   think over). The wish: a complement on journeys, on the owner's **existing** Android device
   (no new hardware; phone or tablet not yet said): **import** from a card, a **quick cull**
