@@ -287,8 +287,6 @@ code leaves them alone.
 - [#2](https://github.com/Bokehlicious/RawStride/issues/2): the metadata window's "Apply to {n}
   Marked" is greyed by a field error without saying why (owner's hand check of T181, 2026-11-17);
   a text on hover over the disabled button.
-- [#3](https://github.com/Bokehlicious/RawStride/issues/3): `rawstride_metadata::Error::ReadOnly`
-  and `Error::NotWritten` are no longer built by production code (since T211); remove them.
 - [#4](https://github.com/Bokehlicious/RawStride/issues/4): a new program icon; changing it is
   replacing `crates/rawstride/assets/rawstride.ico` and `rawstride-128.png`, no code change (T226
   brought back the old Tauri app's icon from M1).
