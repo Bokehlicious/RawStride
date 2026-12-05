@@ -385,6 +385,7 @@ mod tests {
             fine: rawstride_viewcore::FineState::Off,
             sharpen: rawstride_viewcore::SharpenState::Off,
             exposure: rawstride_viewcore::ExposureState {
+                camera: None,
                 mode: rawstride_viewcore::ExposureMode::Off,
                 steps: 0,
                 base: rawstride_viewcore::ExposureBase::Manual,
@@ -624,6 +625,7 @@ mod tests {
             fine: rawstride_viewcore::FineState::Off,
             sharpen: rawstride_viewcore::SharpenState::Off,
             exposure: rawstride_viewcore::ExposureState {
+                camera: None,
                 mode: rawstride_viewcore::ExposureMode::Off,
                 steps: 0,
                 base: rawstride_viewcore::ExposureBase::Manual,

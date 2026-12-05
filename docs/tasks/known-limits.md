@@ -460,6 +460,10 @@ only if it is seen in use.)
 - *Reset Exposure and Reset Adjustments for one frame* (T335's review, cosmetic): the shell's
   last source and steps are taken only while the preview is drawn, so on returning to the
   preview after the steps were reset the two items may look enabled for one frame.
+- *Doc comments behind W11* (T446's review, cosmetic): `ExposureMode::Camera`'s doc comment in
+  `rawstride-viewcore/src/state.rs` still names only the file's value, and `CameraOrigin`'s
+  variants in `exposure.rs` have no doc comments; to be fixed by the next task that changes
+  those files.
 
 ## The channel view (ADR 0027 W4)
 

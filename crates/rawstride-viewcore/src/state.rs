@@ -11,7 +11,9 @@ use crate::backend::{
     ClippingMap, DecodeError, FocusMap, ImageStatistics, Levels, Rgb, Source, Statistics, Stop,
 };
 use crate::channel::Channel;
-use crate::exposure::{AutoExposure, Ev, auto_exposure};
+use crate::exposure::{
+    AutoExposure, CameraOrigin, Ev, JpegUnusable, auto_exposure, camera_from_jpeg,
+};
 use crate::geometry::{self, ImageSize, Rect, RectF};
 use crate::sharpen::Sharpening;
 use crate::wb::{Wb, WbInfo, WbPreset, grey_area};
@@ -306,11 +308,11 @@ pub enum ExposureBase {
     AutoNone,
     /// The image's statistics are not there yet.
     AutoWaiting,
-    /// The file's own value in EV, not limited (for the hover text).
+    /// The camera's value in EV, not limited (for the hover text).
     Camera(f64),
     /// An opened file without a camera value: no correction.
     CameraNone,
-    /// The file is not opened yet.
+    /// The file's statistics or its embedded JPEG are not read yet.
     CameraWaiting,
 }
 
@@ -323,7 +325,9 @@ pub struct ExposureState {
     pub steps: i32,
     /// The current image's base correction.
     pub base: ExposureBase,
-    /// The requested correction, zero while auto exposure waits for statistics.
+    /// Where the camera's brightness came from, when known in Camera mode.
+    pub camera: Option<CameraOrigin>,
+    /// The requested correction, zero while auto exposure or the camera's brightness waits.
     pub total: Ev,
     /// Whether the drawn view shows `total`.
     pub view: AdjustState,
@@ -651,6 +655,7 @@ pub(crate) struct Req {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Job {
     Open(Key),
+    CameraJpeg(Key),
     Render(Key, JobView),
     /// The statistics of an opened image (ADR 0017 U7-Q6).
     Statistics(Key),
@@ -668,6 +673,7 @@ impl Job {
     pub fn key(self) -> Key {
         match self {
             Job::Open(k)
+            | Job::CameraJpeg(k)
             | Job::Render(k, _)
             | Job::Statistics(k)
             | Job::Balance(k)
@@ -736,6 +742,11 @@ fn same_kind(a: ViewKind, b: ViewKind) -> bool {
 #[derive(Debug)]
 pub(crate) enum Task<S> {
     Open {
+        generation: u64,
+        key: Key,
+        path: PathBuf,
+    },
+    CameraJpeg {
         generation: u64,
         key: Key,
         path: PathBuf,
@@ -833,6 +844,7 @@ pub(crate) struct State<S> {
     /// back without opening the file again. Inserted, cleared and moved where `sizes` is.
     own_flips: HashMap<Key, u8>,
     camera_ev: HashMap<Key, Option<f64>>,
+    camera_jpeg: HashMap<Key, Result<[u64; 256], JpegUnusable>>,
     wb_info: HashMap<Key, WbInfo>,
     /// The orientations told by the shell, by path (ADR 0024 §2.4: an XMP orientation is used
     /// before the file's own). Not cleared by a new folder or list of files: the shell sends a
@@ -895,6 +907,8 @@ pub(crate) struct State<S> {
     /// under (a view is rendered once at a time), so [`State::release`] knows which sessions
     /// still hold a file, also those lent under an older list of files.
     lent_paths: HashMap<(u64, Key, JobView), PathBuf>,
+    /// Embedded JPEG reads still using a file, including across generation changes.
+    reading: HashMap<(u64, Key), PathBuf>,
     /// Sessions lent in their generation that [`State::release`] marked to be dropped when they
     /// come back, by the generation, key and view they were lent under, with their bytes. They
     /// still count in `session_bytes`.
@@ -957,6 +971,7 @@ impl<S> State<S> {
             sizes: HashMap::new(),
             own_flips: HashMap::new(),
             camera_ev: HashMap::new(),
+            camera_jpeg: HashMap::new(),
             wb_info: HashMap::new(),
             orientations: HashMap::new(),
             profile_unusable: HashSet::new(),
@@ -985,6 +1000,7 @@ impl<S> State<S> {
             lent: HashMap::new(),
             detached: HashMap::new(),
             lent_paths: HashMap::new(),
+            reading: HashMap::new(),
             released: HashMap::new(),
             releasing: Vec::new(),
             session_bytes_of: HashMap::new(),
@@ -1308,11 +1324,31 @@ impl<S> State<S> {
                     AutoExposure::NotRaw | AutoExposure::NoData => ExposureBase::AutoNone,
                 },
             },
-            ExposureMode::Camera if key.1 != Source::Raw => ExposureBase::CameraNone,
-            ExposureMode::Camera => match self.camera_ev.get(&key) {
-                None => ExposureBase::CameraWaiting,
-                Some(None) => ExposureBase::CameraNone,
-                Some(Some(ev)) => ExposureBase::Camera(*ev),
+            ExposureMode::Camera => self.camera_base(key).0,
+        }
+    }
+
+    fn camera_base(&self, key: Key) -> (ExposureBase, Option<CameraOrigin>) {
+        if key.1 != Source::Raw {
+            return (ExposureBase::CameraNone, None);
+        }
+        let (Some(statistics), Some(jpeg)) =
+            (self.statistics.get(&key), self.camera_jpeg.get(&key))
+        else {
+            return (ExposureBase::CameraWaiting, None);
+        };
+        let result = jpeg
+            .as_ref()
+            .map_err(|&reason| reason)
+            .and_then(|green| match statistics {
+                ImageStatistics::Available(stats) => camera_from_jpeg(stats, green),
+                ImageStatistics::Unavailable => Err(JpegUnusable::NoStatistics),
+            });
+        match result {
+            Ok(ev) => (ExposureBase::Camera(ev), Some(CameraOrigin::Jpeg)),
+            Err(reason) => match self.camera_ev.get(&key).copied().flatten() {
+                Some(ev) => (ExposureBase::Camera(ev), Some(CameraOrigin::File(reason))),
+                None => (ExposureBase::CameraNone, Some(CameraOrigin::None(reason))),
             },
         }
     }
@@ -1327,21 +1363,28 @@ impl<S> State<S> {
             0
         };
         match self.exposure_base(key) {
-            ExposureBase::AutoWaiting => None,
+            ExposureBase::AutoWaiting | ExposureBase::CameraWaiting => None,
             ExposureBase::Auto(t) => Some(Ev::from_thirds(t + steps)),
             ExposureBase::Camera(ev) => Some(Ev::from_ev(ev + f64::from(steps) / 3.0)),
             _ => Some(Ev::from_thirds(steps)),
         }
     }
 
-    fn waiting_for_auto_exposure(&self, key: Key) -> bool {
-        self.exposure_mode == ExposureMode::Auto
+    fn waiting_for_camera_jpeg(&self, key: Key) -> bool {
+        self.exposure_mode == ExposureMode::Camera
             && key.1 == Source::Raw
-            && !self.statistics.contains_key(&key)
+            && !self.camera_jpeg.contains_key(&key)
+    }
+
+    fn waiting_for_exposure(&self, key: Key) -> bool {
+        self.waiting_for_camera_jpeg(key)
+            || (self.exposure_mode != ExposureMode::Off
+                && key.1 == Source::Raw
+                && !self.statistics.contains_key(&key))
     }
 
     fn waiting_for_auto(&self, key: Key) -> bool {
-        self.waiting_for_auto_exposure(key) || self.wb_of(key).is_none()
+        self.waiting_for_exposure(key) || self.wb_of(key).is_none()
     }
 
     fn wb_of(&self, key: Key) -> Option<Wb> {
@@ -1491,6 +1534,7 @@ impl<S> State<S> {
         self.sizes.clear();
         self.own_flips.clear();
         self.camera_ev.clear();
+        self.camera_jpeg.clear();
         self.wb_info.clear();
         self.profile_unusable.clear();
         self.statistics.clear();
@@ -1620,6 +1664,11 @@ impl<S> State<S> {
             .drain()
             .filter_map(|(k, v)| to(k).map(|n| (n, v)))
             .collect();
+        self.camera_jpeg = self
+            .camera_jpeg
+            .drain()
+            .filter_map(|(k, v)| to(k).map(|n| (n, v)))
+            .collect();
         self.wb_info = self
             .wb_info
             .drain()
@@ -1730,6 +1779,7 @@ impl<S> State<S> {
             .keys()
             .chain(self.sizes.keys())
             .chain(self.statistics.keys())
+            .chain(self.camera_jpeg.keys())
             .chain(self.clipping_maps.iter().map(|(key, _)| key))
             .chain(&self.clipping_none)
             .chain(self.focus_maps.iter().map(|(key, _)| key))
@@ -2216,11 +2266,21 @@ impl<S> State<S> {
             if self.failed.contains_key(&key) {
                 continue;
             }
+            let jpeg_pending = self.waiting_for_camera_jpeg(key);
+            let exposure_pending = self.waiting_for_exposure(key);
+            let statistics_pending = exposure_pending && !self.statistics.contains_key(&key);
+            let balance_pending = self.wb_of(key).is_none();
+            if jpeg_pending && !v.iter().any(|(j, _)| *j == Job::CameraJpeg(key)) {
+                v.push((Job::CameraJpeg(key), Vec::new()));
+            }
             if !self.sessions.contains_key(&key) {
-                // A served view can still need a session for auto exposure or white balance.
-                if !self.waiting_for_auto(key)
-                    && let Some(req) = self.req(key, want)
-                    && self.satisfied(&req, want)
+                // Open for missing statistics or balance, or for a view once the JPEG is ready.
+                if !statistics_pending
+                    && !balance_pending
+                    && (jpeg_pending
+                        || self
+                            .req(key, want)
+                            .is_some_and(|req| self.satisfied(&req, want)))
                 {
                     continue;
                 }
@@ -2229,17 +2289,17 @@ impl<S> State<S> {
                 }
                 continue;
             }
-            let prerequisite = if self.waiting_for_auto_exposure(key) {
-                Some(Job::Statistics(key))
-            } else if self.wb_of(key).is_none() {
-                Some(Job::Balance(key))
-            } else {
-                None
-            };
-            if let Some(job) = prerequisite {
-                if !v.iter().any(|(j, _)| *j == job) {
-                    v.push((job, Vec::new()));
-                }
+            if statistics_pending && !v.iter().any(|(j, _)| *j == Job::Statistics(key)) {
+                v.push((Job::Statistics(key), Vec::new()));
+            }
+            // Auto exposure keeps its existing statistics-before-balance order.
+            if balance_pending
+                && (!statistics_pending || self.exposure_mode == ExposureMode::Camera)
+                && !v.iter().any(|(j, _)| *j == Job::Balance(key))
+            {
+                v.push((Job::Balance(key), Vec::new()));
+            }
+            if exposure_pending || balance_pending {
                 continue;
             }
             let Some(req) = self.req(key, want) else {
@@ -2664,7 +2724,8 @@ impl<S> State<S> {
             self.released.insert(id, bytes);
             changed = true;
         }
-        let none_left = !self.lent_paths.values().any(|p| p.as_path() == path);
+        let none_left = !self.lent_paths.values().any(|p| p.as_path() == path)
+            && !self.reading.values().any(|p| p.as_path() == path);
         (changed, none_left)
     }
 
@@ -2802,25 +2863,35 @@ impl<S> State<S> {
             if self.running.contains(&(generation, job)) || (interactive && Some(key) != ck) {
                 continue;
             }
+            if matches!(job, Job::Open(_) | Job::CameraJpeg(_))
+                && self
+                    .files
+                    .get(key.0)
+                    .is_some_and(|p| self.releasing.contains(p))
+            {
+                continue;
+            }
             let is_cur = Some(key) == ck;
             match job {
+                Job::CameraJpeg(key) => {
+                    let Some(path) = self.files.get(key.0).cloned() else {
+                        continue;
+                    };
+                    self.running.insert((generation, job));
+                    self.reading.insert((generation, key), path.clone());
+                    return Some(Task::CameraJpeg {
+                        generation,
+                        key,
+                        path,
+                    });
+                }
                 Job::Open(key) => {
                     if interactive && !not_only_fine.contains(&job) {
                         continue;
                     }
-                    if self
-                        .running
-                        .iter()
-                        .any(|(g, j)| *g == generation && j.key() == key)
-                    {
-                        continue;
-                    }
-                    // a file being released for a metadata write is not opened meanwhile
-                    if self
-                        .files
-                        .get(key.0)
-                        .is_some_and(|p| self.releasing.contains(p))
-                    {
+                    if self.running.iter().any(|(g, j)| {
+                        *g == generation && *j != Job::CameraJpeg(key) && j.key() == key
+                    }) {
                         continue;
                     }
                     let need = self.last_session_bytes;
@@ -3323,6 +3394,19 @@ impl<S> State<S> {
         self.statistics.insert(key, statistics);
     }
 
+    pub fn finish_camera_jpeg(
+        &mut self,
+        generation: u64,
+        key: Key,
+        result: Result<[u64; 256], JpegUnusable>,
+    ) {
+        self.running.remove(&(generation, Job::CameraJpeg(key)));
+        self.reading.remove(&(generation, key));
+        if generation == self.generation {
+            self.camera_jpeg.insert(key, result);
+        }
+    }
+
     /// Keeps the auto balance for the image when its loan ends, even across a metadata release.
     /// An unusable session is discarded so the next job can try again with a fresh one.
     pub fn finish_balance(
@@ -3620,6 +3704,13 @@ impl<S> State<S> {
         self.framed = true;
         self.view_px = view_px;
         let key = self.cur_key();
+        let (base, camera) = key.map_or((ExposureBase::Manual, None), |key| {
+            if self.exposure_mode == ExposureMode::Camera {
+                self.camera_base(key)
+            } else {
+                (self.exposure_base(key), None)
+            }
+        });
         let mut frame = Frame {
             draw: None,
             status: Status::Empty,
@@ -3651,7 +3742,8 @@ impl<S> State<S> {
             exposure: ExposureState {
                 mode: self.exposure_mode,
                 steps: self.exposure_steps,
-                base: key.map_or(ExposureBase::Manual, |k| self.exposure_base(k)),
+                base,
+                camera,
                 total: key.and_then(|k| self.exposure_of(k)).unwrap_or(Ev::ZERO),
                 view: AdjustState::Off,
             },
@@ -3852,7 +3944,10 @@ impl<S> State<S> {
         }
         if frame.status == Status::Ready
             && !self.in_gesture()
-            && frame.exposure.base != ExposureBase::AutoWaiting
+            && !matches!(
+                frame.exposure.base,
+                ExposureBase::AutoWaiting | ExposureBase::CameraWaiting
+            )
             && drawn.is_some_and(matches)
         {
             AdjustState::Shown
@@ -9843,6 +9938,7 @@ mod tests {
                 mode: ExposureMode::Off,
                 steps: 0,
                 base: ExposureBase::Manual,
+                camera: None,
                 total: Ev::ZERO,
                 view: AdjustState::Off
             }
@@ -10045,6 +10141,272 @@ mod tests {
         }
     }
 
+    fn camera_statistics(levels: Levels) -> Statistics {
+        Statistics {
+            levels,
+            ..Statistics::of_rgb8(crate::StatisticsOrigin::RawData, &[0, 127, 0])
+        }
+    }
+
+    fn camera_green(bin: usize) -> [u64; 256] {
+        let mut green = [0; 256];
+        green[bin] = 1;
+        green
+    }
+
+    struct CameraBackend;
+
+    impl crate::Backend for CameraBackend {
+        type Session = u32;
+
+        fn open(&self, _: &Path, _: Source) -> Result<(u32, ImageSize), DecodeError> {
+            Ok((10, SIZE))
+        }
+
+        fn render_half(&self, _: &mut u32) -> Result<Rgb, DecodeError> {
+            Err(DecodeError::new("rendering is driven by the state test"))
+        }
+
+        fn render_region(&self, session: &mut u32, _: Rect) -> Result<Rgb, DecodeError> {
+            self.render_half(session)
+        }
+
+        fn statistics(&self, _: &mut u32, levels: Levels) -> Option<Statistics> {
+            Some(camera_statistics(levels))
+        }
+
+        fn embedded_green_histogram(&self, _: &Path) -> Result<[u64; 256], JpegUnusable> {
+            Ok(camera_green(174))
+        }
+    }
+
+    fn pick_camera_jpeg(s: &mut State<u32>) -> (u64, Key, PathBuf) {
+        match s.pick(true) {
+            Some(Task::CameraJpeg {
+                generation,
+                key,
+                path,
+            }) => (generation, key, path),
+            other => panic!("expected a camera JPEG task, got {other:?}"),
+        }
+    }
+
+    fn finish_camera_statistics(s: &mut State<u32>) {
+        let (generation, key, mut session) = lend_for_statistics(s);
+        let result = crate::Backend::statistics(&CameraBackend, &mut session, s.levels);
+        s.finish_statistics(generation, key, s.levels, session, result, true, 1.0);
+    }
+
+    fn finish_camera_with_file_fallback(s: &mut State<u32>) {
+        let (generation, key, _) = pick_camera_jpeg(s);
+        finish_camera_statistics(s);
+        s.finish_camera_jpeg(generation, key, Err(JpegUnusable::NoJpeg));
+    }
+
+    #[test]
+    fn camera_jump_waits_for_both_results_and_opens_beside_the_jpeg_read() {
+        use crate::Backend;
+
+        for jpeg_first in [false, true] {
+            let mut s = state(1024);
+            s.set_exposure_mode(ExposureMode::Camera);
+            s.go(17);
+            let (generation, key, path) = pick_camera_jpeg(&mut s);
+            assert_eq!(key, k(17));
+            let Some(Task::Open { key: opened, .. }) = s.pick(true) else {
+                panic!("open should run beside the JPEG read");
+            };
+            assert_eq!(opened, key);
+            s.finish_open(generation, key, CameraBackend.open(&path, key.1), mb24, 1.0);
+            let jpeg = CameraBackend.embedded_green_histogram(&path);
+            if jpeg_first {
+                s.finish_camera_jpeg(generation, key, jpeg);
+            } else {
+                finish_camera_statistics(&mut s);
+            }
+            assert_eq!(s.exposure_of(key), None);
+            assert!(renders_of(&s, 17).is_empty());
+            assert!(s.frame(VIEW).draw.is_none());
+            if jpeg_first {
+                finish_camera_statistics(&mut s);
+            } else {
+                s.finish_camera_jpeg(generation, key, jpeg);
+            }
+            let Some(Task::Render {
+                key: rendered,
+                view,
+                ..
+            }) = s.pick(true)
+            else {
+                panic!("render should follow both prerequisites");
+            };
+            assert_eq!(rendered, key);
+            let exposure = s.frame(VIEW).exposure;
+            assert_eq!(exposure.camera, Some(CameraOrigin::Jpeg));
+            let ExposureBase::Camera(ev) = exposure.base else {
+                panic!("expected the JPEG exposure");
+            };
+            assert!((ev - 0.996).abs() < 0.02);
+            assert_eq!(view.exposure, Ev::from_ev(ev));
+        }
+    }
+
+    #[test]
+    fn camera_falls_back_with_the_jpeg_error_taking_precedence() {
+        let mut s = state(1024);
+        let key = k(10);
+        s.set_exposure_mode(ExposureMode::Camera);
+        s.statistics.insert(key, ImageStatistics::Unavailable);
+        s.finish_camera_jpeg(s.generation, key, Ok(camera_green(174)));
+        let frame = s.frame(VIEW);
+        assert_eq!(frame.exposure.base, ExposureBase::CameraNone);
+        assert_eq!(
+            frame.exposure.camera,
+            Some(CameraOrigin::None(JpegUnusable::NoStatistics))
+        );
+
+        s.finish_camera_jpeg(s.generation, key, Err(JpegUnusable::Unreadable));
+        assert_eq!(
+            s.frame(VIEW).exposure.camera,
+            Some(CameraOrigin::None(JpegUnusable::Unreadable))
+        );
+        s.camera_ev.insert(key, Some(0.75));
+        let frame = s.frame(VIEW);
+        assert_eq!(frame.exposure.base, ExposureBase::Camera(0.75));
+        assert_eq!(
+            frame.exposure.camera,
+            Some(CameraOrigin::File(JpegUnusable::Unreadable))
+        );
+        assert!(!s.plan().contains(&Job::CameraJpeg(key)));
+    }
+
+    #[test]
+    fn camera_jpeg_is_planned_only_for_wanted_raw_keys_in_camera_mode() {
+        let mut s = state(1024);
+        for mode in [ExposureMode::Off, ExposureMode::Auto] {
+            s.set_exposure_mode(mode);
+            assert!(!s.plan().iter().any(|j| matches!(j, Job::CameraJpeg(_))));
+        }
+        s.set_exposure_mode(ExposureMode::Camera);
+        past_dwell(&mut s);
+        let plan = s.plan();
+        assert!(plan.contains(&Job::CameraJpeg(k(10))));
+        assert!(plan.contains(&Job::CameraJpeg(k(11))));
+        s.set_mode(Source::Jpeg);
+        past_dwell(&mut s);
+        let plan = s.plan();
+        assert!(plan.contains(&Job::CameraJpeg(k(10))));
+        assert!(
+            !plan
+                .iter()
+                .any(|j| matches!(j, Job::CameraJpeg((_, Source::Jpeg))))
+        );
+        let exposure = s.frame(VIEW).exposure;
+        assert_eq!(
+            (exposure.base, exposure.camera),
+            (ExposureBase::CameraNone, None)
+        );
+    }
+
+    #[test]
+    fn camera_jpeg_release_tracks_reads_even_across_folders() {
+        let mut s = state(1024);
+        s.set_exposure_mode(ExposureMode::Camera);
+        let file = path(10);
+        s.begin_release(&file);
+        assert!(s.pick(true).is_none());
+        assert!(s.release(&file).1);
+        s.end_release(&file);
+
+        let (generation, key, read_path) = pick_camera_jpeg(&mut s);
+        assert_eq!(read_path, file);
+        s.begin_release(&file);
+        assert!(!s.release(&file).1);
+        s.open_folder(files(1));
+        assert!(!s.release(&file).1);
+        s.finish_camera_jpeg(generation, key, Err(JpegUnusable::NoJpeg));
+        assert!(s.reading.is_empty());
+        assert!(s.release(&file).1);
+        assert!(s.camera_jpeg.is_empty());
+        assert!(!s.running.contains(&(generation, Job::CameraJpeg(key))));
+    }
+
+    #[test]
+    fn camera_jpeg_cache_is_invalidated_by_reload_and_new_folder() {
+        let mut s = state(1024);
+        s.set_exposure_mode(ExposureMode::Camera);
+        s.finish_camera_jpeg(s.generation, k(10), Err(JpegUnusable::Unreadable));
+        s.finish_camera_jpeg(s.generation, k(11), Ok(camera_green(174)));
+        s.set_files_reloading(files(20), 10, &[path(10)]);
+        assert!(!s.camera_jpeg.contains_key(&k(10)));
+        assert!(s.camera_jpeg.contains_key(&k(11)));
+        assert!(s.plan().contains(&Job::CameraJpeg(k(10))));
+        s.open_folder(files(20));
+        assert!(s.camera_jpeg.is_empty());
+    }
+
+    #[test]
+    fn camera_uses_existing_statistics_and_plans_auto_balance_beside_jpeg() {
+        let mut s = state(1024);
+        let key = k(10);
+        open_with_wb(&mut s, 10, WbInfo::default());
+        s.set_exposure_mode(ExposureMode::Auto);
+        finish_camera_statistics(&mut s);
+        s.set_exposure_mode(ExposureMode::Camera);
+        s.set_white_balance(WbMode::Auto);
+        assert_eq!(s.plan(), vec![Job::CameraJpeg(key), Job::Balance(key)]);
+        pick_camera_jpeg(&mut s);
+        assert!(matches!(s.pick(true), Some(Task::Balance { .. })));
+    }
+
+    #[test]
+    fn camera_waits_over_a_resident_plain_view_and_reuses_it_without_opening() {
+        let mut s = state(1024);
+        open_and_show(&mut s, 10);
+        s.frame(VIEW);
+        s.set_exposure_mode(ExposureMode::Camera);
+        let (generation, key, _) = pick_camera_jpeg(&mut s);
+        assert_eq!(s.frame(VIEW).exposure.view, AdjustState::Waiting);
+        finish_camera_statistics(&mut s);
+        assert_eq!(s.frame(VIEW).exposure.view, AdjustState::Waiting);
+        s.drop_session(key);
+        assert_eq!(s.plan(), vec![Job::CameraJpeg(key)]);
+        s.finish_camera_jpeg(generation, key, Err(JpegUnusable::NoJpeg));
+        assert_eq!(s.frame(VIEW).exposure.view, AdjustState::Shown);
+        assert!(!s.plan().contains(&Job::Open(key)));
+    }
+
+    #[test]
+    fn recomputing_statistics_at_new_levels_keeps_the_camera_brightness() {
+        let mut s = state(1024);
+        open_and_show(&mut s, 10);
+        s.set_exposure_mode(ExposureMode::Camera);
+        let (generation, key, _) = pick_camera_jpeg(&mut s);
+        finish_camera_statistics(&mut s);
+        s.finish_camera_jpeg(generation, key, Ok(camera_green(174)));
+        let expected = s.frame(VIEW).exposure.base;
+        assert!(matches!(expected, ExposureBase::Camera(_)));
+        for want in [Want::Shown, Want::Target] {
+            s.accept(&out(&s, 10, want), 100).unwrap();
+        }
+        past_dwell(&mut s);
+        let levels = Levels {
+            clip_percent: 95,
+            shadow_ev: 9,
+        };
+        assert!(s.set_levels(levels));
+        finish_camera_statistics(&mut s);
+        let Some(ImageStatistics::Available(stats)) = s.statistics.get(&key) else {
+            panic!("expected refreshed statistics");
+        };
+        assert_eq!(stats.levels, levels);
+        let exposure = s.frame(VIEW).exposure;
+        assert_eq!(
+            (exposure.base, exposure.camera),
+            (expected, Some(CameraOrigin::Jpeg))
+        );
+    }
+
     #[test]
     fn camera_exposure_preserves_the_file_value_and_limits_the_render() {
         for (camera, base, total, stepped) in [
@@ -10065,6 +10427,7 @@ mod tests {
                 |_| WbInfo::default(),
                 1.0,
             );
+            finish_camera_with_file_fallback(&mut s);
             let job = s.req(k(10), Want::Shown).unwrap().job;
             assert_eq!(job.exposure.milli(), total);
             assert_eq!(s.frame(VIEW).exposure.base, base);
@@ -10117,6 +10480,7 @@ mod tests {
             |_| WbInfo::default(),
             1.0,
         );
+        finish_camera_with_file_fallback(&mut s);
         s.set_shadows(Some(50));
         let adjusted = s.accept(&out(&s, 10, Want::Shown), 100).unwrap();
         assert_eq!(s.frame(VIEW).draw.unwrap().id, adjusted);

@@ -42,7 +42,7 @@ pub use crate::backend::{
 };
 pub use crate::channel::Channel;
 pub use crate::core::{Releaser, ViewCore};
-pub use crate::exposure::{AutoExposure, Ev};
+pub use crate::exposure::{AutoExposure, CameraOrigin, Ev, JpegUnusable};
 pub use crate::geometry::{ImageSize, Rect};
 pub use crate::sharpen::Sharpening;
 pub use crate::state::{

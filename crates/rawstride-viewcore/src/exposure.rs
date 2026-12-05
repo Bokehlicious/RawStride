@@ -5,6 +5,56 @@
 
 use crate::backend::{Statistics, StatisticsOrigin};
 
+/// Why the embedded JPEG could not supply a camera brightness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JpegUnusable {
+    /// There is no embedded JPEG at least 640 pixels on its long side.
+    NoJpeg,
+    /// The JPEG could not be read or decoded, or had no pixels.
+    Unreadable,
+    /// There were no usable RAW statistics.
+    NoStatistics,
+    /// The median on either side was outside bins 8 through 247.
+    TooDarkOrBright,
+}
+
+/// Where the camera brightness came from, with the reason for a fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraOrigin {
+    Jpeg,
+    File(JpegUnusable),
+    None(JpegUnusable),
+}
+
+fn median_bin(bins: &[u64; 256]) -> Option<usize> {
+    let total: u128 = bins.iter().copied().map(u128::from).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut sum = 0u128;
+    bins.iter().position(|&n| {
+        sum += u128::from(n);
+        2 * sum >= total
+    })
+}
+
+/// Matches the green medians of the RAW statistics and the embedded JPEG in linear light.
+/// The returned EV is neither rounded nor limited.
+pub fn camera_from_jpeg(raw: &Statistics, jpeg_green: &[u64; 256]) -> Result<f64, JpegUnusable> {
+    if raw.origin != StatisticsOrigin::RawData {
+        return Err(JpegUnusable::NoStatistics);
+    }
+    let [_, raw_green, _] = &raw.histogram;
+    let r = median_bin(raw_green).ok_or(JpegUnusable::NoStatistics)?;
+    let j = median_bin(jpeg_green).ok_or(JpegUnusable::Unreadable)?;
+    if !(8..=247).contains(&r) || !(8..=247).contains(&j) {
+        return Err(JpegUnusable::TooDarkOrBright);
+    }
+    let lr = srgb_to_linear((r as f64 + 0.5) / 256.0);
+    let lj = srgb_to_linear(j as f64 / 255.0);
+    Ok((lj / lr).log2())
+}
+
 /// An exposure in thousandths of an EV, always inside [`Ev::MIN_MILLI`]`..=`[`Ev::MAX_MILLI`]
 /// (−2 to +3 EV, W5-Q2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -200,6 +250,68 @@ mod tests {
             channel[b] = n;
         }
         h
+    }
+
+    #[test]
+    fn median_uses_the_lower_bin_at_exactly_half() {
+        let mut bins = [0; 256];
+        assert_eq!(median_bin(&bins), None);
+        bins[47] = u64::MAX;
+        assert_eq!(median_bin(&bins), Some(47));
+        bins[124] = u64::MAX;
+        assert_eq!(median_bin(&bins), Some(47));
+        bins[47] -= 1;
+        assert_eq!(median_bin(&bins), Some(124));
+    }
+
+    #[test]
+    fn camera_brightness_matches_green_medians_in_linear_light() {
+        let mut s = raw(all_in(255, 1));
+        s.histogram[1] = all_in(127, 1)[1];
+        for (bin, expected) in [(127, 0.0), (174, 0.996)] {
+            let ev = camera_from_jpeg(&s, &all_in(bin, 1)[1]).unwrap();
+            assert!((ev - expected).abs() < 0.02, "{bin}: {ev}");
+        }
+        assert!(camera_from_jpeg(&s, &all_in(64, 1)[1]).unwrap() < 0.0);
+    }
+
+    #[test]
+    fn camera_brightness_rejects_extreme_medians_on_either_side() {
+        for bin in [7, 248] {
+            assert_eq!(
+                camera_from_jpeg(&raw(all_in(bin, 1)), &all_in(127, 1)[1]),
+                Err(JpegUnusable::TooDarkOrBright)
+            );
+            assert_eq!(
+                camera_from_jpeg(&raw(all_in(127, 1)), &all_in(bin, 1)[1]),
+                Err(JpegUnusable::TooDarkOrBright)
+            );
+        }
+        for bin in [8, 247] {
+            assert!(camera_from_jpeg(&raw(all_in(127, 1)), &all_in(bin, 1)[1]).is_ok());
+            assert!(camera_from_jpeg(&raw(all_in(bin, 1)), &all_in(127, 1)[1]).is_ok());
+        }
+        assert!(camera_from_jpeg(&raw(all_in(8, 1)), &all_in(247, 1)[1]).unwrap() > 3.0);
+    }
+
+    #[test]
+    fn camera_brightness_requires_raw_and_jpeg_green_counts() {
+        let mut s = raw(all_in(127, 1));
+        assert_eq!(
+            camera_from_jpeg(&s, &[0; 256]),
+            Err(JpegUnusable::Unreadable)
+        );
+        s.origin = StatisticsOrigin::EmbeddedJpeg;
+        assert_eq!(
+            camera_from_jpeg(&s, &all_in(127, 1)[1]),
+            Err(JpegUnusable::NoStatistics)
+        );
+        s.origin = StatisticsOrigin::RawData;
+        s.histogram[1] = [0; 256];
+        assert_eq!(
+            camera_from_jpeg(&s, &all_in(127, 1)[1]),
+            Err(JpegUnusable::NoStatistics)
+        );
     }
 
     #[test]

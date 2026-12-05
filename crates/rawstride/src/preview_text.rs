@@ -820,6 +820,7 @@ mod tests {
     }
 
     const EXPOSURE_OFF: ExposureState = ExposureState {
+        camera: None,
         mode: ExposureMode::Off,
         steps: 0,
         base: ExposureBase::Manual,
@@ -1360,6 +1361,7 @@ mod tests {
     fn the_manual_exposure_hover_names_both_shortcuts_when_available() {
         let state = ExposureState {
             steps: 4,
+            camera: None,
             total: Ev::from_thirds(4),
             view: AdjustState::Shown,
             ..EXPOSURE_OFF
@@ -1541,6 +1543,7 @@ mod tests {
                 let state = ExposureState {
                     mode,
                     base,
+                    camera: None,
                     steps,
                     total: Ev::from_ev(base_ev + f64::from(steps) / 3.0),
                     view: AdjustState::Shown,
@@ -1600,6 +1603,7 @@ mod tests {
             let state = ExposureState {
                 mode,
                 base,
+                camera: None,
                 view,
                 ..EXPOSURE_OFF
             };
@@ -1617,6 +1621,7 @@ mod tests {
                     exposure_only(
                         &ExposureState {
                             view: AdjustState::Off,
+                            camera: None,
                             ..state
                         },
                         keys
@@ -1633,6 +1638,7 @@ mod tests {
         let o = KeyMap::default().first_key(KeyAction::Shadows);
         let exposure = ExposureState {
             steps: 1,
+            camera: None,
             total: Ev::from_thirds(1),
             view: AdjustState::Shown,
             ..EXPOSURE_OFF
@@ -1894,6 +1900,7 @@ mod tests {
         let exposure = ExposureState {
             mode: ExposureMode::Auto,
             base: ExposureBase::Auto(3),
+            camera: None,
             steps: 0,
             total: Ev::from_thirds(3),
             view: AdjustState::Shown,
@@ -1930,6 +1937,7 @@ mod tests {
         let n = KeyMap::default().first_key(KeyAction::NextChannel).unwrap();
         let exposure = ExposureState {
             steps: 1,
+            camera: None,
             total: Ev::from_thirds(1),
             view: AdjustState::Shown,
             ..EXPOSURE_OFF

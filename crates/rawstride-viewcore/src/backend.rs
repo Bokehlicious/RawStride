@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::exposure::Ev;
+use crate::exposure::{Ev, JpegUnusable};
 use crate::geometry::{ImageSize, Rect};
 use crate::wb::{Wb, WbInfo};
 
@@ -484,6 +484,11 @@ impl FocusMap {
 /// unpacks the file; for JPEG it reads the JPEG and its header, and the full decode is made when
 /// a view needs it.
 pub trait Backend: Send + Sync + 'static {
+    /// Green histogram of a reduced embedded JPEG before any colour conversion.
+    fn embedded_green_histogram(&self, _path: &Path) -> Result<[u64; 256], JpegUnusable> {
+        Err(JpegUnusable::NoJpeg)
+    }
+
     /// An opened file. Used by one thread at a time.
     type Session: Send + 'static;
 

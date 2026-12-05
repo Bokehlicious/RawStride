@@ -1125,6 +1125,18 @@ What the code says (reviewer, 2026-12-05, code read):
 **W11-Q7, the place (owner, 2026-12-05):** as proposed, order 10d of the step plan, after W10 and
 before ADR 0030 K1.
 
+**W11-Q2 and W11-Q5 after T446's measurement (owner, 2026-12-05):**
+- **W11-Q2: the RAW statistics are kept.** On the owner's 71 RAW files the statistics' value and
+  a 0 EV half-size render's differed by more than 1/6 EV on one file only, P1240233.RW2, by
+  0.170 EV (0.004 EV over); every other file was within 0.161 EV. The render would cost about
+  0.3 s before the first view on 61 Mpix files.
+- **W11-Q5: the cost is accepted.** The read of the embedded JPEG alone took 56–78 ms (median of
+  five calls) on the 61 Mpix ARW files and 52–62 ms on some DNG and RAF files, 22 files above
+  50 ms. It runs on the other worker beside the open and the statistics (the statistics alone
+  169–218 ms on the same ARW files), so on a jump it normally adds nothing; it adds its own time
+  when the other worker is busy, or when the statistics are already made (the mode switched on).
+  What it adds is measured with `latency.ps1` at the hand check (W11-Q7).
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,

@@ -1,4 +1,4 @@
-# T447. The camera's brightness worked out from the embedded JPEG: the hover texts — Blocked: waits for T446
+# T447. The camera's brightness worked out from the embedded JPEG: the hover texts — Open
 
 - **Why:** ADR 0027 W11 (§3.4, §4.10, W11-Q3, W11-Q4). T446 works the camera's brightness out
   from the embedded JPEG and gives the shell `ExposureState::camera: Option<CameraOrigin>`. The
@@ -81,3 +81,4 @@
 | 2026-12-05 | Blocked | Added (ADR 0027 W11, §4.10); waits for T446 |
 | 2026-12-05 | Blocked | Cold read: `camera_hover` could not see the origin (parameter named); the forms counted (22); undefined combinations keep today's texts; the waiting test's expected text named as changed; the reason is a `{reason}` placeholder inside each template instead of two joined sentences (rule 13); the glossary keeps "sign turned" for the file's value only. Sonnet kept: the gaps are fixed in the text |
 | 2026-12-05 | Blocked | Chain review (see T446's log): a note on `CameraOrigin::None` shadowing `Option::None` and on which texts stay reachable; the hand check gains a reason case, quick stepping and a jump, a write while stepping, the compare, and Camera → Auto → Camera |
+| 2026-12-05 | Open | T446 done; set Open |

@@ -84,6 +84,14 @@ impl<B: Backend> Shared<B> {
                     );
                     s.stop_unwanted();
                 }
+                Task::CameraJpeg {
+                    generation,
+                    key,
+                    path,
+                } => {
+                    let result = self.backend.embedded_green_histogram(&path);
+                    self.state().finish_camera_jpeg(generation, key, result);
+                }
                 Task::Render {
                     generation,
                     key,

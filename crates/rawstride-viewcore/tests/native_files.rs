@@ -4,14 +4,16 @@
 #![cfg(feature = "native")]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rawstride_colour::{Profile, TransformCache, jpeg_source_profile};
+use rawstride_libjpeg::{Decoder, Rgb8, Scale};
+use rawstride_viewcore::exposure::camera_from_jpeg;
 use rawstride_viewcore::native::{NativeBackend, NativeSession};
 use rawstride_viewcore::{
-    Backend, Config, Ev, FineState, Frame, Levels, Rect, Rgb, Source, Status, Stop, ViewCore,
-    ViewKind, ViewOut, Wb, WbInfo, Zoom,
+    Backend, Config, Ev, FineState, Frame, JpegUnusable, Levels, Rect, Rgb, Source, Status, Stop,
+    ViewCore, ViewKind, ViewOut, Wb, WbInfo, Zoom,
 };
 
 const VIEW: [u32; 2] = [1920, 1080];
@@ -101,6 +103,145 @@ fn tiff_files() -> Vec<PathBuf> {
         dir.display()
     );
     files
+}
+
+#[test]
+#[ignore = "requires PW_TESTDATA"]
+fn embedded_green_histogram_reads_an_arw_and_rejects_tiff() {
+    let backend = NativeBackend::default();
+    let arw = test_files_with_extensions("", &["arw"]);
+    assert!(arw.iter().any(|path| {
+        backend
+            .embedded_green_histogram(path)
+            .is_ok_and(|green| green.iter().any(|&count| count > 0))
+    }));
+    assert_eq!(
+        backend.embedded_green_histogram(&tiff_files()[0]),
+        Err(JpegUnusable::NoJpeg)
+    );
+}
+
+fn black_borders(image: &Rgb8) -> [usize; 4] {
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let pixels = image.data.as_chunks::<3>().0;
+    let black = |x: usize, y: usize| pixels[y * w + x].iter().all(|&channel| channel <= 2);
+    let row_black = |&y: &usize| (0..w).all(|x| black(x, y));
+    let col_black = |&x: &usize| (0..h).all(|y| black(x, y));
+    [
+        (0..h).take_while(row_black).count(),
+        (0..h).rev().take_while(row_black).count(),
+        (0..w).take_while(col_black).count(),
+        (0..w).rev().take_while(col_black).count(),
+    ]
+}
+
+fn embedded_jpeg_details(path: &Path) -> String {
+    let details = || {
+        let info = rawstride_raw::inspect(path).ok()?;
+        let preview = info.pick(rawstride_raw::PreviewSize::Large)?;
+        let data = rawstride_raw::read_preview(path, preview).ok()?;
+        let mut decoder = Decoder::new().ok()?;
+        let (w, h) = decoder.header(&data).ok()?;
+        let scale = [Scale::Eighth, Scale::Quarter, Scale::Half, Scale::Full]
+            .into_iter()
+            .find(|scale| {
+                let (w, h) = scale.size(w, h);
+                w.max(h) >= 640
+            });
+        let decoded = scale.and_then(|scale| decoder.decode(&data, scale).ok());
+        let borders = decoded.as_ref().map(black_borders);
+        Some(format!(
+            "{w}x{h}, scale={scale:?}, borders(T/B/L/R)={borders:?}"
+        ))
+    };
+    details().unwrap_or_else(|| "size=unavailable, scale=None, borders(T/B/L/R)=None".into())
+}
+
+fn green_median(bins: &[u64; 256]) -> Option<f64> {
+    let total: u64 = bins.iter().sum();
+    let mut sum = 0;
+    let bin = bins.iter().position(|&n| {
+        sum += n;
+        total != 0 && sum >= total.div_ceil(2)
+    })?;
+    Some(bin as f64)
+}
+
+fn camera_ev_from_half_render(image: &Rgb, jpeg: &[u64; 256]) -> Result<f64, JpegUnusable> {
+    let j = green_median(jpeg).ok_or(JpegUnusable::Unreadable)?;
+    if !(8.0..=247.0).contains(&j) {
+        return Err(JpegUnusable::TooDarkOrBright);
+    }
+    let mut green = [0; 256];
+    for &[_, g, _] in image.data.as_chunks::<3>().0 {
+        green[usize::from(g)] += 1;
+    }
+    let v = green_median(&green).ok_or(JpegUnusable::NoStatistics)? / 255.0;
+    // LibRaw 0.22's default BT.709 curve, inverted here before the display conversion.
+    let raw_linear = if v < 0.081 {
+        v / 4.5
+    } else {
+        ((v + 0.099) / 1.099).powf(1.0 / 0.45)
+    };
+    let v = j / 255.0;
+    let jpeg_linear = if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    };
+    Ok((jpeg_linear / raw_linear).log2())
+}
+
+#[test]
+#[ignore = "requires PW_TESTDATA and reports measurements"]
+fn measure_camera_brightness_from_jpeg() {
+    let backend = NativeBackend::default();
+    let files = test_files_with_extensions("", &["arw", "rw2", "raf", "dng", "orf", "cr2"]);
+    let mut arw_ok = false;
+    let mut lines = Vec::new();
+    for path in &files {
+        let mut calls: [_; 5] = std::array::from_fn(|_| {
+            let start = Instant::now();
+            let histogram = backend.embedded_green_histogram(path);
+            (start.elapsed().as_secs_f64() * 1000.0, histogram)
+        });
+        calls.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (ms, green) = calls[2];
+        let mut session = backend.open(path, Source::Raw).ok().map(|(s, _)| s);
+        let file_ev = session.as_ref().and_then(|s| backend.camera_exposure(s));
+        let statistics_ev = green.and_then(|green| {
+            let stats = session
+                .as_mut()
+                .and_then(|s| backend.statistics(s, Levels::DEFAULT))
+                .ok_or(JpegUnusable::NoStatistics)?;
+            camera_from_jpeg(&stats, &green)
+        });
+        let render_ev = green.and_then(|green| {
+            let image = session
+                .as_mut()
+                .and_then(|s| backend.render_half(s).ok())
+                .ok_or(JpegUnusable::NoStatistics)?;
+            camera_ev_from_half_render(&image, &green)
+        });
+        let diff = statistics_ev.ok().zip(render_ev.ok()).map(|(a, b)| a - b);
+        let ev_over_limit = diff.is_some_and(|diff| diff.abs() > 1.0 / 6.0);
+        let ms_over_limit = ms > 50.0;
+        arw_ok |= statistics_ev.is_ok()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("arw"));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let details = embedded_jpeg_details(path);
+        lines.push(format!(
+            "T446 {name} | JPEG {details} | statistics EV={statistics_ev:?} | render EV={render_ev:?} | diff EV={diff:?} | file EV={file_ev:?} | median ms={ms:.3} | EV over limit={ev_over_limit}, time over limit={ms_over_limit}"
+        ));
+    }
+    for line in &lines {
+        println!("{line}");
+    }
+    assert_eq!(lines.len(), files.len());
+    assert!(arw_ok, "at least one ARW must give a camera brightness");
 }
 
 struct Screen<'a> {

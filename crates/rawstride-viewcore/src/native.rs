@@ -31,7 +31,7 @@ use rawstride_raw::ExifColourSpace;
 use crate::backend::{
     Backend, ClippingMap, DecodeError, Levels, Rgb, Source, Statistics, StatisticsOrigin, Stop,
 };
-use crate::exposure::Ev;
+use crate::exposure::{Ev, JpegUnusable};
 use crate::geometry::{ImageSize, Rect};
 use crate::scale;
 use crate::wb::{Wb, WbInfo, WbPreset};
@@ -412,6 +412,39 @@ fn tiff_clipping_map(backend: &NativeBackend, tiff: &TiffSession) -> Option<Clip
 
 impl Backend for NativeBackend {
     type Session = NativeSession;
+
+    fn embedded_green_histogram(&self, path: &Path) -> Result<[u64; 256], JpegUnusable> {
+        if rawstride_raw::is_tiff_file(path) {
+            return Err(JpegUnusable::NoJpeg);
+        }
+        let info = rawstride_raw::inspect(path).map_err(|_| JpegUnusable::NoJpeg)?;
+        let preview = info
+            .pick(rawstride_raw::PreviewSize::Large)
+            .ok_or(JpegUnusable::NoJpeg)?;
+        let data =
+            rawstride_raw::read_preview(path, preview).map_err(|_| JpegUnusable::Unreadable)?;
+        let mut decoder = Decoder::new().map_err(|_| JpegUnusable::Unreadable)?;
+        let (w, h) = decoder
+            .header(&data)
+            .map_err(|_| JpegUnusable::Unreadable)?;
+        let scale = [Scale::Eighth, Scale::Quarter, Scale::Half, Scale::Full]
+            .into_iter()
+            .find(|scale| {
+                let (w, h) = scale.size(w, h);
+                w.max(h) >= 640
+            })
+            .ok_or(JpegUnusable::NoJpeg)?;
+        let image = decoder
+            .decode(&data, scale)
+            .map_err(|_| JpegUnusable::Unreadable)?;
+        let mut green = [0; 256];
+        for &[_, g, _] in image.data.as_chunks::<3>().0 {
+            if let Some(bin) = green.get_mut(usize::from(g)) {
+                *bin += 1;
+            }
+        }
+        Ok(green)
+    }
 
     fn open(&self, path: &Path, source: Source) -> Result<(NativeSession, ImageSize), DecodeError> {
         // the file type wins over the display mode: a TIFF is shown as itself (ADR 0015 Q3)

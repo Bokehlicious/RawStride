@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T446](T446-camera-brightness-from-jpeg-core.md) | The camera's brightness from the embedded JPEG: the view core | Open | Opus |
-| [T447](T447-camera-brightness-from-jpeg-texts.md) | The camera's brightness from the embedded JPEG: the hover texts | Blocked: waits for T446 | Sonnet |
+| [T447](T447-camera-brightness-from-jpeg-texts.md) | The camera's brightness from the embedded JPEG: the hover texts | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

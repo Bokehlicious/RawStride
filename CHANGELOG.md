@@ -46,6 +46,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 ### Changed
 
 - Preview commands, including RAW ↔ JPEG, have moved from the menu bar to the image's right-click menu ▸ View in the preview and on both sides of the compare.
+- The camera's brightness (Shift+B) is now worked out from the RAW file's embedded JPEG, so the
+  RAW view's middle tones match the camera's JPEG for every RAW format with a usable embedded
+  JPEG, ARW and RW2 included; the file's own value is used only when the JPEG gives none.
 
 ### Fixed
 
