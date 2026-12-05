@@ -444,3 +444,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T435](T435-read-an-editor-crop.md) | Read an editor crop |
 | [T436](T436-show-the-editor-crop.md) | Show the editor crop |
 | [T437](T437-a-tolerance-for-the-crop-limits.md) | A tolerance for the editor crop's limits |
+| [T438](T438-statistics-engine-test-timing.md) | The statistics engine test no longer depends on timing |

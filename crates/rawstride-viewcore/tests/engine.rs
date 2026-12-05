@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rawstride_viewcore::{
@@ -567,9 +567,18 @@ use rawstride_viewcore::{ImageStatistics, Levels, Statistics, StatisticsOrigin};
 #[derive(Clone, Default)]
 struct Recorder {
     calls: Arc<Mutex<Vec<String>>>,
+    statistics_gate: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Recorder {
+    fn hold_statistics(&self, hold: bool) {
+        let (held, released) = &*self.statistics_gate;
+        *held.lock().unwrap() = hold;
+        if !hold {
+            released.notify_all();
+        }
+    }
+
     fn record(&self, call: String) {
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(call);
@@ -651,6 +660,12 @@ impl Backend for Recorder {
     }
 
     fn statistics(&self, session: &mut String, levels: Levels) -> Option<Statistics> {
+        let (held, released) = &*self.statistics_gate;
+        drop(
+            released
+                .wait_timeout_while(held.lock().unwrap(), WAIT, |held| *held)
+                .unwrap(),
+        );
         self.record(format!("statistics {session}"));
         (!session.starts_with("none")).then(|| Statistics {
             levels,
@@ -707,6 +722,7 @@ fn a_levels_change_replaces_statistics_without_an_empty_frame() {
 fn statistics_are_asked_once_per_opened_image_after_its_first_view() {
     let recorder = Recorder::default();
     let core = start_recorder(&recorder);
+    recorder.hold_statistics(true);
     core.open_folder(files(&["a", "b", "c"]));
     let mut screen = Screen::new(&core);
     // the first image is shown without its statistics
@@ -714,6 +730,7 @@ fn statistics_are_asked_once_per_opened_image_after_its_first_view() {
     assert_eq!(f.status, Status::Ready);
     assert_eq!(f.statistics, None);
     assert_eq!(recorder.count("statistics a Raw"), 0);
+    recorder.hold_statistics(false);
     // then they come, in the frame of that image
     let f = screen.until(WAIT, has_statistics);
     assert_eq!(f.pos, Some(0));
@@ -730,10 +747,12 @@ fn statistics_are_asked_once_per_opened_image_after_its_first_view() {
     assert_eq!(recorder.count("statistics a Raw"), 1);
 
     // the next image: its frame has no statistics until its own are ready
+    recorder.hold_statistics(true);
     core.step(1);
     let f = screen.frame();
     assert_eq!(f.pos, Some(1));
     assert_eq!(f.statistics, None);
+    recorder.hold_statistics(false);
     let f = screen.until(WAIT, has_statistics);
     assert_eq!(f.pos, Some(1));
     assert_eq!(f.statistics, available("b Raw"));

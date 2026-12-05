@@ -1,4 +1,4 @@
-# T439. The sharpened fit view engine test no longer depends on timing — Blocked
+# T439. The sharpened fit view engine test no longer depends on timing — Open
 
 - **Why:** (the owner asked for the task, 2026-12-05; waits for T438, which edits the same file)
   `the_fit_view_made_with_sharpening_on_is_sharpened` failed once at T366's review (2026-11-29) and
@@ -30,3 +30,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-05 | Blocked | Added; waits for T438. Cold read: no gaps; only the wording on other tests made narrower. Its entry in `known-limits.md` removed |
+| 2026-12-05 | Open | T438 is Done. No chain review: the two tasks only share a file and do not work together |

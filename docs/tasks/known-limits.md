@@ -589,6 +589,15 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   thumbnail decodes the large JPEG. A task only if a folder with many RAF files is found slow
   (a scaled decode or a cached mid-size preview).
 
+## The view core's engine tests (`rawstride-viewcore/tests/engine.rs`)
+
+- **Two tests failed under a slowed frame** (T438, 2026-12-05): with a temporary 250 ms sleep in
+  `Screen::frame` (longer than the 150 ms dwell), `the_texture_budget_holds_while_stepping_through_a_folder`
+  failed in both of T438's runs and
+  `with_fine_details_on_a_raw_image_at_fit_gets_a_fine_view_from_the_whole_image` in one. Neither
+  has failed in CI or in `check.ps1`, and the cause was not looked into. A task like T438 only if
+  one of them fails without the sleep.
+
 ## The tested state (`tools/test-state.ps1`)
 
 - **A change of only line endings is not seen** (T383, 2026-11-30): `git diff` normalises line

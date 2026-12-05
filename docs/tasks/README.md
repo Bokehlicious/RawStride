@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T438](T438-statistics-engine-test-timing.md) | The statistics engine test no longer depends on timing | Open | Opus (concurrency) |
-| [T439](T439-fit-view-engine-test-timing.md) | The sharpened fit view engine test no longer depends on timing | Blocked: waits for T438 | Opus (concurrency) |
+| [T439](T439-fit-view-engine-test-timing.md) | The sharpened fit view engine test no longer depends on timing | Open | Opus (concurrency) |
 
 ## Writing a task (owner and reviewer)
 

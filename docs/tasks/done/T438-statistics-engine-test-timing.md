@@ -1,4 +1,4 @@
-# T438. The statistics engine test no longer depends on timing — Open
+# T438. The statistics engine test no longer depends on timing — Done
 
 - **Why:** CI failed on 2026-12-05 (run 47490962604, commit 251e676; the same commit passed on
   `main`), and the owner has seen the failure before. In
@@ -41,3 +41,5 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-05 | Open | Added. Cold read: the temporary sleep raised from 100 to 250 ms (the dwell is 150 ms), the gate extended to the `step(1)` block, Why corrected |
+| 2026-12-05 | Ready for review | Added a test-only statistics gate with a `WAIT` timeout and kept every assertion. With the temporary 250 ms sleep, `cargo test --workspace --no-fail-fast` reproduced T438 at the first ready frame (`Some(Available(..))` instead of `None`). The same test passed with the gate. Under the sleep, `the_texture_budget_holds_while_stepping_through_a_folder` failed in both runs, `the_fit_view_made_with_sharpening_on_is_sharpened` failed only before the gate, and `with_fine_details_on_a_raw_image_at_fit_gets_a_fine_view_from_the_whole_image` failed only after the gate. The other test targets reported no failures in either run. Removed the temporary sleep and ran `tools/check.ps1` with all steps OK. `Mode: ordinary` · `PW_TESTDATA: set` · `Tested state at start:`<br>`Tested state: HEAD 9bfdbfb472487b0a34176c66f9d30c4afc256cbd`<br>`Tested state: files 6a9592b30612821a9ca76b0e1966f2ca4e2f7fe9cd97b07cc01c8110151c8df3`<br>`Tested state at end:`<br>`Tested state: HEAD 9bfdbfb472487b0a34176c66f9d30c4afc256cbd`<br>`Tested state: files 6a9592b30612821a9ca76b0e1966f2ca4e2f7fe9cd97b07cc01c8110151c8df3`<br>`Tested state: unchanged during the run` |
+| 2026-12-05 | Done | Reviewed: all four points done, diff only `tests/engine.rs` and this file. The gate cannot hold back a view: `State::statistics_job` asks only after the shown view is on the screen and the dwell, so `Ready` comes first; the held call waits at most `WAIT`; `Recorder::default()` gives each test its own gate. Reviewer's `.\tools\check.ps1`: all OK, no clippy warnings, the test ok. No test added, so `docs/test-inventory.md` unchanged; no change log line (test only). Leftovers: the two `Fake` tests that failed only under the temporary 250 ms sleep are in `known-limits.md`, "The view core's engine tests". No hand check. T439 set Open |
