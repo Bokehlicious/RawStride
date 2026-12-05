@@ -247,3 +247,15 @@ New ways of working are tried on one task or chain before they become a rule in 
      should work, checked against the code.
   4. A test of behaviour in the interface goes through the key, the menu or the drawing, not by
      calling the inner function.
+
+- **Issues for outside contributors** (owner, 2026-12-05, after pull requests #7, #8 and #11).
+  Tried on the reviews from now on. Judged when ten more issues have been opened this way, or on
+  2027-01-31, whichever comes first: if contributors take them and they rarely need rewriting, the
+  items move to §5 as rules; otherwise they are struck from here.
+  1. A leftover from a review that is small, not urgent, and can be done without camera files,
+     without knowing photography, and without the owner's decision, an ADR, a hand check or a
+     change in `tools/` becomes a GitHub issue marked `good first issue`, not a line in
+     `known-limits.md`. It is listed under "Reserved for outside contributors" in `backlog.md`.
+  2. Two or three such issues are kept open. When one is solved, the reviewer proposes the next to
+     the owner; with more open, they grow stale against the code. The text of each is shown to the
+     owner before it is published.
