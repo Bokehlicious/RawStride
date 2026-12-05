@@ -210,7 +210,7 @@ fn a_balanced_region_equals_the_same_area_in_the_whole_render() {
             &path,
             Kind::Region,
             &region,
-            &full.crop(rect),
+            &full.crop(rect).expect("crop inside image"),
             "region identity",
         );
     }

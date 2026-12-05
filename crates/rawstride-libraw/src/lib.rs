@@ -578,23 +578,57 @@ impl fmt::Debug for Rgb8 {
 }
 
 impl Rgb8 {
-    /// Copies the region `r` (must lie inside the image).
-    pub fn crop(&self, r: Rect) -> Rgb8 {
-        assert!(
-            r.x + r.w <= self.width && r.y + r.h <= self.height,
-            "crop outside image"
-        );
+    /// Copies the region `r`, which must lie inside the image. A region outside the image —
+    /// including one where `x + w` or `y + h` overflows — and a `data` buffer shorter than the
+    /// image's size says are refused; nothing is read out of bounds.
+    pub fn crop(&self, r: Rect) -> Result<Rgb8> {
+        let outside = || {
+            Error(format!(
+                "crop region {r:?} is outside the image ({}x{})",
+                self.width, self.height
+            ))
+        };
+        let Some(x_end) = r.x.checked_add(r.w) else {
+            return Err(outside());
+        };
+        let Some(y_end) = r.y.checked_add(r.h) else {
+            return Err(outside());
+        };
+        if x_end > self.width || y_end > self.height {
+            return Err(outside());
+        }
+        let required = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(3))
+            .ok_or_else(|| {
+                Error(format!(
+                    "image {}x{} is too large for its data buffer",
+                    self.width, self.height
+                ))
+            })?;
+        if self.data.len() < required {
+            return Err(Error(format!(
+                "image data is {} bytes, shorter than {}x{}x3 = {required}",
+                self.data.len(),
+                self.width,
+                self.height
+            )));
+        }
         let row = r.w as usize * 3;
         let mut data = Vec::with_capacity(row * r.h as usize);
-        for y in r.y..r.y + r.h {
+        for y in r.y..y_end {
             let start = (y as usize * self.width as usize + r.x as usize) * 3;
-            data.extend_from_slice(&self.data[start..start + row]);
+            // `start + row <= required <= self.data.len()`; `get` keeps it free of panics.
+            let Some(slice) = self.data.get(start..start + row) else {
+                return Err(outside());
+            };
+            data.extend_from_slice(slice);
         }
-        Rgb8 {
+        Ok(Rgb8 {
             width: r.w,
             height: r.h,
             data,
-        }
+        })
     }
 }
 
@@ -1209,7 +1243,7 @@ impl Session {
                 big.width, big.height, used.w, used.h, used.x, used.y, asked.w, asked.h
             )));
         }
-        Ok(big.crop(Rect::new(r.x - used.x, r.y - used.y, r.w, r.h)))
+        big.crop(Rect::new(r.x - used.x, r.y - used.y, r.w, r.h))
     }
 }
 
@@ -1456,8 +1490,46 @@ mod tests {
             height: 2,
             data: (0..18).collect(),
         };
-        let c = img.crop(Rect::new(1, 1, 2, 1));
+        let c = img.crop(Rect::new(1, 1, 2, 1)).expect("crop inside image");
         assert_eq!((c.width, c.height), (2, 1));
         assert_eq!(c.data, vec![12, 13, 14, 15, 16, 17]);
+    }
+
+    #[test]
+    fn crop_refuses_a_region_outside_the_image() {
+        let img = Rgb8 {
+            width: 3,
+            height: 2,
+            data: (0..18).collect(),
+        };
+        // one pixel past each edge
+        assert!(img.crop(Rect::new(2, 0, 2, 1)).is_err());
+        assert!(img.crop(Rect::new(0, 1, 1, 2)).is_err());
+        // a region entirely outside
+        assert!(img.crop(Rect::new(3, 0, 1, 1)).is_err());
+        assert!(img.crop(Rect::new(0, 2, 1, 1)).is_err());
+        assert!(img.crop(Rect::new(4, 4, 1, 1)).is_err());
+        // `x + w` or `y + h` overflowing u32 is refused, not panicking or wrapping
+        assert!(img.crop(Rect::new(u32::MAX, 0, 1, 1)).is_err());
+        assert!(img.crop(Rect::new(0, u32::MAX, 1, 1)).is_err());
+        assert!(img.crop(Rect::new(u32::MAX - 1, 0, u32::MAX, 1)).is_err());
+        assert!(img.crop(Rect::new(0, u32::MAX - 1, 1, u32::MAX)).is_err());
+        assert!(
+            img.crop(Rect::new(u32::MAX, u32::MAX, u32::MAX, u32::MAX))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn crop_refuses_a_data_buffer_shorter_than_the_size_says() {
+        // width 3, height 2 needs 18 bytes
+        let short = Rgb8 {
+            width: 3,
+            height: 2,
+            data: (0..17).collect(),
+        };
+        assert!(short.crop(Rect::new(0, 0, 3, 2)).is_err());
+        // even a region that would read only part of the image needs the whole buffer
+        assert!(short.crop(Rect::new(0, 0, 1, 1)).is_err());
     }
 }

@@ -1453,7 +1453,8 @@ fn child(original: &Path, damaged: &Path) {
         }
     }
 
-    // The whole check, as the app runs it.
+    // The whole check with LibRaw (`check_copy`); the app runs `check_copy_with`, which leaves
+    // LibRaw out for a DNG whose original has an image data hash.
     let start = Instant::now();
     let result = check.check_copy(original, damaged, FileKind::Dng);
     report_result("whole", start.elapsed(), &result);

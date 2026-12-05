@@ -5,7 +5,8 @@
 //! "copy") and these are timed on the unchanged copy:
 //!
 //! - `RawImageCheck::without_release().check_copy(original, copy, FileKind::Dng)`: the whole check
-//!   as the app runs it;
+//!   with LibRaw; the app runs `check_copy_with`, which leaves LibRaw out for a DNG whose original
+//!   has an image data hash;
 //! - `rawstride_libraw::Session::open_with_diagnostics(copy)`: its LibRaw part (the shim's open and
 //!   unpack), the session dropped at once;
 //! - LibRaw's own C API: `libraw_open_wfile` alone, `libraw_unpack` alone and `libraw_close`, with
@@ -237,8 +238,8 @@ fn refuse_used_folder(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses a work folder that is the folder of one of the files to measure: the program never
-/// writes where the sources are.
+/// Refuses a work folder that is a source file's folder or inside one: the program never writes
+/// where the sources are.
 fn refuse_source_folders(work: &Path, files: &[PathBuf]) -> Result<(), String> {
     let work = planned_path(work)?;
     for file in files {
@@ -246,9 +247,9 @@ fn refuse_source_folders(work: &Path, files: &[PathBuf]) -> Result<(), String> {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        if fs::canonicalize(folder).is_ok_and(|folder| folder == work) {
+        if fs::canonicalize(folder).is_ok_and(|folder| work.starts_with(folder)) {
             return Err(format!(
-                "The work folder {} holds {}; choose another one.",
+                "The work folder {} is in the folder of {}; choose another one.",
                 work.display(),
                 file.display()
             ));

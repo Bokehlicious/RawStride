@@ -211,7 +211,7 @@ fn a_region_equals_the_whole_image_with_the_same_exposure() {
             let region = exposed(&mut session, Kind::RegionPpg, exposure);
             let whole = whole_ppg(&mut session, exposure);
             assert!(
-                region == whole.crop(r),
+                region == whole.crop(r).expect("crop inside image"),
                 "{}: {value} EV: the region differs from the same area of the whole image",
                 path.display()
             );
