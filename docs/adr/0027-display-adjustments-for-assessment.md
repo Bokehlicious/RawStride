@@ -1059,6 +1059,11 @@ compare, the image's right-click menu offers **View ▸ Show Crop** (ADR 0019 §
 same command and check mark as the main View menu and shows the current shortcut if one is
 assigned. The preview keeps its layout without a menu bar (ADR 0017 U3-Q1).
 
+**W10-Q6 clarification, tolerance (owner, 2026-12-05):** The limits of `CropRect` are compared
+with a tolerance of 1e-9, as ordinary floating-point numbers, so a rounding in the editor's file
+is not an error. A value, a right edge or a bottom edge may lie up to 1e-9 outside 0–1; a width or
+height of 1e-9 or less counts as 0; a rectangle within 1e-9 of `{ 0, 0, 1, 1 }` is no crop.
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,

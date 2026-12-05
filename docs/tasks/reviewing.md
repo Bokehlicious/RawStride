@@ -234,3 +234,16 @@ New ways of working are tried on one task or chain before they become a rule in 
   queue, and where its limit is. Tried on the next chain that writes to the user's files. Judged when
   that chain is done: if the question found something that would otherwise have come up only at the
   review, it moves to §6 as a rule; otherwise it is struck from here.
+
+- **Returns after review** (owner, 2026-12-05, after T435 and T436). Tried on the next chain that
+  has a numeric limit or a new command; T437 tries items 1 and 2. Judged when that chain is done:
+  an item that prevented a return, or would have, moves to §2 or §6 as a rule; otherwise it is
+  struck from here.
+  1. A task that compares numbers with a limit says how exact the comparison is, for example a
+     tolerance and its value.
+  2. A review finding keeps the independent review's example word for word. Before the task is sent
+     back, the reviewer looks for the same fault in sibling places and lists them all at once.
+  3. The cold read answers how the user reaches each new command and text in every view where it
+     should work, checked against the code.
+  4. A test of behaviour in the interface goes through the key, the menu or the drawing, not by
+     calling the inner function.
