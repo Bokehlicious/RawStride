@@ -335,8 +335,10 @@ fn with_fine_details_on_a_raw_image_at_fit_gets_a_fine_view_from_the_whole_image
     let fake = Fake::default();
     let core = start(fake.clone(), Config::default());
     core.set_fine_details(true);
-    core.open_folder(files(&["a"]));
     let mut screen = Screen::new(&core);
+    // Set the view size before opening the folder so the first render uses it.
+    screen.frame();
+    core.open_folder(files(&["a"]));
     // at fit (25 %): the reduced view first, then the fine view replaces it (ADR 0027 W2)
     let f = screen.until(WAIT, |f| ready(f) && f.fine == FineState::Shown);
     assert_eq!(f.fine, FineState::Shown);

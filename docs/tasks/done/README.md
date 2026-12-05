@@ -446,3 +446,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T437](T437-a-tolerance-for-the-crop-limits.md) | A tolerance for the editor crop's limits |
 | [T438](T438-statistics-engine-test-timing.md) | The statistics engine test no longer depends on timing |
 | [T439](T439-fit-view-engine-test-timing.md) | The sharpened fit view engine test no longer depends on timing |
+| [T440](T440-fine-details-engine-test-timing.md) | The fine details engine test no longer depends on timing |

@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T440](T440-fine-details-engine-test-timing.md) | The fine details engine test no longer depends on timing | Open | Opus (concurrency) |
 
 ## Writing a task (owner and reviewer)
 
