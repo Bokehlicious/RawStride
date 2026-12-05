@@ -98,7 +98,7 @@ fn check_regions_identical(prefix: &str) {
     for r in tiles {
         let tile = s.render_region(r, 16).unwrap();
         assert!(
-            tile == full.crop(r),
+            tile == full.crop(r).expect("crop inside image"),
             "{}: region {r:?} differs from the full render",
             file.display()
         );
@@ -113,7 +113,7 @@ fn check_regions_identical(prefix: &str) {
     for r in tiles {
         let tile = s.render_region(r, 16).unwrap();
         assert!(
-            tile == full.crop(r),
+            tile == full.crop(r).expect("crop inside image"),
             "{}: region {r:?} after half differs",
             file.display()
         );
@@ -125,7 +125,7 @@ fn check_regions_identical(prefix: &str) {
     for r in tiles {
         let tile = s2.render_region(r, 16).unwrap();
         assert!(
-            tile == full.crop(r),
+            tile == full.crop(r).expect("crop inside image"),
             "{}: region {r:?} from a session reused after half differs",
             file.display()
         );
@@ -157,7 +157,7 @@ fn check_ppg_regions_identical(prefix: &str) {
     for r in loupe_regions(w, h) {
         let region = s.render_region_with(r, 16, Demosaic::Ppg).unwrap();
         assert!(
-            region == full.crop(r),
+            region == full.crop(r).expect("crop inside image"),
             "{}: PPG region {r:?} differs from the full PPG render",
             file.display()
         );
@@ -168,7 +168,7 @@ fn check_ppg_regions_identical(prefix: &str) {
     for r in loupe_regions(w, h) {
         let region = s2.render_region_with(r, 16, Demosaic::Ppg).unwrap();
         assert!(
-            region == full.crop(r),
+            region == full.crop(r).expect("crop inside image"),
             "{}: PPG region {r:?} from a session reused after half differs",
             file.display()
         );
@@ -191,12 +191,20 @@ fn check_methods_switch_cleanly(prefix: &str) {
     );
     // AHD after PPG, PPG after AHD, and the default API after PPG.
     let a = s.render_region_with(r, 16, Demosaic::Ahd).unwrap();
-    assert!(a == ahd_full.crop(r), "{}: AHD after PPG", file.display());
+    assert!(
+        a == ahd_full.crop(r).expect("crop inside image"),
+        "{}: AHD after PPG",
+        file.display()
+    );
     let p = s.render_region_with(r, 16, Demosaic::Ppg).unwrap();
-    assert!(p == ppg_full.crop(r), "{}: PPG after AHD", file.display());
+    assert!(
+        p == ppg_full.crop(r).expect("crop inside image"),
+        "{}: PPG after AHD",
+        file.display()
+    );
     let d = s.render_region(r, 16).unwrap();
     assert!(
-        d == ahd_full.crop(r),
+        d == ahd_full.crop(r).expect("crop inside image"),
         "{}: default after PPG",
         file.display()
     );
@@ -327,7 +335,7 @@ fn fujifilm_small_regions_are_identical_to_full() {
         for r in regions {
             let tile = s.render_region_with(r, 16, demosaic).unwrap();
             assert!(
-                tile == full.crop(r),
+                tile == full.crop(r).expect("crop inside image"),
                 "{}: {demosaic:?} region {r:?} differs from the full render",
                 file.display()
             );
