@@ -7,8 +7,9 @@
 //! marks of the preview's row of adjustment marks (ADR 0027 W2-Q5, T314; W3-Q6, T318).
 
 use rawstride_viewcore::{
-    AdjustState, Channel, ClippingState, Ev, ExposureBase, ExposureMode, ExposureState, FinePause,
-    FineState, PickState, SharpenState, Sharpening, Wb, WbBase, WhiteBalanceState, Zoom,
+    AdjustState, CameraOrigin, Channel, ClippingState, Ev, ExposureBase, ExposureMode,
+    ExposureState, FinePause, FineState, JpegUnusable, PickState, SharpenState, Sharpening, Wb,
+    WbBase, WhiteBalanceState, Zoom,
 };
 
 use crate::shell::KeyChord;
@@ -489,10 +490,17 @@ fn exposure_hover(exposure: &ExposureState, keys: ExposureKeys, value: &str) -> 
             }
             _ => format!("Exposure: {value} EV by hand."),
         },
-        ExposureBase::Camera(v) => camera_hover(v, keys.camera.map(key_text), steps.as_deref()),
+        ExposureBase::Camera(v) => camera_hover(
+            v,
+            exposure.camera,
+            keys.camera.map(key_text),
+            steps.as_deref(),
+        ),
         ExposureBase::CameraWaiting => match keys.camera.map(key_text) {
-            Some(key) => format!("Camera brightness ({key}): the file is being read."),
-            None => "Camera brightness: the file is being read.".to_owned(),
+            Some(key) => {
+                format!("Camera brightness ({key}): the file and its embedded JPEG are being read.")
+            }
+            None => "Camera brightness: the file and its embedded JPEG are being read.".to_owned(),
         },
         ExposureBase::AutoWaiting => match keys.auto.map(key_text) {
             Some(key) => format!("Auto exposure ({key}): the histogram is being read."),
@@ -541,24 +549,47 @@ fn exposure_hover(exposure: &ExposureState, keys: ExposureKeys, value: &str) -> 
                 "Auto exposure: 0 EV, since the file has no usable RAW statistics.".to_owned()
             }
         },
-        ExposureBase::CameraNone => match (keys.camera.map(key_text), steps) {
-            (Some(key), Some(steps)) => format!(
-                "Camera brightness ({key}): the file gives no value, so 0 EV is used, plus {steps} EV by hand."
-            ),
-            (None, Some(steps)) => format!(
-                "Camera brightness: the file gives no value, so 0 EV is used, plus {steps} EV by hand."
-            ),
-            (Some(key), None) => {
-                format!("Camera brightness ({key}): the file gives no value, so 0 EV is used.")
+        ExposureBase::CameraNone => {
+            let reason = match exposure.camera {
+                Some(CameraOrigin::None(reason)) => Some(camera_reason_text(reason)),
+                _ => None,
+            };
+            match (keys.camera.map(key_text), steps, reason) {
+                (Some(key), Some(steps), Some(reason)) => format!(
+                    "Camera brightness ({key}): neither the embedded JPEG nor the file gives a value, so 0 EV is used, plus {steps} EV by hand. {reason}"
+                ),
+                (None, Some(steps), Some(reason)) => format!(
+                    "Camera brightness: neither the embedded JPEG nor the file gives a value, so 0 EV is used, plus {steps} EV by hand. {reason}"
+                ),
+                (Some(key), None, Some(reason)) => format!(
+                    "Camera brightness ({key}): neither the embedded JPEG nor the file gives a value, so 0 EV is used. {reason}"
+                ),
+                (None, None, Some(reason)) => format!(
+                    "Camera brightness: neither the embedded JPEG nor the file gives a value, so 0 EV is used. {reason}"
+                ),
+                (Some(key), Some(steps), None) => format!(
+                    "Camera brightness ({key}): the file gives no value, so 0 EV is used, plus {steps} EV by hand."
+                ),
+                (None, Some(steps), None) => format!(
+                    "Camera brightness: the file gives no value, so 0 EV is used, plus {steps} EV by hand."
+                ),
+                (Some(key), None, None) => {
+                    format!("Camera brightness ({key}): the file gives no value, so 0 EV is used.")
+                }
+                (None, None, None) => {
+                    "Camera brightness: the file gives no value, so 0 EV is used.".to_owned()
+                }
             }
-            (None, None) => {
-                "Camera brightness: the file gives no value, so 0 EV is used.".to_owned()
-            }
-        },
+        }
     }
 }
 
-fn camera_hover(v: f64, key: Option<String>, steps: Option<&str>) -> String {
+fn camera_hover(
+    v: f64,
+    origin: Option<CameraOrigin>,
+    key: Option<String>,
+    steps: Option<&str>,
+) -> String {
     let value = format!("{}{:.2}", ev_sign(v), v.abs());
     let min = f64::from(Ev::MIN_MILLI) / 1000.0;
     let max = f64::from(Ev::MAX_MILLI) / 1000.0;
@@ -569,31 +600,101 @@ fn camera_hover(v: f64, key: Option<String>, steps: Option<&str>) -> String {
     } else {
         None
     };
-    match (limit, key, steps) {
-        (Some(limit), Some(key), Some(steps)) => format!(
-            "Camera brightness ({key}): {value} EV from the camera, limited to {limit} EV, plus {steps} EV by hand."
-        ),
-        (Some(limit), None, Some(steps)) => format!(
-            "Camera brightness: {value} EV from the camera, limited to {limit} EV, plus {steps} EV by hand."
-        ),
-        (Some(limit), Some(key), None) => {
-            format!("Camera brightness ({key}): {value} EV from the camera, limited to {limit} EV.")
+    match origin {
+        Some(CameraOrigin::Jpeg) => match (limit, key, steps) {
+            (Some(limit), Some(key), Some(steps)) => format!(
+                "Camera brightness ({key}): {value} EV worked out from the embedded JPEG, limited to {limit} EV, plus {steps} EV by hand."
+            ),
+            (Some(limit), None, Some(steps)) => format!(
+                "Camera brightness: {value} EV worked out from the embedded JPEG, limited to {limit} EV, plus {steps} EV by hand."
+            ),
+            (Some(limit), Some(key), None) => format!(
+                "Camera brightness ({key}): {value} EV worked out from the embedded JPEG, limited to {limit} EV."
+            ),
+            (Some(limit), None, None) => format!(
+                "Camera brightness: {value} EV worked out from the embedded JPEG, limited to {limit} EV."
+            ),
+            (None, Some(key), Some(steps)) => format!(
+                "Camera brightness ({key}): {value} EV worked out from the embedded JPEG, plus {steps} EV by hand."
+            ),
+            (None, None, Some(steps)) => format!(
+                "Camera brightness: {value} EV worked out from the embedded JPEG, plus {steps} EV by hand."
+            ),
+            (None, Some(key), None) => {
+                format!("Camera brightness ({key}): {value} EV worked out from the embedded JPEG.")
+            }
+            (None, None, None) => {
+                format!("Camera brightness: {value} EV worked out from the embedded JPEG.")
+            }
+        },
+        Some(CameraOrigin::File(reason)) => {
+            let reason = camera_reason_text(reason);
+            match (limit, key, steps) {
+                (Some(limit), Some(key), Some(steps)) => format!(
+                    "Camera brightness ({key}): {value} EV from the file's value, limited to {limit} EV, plus {steps} EV by hand. {reason}"
+                ),
+                (Some(limit), None, Some(steps)) => format!(
+                    "Camera brightness: {value} EV from the file's value, limited to {limit} EV, plus {steps} EV by hand. {reason}"
+                ),
+                (Some(limit), Some(key), None) => format!(
+                    "Camera brightness ({key}): {value} EV from the file's value, limited to {limit} EV. {reason}"
+                ),
+                (Some(limit), None, None) => format!(
+                    "Camera brightness: {value} EV from the file's value, limited to {limit} EV. {reason}"
+                ),
+                (None, Some(key), Some(steps)) => format!(
+                    "Camera brightness ({key}): {value} EV from the file's value, plus {steps} EV by hand. {reason}"
+                ),
+                (None, None, Some(steps)) => format!(
+                    "Camera brightness: {value} EV from the file's value, plus {steps} EV by hand. {reason}"
+                ),
+                (None, Some(key), None) => {
+                    format!("Camera brightness ({key}): {value} EV from the file's value. {reason}")
+                }
+                (None, None, None) => {
+                    format!("Camera brightness: {value} EV from the file's value. {reason}")
+                }
+            }
         }
-        (Some(limit), None, None) => {
-            format!("Camera brightness: {value} EV from the camera, limited to {limit} EV.")
+        None | Some(CameraOrigin::None(_)) => match (limit, key, steps) {
+            (Some(limit), Some(key), Some(steps)) => format!(
+                "Camera brightness ({key}): {value} EV from the camera, limited to {limit} EV, plus {steps} EV by hand."
+            ),
+            (Some(limit), None, Some(steps)) => format!(
+                "Camera brightness: {value} EV from the camera, limited to {limit} EV, plus {steps} EV by hand."
+            ),
+            (Some(limit), Some(key), None) => {
+                format!(
+                    "Camera brightness ({key}): {value} EV from the camera, limited to {limit} EV."
+                )
+            }
+            (Some(limit), None, None) => {
+                format!("Camera brightness: {value} EV from the camera, limited to {limit} EV.")
+            }
+            (None, Some(key), Some(steps)) => {
+                format!(
+                    "Camera brightness ({key}): {value} EV from the camera, plus {steps} EV by hand."
+                )
+            }
+            (None, None, Some(steps)) => {
+                format!("Camera brightness: {value} EV from the camera, plus {steps} EV by hand.")
+            }
+            (None, Some(key), None) => {
+                format!("Camera brightness ({key}): {value} EV from the camera.")
+            }
+            (None, None, None) => format!("Camera brightness: {value} EV from the camera."),
+        },
+    }
+}
+
+fn camera_reason_text(reason: JpegUnusable) -> &'static str {
+    match reason {
+        JpegUnusable::NoJpeg => "The file has no embedded JPEG large enough to compare with.",
+        JpegUnusable::Unreadable => "The embedded JPEG could not be read.",
+        JpegUnusable::NoStatistics => "The file has no usable RAW statistics.",
+        JpegUnusable::TooDarkOrBright => {
+            "The image is too dark or too bright to compare with its embedded JPEG."
         }
-        (None, Some(key), Some(steps)) => {
-            format!(
-                "Camera brightness ({key}): {value} EV from the camera, plus {steps} EV by hand."
-            )
-        }
-        (None, None, Some(steps)) => {
-            format!("Camera brightness: {value} EV from the camera, plus {steps} EV by hand.")
-        }
-        (None, Some(key), None) => {
-            format!("Camera brightness ({key}): {value} EV from the camera.")
-        }
-        (None, None, None) => format!("Camera brightness: {value} EV from the camera."),
     }
 }
 
@@ -1564,6 +1665,159 @@ mod tests {
     }
 
     #[test]
+    fn camera_hover_names_the_origin_with_each_key_steps_and_limit_form() {
+        let reason = JpegUnusable::Unreadable;
+        let keys = default_exposure_keys();
+        for (base, origin, text, limit, explanation) in [
+            (
+                ExposureBase::Camera(0.7),
+                CameraOrigin::Jpeg,
+                "+0.70 EV worked out from the embedded JPEG",
+                "",
+                "",
+            ),
+            (
+                ExposureBase::Camera(-2.51),
+                CameraOrigin::Jpeg,
+                "−2.51 EV worked out from the embedded JPEG",
+                ", limited to −2 EV",
+                "",
+            ),
+            (
+                ExposureBase::Camera(3.10),
+                CameraOrigin::Jpeg,
+                "+3.10 EV worked out from the embedded JPEG",
+                ", limited to +3 EV",
+                "",
+            ),
+            (
+                ExposureBase::Camera(0.7),
+                CameraOrigin::File(reason),
+                "+0.70 EV from the file's value",
+                "",
+                " The embedded JPEG could not be read.",
+            ),
+            (
+                ExposureBase::Camera(-2.51),
+                CameraOrigin::File(reason),
+                "−2.51 EV from the file's value",
+                ", limited to −2 EV",
+                " The embedded JPEG could not be read.",
+            ),
+            (
+                ExposureBase::Camera(3.10),
+                CameraOrigin::File(reason),
+                "+3.10 EV from the file's value",
+                ", limited to +3 EV",
+                " The embedded JPEG could not be read.",
+            ),
+            (
+                ExposureBase::CameraNone,
+                CameraOrigin::None(reason),
+                "neither the embedded JPEG nor the file gives a value, so 0 EV is used",
+                "",
+                " The embedded JPEG could not be read.",
+            ),
+        ] {
+            for (steps, manual) in [(0, ""), (1, ", plus +⅓ EV by hand")] {
+                let state = ExposureState {
+                    base,
+                    camera: Some(origin),
+                    steps,
+                    ..EXPOSURE_OFF
+                };
+                for (keys, shortcut) in [(keys, " (Shift+B)"), (ExposureKeys::default(), "")] {
+                    assert_eq!(
+                        exposure_hover(&state, keys, ""),
+                        format!("Camera brightness{shortcut}: {text}{limit}{manual}.{explanation}"),
+                        "{state:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_hover_explains_each_jpeg_fallback() {
+        let keys = default_exposure_keys();
+        for (reason, sentence) in [
+            (
+                JpegUnusable::NoJpeg,
+                "The file has no embedded JPEG large enough to compare with.",
+            ),
+            (
+                JpegUnusable::Unreadable,
+                "The embedded JPEG could not be read.",
+            ),
+            (
+                JpegUnusable::NoStatistics,
+                "The file has no usable RAW statistics.",
+            ),
+            (
+                JpegUnusable::TooDarkOrBright,
+                "The image is too dark or too bright to compare with its embedded JPEG.",
+            ),
+        ] {
+            let from_file = ExposureState {
+                base: ExposureBase::Camera(0.7),
+                camera: Some(CameraOrigin::File(reason)),
+                ..EXPOSURE_OFF
+            };
+            assert_eq!(
+                exposure_hover(&from_file, keys, ""),
+                format!("Camera brightness (Shift+B): +0.70 EV from the file's value. {sentence}")
+            );
+            let without_value = ExposureState {
+                base: ExposureBase::CameraNone,
+                camera: Some(CameraOrigin::None(reason)),
+                ..EXPOSURE_OFF
+            };
+            assert_eq!(
+                exposure_hover(&without_value, keys, ""),
+                format!(
+                    "Camera brightness (Shift+B): neither the embedded JPEG nor the file gives a value, so 0 EV is used. {sentence}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn camera_hover_keeps_the_legacy_text_for_missing_or_mismatched_origins() {
+        let keys = default_exposure_keys();
+        let base = ExposureBase::Camera(0.7);
+        let reason = JpegUnusable::NoJpeg;
+        for (base, camera, expected) in [
+            (
+                base,
+                None,
+                "Camera brightness (Shift+B): +0.70 EV from the camera.",
+            ),
+            (
+                base,
+                Some(CameraOrigin::None(reason)),
+                "Camera brightness (Shift+B): +0.70 EV from the camera.",
+            ),
+            (
+                ExposureBase::CameraNone,
+                Some(CameraOrigin::Jpeg),
+                "Camera brightness (Shift+B): the file gives no value, so 0 EV is used.",
+            ),
+            (
+                ExposureBase::CameraNone,
+                Some(CameraOrigin::File(reason)),
+                "Camera brightness (Shift+B): the file gives no value, so 0 EV is used.",
+            ),
+        ] {
+            let state = ExposureState {
+                base,
+                camera,
+                ..EXPOSURE_OFF
+            };
+            assert_eq!(exposure_hover(&state, keys, ""), expected);
+        }
+    }
+
+    #[test]
     fn the_exposure_mark_reports_when_waiting_and_dims_when_paused() {
         let keys = default_exposure_keys();
         for (mode, base, view, text, with_key, without_key) in [
@@ -1580,8 +1834,8 @@ mod tests {
                 ExposureBase::CameraWaiting,
                 AdjustState::Waiting,
                 "0 EV camera",
-                "Camera brightness (Shift+B): the file is being read.",
-                "Camera brightness: the file is being read.",
+                "Camera brightness (Shift+B): the file and its embedded JPEG are being read.",
+                "Camera brightness: the file and its embedded JPEG are being read.",
             ),
             (
                 ExposureMode::Off,
