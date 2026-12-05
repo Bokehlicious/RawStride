@@ -79,6 +79,7 @@ CREATE TABLE image_texts (              -- the list fields other than keywords
 CREATE INDEX images_stars ON images(stars);
 CREATE INDEX images_capture_time ON images(capture_time);
 CREATE INDEX image_keywords_keyword ON image_keywords(keyword_id);
+CREATE VIRTUAL TABLE search USING fts5(text, tokenize = 'trigram case_sensitive 1');
 "];
 
 pub(crate) fn open_write(path: &Path) -> Result<Connection, CatalogError> {

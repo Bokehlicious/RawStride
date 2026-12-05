@@ -1,4 +1,4 @@
-# T454. Catalog: size and search time with 250,000 made-up images (ADR 0030 K1d) — Blocked: waits for T453
+# T454. Catalog: size and search time with 250,000 made-up images (ADR 0030 K1d) — Open
 
 - **Why:** ADR 0030 §5.1, K-Q14: the trigram search table makes the catalog file larger and a
   one- or two-letter word is a scan. Before K2, the owner gets the catalog's size and the search
@@ -106,3 +106,4 @@
 | 2026-12-05 | Blocked | Added; waits for T453, the cold read and the chain review |
 | 2026-12-05 | Blocked | Cold read: the files and the run command fit; Sonnet once the data is exact. Fixed: the generator (constants, seed, draw order), the vocabulary, every field's rule, unique folders and file names; batches awaited one at a time; the order writer → checkpoint (`query_row`, `busy == 0`) → sizes → reader → searches; the search table's size from its five shadow tables (`dbstat` is in the bundled SQLite); the search texts named; three decimals, the limits on unrounded values, one line per search; the log names what `docs/TESTING.md` §4.6 asks; the inventory row by script; Done when by `git status --short` |
 | 2026-12-05 | Blocked: waits for T453 | Chain review (see T451's log): the folder made again at the start; the log says the searches ran with a warm disk cache |
+| 2026-12-05 | Open | T453 done. The cold read and chain review are recorded above. |

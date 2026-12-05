@@ -459,3 +459,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T450](T450-a-short-wait-for-a-locked-file.md) | A short wait before a locked file is refused |
 | [T451](T451-catalog-schema-and-migrations.md) | Catalog: the dependency, the schema and the migrations (ADR 0030 K1a) |
 | [T452](T452-catalog-writer-and-readers.md) | Catalog: the writer thread and the readers (ADR 0030 K1b) |
+| [T453](T453-catalog-search-table.md) | Catalog: the search table and the shared text normalisation (ADR 0030 K1c) |

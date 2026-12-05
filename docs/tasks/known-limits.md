@@ -561,6 +561,15 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
+## The catalog's search (ADR 0030 K1)
+
+- About 1,000 or more words of one or two letters give an SQL error (the expression depth
+  limit), where a folder tab searches (review of T453, 2026-12-05; not run).
+- A NUL character: the trigram tokenizer skips it in a stored value, and one in a long search
+  word would cut the query short. XMP text cannot hold it (review of T453; not run).
+- `search_treats_quotes_as_literal_text` shows that quotes give no error and no hit, not that
+  a stored `"` is found (review of T453).
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

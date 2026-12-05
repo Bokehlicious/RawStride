@@ -37,9 +37,25 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{value:.1} {unit}")
 }
 
+/// The shared normalisation for folder search and catalog search.
+///
+/// Ignores case and preserves diacritics (å stays å and é stays é).
+/// The catalog stores and searches only the output of this function.
+#[must_use]
+pub fn normalized_text(text: &str) -> String {
+    text.trim().to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_bytes;
+    use super::{format_bytes, normalized_text};
+
+    #[test]
+    fn normalized_text_trims_and_lowercases_without_folding_diacritics() {
+        assert_eq!(normalized_text("  ÅSA Öland "), "åsa öland");
+        assert_eq!(normalized_text("é"), "é");
+        assert_eq!(normalized_text("ß"), "ß");
+    }
 
     #[test]
     fn test_format_bytes_zero() {

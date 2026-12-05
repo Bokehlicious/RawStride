@@ -2,7 +2,7 @@
 //!
 //! Validates SQLite files and migrates older catalogs in a transaction.
 //! The writer thread applies batches atomically. Read-only connections
-//! query committed snapshots.
+//! query committed snapshots and search indexed image metadata.
 //!
 //! The catalog is an index: XMP sidecars remain the portable source of truth
 //! for user-facing metadata.

@@ -4,7 +4,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use rusqlite::{Connection, Statement, TransactionBehavior, named_params, params};
+use rawstride_core::normalized_text;
+use rusqlite::{
+    Connection, OptionalExtension, Statement, TransactionBehavior, named_params, params,
+};
 
 use crate::{CatalogError, Change, ImageRecord, WriteReport, from_sqlite, schema::open_write};
 
@@ -101,10 +104,18 @@ fn apply_batch(
                     folder,
                     file_name,
                 } => {
-                    report.removed += statements
+                    let removed_id: Option<i64> = statements
                         .remove_image
-                        .execute([volume_key, folder, file_name])
+                        .query_row([volume_key, folder, file_name], |row| row.get(0))
+                        .optional()
                         .map_err(from_sqlite)?;
+                    if let Some(id) = removed_id {
+                        statements
+                            .delete_search
+                            .execute([id])
+                            .map_err(from_sqlite)?;
+                        report.removed += 1;
+                    }
                 }
             }
         }
@@ -125,6 +136,8 @@ struct BatchStatements<'connection> {
     clear_texts: Statement<'connection>,
     insert_text: Statement<'connection>,
     remove_image: Statement<'connection>,
+    delete_search: Statement<'connection>,
+    insert_search: Statement<'connection>,
 }
 
 impl<'connection> BatchStatements<'connection> {
@@ -180,8 +193,10 @@ impl<'connection> BatchStatements<'connection> {
                      SELECT f.id FROM folders AS f
                      JOIN volumes AS v ON v.id = f.volume_id
                      WHERE v.volume_key = ?1 AND f.path = ?2
-                 )",
+                 ) RETURNING id",
             )?,
+            delete_search: connection.prepare("DELETE FROM search WHERE rowid = ?1")?,
+            insert_search: connection.prepare("INSERT INTO search(rowid, text) VALUES (?1, ?2)")?,
         })
     }
 }
@@ -286,7 +301,43 @@ fn store_record(
                 .map_err(from_sqlite)?;
         }
     }
+    statements
+        .delete_search
+        .execute([image_id])
+        .map_err(from_sqlite)?;
+    statements
+        .insert_search
+        .execute(params![image_id, search_text(record)])
+        .map_err(from_sqlite)?;
     Ok(())
+}
+
+fn search_text(record: &ImageRecord) -> String {
+    // Keep these fields in sync with SEARCH_FIELDS in crates/rawstride/src/meta_filter.rs.
+    [
+        Some(record.file_name.as_str()),
+        record.title.as_deref(),
+        record.headline.as_deref(),
+        record.description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(record.keywords.iter().map(String::as_str))
+    .chain(record.person_shown.iter().map(String::as_str))
+    .chain(
+        [
+            record.location.as_deref(),
+            record.city.as_deref(),
+            record.country.as_deref(),
+        ]
+        .into_iter()
+        .flatten(),
+    )
+    .chain(record.creators.iter().map(String::as_str))
+    .map(normalized_text)
+    .filter(|text| !text.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn optional_text(text: Option<&str>) -> Option<&str> {

@@ -103,6 +103,7 @@ fn writer_creates_schema_one() {
         "keywords",
         "image_keywords",
         "image_texts",
+        "search",
     ] {
         assert!(schema_entry_exists(&connection, table, "table"), "{table}");
     }
@@ -992,4 +993,316 @@ fn write_reports_count_each_upsert_and_only_deleted_images() {
         })
     );
     writer.close().unwrap();
+}
+
+fn write_search_images(path: &Path, records: impl IntoIterator<Item = ImageRecord>) -> Reader {
+    let writer = Writer::start(path).unwrap();
+    write_batch(&writer, records.into_iter().map(Change::Upsert).collect()).unwrap();
+    writer.close().unwrap();
+    Reader::open(path).unwrap()
+}
+
+fn search_image_id(path: &Path, file_name: &str) -> i64 {
+    open_read(path)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM images WHERE file_name = ?1",
+            [file_name],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn assert_search_ids_match_images(path: &Path) {
+    let connection = open_read(path).unwrap();
+    let ids = |sql| -> Vec<i64> {
+        connection
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        ids("SELECT rowid FROM search ORDER BY rowid"),
+        ids("SELECT id FROM images ORDER BY id")
+    );
+}
+
+#[test]
+fn search_finds_case_insensitive_substrings() {
+    let directory = TestDir::new("search-substrings");
+    let path = directory.catalog();
+    let reader = write_search_images(
+        &path,
+        [ImageRecord {
+            keywords: vec!["fiskgjuse".into(), "bo".into()],
+            ..image_record("x1.jpg")
+        }],
+    );
+    let id = search_image_id(&path, "x1.jpg");
+    for query in ["gjuse", "FISK", "fiskgjuse", "skg", "iskgjus"] {
+        assert!(reader.search(query).unwrap().contains(&id), "{query}");
+    }
+    for query in ["fiskgjusar", "usebo"] {
+        assert!(!reader.search(query).unwrap().contains(&id), "{query}");
+    }
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
+fn search_covers_the_same_ten_fields_as_folder_search() {
+    let directory = TestDir::new("search-fields");
+    let path = directory.catalog();
+    let cases = [
+        ("badger", image_record("badger.jpg")),
+        (
+            "robin",
+            ImageRecord {
+                title: Some("robin".into()),
+                ..image_record("x1.jpg")
+            },
+        ),
+        (
+            "heron",
+            ImageRecord {
+                headline: Some("heron".into()),
+                ..image_record("x2.jpg")
+            },
+        ),
+        (
+            "panda",
+            ImageRecord {
+                description: Some("panda".into()),
+                ..image_record("x3.jpg")
+            },
+        ),
+        (
+            "otter",
+            ImageRecord {
+                keywords: vec!["fox".into(), "otter".into()],
+                ..image_record("x4.jpg")
+            },
+        ),
+        (
+            "alice",
+            ImageRecord {
+                person_shown: vec!["bob".into(), "alice".into()],
+                ..image_record("x5.jpg")
+            },
+        ),
+        (
+            "harbour",
+            ImageRecord {
+                location: Some("harbour".into()),
+                ..image_record("x6.jpg")
+            },
+        ),
+        (
+            "stockholm",
+            ImageRecord {
+                city: Some("stockholm".into()),
+                ..image_record("x7.jpg")
+            },
+        ),
+        (
+            "sweden",
+            ImageRecord {
+                country: Some("sweden".into()),
+                ..image_record("x8.jpg")
+            },
+        ),
+        (
+            "carol",
+            ImageRecord {
+                creators: vec!["david".into(), "carol".into()],
+                ..image_record("x9.jpg")
+            },
+        ),
+    ];
+    let excluded = ImageRecord {
+        copyright_notice: Some("copyrightword".into()),
+        camera: Some("cameraword".into()),
+        ..image_record("x10.jpg")
+    };
+    let reader = write_search_images(
+        &path,
+        cases
+            .iter()
+            .map(|(_, record)| record.clone())
+            .chain([excluded]),
+    );
+    for (query, record) in cases {
+        let id = search_image_id(&path, &record.file_name);
+        assert!(reader.search(query).unwrap().contains(&id), "{query}");
+    }
+    let excluded_id = search_image_id(&path, "x10.jpg");
+    for query in ["copyrightword", "cameraword"] {
+        assert!(
+            !reader.search(query).unwrap().contains(&excluded_id),
+            "{query}"
+        );
+    }
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
+fn search_requires_every_word_and_allows_whitespace_only() {
+    let directory = TestDir::new("search-several-words");
+    let path = directory.catalog();
+    let reader = write_search_images(
+        &path,
+        [
+            ImageRecord {
+                title: Some("Sunset".into()),
+                keywords: vec!["Beach".into()],
+                ..image_record("x1.jpg")
+            },
+            ImageRecord {
+                title: Some("Sunset".into()),
+                ..image_record("x2.jpg")
+            },
+            ImageRecord {
+                keywords: vec!["Beach".into()],
+                ..image_record("x3.jpg")
+            },
+        ],
+    );
+    let mut ids = ["x1.jpg", "x2.jpg", "x3.jpg"].map(|name| search_image_id(&path, name));
+    for query in ["sun beach", "SUN\u{2003}beach"] {
+        assert_eq!(reader.search(query).unwrap(), [ids[0]], "{query}");
+    }
+    ids.sort_unstable();
+    for query in ["", "   "] {
+        assert_eq!(reader.search(query).unwrap(), ids, "{query:?}");
+    }
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
+fn search_distinguishes_diacritics_in_trigrams_and_short_words() {
+    let directory = TestDir::new("search-diacritics");
+    let path = directory.catalog();
+    let reader = write_search_images(
+        &path,
+        ["Åsele", "Asele", "Öland", "Oland"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, city)| ImageRecord {
+                city: Some(city.into()),
+                ..image_record(format!("x{}.jpg", index + 1))
+            }),
+    );
+    for (query, name) in [
+        ("åse", "x1.jpg"),
+        ("ase", "x2.jpg"),
+        ("å", "x1.jpg"),
+        ("öl", "x3.jpg"),
+        ("ol", "x4.jpg"),
+        ("öland", "x3.jpg"),
+        ("oland", "x4.jpg"),
+    ] {
+        assert_eq!(
+            reader.search(query).unwrap(),
+            [search_image_id(&path, name)],
+            "{query}"
+        );
+    }
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
+fn search_combines_short_substrings_and_trigrams() {
+    let directory = TestDir::new("search-short");
+    let path = directory.catalog();
+    let reader = write_search_images(
+        &path,
+        [
+            ImageRecord {
+                title: Some("Beach".into()),
+                ..image_record("x1.jpg")
+            },
+            ImageRecord {
+                title: Some("Beach".into()),
+                keywords: vec!["fiskgjuse".into()],
+                ..image_record("x2.jpg")
+            },
+            ImageRecord {
+                keywords: vec!["fiskgjuse".into()],
+                ..image_record("x3.jpg")
+            },
+        ],
+    );
+    let [beach, both, bird] =
+        ["x1.jpg", "x2.jpg", "x3.jpg"].map(|name| search_image_id(&path, name));
+    let mut beach_hits = [beach, both];
+    beach_hits.sort_unstable();
+    assert_eq!(reader.search("a").unwrap(), beach_hits);
+    let mut bird_hits = [both, bird];
+    bird_hits.sort_unstable();
+    assert_eq!(reader.search("gj").unwrap(), bird_hits);
+    assert_eq!(reader.search("gj beach").unwrap(), [both]);
+    assert_eq!(reader.search("gj a").unwrap(), [both]);
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
+fn search_treats_quotes_as_literal_text() {
+    let directory = TestDir::new("search-quotes");
+    let path = directory.catalog();
+    let reader = write_search_images(&path, [image_record("x1.jpg")]);
+    for query in ["a\"b", "x\"", "it's", "ab'c", "x' OR 1=1 --"] {
+        assert!(reader.search(query).unwrap().is_empty(), "{query}");
+    }
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
+fn search_tracks_updates_removals_and_batch_rollbacks() {
+    let directory = TestDir::new("search-upkeep");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let original = ImageRecord {
+        keywords: vec!["fiskgjuse".into()],
+        ..image_record("x1.jpg")
+    };
+    write_batch(&writer, vec![Change::Upsert(original.clone())]).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let id = search_image_id(&path, &original.file_name);
+    assert_eq!(reader.search("gjuse").unwrap(), [id]);
+
+    let updated = ImageRecord {
+        keywords: vec!["havsörn".into()],
+        ..original.clone()
+    };
+    write_batch(&writer, vec![Change::Upsert(updated)]).unwrap();
+    assert!(reader.search("gjuse").unwrap().is_empty());
+    assert_eq!(reader.search("örn").unwrap(), [id]);
+
+    let remove = Change::Remove {
+        volume_key: original.volume_key.clone(),
+        folder: original.folder.clone(),
+        file_name: original.file_name.clone(),
+    };
+    let changes = vec![
+        Change::Upsert(original),
+        remove.clone(),
+        Change::Upsert(ImageRecord {
+            stars: Some(9),
+            ..image_record("invalid.jpg")
+        }),
+    ];
+    assert!(matches!(
+        write_batch(&writer, changes),
+        Err(CatalogError::Sqlite(_))
+    ));
+    assert!(reader.search("gjuse").unwrap().is_empty());
+    assert_eq!(reader.search("örn").unwrap(), [id]);
+
+    write_batch(&writer, vec![remove]).unwrap();
+    for query in ["örn", "gjuse", "x1.jpg", ""] {
+        assert!(reader.search(query).unwrap().is_empty(), "{query}");
+    }
+    assert_search_ids_match_images(&path);
 }

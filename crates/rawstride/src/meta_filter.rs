@@ -427,7 +427,7 @@ impl ImageValues {
             .iter()
             .map(|text| text.trim())
             .filter(|text| !text.is_empty())
-            .map(str::to_lowercase)
+            .map(rawstride_core::normalized_text)
     }
 
     fn number(&self, field: Field) -> Option<f64> {
@@ -440,7 +440,7 @@ impl ImageValues {
 }
 
 pub(crate) fn normalized(text: &str) -> String {
-    text.trim().to_lowercase()
+    rawstride_core::normalized_text(text)
 }
 
 const SEARCH_FIELDS: [Field; 10] = [
@@ -558,7 +558,7 @@ impl Filter {
             .flat_map(|field| image.texts(field))
             .collect();
         if self.search.split_whitespace().all(|word| {
-            let word = word.to_lowercase();
+            let word = rawstride_core::normalized_text(word);
             texts.iter().any(|text| text.contains(&word))
         }) {
             Outcome::Match

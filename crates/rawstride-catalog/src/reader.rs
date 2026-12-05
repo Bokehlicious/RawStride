@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use rawstride_core::normalized_text;
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params, params_from_iter};
 
 use crate::{CatalogError, ImageRecord, from_sqlite, schema::open_read};
 
@@ -28,6 +29,44 @@ impl Reader {
             .map_err(from_sqlite)?;
         transaction.commit().map_err(from_sqlite)?;
         u64::try_from(count).map_err(|error| CatalogError::Sqlite(error.to_string()))
+    }
+
+    /// Returns ascending ids for images matching every search word, including
+    /// missing images. A search without words returns every image id.
+    pub fn search(&self, text: &str) -> Result<Vec<i64>, CatalogError> {
+        let (long_words, short_words): (Vec<_>, Vec<_>) = text
+            .split_whitespace()
+            .map(normalized_text)
+            .partition(|word| word.chars().count() >= 3);
+
+        let mut conditions = Vec::new();
+        let mut parameters = Vec::new();
+        if !long_words.is_empty() {
+            let phrases: Vec<_> = long_words
+                .iter()
+                .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+                .collect();
+            conditions.push("search MATCH ?1".to_owned());
+            parameters.push(phrases.join(" AND "));
+        }
+        for word in short_words {
+            parameters.push(word);
+            conditions.push(format!("instr(text, ?{}) > 0", parameters.len()));
+        }
+
+        let sql = if conditions.is_empty() {
+            "SELECT id FROM images ORDER BY id".to_owned()
+        } else {
+            format!(
+                "SELECT rowid FROM search WHERE {} ORDER BY rowid",
+                conditions.join(" AND ")
+            )
+        };
+        let mut statement = self.connection.prepare(&sql).map_err(from_sqlite)?;
+        statement
+            .query_map(params_from_iter(&parameters), |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(from_sqlite)
     }
 
     /// Reads an image and its lists from the same committed snapshot.
