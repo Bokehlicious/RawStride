@@ -40,6 +40,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   preview and on both sides of the compare.
 - Olympus and OM System ORF files now show their embedded preview, and Canon CR2 files their
   full-size preview instead of only the small thumbnail. Some older ORF files are not covered.
+- In the metadata window, a greyed "Apply to N Marked" button names the fields with an error in a
+  tooltip, for example "Correct the error in Date Created first."
 
 ### Fixed
 
