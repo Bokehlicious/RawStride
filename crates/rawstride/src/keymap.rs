@@ -1184,7 +1184,7 @@ mod tests {
     use crate::grid::{GridKeyAction, LoupeKeyAction, grid_key_action, loupe_key_action};
     use crate::orientations::rotation_key_action;
     use crate::ratings::{RatingKey, rating_key_action};
-    // `menu_items()` holds every item of `MENUS`, its rating and label submenus included.
+    // `menu_items()` includes the menu bar and the preview's right-click View, with their submenus.
     use crate::shell::{MenuEntry, image_context_entries, menu_items};
     use crate::{
         Action as ViewAction, MoveKey, PreviewKey, ShellAction, TabAction, delete_key_action,

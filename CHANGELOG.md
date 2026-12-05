@@ -28,20 +28,24 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   own: it is kept under its original, and the counts, Select All, the filter and Delete Rejected
   Images leave it out. An export whose saved original name names another file is shown as an image
   of its own and gets no mark. View ▸ Show Exports as Own Images shows the exports again.
-- In the preview and the compare, Shift+R (View ▸ Show Export) shows each image's export in place
+- In the preview and the compare, Shift+R shows each image's export in place
   of the original, with the same zoom, and the status line names the export and its program.
   Ratings, labels and the metadata still belong to the original. Show Export turns off when the
   preview closes.
 - Help ▸ Check for Updates… asks GitHub whether a newer RawStride has been published and links to
   its release page. Settings ▸ General has "Check for updates at startup" (off by default; at most
   once a day), which shows a newer version in the status bar. Nothing is downloaded or installed.
-- View ▸ Show Crop (Shift+C, also in the image's right-click menu) shows the crop that DxO
+- Show Crop (Shift+C) shows the crop that DxO
   PhotoLab has saved for an image: a frame over the whole image with the outside dimmed, in the
   preview and on both sides of the compare.
 - Olympus and OM System ORF files now show their embedded preview, and Canon CR2 files their
   full-size preview instead of only the small thumbnail. Some older ORF files are not covered.
 - In the metadata window, a greyed "Apply to N Marked" button names the fields with an error in a
   tooltip, for example "Correct the error in Date Created first."
+
+### Changed
+
+- Preview commands, including RAW ↔ JPEG, have moved from the menu bar to the image's right-click menu ▸ View in the preview and on both sides of the compare.
 
 ### Fixed
 

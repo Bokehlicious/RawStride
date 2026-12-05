@@ -451,3 +451,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T442](T442-libraw-tests-take-orf-and-cr2.md) | The LibRaw tests take ORF and CR2 files |
 | [T443](T443-filter-timing-test-folder.md) | The filter timing test falls back to `PW_TESTDATA` |
 | [T444](T444-orf-raw-not-called-damaged.md) | A complete ORF is not called damaged |
+| [T445](T445-preview-commands-in-the-right-click-view-menu.md) | The preview's commands in the right-click menu's View, not in the menu bar |

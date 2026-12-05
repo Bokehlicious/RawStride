@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T445](T445-preview-commands-in-the-right-click-view-menu.md) | The preview's commands in the right-click menu's View, not in the menu bar | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

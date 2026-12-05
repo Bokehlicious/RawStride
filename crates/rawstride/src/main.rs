@@ -10909,7 +10909,7 @@ impl Loupe {
                             }
                             // Only the right-click menu has Apply Template (U13-Q8, T303).
                             MenuEntry::Templates => {}
-                            MenuEntry::PreviewViewMenus => {}
+                            MenuEntry::PreviewView => {}
                         }
                     }
                 });
@@ -10917,8 +10917,8 @@ impl Loupe {
         });
     }
 
-    /// One entry of the menu bar or of the right-click menu on images (ADR 0019 §2.9, T221): an
-    /// item, a separator, a submenu or the external programs, drawn the same in both menus.
+    /// One entry of the menu bar or the right-click menu on images (ADR 0019 §2.9, T221).
+    /// The preview's View submenu uses the same item drawing for its commands and submenus.
     fn menu_entry(&self, ui: &mut egui::Ui, entry: MenuEntry, commands: &mut Vec<Command>) {
         match entry {
             MenuEntry::Item(item) => self.menu_item(ui, item, commands),
@@ -10926,8 +10926,8 @@ impl Loupe {
                 ui.separator();
             }
             MenuEntry::Submenu(kind, items) => {
-                // The View menu's White Balance opens with its items greyed, as Exposure and
-                // Channel do; the presets are the preview's current image's, listed only there.
+                // White Balance lists the current image's presets after its fixed items in
+                // the preview's right-click View submenu.
                 ui.menu_button(submenu_text(kind), |ui| {
                     for item in items {
                         self.menu_item(ui, *item, commands);
@@ -10940,7 +10940,19 @@ impl Loupe {
             MenuEntry::ExternalPrograms => self.external_programs_menu(ui, commands),
             MenuEntry::Templates => self.templates_menu(ui, commands),
             // The menu bar draws the filter and the sort itself; the right-click menu has neither.
-            MenuEntry::Filter | MenuEntry::Sort | MenuEntry::PreviewViewMenus => {}
+            MenuEntry::Filter | MenuEntry::Sort => {}
+            MenuEntry::PreviewView => {
+                ui.menu_button(submenu_text(SubmenuKind::View), |ui| {
+                    // Size the scroll area from the window. egui's popup starts with a
+                    // smaller sizing rectangle, even when the full menu would fit.
+                    ui.set_max_height(ui.ctx().content_rect().height() * 0.9);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for &entry in MenuEntry::PREVIEW_VIEW_MENU {
+                            self.menu_entry(ui, entry, commands);
+                        }
+                    });
+                });
+            }
         }
     }
 
@@ -11001,9 +11013,9 @@ impl Loupe {
     }
 
     /// The right-click menu on an image in the contact sheet or the preview (ADR 0019 §2.9,
-    /// E-Q17, E-Q18): every entry of `IMAGE_CONTEXT_MENU`, with the menu bar's texts, keys and
-    /// greying. Its commands go into the frame's `commands`, as the menu bar's do; the popup
-    /// closes by itself after a click. White Balance and View are drawn only in the preview.
+    /// E-Q17, E-Q18): shared items use the menu bar's texts, keys and greying. The preview
+    /// also has a View submenu for its commands (ADR 0027 §4.6). Clicked commands go into the
+    /// frame's `commands` and the popup closes.
     fn image_context_menu(&self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         for entry in image_context_entries(self.in_preview()) {
             self.menu_entry(ui, entry, commands);
@@ -22137,7 +22149,7 @@ mod tests {
             list_folder(dir).map(|(files, _)| files)
         }
 
-        fn previewing(ctx: &egui::Context, folder: &Path) -> (Loupe, [PathBuf; 2]) {
+        fn contact_sheet(ctx: &egui::Context, folder: &Path) -> (Loupe, [PathBuf; 2]) {
             let start = prepare_loupe(
                 Config::default(),
                 LoupeStartup {
@@ -22163,6 +22175,11 @@ mod tests {
             loupe
                 .tabs
                 .open_in_active(folder.to_owned(), paths.to_vec(), 0);
+            (loupe, paths)
+        }
+
+        fn previewing(ctx: &egui::Context, folder: &Path) -> (Loupe, [PathBuf; 2]) {
+            let (mut loupe, paths) = contact_sheet(ctx, folder);
             assert!(loupe.switch_mode(ViewMode::Loupe).is_some());
             (loupe, paths)
         }
@@ -22180,16 +22197,37 @@ mod tests {
             loupe: &mut Loupe,
             events: Vec<egui::Event>,
         ) -> Vec<egui::epaint::ClippedShape> {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(900.0, 650.0),
-                )),
-                events,
-                ..Default::default()
-            };
+            // Later frames keep the size supplied by the first frame.
+            let screen_rect = (ctx.cumulative_frame_nr() == 0)
+                .then(|| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 650.0)));
+            draw_frame_with_input(
+                ctx,
+                loupe,
+                egui::RawInput {
+                    screen_rect,
+                    events,
+                    ..Default::default()
+                },
+            )
+        }
+
+        fn draw_frame_with_input(
+            ctx: &egui::Context,
+            loupe: &mut Loupe,
+            input: egui::RawInput,
+        ) -> Vec<egui::epaint::ClippedShape> {
             let mut commands = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| loupe.draw(ui, &mut commands));
+            let mut output = ctx.run_ui(input, |ui| {
+                if loupe.in_preview() {
+                    loupe.draw(ui, &mut commands);
+                } else {
+                    // The app draws the menu bar outside the contact sheet's draw call.
+                    egui::Panel::top("menu-bar").show(ui, |ui| {
+                        loupe.draw_menu_bar(ui, &mut commands, &mut None, &mut None);
+                    });
+                    egui::CentralPanel::default().show(ui, |ui| loupe.draw(ui, &mut commands));
+                }
+            });
             for command in commands {
                 loupe.run_command(ctx, command);
             }
@@ -22327,15 +22365,21 @@ mod tests {
         }
 
         fn menu_label_position(ctx: &egui::Context, loupe: &mut Loupe, label: &str) -> egui::Pos2 {
-            draw_frame(ctx, loupe, Vec::new())
-                .into_iter()
-                .find_map(|shape| match shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => {
-                        Some(text.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("expected menu label {label}"))
+            visible_menu_label(&draw_frame(ctx, loupe, Vec::new()), label)
+                .unwrap_or_else(|| panic!("expected visible menu label {label}"))
+        }
+
+        fn visible_menu_label(
+            shapes: &[egui::epaint::ClippedShape],
+            label: &str,
+        ) -> Option<egui::Pos2> {
+            shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    let center = text.visual_bounding_rect().center();
+                    shape.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
         }
 
         #[test]
@@ -22369,6 +22413,165 @@ mod tests {
                     draw_frame(&ctx, &mut loupe, Vec::new());
                 }
             }
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
+        fn click_menu_label(ctx: &egui::Context, loupe: &mut Loupe, label: &str) {
+            let position = menu_label_position(ctx, loupe, label);
+            click(ctx, loupe, position, egui::PointerButton::Primary);
+        }
+
+        fn open_preview_context_view(ctx: &egui::Context, loupe: &mut Loupe) {
+            draw_frame(ctx, loupe, Vec::new());
+            click(
+                ctx,
+                loupe,
+                egui::pos2(450.0, 325.0),
+                egui::PointerButton::Secondary,
+            );
+            click_menu_label(ctx, loupe, "View");
+        }
+
+        #[test]
+        fn image_context_view_selects_the_red_channel_in_a_nested_submenu() {
+            let dir = folder("channel-context-menu", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = previewing(&ctx, &dir);
+            let red = Command::Channel(rawstride_viewcore::Channel::Red);
+            assert_eq!(loupe.command_checked(red), Some(false));
+
+            open_preview_context_view(&ctx, &mut loupe);
+            click_menu_label(&ctx, &mut loupe, "Channel");
+            click_menu_label(&ctx, &mut loupe, "Red");
+            assert_eq!(loupe.command_checked(red), Some(true));
+
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn image_context_view_enables_focus_marking() {
+            let dir = folder("focus-context-menu", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = previewing(&ctx, &dir);
+            assert_eq!(loupe.command_checked(Command::FocusMarking), Some(false));
+
+            open_preview_context_view(&ctx, &mut loupe);
+            click_menu_label(&ctx, &mut loupe, "Show Focus Marking");
+            assert_eq!(loupe.command_checked(Command::FocusMarking), Some(true));
+
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn image_context_view_toggles_raw_jpeg_mode() {
+            let dir = folder("mode-context-menu", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = previewing(&ctx, &dir);
+
+            open_preview_context_view(&ctx, &mut loupe);
+            let mode = loupe.display_mode;
+            click_menu_label(&ctx, &mut loupe, "RAW ↔ JPEG");
+            draw_frame(&ctx, &mut loupe, Vec::new());
+            assert_ne!(loupe.display_mode, mode);
+
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn image_context_view_scrolls_to_raw_jpeg_in_a_short_window() {
+            let dir = folder("scroll-context-menu", &[]);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 340.0));
+            for (in_compare, x) in [(false, 450.0), (true, 225.0), (true, 675.0)] {
+                let ctx = egui::Context::default();
+                let (mut loupe, _) = if in_compare {
+                    comparing(&ctx, &dir)
+                } else {
+                    previewing(&ctx, &dir)
+                };
+                draw_frame_with_input(
+                    &ctx,
+                    &mut loupe,
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                );
+
+                click(
+                    &ctx,
+                    &mut loupe,
+                    egui::pos2(x, 160.0),
+                    egui::PointerButton::Secondary,
+                );
+                click_menu_label(&ctx, &mut loupe, "View");
+
+                let mode = loupe.display_mode;
+                let shapes = draw_frame(&ctx, &mut loupe, Vec::new());
+                assert!(
+                    visible_menu_label(&shapes, "RAW ↔ JPEG").is_none(),
+                    "already visible at x = {x}"
+                );
+                let fit = visible_menu_label(&shapes, "Fit").unwrap();
+                draw_frame(&ctx, &mut loupe, vec![egui::Event::PointerMoved(fit)]);
+                draw_frame(
+                    &ctx,
+                    &mut loupe,
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Page,
+                        delta: egui::vec2(0.0, -2.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                // egui spreads a wheel event over several frames.
+                for _ in 0..12 {
+                    draw_frame(&ctx, &mut loupe, Vec::new());
+                }
+                let shapes = draw_frame(&ctx, &mut loupe, Vec::new());
+                assert!(visible_menu_label(&shapes, "Show Export").is_some());
+                let toggle = visible_menu_label(&shapes, "RAW ↔ JPEG").unwrap();
+                assert!(screen.contains(toggle));
+                click(&ctx, &mut loupe, toggle, egui::PointerButton::Primary);
+                draw_frame(&ctx, &mut loupe, Vec::new());
+                assert_ne!(loupe.display_mode, mode);
+            }
+
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn contact_sheet_menus_exclude_preview_commands() {
+            let dir = folder("contact-sheet-menus", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = contact_sheet(&ctx, &dir);
+            let count_label = |loupe: &mut Loupe, label: &str| {
+                draw_frame(&ctx, loupe, Vec::new())
+                    .iter()
+                    .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label))
+                    .count()
+            };
+            let views = count_label(&mut loupe, "View");
+            assert_eq!(views, 1);
+            let cell = menu_label_position(&ctx, &mut loupe, "a.jpg");
+            click(&ctx, &mut loupe, cell, egui::PointerButton::Secondary);
+            assert_eq!(count_label(&mut loupe, "View"), views);
+            assert_eq!(count_label(&mut loupe, "Metadata…"), 1);
+
+            press(&ctx, &mut loupe, egui::Key::Escape, egui::Modifiers::NONE);
+            click_menu_label(&ctx, &mut loupe, "View");
+            assert_eq!(count_label(&mut loupe, "Next Tab"), 1);
+            assert_eq!(count_label(&mut loupe, "Fit"), 0);
+
+            press(&ctx, &mut loupe, egui::Key::Escape, egui::Modifiers::NONE);
+            click_menu_label(&ctx, &mut loupe, "Image");
+            assert_eq!(count_label(&mut loupe, "Adjust Capture Time…"), 1);
+            assert_eq!(count_label(&mut loupe, "RAW ↔ JPEG"), 0);
+
             drop(loupe);
             remove_folder(&dir);
         }
