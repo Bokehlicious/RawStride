@@ -1,4 +1,4 @@
-# T442. The LibRaw tests take ORF and CR2 files — Blocked: waits for T441
+# T442. The LibRaw tests take ORF and CR2 files — Open
 
 - **Why:** (owner, 2026-12-05, from `backlog.md`, "ORF and CR2 in `pw-raw`") LibRaw renders
   `.orf` and `.cr2`, and T441 has the owner move five ORF and three CR2 files into the

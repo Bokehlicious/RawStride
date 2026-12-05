@@ -36,6 +36,11 @@ const COLOR_SPACE: u16 = 0xA001;
 const INTEROP_IFD: u16 = 0xA005;
 // Interoperability IFD
 const INTEROP_INDEX: u16 = 0x0001;
+const MAKER_NOTE: u16 = 0x927C;
+// Olympus maker note and CameraSettings IFDs
+const OLYMPUS_CAMERA_SETTINGS: u16 = 0x2020;
+const OLYMPUS_PREVIEW_START: u16 = 0x0101;
+const OLYMPUS_PREVIEW_LENGTH: u16 = 0x0102;
 
 const TYPE_SHORT: u16 = 3;
 /// Exif ColorSpace values.
@@ -66,7 +71,7 @@ struct Entry {
 
 struct Parser<'a, S> {
     src: &'a mut S,
-    /// Absolute offset of the TIFF header; IFD offsets are relative to it.
+    /// Absolute base for IFD offsets, usually the TIFF header.
     base: u64,
     le: bool,
 }
@@ -343,6 +348,40 @@ pub(crate) fn exif_thumbnail<S: Source>(src: &mut S, base: u64) -> Option<(u64, 
     Some((base.checked_add(u64::from(offset?))?, u64::from(length?)))
 }
 
+fn olympus_preview<S: Source>(p: &mut Parser<'_, S>, exif_off: u32) -> Option<(u64, u64)> {
+    let (exif, _) = p.read_ifd(exif_off).ok()?;
+    let note = exif.iter().find(|e| e.tag == MAKER_NOTE)?;
+    if note.count < 16 {
+        return None;
+    }
+
+    let base = note.pos;
+    let mut header = [0; 16];
+    p.src.read_at(base, &mut header).ok()?;
+    let (ifd_off, rest) = if let Some(rest) = header.strip_prefix(b"OLYMPUS\0") {
+        (12, rest)
+    } else {
+        (16, header.strip_prefix(b"OM SYSTEM\0\0\0")?)
+    };
+    let le = match rest.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let mut note_parser = Parser {
+        src: &mut *p.src,
+        base,
+        le,
+    };
+    let (entries, _) = note_parser.read_ifd(ifd_off).ok()?;
+    let settings = entries.iter().find(|e| e.tag == OLYMPUS_CAMERA_SETTINGS)?;
+    let settings_off = note_parser.uint(settings, 0)?;
+    let (entries, _) = note_parser.read_ifd(settings_off).ok()?;
+    let start = note_parser.uint(entries.iter().find(|e| e.tag == OLYMPUS_PREVIEW_START)?, 0)?;
+    let length = note_parser.uint(entries.iter().find(|e| e.tag == OLYMPUS_PREVIEW_LENGTH)?, 0)?;
+    Some((base.checked_add(u64::from(start))?, u64::from(length)))
+}
+
 #[derive(Default)]
 struct IfdVals {
     subfile: Option<u32>,
@@ -360,6 +399,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
     let format = match magic {
         42 => Format::Tiff,
         0x55 => Format::Panasonic,
+        0x4F52 => Format::Olympus,
         m => return Err(Error::Format(format!("unsupported TIFF magic {m:#x}"))),
     };
     let mut info = ImageInfo {
@@ -397,13 +437,17 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
         let mut v = IfdVals::default();
         let mut strip_offsets = None;
         let mut strip_counts = None;
+        let mut has_photometric = false;
         for e in &entries {
             match e.tag {
                 NEW_SUBFILE_TYPE => v.subfile = p.uint(e, 0),
                 IMAGE_WIDTH => v.width = p.uint(e, 0),
                 IMAGE_LENGTH => v.height = p.uint(e, 0),
                 COMPRESSION => v.compression = p.uint(e, 0),
-                PHOTOMETRIC => v.photometric = p.uint(e, 0),
+                PHOTOMETRIC => {
+                    has_photometric = true;
+                    v.photometric = p.uint(e, 0);
+                }
                 STRIP_OFFSETS if e.count == 1 => strip_offsets = p.uint(e, 0),
                 STRIP_BYTE_COUNTS if e.count == 1 => strip_counts = p.uint(e, 0),
                 JPEG_IF_OFFSET => v.jif.0 = p.uint(e, 0),
@@ -464,7 +508,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
         }
         if let Some((o, c)) = v.strip
             && matches!(v.compression, Some(6 | 7))
-            && v.photometric == Some(PHOTOMETRIC_YCBCR)
+            && (!has_photometric || v.photometric == Some(PHOTOMETRIC_YCBCR))
         {
             candidates.push((u64::from(o), u64::from(c), format!("{label}/StripOffsets")));
         }
@@ -482,6 +526,13 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
         }
     }
 
+    if format == Format::Olympus
+        && let Some((offset, length)) = exif_offsets
+            .iter()
+            .find_map(|&off| olympus_preview(&mut p, off))
+    {
+        candidates.push((offset, length, "MakerNote/PreviewImage".to_string()));
+    }
     for off in exif_offsets {
         read_exif_ifd(&mut p, off, &mut info);
     }

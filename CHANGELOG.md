@@ -38,6 +38,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - View ▸ Show Crop (Shift+C, also in the image's right-click menu) shows the crop that DxO
   PhotoLab has saved for an image: a frame over the whole image with the outside dimmed, in the
   preview and on both sides of the compare.
+- Olympus and OM System ORF files now show their embedded preview, and Canon CR2 files their
+  full-size preview instead of only the small thumbnail. Some older ORF files are not covered.
 
 ### Fixed
 

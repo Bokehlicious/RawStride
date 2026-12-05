@@ -197,6 +197,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 - **More RAW formats in `rawstride-raw`** (survey, 2026-11-17; ORF and CR2 became T441–T442 on
   2026-12-05). Later formats (CR3 above all; also NRW, RWL, 3FR, IIQ) need sample files;
   raw.pixls.us has them (mostly CC0, check each file's licence) and LibRaw already renders them.
+  Left by T441: older ORF files (magic 0x5352, or the `OLYMP\0` maker note; no sample files), the
+  ORF maker note's small thumbnail (0x0100) and the maker notes' EXIF (lens, serial number).
 - **Linux and macOS ports** (owner, 2026-11-17: only if there is interest now that the repository
   is public; the owner uses only Windows; the README's "Building" section says so). Keep putting
   Windows code behind `#[cfg(windows)]` with a `not(windows)` branch, as now. The full list is the

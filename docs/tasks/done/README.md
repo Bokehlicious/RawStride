@@ -447,3 +447,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T438](T438-statistics-engine-test-timing.md) | The statistics engine test no longer depends on timing |
 | [T439](T439-fit-view-engine-test-timing.md) | The sharpened fit view engine test no longer depends on timing |
 | [T440](T440-fine-details-engine-test-timing.md) | The fine details engine test no longer depends on timing |
+| [T441](T441-orf-and-cr2-previews.md) | ORF and CR2 previews in `rawstride-raw` |

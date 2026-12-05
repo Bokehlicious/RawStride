@@ -54,6 +54,8 @@ pub enum Format {
     Tiff,
     /// Panasonic RW2/RAW (TIFF variant with magic 0x55).
     Panasonic,
+    /// Olympus and OM System ORF: a TIFF variant with magic 0x4F52 and the preview in the maker note.
+    Olympus,
     /// A plain JPEG file.
     Jpeg,
     /// Fujifilm RAF: an own header with an embedded JPEG.
@@ -399,6 +401,156 @@ pub(crate) mod tests {
         }
         let n = at + 2 + 12 * entries.len();
         f[n..n + 4].copy_from_slice(&0u32.to_le_bytes());
+    }
+
+    /// Writes a big-endian IFD with LONG entries.
+    fn put_be_long_ifd(f: &mut [u8], at: usize, entries: &[(u16, u32)]) {
+        f[at..at + 2].copy_from_slice(&(entries.len() as u16).to_be_bytes());
+        let (slots, _) = f[at + 2..].as_chunks_mut::<12>();
+        for (entry, &(tag, value)) in slots.iter_mut().zip(entries) {
+            entry[..2].copy_from_slice(&tag.to_be_bytes());
+            entry[2..4].copy_from_slice(&4u16.to_be_bytes());
+            entry[4..8].copy_from_slice(&1u32.to_be_bytes());
+            entry[8..].copy_from_slice(&value.to_be_bytes());
+        }
+        let next = at + 2 + entries.len() * 12;
+        f[next..next + 4].fill(0);
+    }
+
+    const ORF_NOTE_AT: usize = 128;
+    const ORF_PREVIEW_AT: usize = 96;
+
+    fn orf_with_preview(header: &[u8], be: bool) -> Vec<u8> {
+        let jpeg = tiny_jpeg(320, 240, None);
+        let jpeg_at = ORF_NOTE_AT + ORF_PREVIEW_AT;
+        let mut f = vec![0; jpeg_at + jpeg.len()];
+        f[..8].copy_from_slice(b"IIRO\x08\0\0\0");
+        put_ifd(
+            &mut f,
+            8,
+            &[
+                (0x0100, 4, 1, 5220),
+                (0x0101, 4, 1, 3912),
+                (0x0103, 3, 1, 1),
+                (0x0106, 3, 1, 1),
+                (0x010F, 2, 8, 88),
+                (0x8769, 4, 1, 100),
+            ],
+        );
+        f[88..96].copy_from_slice(b"Olympus\0");
+        put_ifd(&mut f, 100, &[(0x927C, 7, 96, ORF_NOTE_AT as u32)]);
+        let note = &mut f[ORF_NOTE_AT..];
+        note[..header.len()].copy_from_slice(header);
+        let length = jpeg.len() as u32;
+        let preview_start = ORF_PREVIEW_AT as u32;
+        if be {
+            put_be_long_ifd(note, header.len(), &[(0x2020, 40)]);
+            put_be_long_ifd(note, 40, &[(0x0101, preview_start), (0x0102, length)]);
+        } else {
+            put_ifd(note, header.len(), &[(0x2020, 13, 1, 40)]);
+            put_ifd(
+                note,
+                40,
+                &[(0x0101, 4, 1, preview_start), (0x0102, 4, 1, length)],
+            );
+        }
+        f[jpeg_at..].copy_from_slice(&jpeg);
+        f
+    }
+
+    fn assert_orf_preview(header: &[u8], be: bool) {
+        let f = orf_with_preview(header, be);
+        let info = inspect_source(&mut SliceSource(&f)).unwrap();
+        assert_eq!(info.format, Some(Format::Olympus));
+        assert_eq!(info.previews.len(), 1);
+        let preview = &info.previews[0];
+        assert_eq!((preview.width, preview.height), (320, 240));
+        assert_eq!(preview.offset, (ORF_NOTE_AT + ORF_PREVIEW_AT) as u64);
+        assert_eq!(preview.source, "MakerNote/PreviewImage");
+    }
+
+    #[test]
+    fn olympus_orf_preview() {
+        assert_orf_preview(b"OLYMPUS\0II\x03\0", false);
+    }
+
+    #[test]
+    fn om_system_orf_preview() {
+        assert_orf_preview(b"OM SYSTEM\0\0\0II\x04\0", false);
+    }
+
+    #[test]
+    fn olympus_orf_big_endian_maker_note() {
+        assert_orf_preview(b"OLYMPUS\0MM\0\x03", true);
+    }
+
+    #[test]
+    fn olympus_orf_invalid_maker_note_byte_order() {
+        let f = orf_with_preview(b"OLYMPUS\0XX\x03\0", false);
+        let info = inspect_source(&mut SliceSource(&f)).unwrap();
+        assert!(info.previews.is_empty());
+    }
+
+    #[test]
+    fn olympus_orf_unknown_maker_note_header() {
+        let f = orf_with_preview(b"OLYMP\0\0\0II\x03\0", false);
+        let info = inspect_source(&mut SliceSource(&f)).unwrap();
+        assert!(info.previews.is_empty());
+        assert_eq!((info.width, info.height), (Some(5220), Some(3912)));
+        assert_eq!(info.make.as_deref(), Some("Olympus"));
+    }
+
+    #[test]
+    fn olympus_orf_preview_past_eof() {
+        let mut f = orf_with_preview(b"OLYMPUS\0II\x03\0", false);
+        f.pop();
+        let info = inspect_source(&mut SliceSource(&f)).unwrap();
+        assert!(info.previews.is_empty());
+    }
+
+    fn tiff_with_jpeg_strip(jpeg: &[u8]) -> Vec<u8> {
+        const STRIP_AT: usize = 80;
+        let mut f = vec![0; STRIP_AT + jpeg.len()];
+        f[..8].copy_from_slice(b"II*\0\x08\0\0\0");
+        put_ifd(
+            &mut f,
+            8,
+            &[
+                (0x0100, 4, 1, 320),
+                (0x0101, 4, 1, 240),
+                (0x0103, 3, 1, 6),
+                (0x0111, 4, 1, STRIP_AT as u32),
+                (0x0117, 4, 1, jpeg.len() as u32),
+            ],
+        );
+        f[STRIP_AT..].copy_from_slice(jpeg);
+        f
+    }
+
+    #[test]
+    fn jpeg_strip_without_photometric_is_a_preview() {
+        let f = tiff_with_jpeg_strip(&tiny_jpeg(320, 240, None));
+        let info = inspect_source(&mut SliceSource(&f)).unwrap();
+        assert_eq!(info.previews.len(), 1);
+        let preview = &info.previews[0];
+        assert_eq!((preview.width, preview.height), (320, 240));
+        assert_eq!(preview.source, "IFD0/StripOffsets");
+    }
+
+    #[test]
+    fn lossless_jpeg_strip_without_photometric_is_not_a_preview() {
+        let mut jpeg = tiny_jpeg(320, 240, None);
+        jpeg[3] = 0xC3;
+        let f = tiff_with_jpeg_strip(&jpeg);
+        let info = inspect_source(&mut SliceSource(&f)).unwrap();
+        assert!(info.previews.is_empty());
+    }
+
+    #[test]
+    fn older_orf_magic_is_refused() {
+        let mut f = orf_with_preview(b"OLYMPUS\0II\x03\0", false);
+        f[2..4].copy_from_slice(&0x5352u16.to_le_bytes());
+        assert!(inspect_source(&mut SliceSource(&f)).is_err());
     }
 
     /// The Interoperability IFD of [`exif_colour_tiff`].

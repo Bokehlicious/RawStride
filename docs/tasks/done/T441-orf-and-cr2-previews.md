@@ -1,4 +1,4 @@
-# T441. ORF and CR2 previews in `rawstride-raw` — Open
+# T441. ORF and CR2 previews in `rawstride-raw` — Done
 
 - **Why:** (owner, 2026-12-05: before the catalog, from `backlog.md`, "ORF and CR2 in `pw-raw`")
   `.orf` and `.cr2` are in `SUPPORTED_EXTENSIONS` and LibRaw renders both, but `inspect` falls
@@ -116,3 +116,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-05 | Open | Added. Cold read: no contradiction with the code, no other file; added how to build the maker note's `Parser` (not `Parser::new`), `None` for a byte order other than `II`/`MM`, the use of the maker note's count, where `exif_offsets` is consumed, how to make the SOF3 JPEG, and tests for a big-endian maker note and a bad byte order. Sonnet kept with those fixed |
+| 2026-12-05 | Done | Reviewed; the code and tests follow the task, nothing sent back. The agent stopped without a log row: its ignored run (`Mode: ignored`, `PW_TESTDATA: set`) failed only in `the_filter_read_of_a_real_folder` (`PW_FILTER_TIMING_DIR` unset, unrelated) and was `CHANGED during the run` by the docs commit 294edaa. Reviewer's runs, both HEAD 294edaa, files 2511be4d5cf8bf915a82ca20ae4ae643d5b85dffda05ab31f6ea06941ca457f1, unchanged during the run: `Mode: ordinary`, `PW_TESTDATA: set`, all OK, 3495 passed, 126 ignored; `Mode: ignored`, `PW_TESTDATA: set`, `PW_FILTER_TIMING_DIR` set to the same folder, all OK, 126 passed, the three new real-file tests among them. Leftovers (older ORF files, the thumbnail, the maker notes' EXIF): `backlog.md`, "More RAW formats". The timing test: T443 |

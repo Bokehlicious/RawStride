@@ -55,6 +55,55 @@ fn sony_a1() {
 
 #[test]
 #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn olympus_om_1_orf() {
+    let p = test_file("P7310404.ORF");
+    let i = rawstride_raw::inspect(&p).unwrap();
+    assert_eq!(i.format, Some(rawstride_raw::Format::Olympus));
+    assert_eq!(i.make.as_deref(), Some("OM Digital Solutions"));
+    assert_eq!(i.model.as_deref(), Some("OM-1"));
+    assert_eq!((i.width, i.height), (Some(5220), Some(3912)));
+    assert_eq!(widths(&i), vec![3200]);
+    let big = i.pick(rawstride_raw::PreviewSize::Large).unwrap();
+    assert_eq!((big.offset, big.length), (52_224, 1_251_338));
+    assert_eq!(i.orientation, 1);
+    let bytes = rawstride_raw::read_preview(&p, big).unwrap();
+    assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn olympus_e_m1_mark_ii_orf() {
+    let p = test_file("_6TN1202.ORF");
+    let i = rawstride_raw::inspect(&p).unwrap();
+    assert_eq!(i.format, Some(rawstride_raw::Format::Olympus));
+    assert_eq!(i.make.as_deref(), Some("OLYMPUS CORPORATION"));
+    assert_eq!(i.model.as_deref(), Some("E-M1MarkII"));
+    assert_eq!((i.width, i.height), (Some(5240), Some(3912)));
+    assert_eq!(widths(&i), vec![3200]);
+    let big = i.pick(rawstride_raw::PreviewSize::Large).unwrap();
+    assert_eq!((big.offset, big.length), (52_224, 1_132_254));
+    assert_eq!(i.orientation, 1);
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn canon_1d_x_mark_ii_cr2() {
+    let p = test_file("TN_180311_2336.CR2");
+    let i = rawstride_raw::inspect(&p).unwrap();
+    assert_eq!(i.format, Some(rawstride_raw::Format::Tiff));
+    assert_eq!(i.make.as_deref(), Some("Canon"));
+    assert_eq!(i.model.as_deref(), Some("Canon EOS-1D X Mark II"));
+    assert_eq!((i.width, i.height), (Some(5472), Some(3648)));
+    assert_eq!(widths(&i), vec![160, 5472]);
+    let big = i.pick(rawstride_raw::PreviewSize::Large).unwrap();
+    assert_eq!((big.offset, big.length), (67_272, 1_306_960));
+    assert_eq!(i.orientation, 8);
+    let bytes = rawstride_raw::read_preview(&p, big).unwrap();
+    assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
 fn sony_a7r_iva_orientation_8() {
     let p = test_file("TN100423.ARW");
     let i = rawstride_raw::inspect(&p).unwrap();
