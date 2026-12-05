@@ -87,10 +87,14 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T451](T451-catalog-schema-and-migrations.md) | Catalog: the dependency, the schema and the migrations (ADR 0030 K1a) | Open | Opus |
+| [T452](T452-catalog-writer-and-readers.md) | Catalog: the writer thread and the readers (ADR 0030 K1b) | Blocked: waits for T451 | Opus |
+| [T453](T453-catalog-search-table.md) | Catalog: the search table and the shared text normalisation (ADR 0030 K1c) | Blocked: waits for T452 | Opus |
+| [T454](T454-catalog-measurement.md) | Catalog: size and search time with 250,000 made-up images (ADR 0030 K1d) | Blocked: waits for T453 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T451 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T455 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
