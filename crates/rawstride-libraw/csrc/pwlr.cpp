@@ -13,6 +13,10 @@
  * shorter than the file says (a truncated copy); many decoders read on and fill the rest. The
  * shim therefore opens the file through its own data stream that counts the bytes LibRaw asked
  * for but did not get while unpacking the RAW data, and it collects LibRaw's data-error reports.
+ * The Olympus decoder reads in 64 KiB blocks and can read past the end of a complete file when
+ * its RAW data ends there. Ignore those short reads when its entire declared RAW strip fits in
+ * the file. The offset and size do not bound all RAW data in tiled or multi-strip files, so
+ * this exception is specific to the Olympus decoder.
  * A file with missing or corrupt RAW data is refused (pwlr_open returns NULL with an error that
  * starts with "damaged:"), so the viewer keeps the embedded preview. LibRaw's processing warnings
  * (white balance, colour profiles, ...) are only reported, never treated as damage. */
@@ -21,15 +25,17 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <limits.h>
 #include <math.h>
 #include <new>
 #include <stdio.h>
 #include <string.h>
 
-/* Bytes of RAW data a valid file may lack. Measured on all 24 complete test files (A7R IVA, A1,
- * GM1 RW2, two kinds of DNG): none comes up even one byte short while unpacking, so any shortfall
- * means data is missing. (A first version allowed 64 KiB for decoders that read in blocks; it let
- * a DNG cut to half its size through, because that decoder reads byte by byte.) */
+/* No missing RAW bytes are allowed. For the Olympus decoder, ignore short reads when its declared
+ * RAW strip fits in the file: its 64 KiB reads can run past EOF when the strip ends there. A tiled
+ * or multi-strip file's offset and size do not describe the full RAW data. A general tolerance is
+ * no answer: one of 64 KiB once let a DNG cut to half its size through, because that decoder
+ * reads byte by byte. */
 static const long long PWLR_SHORT_TOLERANCE = 0;
 
 /* The stream LibRaw uses for wide paths on Windows, plus a count of short reads. */
@@ -197,6 +203,15 @@ void *pwlr_open(const wchar_t *path, pwlr_info *info) {
     pwlr_close(s);
     return 0;
   }
+  libraw_decoder_info_t decoder{};
+  bool ignore_read_ahead = false;
+  if (lr->get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name &&
+      strcmp(decoder.decoder_name, "olympus_load_raw()") == 0) {
+    const auto &raw = lr->get_internal_data_pointer()->unpacker_data;
+    ignore_read_ahead = raw.data_size > 0 && raw.data_offset >= 0 &&
+                        raw.data_offset <= LLONG_MAX - raw.data_size &&
+                        raw.data_offset + raw.data_size <= info->file_size;
+  }
   info->flip = lr->imgdata.sizes.flip;
   info->width = lr->imgdata.sizes.width;
   info->height = lr->imgdata.sizes.height;
@@ -207,7 +222,7 @@ void *pwlr_open(const wchar_t *path, pwlr_info *info) {
   /* The handler and LibRaw's own counter see the same reports; take the larger. */
   info->data_errors = s->data_errors > lr->error_count() ? s->data_errors : lr->error_count();
   info->short_reads = s->stream->short_reads.load();
-  info->missing = s->stream->missing.load();
+  info->missing = ignore_read_ahead ? 0 : s->stream->missing.load();
   if (rc != LIBRAW_SUCCESS) {
     /* An unexpected end of file inside the RAW data surfaces here as an I/O error. */
     info->damaged = info->data_errors > 0 || info->missing > 0;

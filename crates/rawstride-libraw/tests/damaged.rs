@@ -46,7 +46,10 @@ fn raws(dir: &Path) -> Vec<PathBuf> {
         .filter(|p| {
             p.is_file()
                 && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    matches!(e.to_ascii_lowercase().as_str(), "arw" | "rw2" | "dng")
+                    matches!(
+                        e.to_ascii_lowercase().as_str(),
+                        "arw" | "rw2" | "dng" | "orf" | "cr2"
+                    )
                 })
         })
         .collect();
@@ -130,11 +133,13 @@ fn truncated_files_are_damaged() {
     let dir = testdata();
     let tmp = scratch("truncated");
     // (prefix, fractions that must be refused)
-    let cases: [(&str, &[f64]); 4] = [
+    let cases: [(&str, &[f64]); 6] = [
         ("TN1004", &[0.02, 0.05, 0.10, 0.40, 0.90, 0.99]), // A7R IVA
         ("P124", &[0.10, 0.40, 0.90, 0.99]),               // GM1 RW2
         ("TN0059", &[0.10, 0.50, 0.90]),                   // A1
         ("IMG_", &[0.50]),                                 // Xiaomi DNG
+        ("P7310404", &[0.10, 0.50, 0.90, 0.99]),           // OM-1 ORF
+        ("_6TN1202", &[0.50, 0.99]),                       // E-M1 Mark II ORF
     ];
     for (prefix, parts) in cases {
         let src = first(&dir, prefix);

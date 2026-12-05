@@ -581,6 +581,23 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   220–350 ms on a whole-image render of an ARW and up to 1.3 s on an X-Trans RAF. LibRaw's
   `setCancelFlag()` might stop sooner. A task only if a stop is felt late.
 
+(T444's review and its independent review, 2026-12-05.)
+
+- *A cut ORF with an understated strip could open:* the shim ignores short reads of LibRaw's
+  Olympus decoder when `unpacker_data`'s `data_offset + data_size` lies in the file. LibRaw takes
+  both from IFD0's first strip only, and the decoder reads on in 64 KiB blocks and fills a short
+  read with old bytes without a data error. So an ORF with more than one strip, or with a
+  StripByteCounts smaller than its data, would open as not damaged when cut after the first strip.
+  No such ORF is known (every ORF in `PW_TESTDATA` has one strip ending at the file's last byte).
+  A possible hardening: ignore the count only for a single short read of less than 64 KiB (not
+  measured that a complete file always gives exactly one). A task if such a file is seen.
+- *Other decoders that read past the end of a complete file:* the exception is for the Olympus
+  decoder only. A Nikon D850 NEF was seen refused with "1 bytes missing"
+  (`docs/analyses/2026-12-03-raw-engines.md`), perhaps the same case; no such file is in
+  `PW_TESTDATA`. A task when a complete file of another format is seen called damaged.
+- *No cut CR2 is tested:* `damaged.rs` opens the complete CR2 files but cuts only ARW, RW2, DNG
+  and ORF files. A task if a cut CR2 is seen to open.
+
 ## Thumbnails (`pw-thumbcache`)
 
 - *RAF thumbnails from the large JPEG* (review of T159/T160, 2026-11-16; from the backlog, owner

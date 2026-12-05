@@ -43,6 +43,7 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Fixed
 
+- A complete ORF file is no longer reported as "RAW data is missing or damaged" in RAW mode.
 - Between 50 % and 100 %, an image only somewhat larger than the screen (for example a small TIFF)
   now drags smoothly after its first drag or after the view has stood still for a second, instead
   of standing still at every drag until the mouse pauses.

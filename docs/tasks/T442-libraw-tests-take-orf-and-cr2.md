@@ -1,4 +1,4 @@
-# T442. The LibRaw tests take ORF and CR2 files — Blocked: waits for T444
+# T442. The LibRaw tests take ORF and CR2 files — Open
 
 - **Why:** (owner, 2026-12-05, from `backlog.md`, "ORF and CR2 in `pw-raw`") LibRaw renders
   `.orf` and `.cr2`, and T441 has the owner move five ORF and three CR2 files into the
@@ -43,3 +43,4 @@
 |---|---|---|
 | 2026-12-05 | Blocked | Added; waits for T441. Cold read: the damaged-file claim narrowed to complete files (cut cases stay out, noted in Not in this task); the second widened statistics test and the even-size assumption named; the header-comment point dropped (no header lists the formats); the prefixes checked unique |
 | 2026-12-05 | Blocked | Waits for T444: the owner's hand check of T441 found every ORF called damaged in RAW mode (the shim counts LibRaw's read past the end of the file). Point 1 (`damaged.rs`) moved to T444, so a complete ORF is tested there with the fix |
+| 2026-12-05 | Open | T444 is Done (committed with this change): a complete ORF opens in RAW mode, and `damaged.rs` already takes ORF and CR2 files |
