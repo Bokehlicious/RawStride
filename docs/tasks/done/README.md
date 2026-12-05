@@ -455,3 +455,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T446](T446-camera-brightness-from-jpeg-core.md) | The camera's brightness from the embedded JPEG: the view core |
 | [T447](T447-camera-brightness-from-jpeg-texts.md) | The camera's brightness from the embedded JPEG: the hover texts |
 | [T448](T448-a-shorter-ignored-run.md) | A shorter ignored run: no timings, no Recycle Bin, an optimised test profile |
+| [T449](T449-marks-wait-with-camera-brightness.md) | The clipping marks and the focus point come late with the camera's brightness on (no fault: accepted as decided) |

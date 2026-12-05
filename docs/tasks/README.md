@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T449](T449-marks-wait-with-camera-brightness.md) | The clipping marks and the focus point come late with the camera's brightness on | Open | Opus |
 | [T450](T450-a-short-wait-for-a-locked-file.md) | A short wait before a locked file is refused | Open | Opus |
 
 ## Writing a task (owner and reviewer)

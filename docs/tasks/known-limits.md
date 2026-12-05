@@ -468,6 +468,12 @@ only if it is seen in use.)
   `rawstride-viewcore/src/state.rs` still names only the file's value, and `CameraOrigin`'s
   variants in `exposure.rs` have no doc comments; to be fixed by the next task that changes
   those files.
+- *The marks come after the image when stepping* (T449, owner 2026-12-05, ADR 0017 U7b-Q8): the
+  clipping marks come about 0.3–0.6 s and the focus point about 0.25–0.35 s after the image, in
+  every exposure mode; with the camera's brightness on the clipping marks come sooner, not later.
+  `latency.ps1` counts them as a second change only when they come within its 400 ms quiet time
+  and change enough of its samples, so its `changes` does not show whether the marks came with
+  the image.
 
 ## The channel view (ADR 0027 W4)
 
