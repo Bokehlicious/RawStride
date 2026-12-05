@@ -133,10 +133,9 @@ ADR 0019 E1–E3.)
   confirmation left open, a frame is drawn every 50 ms; a repeated Ctrl+E on a missing program
   adds one Tasks line per press.
 - *Settings and the system:* after Save, a program whose path is not UTF-8 is used until a
-  restart although T200 does not write it to the file; the Settings window has no scrolling, so
-  on a very small screen its section "External Programs" may be cut off; the menu checks each
-  program's path (`is_file`) every frame while the Image menu is open, so a program on a network
-  share that is gone may slow the open menu.
+  restart although T200 does not write it to the file; the menu checks each program's path
+  (`is_file`) every frame while the Image menu is open, so a program on a network share that is
+  gone may slow the open menu.
 - *Show in File Explorer* (T203's brief and its independent review): `resolve_paths` joins the
   working folder without normalising, so a tab opened on a `\\?\` path or a path with `..` makes
   File Explorer open another folder (it gives no error), and a path over 260 characters may do

@@ -274,3 +274,6 @@ code leaves them alone.
   brought back the old Tauri app's icon from M1).
 - [#6](https://github.com/Bokehlicious/RawStride/issues/6): fix the rustdoc warnings (25 on
   2026-12-05), in doc comments only.
+- [#9](https://github.com/Bokehlicious/RawStride/issues/9): `check_timing` and `write_timing`
+  (`rawstride-imagecheck`'s examples) accept a work folder inside a source folder (T393,
+  2026-12-01), and two comments there and in `dng_damage` say "as the app runs it".
