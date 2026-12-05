@@ -515,7 +515,11 @@ written original. [Product]
    - TIFF: header.
    A mismatch is refused.
 2. **Writable and safe to write:**
-   - the file is writable and not locked by another program;
+   - the file is writable and not locked by another program; a lock is tried again for about a
+     second before the write is refused, since RawStride's own read of the file for the view
+     (stepping fast through DNGs) looks the same as another program's (owner, 2026-12-05, after
+     T447's hand check; T450). A file that stays locked is refused as before, about a second later;
+     in a batch each such file costs that second;
    - the volume has free space ≥ file size + 10 %;
    - the target is not a read-only or write-protected card;
    - the file is not open in RawStride's own RAW engine (sessions for it are closed first).

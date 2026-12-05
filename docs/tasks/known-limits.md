@@ -15,6 +15,10 @@ dropped is removed; git history and `done/` keep it.
 
 ## Metadata and the safe write (`pw-metadata`)
 
+- **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
+  lock at the precheck only. A read of the file by RawStride's view between the precheck and the
+  replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported
+  as failed. A task if seen in use.
 - **The free-space check under several writes** (T266, ADR 0007 §9.6 point 2; accepted in its
   task, 2026-11-22): with several write processes, each file's free-space check (§9.1, §9.2)
   sees the space before the other threads' copies exist, so several writes on an almost full

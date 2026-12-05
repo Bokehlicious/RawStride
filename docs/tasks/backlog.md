@@ -16,15 +16,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
-- **A rating written to a DNG while stepping fast is refused as "open in another program"**
-  (T447's hand check, point 4, the owner, 2026-12-05; seen on the owner's DNGs, with the camera's
-  brightness on and off). A rating or label on a file with embedded metadata (DNG, and by the
-  same code JPEG and TIFF) is written into the file, and the safe write's precheck (`is_locked`
-  in `fileops.rs`, ADR 0007 §9.1 point 2) opens it without sharing; RawStride's own read of the
-  same file for the view counts as another program. Nothing is written, the file is unchanged.
-  ARW and RW2 write a sidecar and are not hit. The owner chooses how the write waits for
-  RawStride's own reads (a short retry in the safe write, or the shell holding the write until
-  the view's reads of that file are done); then a task (Opus: the safe write).
 - **An Android version** (owner, 2026-11-30; taken out of ADR 0034 the same day, for the owner to
   think over). The wish: a complement on journeys, on the owner's **existing** Android device
   (no new hardware; phone or tablet not yet said): **import** from a card, a **quick cull**
