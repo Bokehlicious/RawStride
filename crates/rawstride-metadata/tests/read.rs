@@ -787,12 +787,13 @@ fn batch_reads_isolate_errors_and_preserve_duplicate_paths() {
 }
 
 #[test]
-#[ignore = "timing: needs PW_FILTER_TIMING_DIR; run with --ignored --nocapture"]
+#[ignore = "timing: set PW_FILTER_TIMING_DIR or PW_TESTDATA; run with --ignored --nocapture"]
 fn the_filter_read_of_a_real_folder() {
     use std::time::{Duration, Instant};
 
     let folder = std::env::var_os("PW_FILTER_TIMING_DIR")
-        .expect("set PW_FILTER_TIMING_DIR to the image folder to measure");
+        .or_else(|| std::env::var_os("PW_TESTDATA"))
+        .expect("set PW_FILTER_TIMING_DIR or PW_TESTDATA to the image folder to measure");
     let mut images: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -803,7 +804,7 @@ fn the_filter_read_of_a_real_folder() {
     let count = first.len() as u32;
     assert!(
         count > 0,
-        "PW_FILTER_TIMING_DIR contains no supported images"
+        "The folder selected by PW_FILTER_TIMING_DIR or PW_TESTDATA contains no supported images"
     );
     let mut et = exiftool();
     let fallback = Fallback::Windows1252;

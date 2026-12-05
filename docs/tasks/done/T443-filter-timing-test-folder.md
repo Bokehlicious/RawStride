@@ -1,4 +1,4 @@
-# T443. The filter timing test falls back to `PW_TESTDATA` — Open
+# T443. The filter timing test falls back to `PW_TESTDATA` — Done
 
 - **Why:** (owner, 2026-12-05) `the_filter_read_of_a_real_folder` is ignored and needs
   `PW_FILTER_TIMING_DIR`. The whole ignored run (`.\tools\check.ps1 -Ignored`) sets only what the
@@ -34,3 +34,5 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-05 | Open | Added. Cold read: no contradiction with the code, no other file; said which part of the inventory row changes and that its other columns stay |
+| 2026-12-05 | Ready for review | The timing test falls back to `PW_TESTDATA`. Both checks report all OK. The ignored run left `PW_FILTER_TIMING_DIR` unset and reported `test the_filter_read_of_a_real_folder ... ok`. <br> `Mode: ordinary` <br> `PW_TESTDATA: set` <br> `Tested state at start:` <br> `Tested state: HEAD 84697c62870f96e129fc428a3aa1174d04c947e4` <br> `Tested state: files adc9ebba942320ec18f0cd186e4a384a478b9e9fc51e67feb28a849c67f4a87a` <br> `Tested state at end:` <br> `Tested state: HEAD 84697c62870f96e129fc428a3aa1174d04c947e4` <br> `Tested state: files adc9ebba942320ec18f0cd186e4a384a478b9e9fc51e67feb28a849c67f4a87a` <br> `Tested state: unchanged during the run` <br> `Mode: ignored` <br> `PW_TESTDATA: set` <br> `Tested state at start:` <br> `Tested state: HEAD 84697c62870f96e129fc428a3aa1174d04c947e4` <br> `Tested state: files adc9ebba942320ec18f0cd186e4a384a478b9e9fc51e67feb28a849c67f4a87a` <br> `Tested state at end:` <br> `Tested state: HEAD 84697c62870f96e129fc428a3aa1174d04c947e4` <br> `Tested state: files adc9ebba942320ec18f0cd186e4a384a478b9e9fc51e67feb28a849c67f4a87a` <br> `Tested state: unchanged during the run` |
+| 2026-12-05 | Done | Reviewed; follows the task. Reviewer: `Mode: ordinary`, `PW_TESTDATA: set`, all OK, 3495 passed, 126 ignored, HEAD 84697c6, files adc9ebba942320ec18f0cd186e4a384a478b9e9fc51e67feb28a849c67f4a87a, unchanged during the run. Same code as the agent's all-OK ignored run, so only `the_filter_read_of_a_real_folder` was run again by name (`PW_FILTER_TIMING_DIR` unset): ok, 87 images, 0 failed. No leftovers; no change log line (tests only) |
