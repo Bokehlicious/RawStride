@@ -87,10 +87,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T441](T441-orf-and-cr2-previews.md) | ORF and CR2 previews in `rawstride-raw` | Open | Sonnet |
+| [T442](T442-libraw-tests-take-orf-and-cr2.md) | The LibRaw tests take ORF and CR2 files | Blocked: waits for T441 | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T441 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T443 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
