@@ -43,13 +43,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   640 × 428 area (one ILCE-1 file of the owner's, mode Multi, has 6). W9a draws only
   `FocusLocation`. Open before any task: how the 640 × 428 area maps onto a 3:2 image, and
   whether the points add anything to the frame; test files with more such points.
-- **The camera's brightness worked out from the embedded JPEG** (W5's hand check, 2026-11-26;
-  ADR 0027 §4.4): the file's own value (DNG `BaselineExposure`, the Fujifilm value) exists only
-  in some formats and matches the camera's JPEG only roughly. An offset worked out by comparing
-  the embedded JPEG's histogram with the RAW view's would serve every format (ARW and RW2
-  included). A new design with its own questions (which part of the histogram, the JPEG's tone
-  curve, the cost per image); an ADR question before any task. **Questions written** as W11-Q1–Q7
-  in ADR 0027 §4.10 (2026-12-05), waiting for the owner's answers.
 - **The auto exposure rule's target** (W5's hand check, 2026-11-26; ADR 0027 §3.4, §4.4): the
   owner may want the auto-exposed view a little brighter than the 99.9th percentile 1/3 EV
   below clipping; to be tuned after T338–T340, when the owner has used auto exposure at start

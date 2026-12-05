@@ -15,8 +15,8 @@ questions (§4.5) were answered on 2026-11-26 and W6's W6-Q1–W6-Q8 on 2026-11-
 W7-Q1–W7-Q10 answered by the owner on 2026-11-28, all as proposed (§4.7); W7 hand-checked and
 approved by the owner on 2026-11-28 with no change (§4.7). **Amended by the owner on 2026-12-04:**
 a new step W10, an image editor's crop shown on the image (§3.10); W10-Q1–W10-Q10 answered, all
-as proposed (§4.9). W11's questions (the camera's brightness from the embedded JPEG) proposed on
-2026-12-05 and not yet answered (§4.10).
+as proposed (§4.9). **Amended by the owner on 2026-12-05:** a new step W11, the camera's brightness
+worked out from the embedded JPEG (§3.4); W11-Q1–W11-Q7 answered, all as proposed (§4.10).
 - Date: 2026-11-18
 - Related:
   - ADR 0006 §2 (decode settings identical everywhere; the view already uses PPG instead of its
@@ -232,6 +232,10 @@ A prerequisite: `Session::render_region_with` fails on every RAF file tried (bac
     (±1/3 EV) are added on top of the active mode and are reset when another image is shown.
   - A file without the value says so in the mark (for example "Camera EV: none") and gets 0, so it
     never looks as if the offset applied.
+  - **From W11** (owner, 2026-12-05, §4.10): the value is worked out from the embedded JPEG, by
+    matching the median of the green channel of the RAW data with the JPEG's, for every RAW format
+    with a usable embedded JPEG; the file's own value (DNG, RAF) is used only when the JPEG gives
+    none, and the hover text names the source.
 
 ### 3.5 Temporary white balance (RAW mode)
 
@@ -1081,7 +1085,7 @@ with a tolerance of 1e-9, as ordinary floating-point numbers, so a rounding in t
 is not an error. A value, a right edge or a bottom edge may lie up to 1e-9 outside 0–1; a width or
 height of 1e-9 or less counts as 0; a rectangle within 1e-9 of `{ 0, 0, 1, 1 }` is no crop.
 
-### 4.10 W11's questions: the camera's brightness from the embedded JPEG (proposed 2026-12-05, not yet answered)
+### 4.10 W11's questions: the camera's brightness from the embedded JPEG (answered by the owner, 2026-12-05, all as proposed)
 
 From `backlog.md` (W5's hand check, 2026-11-26, §4.4): the camera's brightness (§3.4, A-Q12,
 Shift+B) uses the file's own value, which only DNG and RAF carry and which matches the camera's
@@ -1118,6 +1122,9 @@ What the code says (reviewer, 2026-12-05, code read):
 | W11-Q6 | Compare, JPEG mode, other files | The compare: each side its own value (W5-Q3). JPEG mode and JPEG or TIFF files: paused as today (A-Q9). Switching between RAW and JPEG mode with the mode on is the hand check's main test: the middle tones should look alike |
 | W11-Q7 | Steps and place in the plan | **W11, two tasks in a chain:** (a) the view core: the rule as a plain, tested function in `exposure.rs`, the reduced JPEG decode and the fallback in `native.rs` and `state.rs`, the comparison of W11-Q2 and the timing of W11-Q5 on the owner's files; (b) the shell: the hover texts (`preview_text.rs`) and the glossary if a term is new. Then the owner's hand check and `latency.ps1` with the mode on. The owner places it in the step plan; proposed after the step now under way, since it is small |
 
+**W11-Q7, the place (owner, 2026-12-05):** as proposed, order 10d of the step plan, after W10 and
+before ADR 0030 K1.
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,
@@ -1136,6 +1143,7 @@ Each step ends with tests (GR11), the owner's hand check and, where an image is 
 | **W8** | The camera's crop frame (§3.8), after a survey of the owner's files |
 | **W9** | The focus point (§3.9), after a survey of the owner's files; one step per maker (W9-Q1): **W9a** Sony, with the shared read, drawing, key, setting and colour; **W9b** Panasonic, **W9c** Fujifilm, **W9d** Olympus/OM System, **W9e** Canon, **W9f** Ricoh, each after its own survey |
 | **W10** | An image editor's crop (§3.10, §4.9): the `.dop` read, then the shell; the owner's hand check (added 2026-12-04) |
+| **W11** | The camera's brightness worked out from the embedded JPEG (§3.4, §4.10): the view core, then the shell; the owner's hand check (added 2026-12-05) |
 
 Order: W0, W1, W2, W3, W5, W4, W6, W7, W8, W9.
 
@@ -1167,6 +1175,9 @@ moves it forward.
 
 **Added by the owner on 2026-12-04 (W10-Q10):** W10 as order 10c of the step plan, after ADR 0031
 UC2 and before ADR 0030 K1.
+
+**Added by the owner on 2026-12-05 (W11-Q7):** W11 as order 10d of the step plan, after W10 and
+before ADR 0030 K1.
 
 ## 6. Not included
 

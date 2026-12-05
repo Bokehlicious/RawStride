@@ -76,6 +76,8 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
+- **The camera's brightness for every RAW format:** worked out from the embedded JPEG, so the
+  RAW view can be compared fairly with the camera's own JPEG.
 - **A catalog across folders:** search all indexed images, including folders on drives that are
   not connected.
 - **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to
