@@ -71,7 +71,9 @@ is still searchable; its images are shown as offline (§3.7).
   readers as needed (architecture.md, `pw-catalog`).
 - A capped page cache (16–64 MB). A hit list holds image ids only; the rows are fetched page by
   page as the contact sheet scrolls, so 100,000 hits cost little memory.
-- Estimated size for 250,000 images: 0.3–0.5 GB (unmeasured; K0).
+- Estimated size for 250,000 images: 0.3–0.5 GB (unmeasured; K0). Measured 2026-12-05 (T454,
+  250,000 made-up images, `--release`, warm disk cache): `catalog.sqlite` 0.20 GB, of which the
+  search table 0.10 GB; every search's median at most 0.082 s (`a`, a scan of all images, 0.075 s).
 
 ### 3.3 What is kept (schema sketch)
 
