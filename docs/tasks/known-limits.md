@@ -78,6 +78,13 @@ dropped is removed; git history and `done/` keep it.
   version, so a template is saved with an ExifTool older than 13.64; it goes with ADR 0032 H3b,
   which moves the template files off ExifTool (owner, 2026-12-04); (5) the `pw-loupe` tests do
   not support `PW_EXIFTOOL_PL` (`docs/TESTING.md` §4.5). A task for (2) only if seen in use.
+- **The release for a write does not wait for a running open** (T446's chain review,
+  2026-12-05; code read, not seen in use): `State::release` (`rawstride-viewcore` `state.rs`)
+  waits only for sessions in `lent_paths`; a view core `Open` of the same file that is already
+  running is not waited for, and `finish_open_checked` keeps its session even if the release
+  happened meanwhile, so the write may meet a file the view core holds open. T446 closes the
+  same gap for its own JPEG read (`reading`). A task only if a write is seen failing on a file
+  that was just stepped to.
 
 ## Delete to the Recycle Bin
 
