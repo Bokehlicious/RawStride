@@ -1,0 +1,294 @@
+use std::{
+    path::Path,
+    sync::mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
+};
+
+use rusqlite::{Connection, Statement, TransactionBehavior, named_params, params};
+
+use crate::{CatalogError, Change, ImageRecord, WriteReport, from_sqlite, schema::open_write};
+
+struct Batch {
+    changes: Vec<Change>,
+    reply: Sender<Result<WriteReport, CatalogError>>,
+}
+
+/// Queues atomic catalog batches for a dedicated writer thread.
+#[derive(Debug)]
+pub struct Writer {
+    sender: Option<Sender<Batch>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    pub fn start(path: &Path) -> Result<Self, CatalogError> {
+        let mut connection = open_write(path)?;
+        let (sender, receiver) = mpsc::channel::<Batch>();
+        let thread = thread::Builder::new()
+            .name("catalog-writer".into())
+            .spawn(move || {
+                for Batch { changes, reply } in receiver {
+                    let _ = reply.send(apply_batch(&mut connection, changes));
+                }
+            })
+            .map_err(|error| CatalogError::Thread(error.to_string()))?;
+        Ok(Self {
+            sender: Some(sender),
+            thread: Some(thread),
+        })
+    }
+
+    /// Queues a batch and returns its reply channel. A disconnected reply means
+    /// the writer closed before it could report the outcome.
+    pub fn write(
+        &self,
+        changes: Vec<Change>,
+    ) -> Result<Receiver<Result<WriteReport, CatalogError>>, CatalogError> {
+        let sender = self.sender.as_ref().ok_or(CatalogError::Closed)?;
+        let (reply, receiver) = mpsc::channel();
+        sender
+            .send(Batch { changes, reply })
+            .map_err(|_| CatalogError::Closed)?;
+        Ok(receiver)
+    }
+
+    /// Waits for queued batches and joins the writer thread.
+    pub fn close(mut self) -> Result<(), CatalogError> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<(), CatalogError> {
+        // Disconnect the queue so the thread can finish after draining it.
+        drop(self.sender.take());
+        if let Some(thread) = self.thread.take() {
+            thread.join().map_err(|_| CatalogError::Closed)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+fn apply_batch(
+    connection: &mut Connection,
+    changes: Vec<Change>,
+) -> Result<WriteReport, CatalogError> {
+    let mut report = WriteReport {
+        upserted: 0,
+        removed: 0,
+    };
+    if changes.is_empty() {
+        return Ok(report);
+    }
+
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(from_sqlite)?;
+    {
+        let mut statements = BatchStatements::prepare(&transaction).map_err(from_sqlite)?;
+        for change in changes {
+            match change {
+                Change::Upsert(record) => {
+                    store_record(&mut statements, &record)?;
+                    report.upserted += 1;
+                }
+                Change::Remove {
+                    volume_key,
+                    folder,
+                    file_name,
+                } => {
+                    report.removed += statements
+                        .remove_image
+                        .execute([volume_key, folder, file_name])
+                        .map_err(from_sqlite)?;
+                }
+            }
+        }
+    }
+    transaction.commit().map_err(from_sqlite)?;
+    Ok(report)
+}
+
+struct BatchStatements<'connection> {
+    insert_volume: Statement<'connection>,
+    find_volume: Statement<'connection>,
+    insert_folder: Statement<'connection>,
+    find_folder: Statement<'connection>,
+    upsert_image: Statement<'connection>,
+    clear_keywords: Statement<'connection>,
+    insert_keyword: Statement<'connection>,
+    link_keyword: Statement<'connection>,
+    clear_texts: Statement<'connection>,
+    insert_text: Statement<'connection>,
+    remove_image: Statement<'connection>,
+}
+
+impl<'connection> BatchStatements<'connection> {
+    fn prepare(connection: &'connection Connection) -> rusqlite::Result<Self> {
+        Ok(Self {
+            insert_volume: connection.prepare(
+                "INSERT INTO volumes (volume_key) VALUES (?1)
+                 ON CONFLICT (volume_key) DO NOTHING",
+            )?,
+            find_volume: connection.prepare("SELECT id FROM volumes WHERE volume_key = ?1")?,
+            insert_folder: connection.prepare(
+                "INSERT INTO folders (volume_id, path) VALUES (?1, ?2)
+                 ON CONFLICT (volume_id, path) DO NOTHING",
+            )?,
+            find_folder: connection
+                .prepare("SELECT id FROM folders WHERE volume_id = ?1 AND path = ?2")?,
+            upsert_image: connection.prepare(
+                "INSERT INTO images (
+                    folder_id, file_name, size, mtime, missing, file_type, stars, label,
+                    capture_time, camera, lens, focal_length, aperture, exposure_time, iso,
+                    title, headline, description, copyright_notice, city, country, location,
+                    latitude, longitude
+                 ) VALUES (
+                    :folder_id, :file_name, :size, :mtime, 0, :file_type, :stars, :label,
+                    :capture_time, :camera, :lens, :focal_length, :aperture, :exposure_time, :iso,
+                    :title, :headline, :description, :copyright_notice, :city, :country, :location,
+                    :latitude, :longitude
+                 )
+                 ON CONFLICT (folder_id, file_name) DO UPDATE SET
+                    size = excluded.size, mtime = excluded.mtime, missing = 0,
+                    file_type = excluded.file_type, stars = excluded.stars, label = excluded.label,
+                    capture_time = excluded.capture_time, camera = excluded.camera,
+                    lens = excluded.lens, focal_length = excluded.focal_length,
+                    aperture = excluded.aperture, exposure_time = excluded.exposure_time,
+                    iso = excluded.iso, title = excluded.title, headline = excluded.headline,
+                    description = excluded.description, copyright_notice = excluded.copyright_notice,
+                    city = excluded.city, country = excluded.country, location = excluded.location,
+                    latitude = excluded.latitude, longitude = excluded.longitude
+                 RETURNING id",
+            )?,
+            clear_keywords: connection.prepare("DELETE FROM image_keywords WHERE image_id = ?1")?,
+            insert_keyword: connection.prepare("INSERT OR IGNORE INTO keywords (text) VALUES (?1)")?,
+            link_keyword: connection.prepare(
+                "INSERT OR IGNORE INTO image_keywords (image_id, keyword_id)
+                 SELECT ?1, id FROM keywords WHERE text = ?2",
+            )?,
+            clear_texts: connection.prepare("DELETE FROM image_texts WHERE image_id = ?1")?,
+            insert_text: connection.prepare(
+                "INSERT INTO image_texts (image_id, field, position, text) VALUES (?1, ?2, ?3, ?4)",
+            )?,
+            remove_image: connection.prepare(
+                "DELETE FROM images WHERE file_name = ?3 AND folder_id = (
+                     SELECT f.id FROM folders AS f
+                     JOIN volumes AS v ON v.id = f.volume_id
+                     WHERE v.volume_key = ?1 AND f.path = ?2
+                 )",
+            )?,
+        })
+    }
+}
+
+fn store_record(
+    statements: &mut BatchStatements<'_>,
+    record: &ImageRecord,
+) -> Result<(), CatalogError> {
+    for (field, value) in [
+        ("volume_key", &record.volume_key),
+        ("file_name", &record.file_name),
+    ] {
+        if value.trim().is_empty() {
+            return Err(CatalogError::InvalidRecord(field.into()));
+        }
+    }
+
+    statements
+        .insert_volume
+        .execute([&record.volume_key])
+        .map_err(from_sqlite)?;
+    let volume_id: i64 = statements
+        .find_volume
+        .query_row([&record.volume_key], |row| row.get(0))
+        .map_err(from_sqlite)?;
+    statements
+        .insert_folder
+        .execute(params![volume_id, record.folder])
+        .map_err(from_sqlite)?;
+    let folder_id: i64 = statements
+        .find_folder
+        .query_row(params![volume_id, record.folder], |row| row.get(0))
+        .map_err(from_sqlite)?;
+    let image_id: i64 = statements
+        .upsert_image
+        .query_row(
+            named_params! {
+                ":folder_id": folder_id,
+                ":file_name": record.file_name,
+                ":size": record.size,
+                ":mtime": record.mtime_ns,
+                ":file_type": optional_text(record.file_type.as_deref()),
+                ":stars": record.stars,
+                ":label": optional_text(record.label.as_deref()),
+                ":capture_time": record.capture_time,
+                ":camera": optional_text(record.camera.as_deref()),
+                ":lens": optional_text(record.lens.as_deref()),
+                ":focal_length": record.focal_length.filter(|value| value.is_finite()),
+                ":aperture": record.aperture.filter(|value| value.is_finite()),
+                ":exposure_time": record.exposure_time.filter(|value| value.is_finite()),
+                ":iso": record.iso.filter(|value| value.is_finite()),
+                ":title": optional_text(record.title.as_deref()),
+                ":headline": optional_text(record.headline.as_deref()),
+                ":description": optional_text(record.description.as_deref()),
+                ":copyright_notice": optional_text(record.copyright_notice.as_deref()),
+                ":city": optional_text(record.city.as_deref()),
+                ":country": optional_text(record.country.as_deref()),
+                ":location": optional_text(record.location.as_deref()),
+                ":latitude": record.latitude.filter(|value| value.is_finite()),
+                ":longitude": record.longitude.filter(|value| value.is_finite()),
+            },
+            |row| row.get(0),
+        )
+        .map_err(from_sqlite)?;
+
+    statements
+        .clear_keywords
+        .execute([image_id])
+        .map_err(from_sqlite)?;
+    for keyword in record
+        .keywords
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+    {
+        statements
+            .insert_keyword
+            .execute([keyword])
+            .map_err(from_sqlite)?;
+        statements
+            .link_keyword
+            .execute(params![image_id, keyword])
+            .map_err(from_sqlite)?;
+    }
+    statements
+        .clear_texts
+        .execute([image_id])
+        .map_err(from_sqlite)?;
+    for (field, texts) in [
+        ("person_shown", &record.person_shown),
+        ("creator", &record.creators),
+    ] {
+        for (position, text) in texts
+            .iter()
+            .filter(|text| !text.trim().is_empty())
+            .enumerate()
+        {
+            let position =
+                i64::try_from(position).map_err(|error| CatalogError::Sqlite(error.to_string()))?;
+            statements
+                .insert_text
+                .execute(params![image_id, field, position, text])
+                .map_err(from_sqlite)?;
+        }
+    }
+    Ok(())
+}
+
+fn optional_text(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.trim().is_empty())
+}

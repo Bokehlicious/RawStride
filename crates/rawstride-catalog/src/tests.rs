@@ -1,12 +1,15 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Barrier,
+    thread,
 };
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, config::DbConfig, types::Value};
 
 use crate::{
-    CatalogError, SCHEMA_VERSION, check_version, default_path, from_sqlite,
+    CatalogError, Change, ImageRecord, Reader, SCHEMA_VERSION, WriteReport, Writer, check_version,
+    default_path, from_sqlite,
     schema::{
         MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
         open_write,
@@ -532,4 +535,461 @@ fn default_path_is_in_the_rawstride_folder_of_local_app_data() {
         ),
         None => assert_eq!(default_path(), None),
     }
+}
+
+fn image_record(file_name: impl Into<String>) -> ImageRecord {
+    ImageRecord {
+        volume_key: "test-volume".into(),
+        folder: "photos".into(),
+        file_name: file_name.into(),
+        size: 12_345,
+        mtime_ns: 1_700_000_000_000_000_000,
+        file_type: None,
+        stars: None,
+        label: None,
+        capture_time: None,
+        camera: None,
+        lens: None,
+        focal_length: None,
+        aperture: None,
+        exposure_time: None,
+        iso: None,
+        title: None,
+        headline: None,
+        description: None,
+        copyright_notice: None,
+        city: None,
+        country: None,
+        location: None,
+        latitude: None,
+        longitude: None,
+        keywords: Vec::new(),
+        person_shown: Vec::new(),
+        creators: Vec::new(),
+    }
+}
+
+fn write_batch(writer: &Writer, changes: Vec<Change>) -> Result<WriteReport, CatalogError> {
+    writer.write(changes).unwrap().recv().unwrap()
+}
+
+fn read_record(reader: &Reader, record: &ImageRecord) -> Option<ImageRecord> {
+    reader
+        .image(&record.volume_key, &record.folder, &record.file_name)
+        .unwrap()
+}
+
+#[test]
+fn all_image_fields_round_trip() {
+    let directory = TestDir::new("all-fields");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let mut record = ImageRecord {
+        file_type: Some("JPEG".into()),
+        stars: Some(-1),
+        label: Some("Blue".into()),
+        capture_time: Some(1_640_000_000),
+        camera: Some("Test Camera".into()),
+        lens: Some("Test Lens".into()),
+        focal_length: Some(85.0),
+        aperture: Some(2.8),
+        exposure_time: Some(0.002),
+        iso: Some(400.0),
+        title: Some("Sunrise".into()),
+        headline: Some("A cold morning".into()),
+        description: Some("Mist above the water".into()),
+        copyright_notice: Some("Test copyright".into()),
+        city: Some("Malmö".into()),
+        country: Some("Sweden".into()),
+        location: Some("The harbour".into()),
+        latitude: Some(55.6049),
+        longitude: Some(13.0038),
+        keywords: vec!["öresund".into(), "sunrise".into(), "Water".into()],
+        person_shown: vec!["Zoe".into(), "Ada".into()],
+        creators: vec!["Lin".into(), "Bo".into()],
+        ..image_record("sunrise.jpg")
+    };
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    record.keywords.sort();
+    assert_eq!(read_record(&reader, &record), Some(record));
+    writer.close().unwrap();
+}
+
+#[test]
+fn absent_blank_and_non_finite_metadata_is_stored_as_null_or_omitted() {
+    let directory = TestDir::new("optional-metadata");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let required = image_record("required.jpg");
+    let blank = ImageRecord {
+        title: Some("   ".into()),
+        iso: Some(f64::NAN),
+        latitude: Some(f64::INFINITY),
+        keywords: vec![" ".into()],
+        ..image_record("blank.jpg")
+    };
+    let lists = ImageRecord {
+        label: Some(" Blue ".into()),
+        keywords: vec![" ".into(), " Water ".into(), " Water ".into()],
+        person_shown: vec![" ".into(), " Zoe ".into(), "Ada".into()],
+        creators: vec!["Lin".into(), " ".into(), "Bo".into()],
+        ..image_record("lists.jpg")
+    };
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(required.clone()),
+            Change::Upsert(blank),
+            Change::Upsert(lists),
+        ],
+    )
+    .unwrap();
+    assert_eq!(read_record(&reader, &required), Some(required));
+    let blank = image_record("blank.jpg");
+    assert_eq!(read_record(&reader, &blank), Some(blank));
+    let expected = ImageRecord {
+        label: Some(" Blue ".into()),
+        keywords: vec![" Water ".into()],
+        person_shown: vec![" Zoe ".into(), "Ada".into()],
+        creators: vec!["Lin".into(), "Bo".into()],
+        ..image_record("lists.jpg")
+    };
+    assert_eq!(read_record(&reader, &expected), Some(expected));
+    let connection = open_read(&path).unwrap();
+    let mut positions = connection
+        .prepare("SELECT position FROM image_texts ORDER BY field, position")
+        .unwrap();
+    let positions = positions
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(positions, [0, 1, 0, 1]);
+    writer.close().unwrap();
+}
+
+#[test]
+fn upsert_replaces_metadata_in_place_and_clears_missing() {
+    let directory = TestDir::new("update-image");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    let first = ImageRecord {
+        title: Some("First".into()),
+        keywords: vec!["first".into(), "shared".into()],
+        person_shown: vec!["Zoe".into(), "Ada".into()],
+        creators: vec!["Lin".into()],
+        ..image_record("same.jpg")
+    };
+    write_batch(&writer, vec![Change::Upsert(first.clone())]).unwrap();
+    let image_id = || {
+        connection
+            .query_row("SELECT id FROM images", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let original_id = image_id();
+    connection
+        .execute("UPDATE images SET missing = 1", [])
+        .unwrap();
+    assert_eq!(reader.image_count().unwrap(), 1);
+    assert_eq!(read_record(&reader, &first), Some(first));
+    let updated = ImageRecord {
+        stars: Some(3),
+        keywords: vec!["shared".into()],
+        person_shown: vec!["Ada".into()],
+        ..image_record("same.jpg")
+    };
+    write_batch(&writer, vec![Change::Upsert(updated.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &updated), Some(updated));
+    assert_eq!(image_id(), original_id);
+    assert_eq!(reader.image_count().unwrap(), 1);
+    let missing: i64 = connection
+        .query_row("SELECT missing FROM images", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(missing, 0);
+    writer.close().unwrap();
+}
+
+#[test]
+fn a_failed_batch_rolls_back_and_the_next_batch_commits() {
+    let directory = TestDir::new("write-rollback");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let existing = image_record("existing.jpg");
+    write_batch(&writer, vec![Change::Upsert(existing.clone())]).unwrap();
+    let before = reader.image_count().unwrap();
+    let candidate = image_record("new.jpg");
+    let changes = vec![
+        Change::Upsert(ImageRecord {
+            stars: Some(2),
+            keywords: vec!["rolled back".into()],
+            ..existing.clone()
+        }),
+        Change::Upsert(candidate.clone()),
+        Change::Upsert(ImageRecord {
+            stars: Some(9),
+            ..image_record("invalid.jpg")
+        }),
+    ];
+    assert!(matches!(
+        write_batch(&writer, changes),
+        Err(CatalogError::Sqlite(_))
+    ));
+    assert_eq!(reader.image_count().unwrap(), before);
+    assert_eq!(read_record(&reader, &existing), Some(existing));
+    assert_eq!(read_record(&reader, &candidate), None);
+    write_batch(&writer, vec![Change::Upsert(candidate.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &candidate), Some(candidate));
+    assert_eq!(reader.image_count().unwrap(), before + 1);
+    writer.close().unwrap();
+}
+
+#[test]
+fn removes_cascade_and_unknown_images_do_not_create_rows() {
+    let directory = TestDir::new("remove-images");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let record = ImageRecord {
+        keywords: vec!["Water".into()],
+        person_shown: vec!["Ada".into()],
+        creators: vec!["Bo".into()],
+        ..image_record("remove.jpg")
+    };
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    let connection = open_read(&path).unwrap();
+    let counts = || -> [i64; 6] {
+        connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM images), (SELECT COUNT(*) FROM image_keywords),
+                        (SELECT COUNT(*) FROM image_texts), (SELECT COUNT(*) FROM keywords),
+                        (SELECT COUNT(*) FROM volumes), (SELECT COUNT(*) FROM folders)",
+                [],
+                |row| {
+                    Ok([
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ])
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(counts(), [1, 1, 2, 1, 1, 1]);
+    let remove = Change::Remove {
+        volume_key: record.volume_key,
+        folder: record.folder,
+        file_name: record.file_name,
+    };
+    assert_eq!(write_batch(&writer, vec![remove]).unwrap().removed, 1);
+    let unknown = Change::Remove {
+        volume_key: "unknown-volume".into(),
+        folder: "unknown-folder".into(),
+        file_name: "unknown.jpg".into(),
+    };
+    assert_eq!(write_batch(&writer, vec![unknown]).unwrap().removed, 0);
+    assert_eq!(counts(), [0, 0, 0, 1, 1, 1]);
+    writer.close().unwrap();
+}
+
+#[test]
+fn queued_batches_are_applied_in_order() {
+    let directory = TestDir::new("queue-order");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let first = ImageRecord {
+        stars: Some(2),
+        ..image_record("same.jpg")
+    };
+    let second = ImageRecord {
+        stars: Some(4),
+        ..first.clone()
+    };
+    let first_reply = writer.write(vec![Change::Upsert(first)]).unwrap();
+    let second_reply = writer.write(vec![Change::Upsert(second.clone())]).unwrap();
+    first_reply.recv().unwrap().unwrap();
+    second_reply.recv().unwrap().unwrap();
+    assert_eq!(read_record(&reader, &second), Some(second));
+    writer.close().unwrap();
+}
+
+#[test]
+fn a_reader_on_another_thread_only_sees_whole_batches() {
+    let directory = TestDir::new("read-snapshots");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let ready = Barrier::new(2);
+    thread::scope(|scope| {
+        let reader = Reader::open(&path).unwrap();
+        let reader_ready = &ready;
+        let reading = scope.spawn(move || {
+            // Read before releasing the writer to establish the initial snapshot.
+            let initial = reader.image_count();
+            reader_ready.wait();
+            assert_eq!(initial.unwrap(), 0);
+            for _ in 0..1_000_000 {
+                let count = reader.image_count().unwrap();
+                assert!(
+                    count <= 1_000 && count.is_multiple_of(50),
+                    "observed {count} images"
+                );
+                if count == 1_000 {
+                    return;
+                }
+            }
+            panic!("The reader did not see all 1,000 images within 1,000,000 reads.");
+        });
+        ready.wait();
+        let replies: Vec<_> = (0..20)
+            .map(|batch| {
+                let changes = (0..50)
+                    .map(|image| Change::Upsert(image_record(format!("{batch}-{image}.jpg"))))
+                    .collect();
+                writer.write(changes).unwrap()
+            })
+            .collect();
+        for reply in replies {
+            assert_eq!(reply.recv().unwrap().unwrap().upserted, 50);
+        }
+        reading.join().unwrap();
+    });
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 1_000);
+    writer.close().unwrap();
+}
+
+#[test]
+fn closing_and_dropping_the_writer_drain_queued_batches() {
+    let directory = TestDir::new("drain-queue");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let replies: Vec<_> = (0..5)
+        .map(|index| {
+            writer
+                .write(vec![Change::Upsert(image_record(format!("{index}.jpg")))])
+                .unwrap()
+        })
+        .collect();
+    writer.close().unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 5);
+    for reply in replies {
+        assert_eq!(reply.recv().unwrap().unwrap().upserted, 1);
+    }
+    let writer = Writer::start(&path).unwrap();
+    let reply = writer
+        .write(vec![Change::Upsert(image_record("last.jpg"))])
+        .unwrap();
+    drop(writer);
+    assert_eq!(reply.recv().unwrap().unwrap().upserted, 1);
+    assert_eq!(reader.image_count().unwrap(), 6);
+}
+
+#[test]
+fn public_open_reports_a_newer_catalog_and_a_missing_file() {
+    let directory = TestDir::new("open-errors");
+    let path = directory.catalog();
+    assert!(Reader::open(&path).is_err());
+    assert!(!path.exists());
+    make_catalog_with_version(&path, 2);
+    assert_eq!(
+        Writer::start(&path).unwrap_err(),
+        CatalogError::NewerSchema {
+            found: 2,
+            supported: SCHEMA_VERSION,
+        }
+    );
+}
+
+#[test]
+fn dropping_a_reply_does_not_cancel_its_batch_or_stop_the_writer() {
+    let directory = TestDir::new("dropped-reply");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let first = image_record("first.jpg");
+    drop(writer.write(vec![Change::Upsert(first.clone())]).unwrap());
+    let second = image_record("second.jpg");
+    write_batch(&writer, vec![Change::Upsert(second.clone())]).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &first), Some(first));
+    assert_eq!(read_record(&reader, &second), Some(second));
+    writer.close().unwrap();
+}
+
+#[test]
+fn blank_image_keys_fail_but_the_volume_root_is_a_valid_folder() {
+    let directory = TestDir::new("image-keys");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let root = ImageRecord {
+        folder: String::new(),
+        ..image_record("root.jpg")
+    };
+    assert_eq!(
+        write_batch(
+            &writer,
+            vec![
+                Change::Upsert(root.clone()),
+                Change::Upsert(image_record("  "))
+            ],
+        ),
+        Err(CatalogError::InvalidRecord("file_name".into()))
+    );
+    assert_eq!(
+        write_batch(
+            &writer,
+            vec![Change::Upsert(ImageRecord {
+                volume_key: " \t".into(),
+                ..root.clone()
+            })],
+        ),
+        Err(CatalogError::InvalidRecord("volume_key".into()))
+    );
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 0);
+    write_batch(&writer, vec![Change::Upsert(root.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &root), Some(root));
+    writer.close().unwrap();
+}
+
+#[test]
+fn write_reports_count_each_upsert_and_only_deleted_images() {
+    let directory = TestDir::new("write-report");
+    let writer = Writer::start(&directory.catalog()).unwrap();
+    let existing = image_record("old.jpg");
+    write_batch(&writer, vec![Change::Upsert(existing.clone())]).unwrap();
+    let new = image_record("new.jpg");
+    assert_eq!(
+        write_batch(
+            &writer,
+            vec![
+                Change::Upsert(new.clone()),
+                Change::Upsert(new),
+                Change::Remove {
+                    volume_key: existing.volume_key,
+                    folder: existing.folder,
+                    file_name: existing.file_name,
+                },
+            ],
+        ),
+        Ok(WriteReport {
+            upserted: 2,
+            removed: 1
+        })
+    );
+    assert_eq!(
+        write_batch(&writer, Vec::new()),
+        Ok(WriteReport {
+            upserted: 0,
+            removed: 0
+        })
+    );
+    writer.close().unwrap();
 }

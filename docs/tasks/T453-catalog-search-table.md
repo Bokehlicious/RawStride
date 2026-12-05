@@ -1,4 +1,4 @@
-# T453. Catalog: the search table and the shared text normalisation (ADR 0030 K1c) — Blocked: waits for T452
+# T453. Catalog: the search table and the shared text normalisation (ADR 0030 K1c) — Open
 
 - **Why:** ADR 0030 §5.1, K-Q14–K-Q16: the catalog's search finds each word of the search box
   anywhere inside the same ten fields as a folder tab, case-blind, with å, ä and ö told from a and
@@ -126,3 +126,4 @@
 | 2026-12-05 | Blocked | Added; waits for T452, the cold read and the chain review |
 | 2026-12-05 | Blocked | Cold read: point 2 leaves the folder search unchanged; the bundled SQLite 3.54.1 has FTS5 and `trigram` with `case_sensitive`. Fixed: `lib.rs` added to the files; the MATCH string bound as one parameter, the SQL built from fixed pieces; the word length counted after normalising; no word, only short words and `ORDER BY rowid` stated; the id from `RETURNING id`, the remove by `DELETE … RETURNING id`, since FTS5 has no foreign key (a K2 note in the step plan for folder and volume deletes); T451's test 1 may be extended for the shadow tables; a comment ties the ten fields to `SEARCH_FIELDS`; tests 2, 4, 5, 6 and 8 made exact (file names without the searched words, test 4 in a catalog of its own, `'` in a long word, test 8 per test); Done when by `git status --short` |
 | 2026-12-05 | Blocked: waits for T452 | Chain review (see T451's log): `search` added to T451 test 1's names; `removed` counted from `RETURNING`; `å` alone in test 4 |
+| 2026-12-05 | Open | T452 done. The cold read and chain review are recorded above. |

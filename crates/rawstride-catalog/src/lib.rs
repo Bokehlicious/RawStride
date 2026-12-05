@@ -1,16 +1,23 @@
 //! The SQLite catalog.
 //!
-//! Defines the catalog schema, validates SQLite files and migrates older
-//! catalogs forward in a transaction. The writer thread and readers (T452)
-//! and the search table (T453) build on this schema.
+//! Validates SQLite files and migrates older catalogs in a transaction.
+//! The writer thread applies batches atomically. Read-only connections
+//! query committed snapshots.
 //!
 //! The catalog is an index: XMP sidecars remain the portable source of truth
 //! for user-facing metadata.
 
 use std::{fmt, path::PathBuf};
 
+mod reader;
+mod record;
 mod schema;
+mod writer;
+
+pub use reader::Reader;
+pub use record::{Change, ImageRecord, WriteReport};
 pub use schema::SCHEMA_VERSION;
+pub use writer::Writer;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +29,7 @@ pub fn default_path() -> Option<PathBuf> {
         .map(|data| PathBuf::from(data).join("RawStride").join("catalog.sqlite"))
 }
 
-/// A failure to open or migrate the catalog.
+/// A failure to open, migrate, read or write the catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
     NewerSchema { found: i64, supported: i64 },
@@ -31,6 +38,9 @@ pub enum CatalogError {
     OlderSchema { found: i64, supported: i64 },
     MigrationFailed { from: i64, to: i64, message: String },
     Sqlite(String),
+    Thread(String),
+    Closed,
+    InvalidRecord(String),
 }
 
 impl fmt::Display for CatalogError {
@@ -53,13 +63,22 @@ impl fmt::Display for CatalogError {
                 "Migration of catalog schema {from} to {to} failed: {message}."
             ),
             Self::Sqlite(message) => write!(formatter, "SQLite reported an error: {message}."),
+            Self::Thread(message) => {
+                write!(
+                    formatter,
+                    "Could not start the catalog writer thread: {message}."
+                )
+            }
+            Self::Closed => write!(formatter, "The catalog writer is closed."),
+            Self::InvalidRecord(field) => {
+                write!(formatter, "The catalog record has an empty {field} field.")
+            }
         }
     }
 }
 
 impl std::error::Error for CatalogError {}
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn from_sqlite(error: rusqlite::Error) -> CatalogError {
     match error {
         rusqlite::Error::SqliteFailure(failure, message) => {

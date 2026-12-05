@@ -10,7 +10,6 @@ pub const SCHEMA_VERSION: i64 = 1;
 const APPLICATION_ID: i64 = 0x52535443; // RSTC
 const NO_CHECKPOINT_ON_CLOSE: DbConfig = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MIGRATIONS: &[&str] = &[r"
 PRAGMA application_id = 0x52535443;
 CREATE TABLE volumes (
@@ -82,7 +81,6 @@ CREATE INDEX images_capture_time ON images(capture_time);
 CREATE INDEX image_keywords_keyword ON image_keywords(keyword_id);
 "];
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn open_write(path: &Path) -> Result<Connection, CatalogError> {
     let mut connection = open_writer_connection(path)?;
     migrate_with(&mut connection, MIGRATIONS)?;
@@ -122,7 +120,6 @@ fn enable_wal(connection: &Connection) -> Result<(), CatalogError> {
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn open_read(path: &Path) -> Result<Connection, CatalogError> {
     let connection = open_read_only(path)?;
     check_catalog(&connection, SCHEMA_VERSION, false)?;
@@ -228,7 +225,6 @@ fn prepare_wal(
     enable_wal(&connection)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn migrate_with(
     connection: &mut Connection,
     migrations: &[&str],
