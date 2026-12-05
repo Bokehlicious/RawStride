@@ -1,0 +1,266 @@
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, config::DbConfig};
+
+use crate::{CatalogError, check_version, from_sqlite};
+
+/// The latest catalog schema this build supports.
+pub const SCHEMA_VERSION: i64 = 1;
+
+const APPLICATION_ID: i64 = 0x52535443; // RSTC
+const NO_CHECKPOINT_ON_CLOSE: DbConfig = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const MIGRATIONS: &[&str] = &[r"
+PRAGMA application_id = 0x52535443;
+CREATE TABLE volumes (
+  id INTEGER PRIMARY KEY,
+  volume_key TEXT NOT NULL UNIQUE,      -- the volume's serial or GUID (K2)
+  label TEXT,
+  last_letter TEXT,
+  last_seen INTEGER                     -- seconds since 1970-01-01 UTC
+);
+CREATE TABLE roots (
+  id INTEGER PRIMARY KEY,
+  volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,                   -- from the volume's root, backslash separated, no drive
+  UNIQUE (volume_id, path)
+);
+CREATE TABLE folders (
+  id INTEGER PRIMARY KEY,
+  volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  UNIQUE (volume_id, path)
+);
+CREATE TABLE images (
+  id INTEGER PRIMARY KEY,
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+  file_name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,               -- nanoseconds since 1970-01-01 UTC
+  missing INTEGER NOT NULL DEFAULT 0 CHECK (missing IN (0, 1)),
+  file_type TEXT,
+  stars INTEGER CHECK (stars BETWEEN -1 AND 5 AND stars <> 0),
+                                        -- 1-5, -1 rejected, NULL unrated
+  label TEXT,
+  capture_time INTEGER,                 -- seconds since 1970-01-01 00:00:00, no time zone
+  camera TEXT,
+  lens TEXT,
+  focal_length REAL,
+  aperture REAL,
+  exposure_time REAL,                   -- seconds
+  iso REAL,
+  title TEXT,
+  headline TEXT,
+  description TEXT,
+  copyright_notice TEXT,
+  city TEXT,
+  country TEXT,
+  location TEXT,                        -- IPTC Sublocation
+  latitude REAL CHECK (latitude BETWEEN -90 AND 90),
+  longitude REAL CHECK (longitude BETWEEN -180 AND 180),
+  UNIQUE (folder_id, file_name)
+);
+CREATE TABLE keywords (
+  id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL UNIQUE             -- as written in the file
+);
+CREATE TABLE image_keywords (
+  image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  keyword_id INTEGER NOT NULL REFERENCES keywords(id),
+  PRIMARY KEY (image_id, keyword_id)
+) WITHOUT ROWID;
+CREATE TABLE image_texts (              -- the list fields other than keywords
+  image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  field TEXT NOT NULL CHECK (field IN ('person_shown', 'creator')),
+  position INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (image_id, field, position)
+) WITHOUT ROWID;
+CREATE INDEX images_stars ON images(stars);
+CREATE INDEX images_capture_time ON images(capture_time);
+CREATE INDEX image_keywords_keyword ON image_keywords(keyword_id);
+"];
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn open_write(path: &Path) -> Result<Connection, CatalogError> {
+    let mut connection = open_writer_connection(path)?;
+    migrate_with(&mut connection, MIGRATIONS)?;
+    configure_writer(&connection)?;
+    connection
+        .set_db_config(NO_CHECKPOINT_ON_CLOSE, false)
+        .map_err(from_sqlite)?;
+    Ok(connection)
+}
+
+fn open_writer_connection(path: &Path) -> Result<Connection, CatalogError> {
+    let connection = Connection::open(path).map_err(from_sqlite)?;
+    // Closing a rejected WAL database must not checkpoint its data into the main file.
+    connection
+        .set_db_config(NO_CHECKPOINT_ON_CLOSE, true)
+        .map_err(from_sqlite)?;
+    Ok(connection)
+}
+
+fn configure_writer(connection: &Connection) -> Result<(), CatalogError> {
+    configure_connection(connection)?;
+    connection
+        .execute_batch("PRAGMA synchronous = NORMAL")
+        .map_err(from_sqlite)
+}
+
+fn enable_wal(connection: &Connection) -> Result<(), CatalogError> {
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .map_err(from_sqlite)?;
+    if mode != "wal" {
+        return Err(CatalogError::Sqlite(format!(
+            "journal mode is {mode}, not wal"
+        )));
+    }
+
+    Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn open_read(path: &Path) -> Result<Connection, CatalogError> {
+    let connection = open_read_only(path)?;
+    check_catalog(&connection, SCHEMA_VERSION, false)?;
+    configure_connection(&connection)?;
+    Ok(connection)
+}
+
+fn open_read_only(path: &Path) -> Result<Connection, CatalogError> {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(from_sqlite)
+}
+
+fn configure_connection(connection: &Connection) -> Result<(), CatalogError> {
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA cache_size = -32768")
+        .map_err(from_sqlite)
+}
+
+pub(super) fn check_catalog(
+    connection: &Connection,
+    supported: i64,
+    writer: bool,
+) -> Result<i64, CatalogError> {
+    let application_id: i64 = connection
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(from_sqlite)?;
+    let version = user_version(connection).map_err(from_sqlite)?;
+    if application_id == APPLICATION_ID {
+        check_version(version, supported, writer)?;
+        return Ok(version);
+    }
+    if writer && application_id == 0 && version == 0 {
+        let empty = connection
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(from_sqlite)?;
+        if empty {
+            return Ok(version);
+        }
+    }
+    Err(CatalogError::NotACatalog)
+}
+
+fn user_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+pub(super) fn checked_probe(
+    reader: &mut Connection,
+    supported: i64,
+) -> Result<(Transaction<'_>, i64), CatalogError> {
+    // Keep the shared lock through the writer's first read and acquisition of
+    // its write lock. In rollback mode this prevents another SQLite connection
+    // from spilling pages and leaving a hot journal between the two checks.
+    let probe = reader
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(from_sqlite)?;
+    let version = check_catalog(&probe, supported, true)?;
+    Ok((probe, version))
+}
+
+pub(super) fn begin_checked<'a>(
+    connection: &'a mut Connection,
+    (probe, from): (Transaction<'_>, i64),
+    to: i64,
+) -> Result<(Transaction<'a>, i64), CatalogError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| migration_failed(from, to, error.to_string()))?;
+    drop(probe);
+    let version = check_catalog(&transaction, to, true)?;
+    Ok((transaction, version))
+}
+
+fn migration_failed(from: i64, to: i64, message: String) -> CatalogError {
+    CatalogError::MigrationFailed { from, to, message }
+}
+
+fn journal_mode(connection: &Connection) -> Result<String, CatalogError> {
+    connection
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(from_sqlite)
+}
+
+fn prepare_wal(
+    path: &Path,
+    probe: (Transaction<'_>, i64),
+    supported: i64,
+) -> Result<(), CatalogError> {
+    // Exclusive locking mode retains the reserved lock when the empty
+    // transaction commits, so WAL activation cannot race another writer.
+    // Use a separate connection to release that lock by closing it afterwards.
+    let mut connection = open_writer_connection(path)?;
+    connection
+        .query_row("PRAGMA locking_mode = EXCLUSIVE", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(from_sqlite)?;
+    let (transaction, _) = begin_checked(&mut connection, probe, supported)?;
+    transaction.commit().map_err(from_sqlite)?;
+    enable_wal(&connection)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn migrate_with(
+    connection: &mut Connection,
+    migrations: &[&str],
+) -> Result<(), CatalogError> {
+    let to = migrations.len() as i64;
+    let path = connection
+        .path()
+        .ok_or_else(|| CatalogError::Sqlite("catalog connection has no file path".into()))?;
+    let path = Path::new(path);
+    let mut reader = open_read_only(path)?;
+    let mut probe = checked_probe(&mut reader, to)?;
+    if journal_mode(&probe.0)? != "wal" {
+        prepare_wal(path, probe, to)?;
+        probe = checked_probe(&mut reader, to)?;
+    }
+
+    let (transaction, from) = begin_checked(connection, probe, to)?;
+    let mode = journal_mode(&transaction)?;
+    if mode != "wal" {
+        return Err(CatalogError::Sqlite(format!(
+            "journal mode is {mode}, not wal"
+        )));
+    }
+    let start =
+        usize::try_from(from).map_err(|error| migration_failed(from, to, error.to_string()))?;
+    let migration_error = |error: rusqlite::Error| migration_failed(from, to, error.to_string());
+    for (index, sql) in migrations.iter().enumerate().skip(start) {
+        transaction.execute_batch(sql).map_err(migration_error)?;
+        let version = index + 1;
+        transaction
+            .execute_batch(&format!("PRAGMA user_version = {version}"))
+            .map_err(migration_error)?;
+    }
+    transaction.commit().map_err(migration_error)
+}

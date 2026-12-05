@@ -1,4 +1,4 @@
-# T452. Catalog: the writer thread and the readers (ADR 0030 K1b) — Blocked: waits for T451
+# T452. Catalog: the writer thread and the readers (ADR 0030 K1b) — Open
 
 - **Why:** ADR 0030 §3.2: one writer thread, readers as needed, WAL. Every later step (K3's index,
   K4's after-write hook) writes through this thread, so a batch must be all or nothing (ADR 0030
@@ -152,3 +152,4 @@
 | 2026-12-05 | Blocked | Added; waits for T451, the cold read and the chain review |
 | 2026-12-05 | Blocked | Cold read: doable with the named files. Fixed: `size: i64` (no `u64` without `fallible_uint`); the empty-text rule only for `Option` fields and list entries, an empty `volume_key` or `file_name` is `InvalidRecord`, `folder` may be empty; `RETURNING id` on the upsert; the spawn error is `Thread`; readers use `unchecked_transaction`; `Writer` holds `Option`s and drops the sender before `join`; `upserted`/`removed` defined; positions over the kept entries; `Debug` on every type; `image` returns missing rows too; statements prepared once per batch (no `prepare_cached`); test 7 made deterministic, tests 9–10 reworded, tests 11–12 added; temporary folders removed after every `Writer` and `Reader` is gone; `schema.rs` added for removing T451's dead-code attributes; Done when by `git status --short` |
 | 2026-12-05 | Blocked: waits for T451 | Chain review (see T451's log): the dead-code attributes of all five items of T451 point 8 removed here |
+| 2026-12-05 | Open | T451 done. The cold read and chain review are recorded above. |

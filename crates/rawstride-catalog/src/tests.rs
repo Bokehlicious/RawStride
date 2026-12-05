@@ -1,0 +1,535 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, ErrorCode, OpenFlags, config::DbConfig, types::Value};
+
+use crate::{
+    CatalogError, SCHEMA_VERSION, check_version, default_path, from_sqlite,
+    schema::{
+        MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
+        open_write,
+    },
+};
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("rawstride-catalog-{name}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.0.join("catalog.sqlite")
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pragma<T: rusqlite::types::FromSql>(connection: &Connection, name: &str) -> T {
+    connection
+        .pragma_query_value(None, name, |row| row.get(0))
+        .unwrap()
+}
+
+fn schema_entry_exists(connection: &Connection, name: &str, kind: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = ?1 AND type = ?2)",
+            [name, kind],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn schema_rows(connection: &Connection) -> Vec<Vec<Value>> {
+    let mut statement = connection
+        .prepare("SELECT * FROM sqlite_schema ORDER BY name")
+        .unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| {
+            (0..columns).map(|column| row.get(column)).collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn make_catalog_with_version(path: &Path, version: i64) {
+    let connection = Connection::open(path).unwrap();
+    connection
+        .execute_batch(&format!(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY);
+             PRAGMA application_id = 0x52535443;
+             PRAGMA user_version = {version};"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn writer_creates_schema_one() {
+    let directory = TestDir::new("new");
+    let path = directory.catalog();
+    let connection = open_write(&path).unwrap();
+    assert!(path.is_file());
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 1);
+    assert_eq!(pragma::<i64>(&connection, "application_id"), 0x52535443);
+    assert_eq!(pragma::<String>(&connection, "journal_mode"), "wal");
+    assert_eq!(pragma::<i64>(&connection, "foreign_keys"), 1);
+    assert_eq!(pragma::<i64>(&connection, "cache_size"), -32768);
+    assert_eq!(pragma::<i64>(&connection, "synchronous"), 1); // NORMAL
+    assert_eq!(pragma::<i64>(&connection, "busy_timeout"), 5000);
+    assert_eq!(pragma::<String>(&connection, "locking_mode"), "normal");
+    let reader = open_read(&path).unwrap();
+    assert_eq!(pragma::<i64>(&reader, "user_version"), 1);
+
+    for table in [
+        "volumes",
+        "roots",
+        "folders",
+        "images",
+        "keywords",
+        "image_keywords",
+        "image_texts",
+    ] {
+        assert!(schema_entry_exists(&connection, table, "table"), "{table}");
+    }
+    for index in [
+        "images_stars",
+        "images_capture_time",
+        "image_keywords_keyword",
+    ] {
+        assert!(schema_entry_exists(&connection, index, "index"), "{index}");
+    }
+}
+
+#[test]
+fn reopening_preserves_the_schema() {
+    let directory = TestDir::new("reopen");
+    let path = directory.catalog();
+    let initial = open_write(&path).unwrap();
+    let before = schema_rows(&initial);
+    let version = pragma::<i64>(&initial, "user_version");
+    drop(initial);
+
+    for open in [open_write, open_read] {
+        let connection = open(&path).unwrap();
+        assert_eq!(schema_rows(&connection), before);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), version);
+        assert_eq!(pragma::<i64>(&connection, "foreign_keys"), 1);
+        assert_eq!(pragma::<i64>(&connection, "cache_size"), -32768);
+        assert_eq!(pragma::<i64>(&connection, "busy_timeout"), 5000);
+    }
+    let reader = open_read(&path).unwrap();
+    assert_eq!(
+        reader
+            .execute("CREATE TABLE t (id INTEGER)", [])
+            .unwrap_err()
+            .sqlite_error_code(),
+        Some(ErrorCode::ReadOnly)
+    );
+}
+
+#[test]
+fn reader_refuses_missing_and_empty_files() {
+    let directory = TestDir::new("missing-empty");
+    let path = directory.catalog();
+    assert!(matches!(open_read(&path), Err(CatalogError::Sqlite(_))));
+    assert!(!path.exists());
+    fs::write(&path, []).unwrap();
+    assert_eq!(open_read(&path).unwrap_err(), CatalogError::NotACatalog);
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+
+    let missing_parent = directory.0.join("absent");
+    assert!(matches!(
+        open_write(&missing_parent.join("catalog.sqlite")),
+        Err(CatalogError::Sqlite(_))
+    ));
+    assert!(!missing_parent.exists());
+}
+
+#[test]
+fn newer_catalog_is_refused_unchanged() {
+    let directory = TestDir::new("newer");
+    let path = directory.catalog();
+    make_catalog_with_version(&path, 2);
+    let before = fs::read(&path).unwrap();
+    for open in [open_write, open_read] {
+        assert_eq!(
+            open(&path).unwrap_err(),
+            CatalogError::NewerSchema {
+                found: 2,
+                supported: 1
+            }
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!directory.0.join("catalog.sqlite-wal").exists());
+    }
+}
+
+#[test]
+fn newer_wal_catalog_is_refused_without_checkpointing() {
+    let directory = TestDir::new("newer-wal");
+    let path = directory.catalog();
+    make_catalog_with_version(&path, 1);
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    connection
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    connection.execute_batch("PRAGMA user_version = 2").unwrap();
+    drop(connection);
+    let before = fs::read(&path).unwrap();
+
+    for open in [open_write, open_read] {
+        assert_eq!(
+            open(&path).unwrap_err(),
+            CatalogError::NewerSchema {
+                found: 2,
+                supported: 1
+            }
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn writer_refuses_a_hot_rollback_journal_without_replaying_it() {
+    let directory = TestDir::new("hot-journal");
+    let source = directory.0.join("source.sqlite");
+    let path = directory.catalog();
+    make_catalog_with_version(&source, 2);
+    let mut connection = Connection::open(&source).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE payload (data BLOB);
+             WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 16)
+             INSERT INTO payload SELECT randomblob(4096) FROM seq;
+             PRAGMA cache_size = 2;",
+        )
+        .unwrap();
+    let before = fs::read(&source).unwrap();
+    let transaction = connection.transaction().unwrap();
+    transaction
+        .execute_batch("PRAGMA user_version = 1; UPDATE payload SET data = zeroblob(4096);")
+        .unwrap();
+    // Copy the spilled database and its journal while the transaction is open.
+    // The copy has the interrupted transaction's files without its live locks.
+    let journal = directory.0.join("catalog.sqlite-journal");
+    fs::copy(&source, &path).unwrap();
+    fs::copy(directory.0.join("source.sqlite-journal"), &journal).unwrap();
+    transaction.rollback().unwrap();
+
+    let main_bytes = fs::read(&path).unwrap();
+    let journal_bytes = fs::read(&journal).unwrap();
+    assert_ne!(main_bytes, before);
+    let reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let recovery_error = reader
+        .pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))
+        .unwrap_err();
+    assert_eq!(
+        recovery_error.sqlite_error().unwrap().extended_code,
+        rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+    );
+    drop(reader);
+    assert_eq!(open_write(&path).unwrap_err(), from_sqlite(recovery_error));
+    assert_eq!(fs::read(&path).unwrap(), main_bytes);
+    assert_eq!(fs::read(&journal).unwrap(), journal_bytes);
+}
+
+#[test]
+fn migration_revalidates_an_empty_database_after_the_write_lock_is_acquired() {
+    let directory = TestDir::new("identity-under-lock");
+    let path = directory.catalog();
+    let mut writer = Connection::open(&path).unwrap();
+    let probe = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(check_catalog(&probe, SCHEMA_VERSION, true), Ok(0));
+    drop(probe);
+
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("CREATE TABLE foreign_table (id INTEGER)")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+
+    assert_eq!(
+        migrate_with(&mut writer, MIGRATIONS),
+        Err(CatalogError::NotACatalog)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(pragma::<i64>(&writer, "application_id"), 0);
+    assert_eq!(pragma::<i64>(&writer, "user_version"), 0);
+}
+
+#[test]
+fn wal_activation_failure_leaves_the_schema_unmigrated() {
+    let directory = TestDir::new("wal-locked");
+    let path = directory.catalog();
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch("PRAGMA user_version = 0").unwrap();
+    let before = fs::read(&path).unwrap();
+
+    // A read transaction prevents the exclusive lock needed to enter WAL mode.
+    let mut read_connection =
+        Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let reader = read_connection.transaction().unwrap();
+    assert_eq!(pragma::<i64>(&reader, "user_version"), 0);
+    let error = open_write(&path).unwrap_err();
+    assert!(matches!(error, CatalogError::Sqlite(_)), "{error:?}");
+    reader.commit().unwrap();
+    drop(read_connection);
+
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(pragma::<String>(&connection, "journal_mode"), "delete");
+    assert!(!schema_entry_exists(&connection, "images", "table"));
+    let writer = open_write(&path).unwrap();
+    assert_eq!(pragma::<String>(&writer, "journal_mode"), "wal");
+    assert_eq!(pragma::<i64>(&writer, "user_version"), SCHEMA_VERSION);
+}
+
+#[test]
+fn read_probe_blocks_rollback_journal_spill_until_the_writer_takes_over() {
+    let directory = TestDir::new("probe-handoff");
+    let path = directory.catalog();
+    let mut writer = Connection::open(&path).unwrap();
+    writer.execute_batch("PRAGMA user_version = 0").unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let probe = checked_probe(&mut reader, SCHEMA_VERSION).unwrap();
+
+    let mut other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("PRAGMA cache_size = 2; PRAGMA busy_timeout = 0;")
+        .unwrap();
+    let pending = other.transaction().unwrap();
+    pending
+        .execute_batch(
+            "CREATE TABLE foreign_table (data BLOB);
+         WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 16)
+         INSERT INTO foreign_table SELECT zeroblob(4096) FROM seq;",
+        )
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        pending.commit().unwrap_err().sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy)
+    );
+
+    let (transaction, version) = begin_checked(&mut writer, probe, SCHEMA_VERSION).unwrap();
+    assert_eq!(version, 0);
+    assert!(!schema_entry_exists(&transaction, "foreign_table", "table"));
+    transaction.rollback().unwrap();
+}
+
+#[test]
+fn writer_retries_an_interrupted_migration_from_the_wal() {
+    let directory = TestDir::new("interrupted-migration");
+    let path = directory.catalog();
+    let source = directory.0.join("source.sqlite");
+    let mut connection = Connection::open(&source).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    connection.execute_batch("PRAGMA cache_size = 2").unwrap();
+    let transaction = connection.transaction().unwrap();
+    transaction.execute_batch(MIGRATIONS[0]).unwrap();
+    transaction
+        .execute_batch(
+            "CREATE TABLE unfinished (data BLOB);
+         WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 16)
+         INSERT INTO unfinished SELECT zeroblob(4096) FROM seq;
+         PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    fs::copy(&source, &path).unwrap();
+    let copied = fs::copy(
+        directory.0.join("source.sqlite-wal"),
+        directory.0.join("catalog.sqlite-wal"),
+    )
+    .unwrap();
+    assert!(copied > 32); // The uncommitted transaction has spilled WAL frames.
+    transaction.rollback().unwrap();
+
+    let writer = open_write(&path).unwrap();
+    assert_eq!(pragma::<i64>(&writer, "user_version"), 1);
+    assert_eq!(pragma::<i64>(&writer, "application_id"), 0x52535443);
+    assert!(schema_entry_exists(&writer, "images", "table"));
+    assert!(!schema_entry_exists(&writer, "unfinished", "table"));
+}
+
+#[test]
+fn nonpositive_catalog_versions_are_refused_unchanged() {
+    let directory = TestDir::new("nonpositive");
+    for version in [0, -5] {
+        let path = directory.0.join(format!("catalog-{version}.sqlite"));
+        make_catalog_with_version(&path, version);
+        let before = fs::read(&path).unwrap();
+        for open in [open_write, open_read] {
+            assert_eq!(open(&path).unwrap_err(), CatalogError::NotACatalog);
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn another_programs_sqlite_file_is_refused_unchanged() {
+    let directory = TestDir::new("foreign");
+    let path = directory.catalog();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    for open in [open_write, open_read] {
+        assert_eq!(open(&path).unwrap_err(), CatalogError::NotACatalog);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn non_sqlite_file_is_reported_as_damaged_and_left_unchanged() {
+    let directory = TestDir::new("damaged");
+    let path = directory.catalog();
+    let before = [b'x'; 4096];
+    fs::write(&path, before).unwrap();
+    for open in [open_write, open_read] {
+        assert!(matches!(open(&path), Err(CatalogError::Damaged(message)) if !message.is_empty()));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn failed_migration_rolls_back_tables_and_header() {
+    let directory = TestDir::new("rollback");
+    let path = directory.catalog();
+    let mut connection = Connection::open(&path).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    let before = fs::read(&path).unwrap();
+    let migrations = [MIGRATIONS[0], "INVALID SQL"];
+    assert!(matches!(
+        migrate_with(&mut connection, &migrations),
+        Err(CatalogError::MigrationFailed { from: 0, to: 2, message }) if !message.is_empty()
+    ));
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 0);
+    assert_eq!(pragma::<i64>(&connection, "application_id"), 0);
+    assert!(!schema_entry_exists(&connection, "volumes", "table"));
+    drop(connection);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn older_catalog_runs_only_missing_migrations() {
+    let directory = TestDir::new("upgrade");
+    let path = directory.catalog();
+    let mut connection = open_write(&path).unwrap();
+    let migrations = [
+        MIGRATIONS[0],
+        "CREATE TABLE additional (id INTEGER PRIMARY KEY)",
+    ];
+    migrate_with(&mut connection, &migrations).unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert!(schema_entry_exists(&connection, "additional", "table"));
+}
+
+#[test]
+fn version_check_distinguishes_older_current_newer_and_invalid() {
+    assert_eq!(
+        check_version(1, 2, false),
+        Err(CatalogError::OlderSchema {
+            found: 1,
+            supported: 2
+        })
+    );
+    assert_eq!(check_version(1, 2, true), Ok(()));
+    for writer in [false, true] {
+        assert_eq!(
+            check_version(3, 2, writer),
+            Err(CatalogError::NewerSchema {
+                found: 3,
+                supported: 2
+            })
+        );
+        assert_eq!(check_version(0, 2, writer), Err(CatalogError::NotACatalog));
+        assert_eq!(check_version(-5, 2, writer), Err(CatalogError::NotACatalog));
+        assert_eq!(check_version(2, 2, writer), Ok(()));
+    }
+}
+
+#[test]
+fn schema_checks_values_and_preserves_null_metadata() {
+    let directory = TestDir::new("constraints");
+    let connection = open_write(&directory.catalog()).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO volumes (id, volume_key) VALUES (1, 'test-volume');
+             INSERT INTO folders (id, volume_id, path) VALUES (1, 1, 'photos');
+             INSERT INTO images (id, folder_id, file_name, size, mtime)
+                 VALUES (1, 1, 'image.jpg', 10, 0);",
+        )
+        .unwrap();
+
+    for statement in [
+        "UPDATE images SET stars = 6 WHERE id = 1",
+        "UPDATE images SET stars = 0 WHERE id = 1",
+        "UPDATE images SET latitude = 91 WHERE id = 1",
+        "INSERT INTO image_texts VALUES (1, 'city', 0, 'test city')",
+    ] {
+        let error = connection.execute(statement, []).unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::ConstraintViolation)
+        );
+    }
+
+    let values = connection
+        .query_row(
+            "SELECT file_type, stars, label, capture_time, camera, lens, focal_length,
+                    aperture, exposure_time, iso, title, headline, description,
+                    copyright_notice, city, country, location, latitude, longitude
+             FROM images WHERE id = 1",
+            [],
+            |row| {
+                (0..19)
+                    .map(|column| row.get::<_, Value>(column))
+                    .collect::<Result<Vec<_>, _>>()
+            },
+        )
+        .unwrap();
+    assert_eq!(values, vec![Value::Null; 19]);
+}
+
+#[test]
+fn default_path_is_in_the_rawstride_folder_of_local_app_data() {
+    match std::env::var_os("LOCALAPPDATA").filter(|data| !data.is_empty()) {
+        Some(data) => assert_eq!(
+            default_path(),
+            Some(PathBuf::from(data).join("RawStride").join("catalog.sqlite"))
+        ),
+        None => assert_eq!(default_path(), None),
+    }
+}

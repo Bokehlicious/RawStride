@@ -31,6 +31,7 @@ rawstride-resample = { path = "crates/rawstride-resample" }
 # eframe/egui 0.37.0, pinned exactly; features as approved (GUI_REQUIREMENTS §6, ADR 0009 §6.1).
 egui = { version = "=0.37.0", default-features = false }
 eframe = { version = "=0.37.0", default-features = false, features = ["glow", "accesskit", "default_fonts", "clipboard"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

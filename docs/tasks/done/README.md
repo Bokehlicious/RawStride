@@ -457,3 +457,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T448](T448-a-shorter-ignored-run.md) | A shorter ignored run: no timings, no Recycle Bin, an optimised test profile |
 | [T449](T449-marks-wait-with-camera-brightness.md) | The clipping marks and the focus point come late with the camera's brightness on (no fault: accepted as decided) |
 | [T450](T450-a-short-wait-for-a-locked-file.md) | A short wait before a locked file is refused |
+| [T451](T451-catalog-schema-and-migrations.md) | Catalog: the dependency, the schema and the migrations (ADR 0030 K1a) |

@@ -14,3 +14,4 @@ workspace = true
 
 [dependencies]
 rawstride-core.workspace = true
+rusqlite.workspace = true
