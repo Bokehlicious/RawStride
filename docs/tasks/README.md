@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T450](T450-a-short-wait-for-a-locked-file.md) | A short wait before a locked file is refused | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

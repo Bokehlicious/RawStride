@@ -801,6 +801,35 @@ fn edits_to_a_jpeg_held_open_by_another_program_are_locked() {
     s.remove();
 }
 
+#[test]
+#[cfg(windows)]
+fn a_jpeg_rating_is_written_after_the_read_handle_is_released() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+
+    let mut et = exiftool();
+    let s = Scratch::new("lock-released");
+    let file = s.jpeg();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_WRITE)
+        .open(&file)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+
+    let three_red = rating(Some(3), Some("Red"));
+    let result = s.rate(&mut et, &file, &three_red);
+    release.join().unwrap();
+
+    assert_report(result, written(&file));
+    assert_eq!(read_rating(&mut et, &file), Some(three_red));
+    s.assert_clean();
+    s.remove();
+}
+
 /// Keywords `sol` and `hav` in a JPEG; an `Entries` edit that adds `vinter` and removes `sol` is
 /// applied to the file's own keywords: `hav` is kept and `vinter` appended (ADR 0017 U12d-Q1).
 #[test]

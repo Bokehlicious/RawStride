@@ -3,6 +3,7 @@
 //!
 //! - [`can_write`] checks that a file may be written: not read-only, not on a read-only volume,
 //!   not locked by another program, and enough free space on its volume (§9.1 point 2).
+//!   It retries a locked file for about a second before refusing it (T450).
 //! - [`flush`] flushes a written copy (§9.3 point 5); [`set_modified`] sets a modification time,
 //!   used by [`replace`] (§9.4).
 //! - [`replace`] swaps the verified copy in for the original with `ReplaceFileW`, keeping the
@@ -12,16 +13,19 @@
 //! - [`temp_name`] makes the `.pwtmp-…`/`.pwbak-…` names next to the original.
 //!
 //! The Windows calls are behind `#[cfg(windows)]`; on other platforms those functions return
-//! [`Error::Unsupported`]. Nothing uses this module until the safe write transaction (T86).
+//! [`Error::Unsupported`].
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{Error, Result};
+
+const LOCK_TRIES: usize = 10;
+const LOCK_PAUSE: Duration = Duration::from_millis(100);
 
 /// Why a file may not be written (§9.1 point 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,8 +194,22 @@ pub(crate) fn is_locked(_path: &Path) -> Result<bool> {
     Err(unsupported("is_locked"))
 }
 
+/// Checks for a lock up to `tries` times, waiting `pause` between attempts.
+fn wait_while_locked(path: &Path, tries: usize, pause: Duration) -> Result<bool> {
+    for attempt in 0..tries {
+        if attempt > 0 {
+            std::thread::sleep(pause);
+        }
+        if !is_locked(path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether `original` may be written (§9.1 point 2): not read-only, not on a read-only volume,
 /// not locked, and its volume has at least the file size + 10 % + `extra_bytes` free.
+/// A locked file is checked again for about a second before it is refused (T450).
 pub(crate) fn can_write(original: &Path, extra_bytes: u64) -> std::result::Result<(), Refusal> {
     let refusal = |e: Error| Refusal::Error(e.to_string());
     let metadata = std::fs::metadata(original).map_err(|e| refusal(Error::Io(e)))?;
@@ -201,7 +219,7 @@ pub(crate) fn can_write(original: &Path, extra_bytes: u64) -> std::result::Resul
     if is_read_only_volume(original).map_err(refusal)? {
         return Err(Refusal::ReadOnlyVolume);
     }
-    if is_locked(original).map_err(refusal)? {
+    if wait_while_locked(original, LOCK_TRIES, LOCK_PAUSE).map_err(refusal)? {
         return Err(Refusal::Locked);
     }
     let size = metadata.len();
@@ -518,6 +536,52 @@ mod tests {
     fn is_locked_of_a_missing_file_is_an_error() {
         let folder = TempFolder::new("locked-missing");
         assert!(is_locked(&folder.0.join("missing.jpg")).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wait_while_locked_accepts_a_file_after_its_release() {
+        let folder = TempFolder::new("lock-released");
+        let file = folder.file("a.jpg", b"jpeg");
+        let held = open_exclusive(&file);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+
+        let result = wait_while_locked(&file, 10, Duration::from_millis(100));
+        release.join().unwrap();
+
+        assert!(!result.unwrap());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wait_while_locked_refuses_after_the_pause_between_each_try() {
+        let folder = TempFolder::new("lock-held");
+        let file = folder.file("a.jpg", b"jpeg");
+        let held = open_exclusive(&file);
+
+        let start = std::time::Instant::now();
+        let result = wait_while_locked(&file, 3, Duration::from_millis(50));
+        let elapsed = start.elapsed();
+        drop(held);
+
+        assert!(result.unwrap());
+        assert!(elapsed >= Duration::from_millis(100));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wait_while_locked_returns_a_missing_file_error_without_a_pause() {
+        let folder = TempFolder::new("lock-wait-missing");
+        let pause = Duration::from_secs(2);
+        let start = std::time::Instant::now();
+
+        let result = wait_while_locked(&folder.0.join("missing.jpg"), 3, pause);
+
+        assert!(start.elapsed() < pause);
+        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound));
     }
 
     #[test]
