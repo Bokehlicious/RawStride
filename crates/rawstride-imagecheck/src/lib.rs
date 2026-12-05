@@ -1,7 +1,7 @@
 //! The real image check of the safe metadata write (ADR 0007 I9d, T90).
 //!
 //! `rawstride-metadata`'s safe write transaction (ADR 0007 §9, T86) calls an
-//! [`ImageCheck`](rawstride_metadata::safe_write::ImageCheck) given by the caller, because
+//! [`ImageCheck`] given by the caller, because
 //! `rawstride-metadata` must not depend on `rawstride-raw` or LibRaw. This crate has both and implements the
 //! check with [`RawImageCheck`]:
 //!

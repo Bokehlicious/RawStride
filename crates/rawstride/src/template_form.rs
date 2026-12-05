@@ -562,7 +562,7 @@ fn finish_template(
 /// not read-only, and the shown structure lists that are not read-only) that have a value, each a
 /// checked field, `add` empty:
 ///
-/// - a field's value from its text ([`EditorForm::window_template_values`]): what was read from
+/// - a field's value from its text (`EditorForm::window_template_values`): what was read from
 ///   the image and left unchanged escaped, what was typed or pasted as it stands; Copyrighted
 ///   gives `True` when ticked and nothing when not;
 /// - the shown contact fields with a value give one Creator's Contact Info structure of only

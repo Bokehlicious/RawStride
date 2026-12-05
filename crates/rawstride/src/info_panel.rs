@@ -119,7 +119,7 @@ const FULL_NAME_TOOLTIPS: &[&str] = &[
 /// The name of a property or structure field (owner, 2026-11-12; T117):
 /// - `Sv`: the Swedish name of D11 for the properties and fields in its list, otherwise IPTC's
 ///   name from the property table;
-/// - `En`: the name of [`EN_LABELS`] for the properties and fields in its list, otherwise IPTC's
+/// - `En`: the name of `EN_LABELS` for the properties and fields in its list, otherwise IPTC's
 ///   name from the property table;
 /// - IPTC's name is the `name` of the property, or of the field in its structure; an unknown id is
 ///   its own name.

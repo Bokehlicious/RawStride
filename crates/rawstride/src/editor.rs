@@ -396,7 +396,7 @@ impl EditorField {
     }
 
     /// The tooltip of the field's name: the full IPTC name when the name leaves part of it out
-    /// (the legacy properties and the contact fields; [`property_tooltip`], T117).
+    /// (the legacy properties and the contact fields; `property_tooltip`, T117).
     pub fn tooltip(self) -> Option<String> {
         property_tooltip(self.struct_field().unwrap_or(self.property()))
     }
@@ -1330,7 +1330,7 @@ struct BatchLists {
 impl BatchEdits {
     /// How many fields were changed: given a value, emptied, or emptied on this image only; each
     /// changed structure list counts as one field (U11a-Q5, U11b-Q5), and so does each list
-    /// field's [`ListChange`] (U12d, T180).
+    /// field's `ListChange` (U12d, T180).
     pub fn field_count(&self) -> usize {
         let lists = self.lists();
         self.changed.len()
@@ -1637,7 +1637,7 @@ impl EditorForm {
     /// changed text is wrong; [`EditorForm::edits`] then writes nothing: an Artwork or Object's
     /// Date Created that is not an IPTC date gets the error of the form's Date Created (U11c-Q4,
     /// T143); a text, list or Lang Alt sub-field with an unknown variable or a brace that is not
-    /// closed gets [`variable_error_text`] (U13-Q9, T289). `None` for a right or unchanged text, a
+    /// closed gets `variable_error_text` (U13-Q9, T289). `None` for a right or unchanged text, a
     /// choice, a read-only list or an entry that does not exist.
     pub fn list_error(&self, list: &str, entry: usize, field: &str) -> Option<String> {
         if self.list_read_only(list).is_some() {
@@ -3314,6 +3314,13 @@ pub enum EditorText {
     ThisImageOnly,
     /// The button that writes the edits to every marked image (U12c-Q2, T126).
     ApplyToMarked { images: usize },
+    /// The tooltip on "Apply to {n} Marked" while a field has an error: correct it first; the
+    /// fields and structure lists (XMP ids of [`EditorForm::ALL_LISTS`]) that have an error, in
+    /// form order, as [`EditorText::NotSaved`].
+    ApplyToMarkedError {
+        fields: Vec<EditorField>,
+        lists: Vec<&'static str>,
+    },
     /// The title of the confirmation of "Apply to All Marked" (U12c-Q4, T126).
     ApplyTitle,
     /// The confirmation's question: `fields` changed fields to `images` images.
@@ -3541,6 +3548,13 @@ pub fn editor_text(text: &EditorText) -> String {
         }
         EditorText::ThisImageOnly => "OK and Save write this image only.".to_string(),
         EditorText::ApplyToMarked { images } => format!("Apply to {images} Marked"),
+        EditorText::ApplyToMarkedError { fields, lists } => {
+            if fields.len() + lists.len() == 1 {
+                format!("Correct the error in {} first.", item_names(fields, lists))
+            } else {
+                format!("Correct the errors in {} first.", item_names(fields, lists))
+            }
+        }
         EditorText::ApplyTitle => "Apply to All Marked".to_string(),
         EditorText::ApplyQuestion { fields, images } => match (*fields == 1, *images == 1) {
             (true, true) => "Write 1 changed field to 1 image?".to_string(),
@@ -8779,6 +8793,46 @@ mod tests {
         assert_eq!(
             editor_text(&neither),
             "Nothing was saved. Correct the errors in the form."
+        );
+    }
+
+    #[test]
+    fn the_apply_to_marked_error_texts() {
+        let one_field = EditorText::ApplyToMarkedError {
+            fields: vec![EditorField::DateCreated],
+            lists: Vec::new(),
+        };
+        assert_eq!(
+            editor_text(&one_field),
+            format!(
+                "Correct the error in {} first.",
+                EditorField::DateCreated.label()
+            )
+        );
+        // "Date Created" by name (issue #2).
+        assert_eq!(
+            editor_text(&one_field),
+            "Correct the error in Date Created first."
+        );
+        let one_list = EditorText::ApplyToMarkedError {
+            fields: Vec::new(),
+            lists: vec![ARTWORK_LIST],
+        };
+        assert_eq!(
+            editor_text(&one_list),
+            "Correct the error in Artwork or Object in the Image first."
+        );
+        // The Artwork list sits after Person Shown, before Date Created.
+        let both = EditorText::ApplyToMarkedError {
+            fields: vec![EditorField::DateCreated],
+            lists: vec![ARTWORK_LIST],
+        };
+        assert_eq!(
+            editor_text(&both),
+            format!(
+                "Correct the errors in Artwork or Object in the Image, {} first.",
+                EditorField::DateCreated.label()
+            )
         );
     }
 

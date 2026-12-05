@@ -283,7 +283,7 @@ pub fn srgb_encode(l: f64) -> f64 {
     }
 }
 
-/// The inverse of [`srgb_encode`], encoded → linear.
+/// The inverse of `srgb_encode`, encoded → linear.
 pub fn srgb_decode(v: f64) -> f64 {
     if v <= 0.003_130_8 * 12.92 {
         v / 12.92
@@ -343,7 +343,7 @@ impl ToeCurve {
         ToeCurve::new(0.45, 4.5)
     }
 
-    /// Linear → encoded (used by the tests only, as [`srgb_encode`]).
+    /// Linear → encoded (used by the tests only, as `srgb_encode`).
     #[cfg(test)]
     pub fn encode(&self, l: f64) -> f64 {
         if l < self.toe {
@@ -353,7 +353,7 @@ impl ToeCurve {
         }
     }
 
-    /// Encoded → linear (the inverse of [`encode`](Self::encode)).
+    /// Encoded → linear (the inverse of `encode`).
     pub fn decode(&self, v: f64) -> f64 {
         if v < self.toe * self.slope {
             v / self.slope

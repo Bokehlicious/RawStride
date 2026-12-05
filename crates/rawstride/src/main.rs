@@ -6455,9 +6455,27 @@ impl Loupe {
                 },
             capture_progress,
         );
-        let apply_tooltip = capture_progress
-            .is_some()
-            .then(|| capture_summary_text(CaptureSummaryText::WaitForWrites));
+        // "Apply to {n} Marked" is greyed out for other reasons too (a write runs, nothing would
+        // be written); the tooltip for that names nothing. When a field has an error it names
+        // the fields and structure lists to correct first (issue #2).
+        let apply_tooltip = if capture_progress.is_some() {
+            Some(capture_summary_text(CaptureSummaryText::WaitForWrites).to_string())
+        } else {
+            match &window.body {
+                WindowBody::Form(state) => match state.form.edits() {
+                    Err(errors) => {
+                        let fields = errors.iter().map(|(field, _)| *field).collect();
+                        let lists = state.form.lists_with_errors();
+                        Some(editor_text(&EditorText::ApplyToMarkedError {
+                            fields,
+                            lists,
+                        }))
+                    }
+                    Ok(_) => None,
+                },
+                WindowBody::Loading | WindowBody::ReadError(_) => None,
+            }
+        };
         let mut apply = false;
         let mut apply_answer = None;
         // No move while the read, a write or the template thread runs, nor at the first or last

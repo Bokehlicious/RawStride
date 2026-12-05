@@ -216,7 +216,7 @@ impl FolderWatcher {
 
 impl Drop for FolderWatcher {
     /// Ends every watch and the thread, and returns when the thread has closed every handle (at
-    /// most [`DROP_WAIT`]). A helper thread still opening a folder is not waited for.
+    /// most `DROP_WAIT`). A helper thread still opening a folder is not waited for.
     fn drop(&mut self) {
         if let Some(running) = self.running.take() {
             running.stop(DROP_WAIT);
