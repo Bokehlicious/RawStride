@@ -885,6 +885,22 @@ little, since the preview has no menu bar and the contact sheet does not use the
 taken up with Exposure and Channel in the right-click menu (backlog), which was not decided at
 the hand check.
 
+**The preview's commands leave the menu bar (owner, 2026-12-05, the backlog item "Exposure and
+Channel in the preview's right-click menu"; T445):** the menu bar is never drawn where the preview's
+commands act (ADR 0017 U3-Q1), so they were always greyed there. Every command that acts only in
+the preview (`Where::Loupe`) is therefore taken out of the menu bar: from the View menu, and RAW ↔
+JPEG from the Image menu. They are in the image's right-click menu in the preview and on both sides
+of the compare, in the submenu **View**, in this order, each group set off by a separator: Fit,
+Fit ↔ 100%, Zoom In, Zoom Out, Zoom at Pointer; Show Clipped Highlights, Show Deep Shadows, Show
+Focus Marking, Show Focus Point, Show Crop; Show Fine Details, Show Sharpening, Show Shadows, the
+submenus Exposure, White Balance (with the presets and Pick Gray) and Channel, Reset Adjustments;
+Compare, Hold Current Image, Swap Images, Above and Below, Lock Zoom and Position; Show Export,
+RAW ↔ JPEG. White Balance moves from the right-click menu's top level into View. The keys, check
+marks and greying are unchanged, and every command keeps its key in the key map. The menu bar's
+View menu keeps the commands that act in the contact sheet or in both views; the contact sheet's
+right-click menu is unchanged; U3-Q1 stays. This replaces "in the View menu" for W9-Q8 (Show Focus
+Point) and W10-Q4 (Show Crop) and for Exposure, White Balance and Channel above.
+
 `latency.ps1` (owner, 2026-11-28, release build of 5726305, `s6\a1`, at fit, 13 steps × 2.5 s,
 steps 2–13 compared, as for the baseline before T348): every step seen and settled at its first
 change. The next image's first change, median (range), **6.05 ms (5.5–8.8) with every adjustment

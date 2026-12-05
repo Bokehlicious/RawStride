@@ -43,18 +43,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   640 × 428 area (one ILCE-1 file of the owner's, mode Multi, has 6). W9a draws only
   `FocusLocation`. Open before any task: how the 640 × 428 area maps onto a 3:2 image, and
   whether the points add anything to the frame; test files with more such points.
-- **Exposure and Channel in the preview's right-click menu** (owner, 2026-11-28, at T351; ADR
-  0027 §4.6 "Where the menu is reached"): the preview has no menu bar (ADR 0017 U3-Q1), so the
-  View menu's submenus Exposure and Channel cannot be reached where they act; every item has a
-  key, so only White Balance went into the right-click menu (T351). Not decided at W6's hand
-  check (2026-11-28), where the owner also saw that the View menu's White Balance submenu does
-  little: the preview has no menu bar and the contact sheet does not use the balance. One
-  question for the three submenus: leave the menus as they are, grey the submenus in the View
-  menu when no preview is open, or take them out of the View menu. **The same for every View
-  menu item that acts only in the preview** (owner, 2026-11-29, W9a's hand check): Show Focus
-  Point (Shift+E) is greyed in the contact sheet, as Show Focus Marking (E) and Show Clipped
-  Highlights (J) are, so the menu cannot turn it on anywhere; the menu itself is right (the item,
-  its key and its place). Not decided; to be answered together with the submenus.
 - **The camera's brightness worked out from the embedded JPEG** (W5's hand check, 2026-11-26;
   ADR 0027 §4.4): the file's own value (DNG `BaselineExposure`, the Fujifilm value) exists only
   in some formats and matches the camera's JPEG only roughly. An offset worked out by comparing

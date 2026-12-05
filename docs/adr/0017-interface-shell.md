@@ -126,6 +126,10 @@ Workflow: contact sheet → preview → metadata, all from the keyboard.
   it (import, settings, ratings, labels, filter, RAW/JPEG mode, metadata). **The menus are named and
   ordered from RawStride's own commands in U1**, not after another program's menu bar (clean-room.md;
   owner, 2026-11-13, review finding 21).
+  **Changed by the owner (2026-12-05, ADR 0027 §4.6, T445):** the commands that act only in the
+  preview are not in the menu bar, since the preview draws none (U3-Q1); they are in the preview's
+  right-click menu ▸ View (ADR 0019 §2.9), with their keys. This replaces "in the View menu" for
+  them in U6-Q12, U7b-Q5 and U9, and RAW ↔ JPEG leaves the Image menu.
 - **Command bar** with the controls used while culling: import, **open folder** (new: Ctrl+O, which
   ADR 0009 §3.3 reserved, with the folder dialog `rfd` already used), the filter of ADR 0014
   (shown/selected, stars, labels) and thumbnail size. **Sort order** is new function and comes in

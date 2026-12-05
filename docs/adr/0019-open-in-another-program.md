@@ -125,6 +125,14 @@
   and "Delete Rejected Images", which act on the folder or the view, not on the images clicked.
   **Added by the owner (2026-12-04, ADR 0027 W10, T436):** the preview and both sides of the
   compare also offer **View ▸ Show Crop**, with a check mark that follows the shared setting.
+  **Changed by the owner (2026-12-05, ADR 0027 §4.6, T445):** in the preview and on both sides of
+  the compare, the submenu **View** holds every command that acts only in the preview, which the
+  menu bar no longer has (zoom, the marks, the adjustments with Exposure, White Balance and Channel,
+  the compare, Show Export, RAW ↔ JPEG; the order is in ADR 0027 §4.6). White Balance is no longer
+  an entry of its own: the preview's menu ends Metadata…, Apply Template, a separator, View, a
+  separator, Delete to Recycle Bin. The contact sheet's right-click menu is unchanged. Since these
+  items are not in the menu bar, E-Q18's "drawn from the same entries" holds for them through one
+  table shared by the key map and the menu (`menu_items()`), not through the menu bar.
 - **How it looks** (E-Q18): the same texts as the menu bar, each command's key shown on the right
   and greyed by the same rules (a missing program, no current image, Move to Picked while the
   setting is off). The menu is drawn from the same entries as the menu bar, so the two cannot
