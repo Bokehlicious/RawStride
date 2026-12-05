@@ -60,7 +60,7 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
 | ![The loupe: one image at fit size with clipping shown, the filmstrip below and zoom and histogram on the right](docs/images/loupe.jpg) | ![The metadata window over the contact sheet, showing the IPTC Content fields](docs/images/metadata.jpg) |
 
 **Cameras:** the goal is most cameras, through LibRaw. Development and testing use Sony (ARW),
-Panasonic (RW2), Fujifilm (RAF) and DNG files.
+Panasonic (RW2), Fujifilm (RAF), Olympus/OM System (ORF), Canon (CR2) and DNG files.
 
 **Files named `.pwtmp-` or `.pwbak-`:** when RawStride writes metadata into a file, it first
 writes and checks a temporary copy (`<name>.pwtmp-<hex>.<ext>`), then puts the copy in the
