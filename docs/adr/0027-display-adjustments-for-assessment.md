@@ -15,7 +15,8 @@ questions (§4.5) were answered on 2026-11-26 and W6's W6-Q1–W6-Q8 on 2026-11-
 W7-Q1–W7-Q10 answered by the owner on 2026-11-28, all as proposed (§4.7); W7 hand-checked and
 approved by the owner on 2026-11-28 with no change (§4.7). **Amended by the owner on 2026-12-04:**
 a new step W10, an image editor's crop shown on the image (§3.10); W10-Q1–W10-Q10 answered, all
-as proposed (§4.9).
+as proposed (§4.9). W11's questions (the camera's brightness from the embedded JPEG) proposed on
+2026-12-05 and not yet answered (§4.10).
 - Date: 2026-11-18
 - Related:
   - ADR 0006 §2 (decode settings identical everywhere; the view already uses PPG instead of its
@@ -1079,6 +1080,43 @@ assigned. The preview keeps its layout without a menu bar (ADR 0017 U3-Q1).
 with a tolerance of 1e-9, as ordinary floating-point numbers, so a rounding in the editor's file
 is not an error. A value, a right edge or a bottom edge may lie up to 1e-9 outside 0–1; a width or
 height of 1e-9 or less counts as 0; a rectangle within 1e-9 of `{ 0, 0, 1, 1 }` is no crop.
+
+### 4.10 W11's questions: the camera's brightness from the embedded JPEG (proposed 2026-12-05, not yet answered)
+
+From `backlog.md` (W5's hand check, 2026-11-26, §4.4): the camera's brightness (§3.4, A-Q12,
+Shift+B) uses the file's own value, which only DNG and RAF carry and which matches the camera's
+JPEG only roughly. W11 would work the value out by comparing the embedded JPEG with the RAW data,
+so it serves every RAW format with an embedded JPEG (ARW and RW2 included). It changes only how the
+shown image is made: batch and import do not apply, nothing is written (so no write can fail
+halfway), and the user types no value (the manual steps are unchanged, W5-Q2).
+
+What the code says (reviewer, 2026-12-05, code read):
+
+- The camera's brightness is a value per image read when the file is opened (`camera_ev` in
+  `state.rs`, `camera_exposure`: DNG `BaselineExposure` and the Fujifilm value through LibRaw),
+  applied with its sign turned and not rounded (T338); a file without one gets 0 and the mark
+  "Camera EV: none".
+- The RAW statistics (`RawStatistics`, `pwlr.cpp`) are a 256-bin histogram per channel **in the
+  camera's own colours** after its white balance, before LibRaw's colour matrix, on an sRGB-like
+  curve with the white level as the top bin. The rendered view is LibRaw's sRGB output
+  (`output_color = 1`) on LibRaw's default curve, which `pwlr.cpp` does not set [T: the BT.709
+  curve or sRGB's]. The two histograms are therefore close but not on the same scale.
+- The embedded JPEG's histogram already exists (`jpeg_statistics`, `native.rs`), made from its
+  full decode in JPEG mode only. The decoder also decodes at half size (`Scale::Half`) [T: whether
+  libjpeg's 1/4 and 1/8 are offered too]. The size of the embedded JPEG in the owner's ARW, RW2, RAF
+  and DNG files, and whether any has black borders, is not checked [T].
+- The RAW statistics cost 169–218 ms on the owner's 61 Mpix ARW files and 86–91 ms on the RAF
+  (T331); with "Auto exposure at start" on (the default) they are made at the open anyway.
+
+| # | Question | Proposal |
+|---|---|---|
+| W11-Q1 | What is compared | **The middle tones:** the median of the green channel (which carries most of the brightness) in the embedded JPEG and in the RAW data, both taken back to linear light; the offset is the base-2 logarithm of their ratio, so the RAW view's median lands on the JPEG's. Not the highlights: the camera's tone curve compresses them, and the auto rule (A-Q11) already places them. The match is exact only at the median; brighter and darker tones still differ by the JPEG's own curve (accepted, as at W5's hand check). A JPEG made with an in-camera style (black and white, a contrast or dynamic-range setting) is matched as it is: it is the camera's JPEG the view is compared with |
+| W11-Q2 | Which RAW side | **The RAW statistics** (no extra render; made at the open as for auto exposure, W5-Q4). The alternative is a half-size render at 0 EV (same colours and curve as the view, more exact, but a render of about 0.3 s for 61 Mpix before the first view). The first task works out both on the owner's files (ARW, RW2, RAF, DNG); if they differ by more than **1/6 EV** (half a manual step) on any file, the owner chooses before the next task |
+| W11-Q3 | How it relates to the file's value | **One mode, one key (Shift+B), as today:** the value from the embedded JPEG is used for every RAW file that gives one; the file's own value (DNG, RAF) only when the JPEG gives none (W11-Q4). The mark is unchanged ("+0.7 EV camera"); the hover text names the source ("worked out from the embedded JPEG" or "the file's value"). Alternative: a mode of its own beside the file's value (a fourth exposure mode and a new key), not proposed. Applied exactly, limited to −2 to +3 EV with the file's value in the hover text when limited (W5-Q5); the manual steps are added on top; it and auto exposure still exclude each other |
+| W11-Q4 | When there is no usable value | **No value** from the JPEG when: the file has no embedded JPEG, or only one smaller than 640 px on its long side (a thumbnail); the JPEG cannot be decoded; the RAW statistics are missing; or either median lies in the darkest or brightest 1/32 of the range (bin below 8 or above 247), where the curves are too flat to read. Then the file's value if it has one, else "Camera EV: none" as today; the hover text says why in one sentence. An embedded JPEG with black borders: if the first task finds one in the owner's files, only its image area is counted; otherwise it is left as a known limit. Nothing is shown as an error: the view stays at 0 EV plus the manual steps |
+| W11-Q5 | When it is worked out, and the cost | **At the open, only while the mode is on**, for the current image and the prefetched neighbours, kept per image as `camera_ev` is now. The JPEG is decoded at the smallest scale the decoder gives that keeps at least 640 px on the long side. As for auto exposure (W5-Q4), a jump or a new folder **waits for the value** before the first view, so the brightness never changes after it (V2). The first task times it on the owner's 61 Mpix files; if it adds more than **50 ms** to the open with the statistics already made, the owner decides |
+| W11-Q6 | Compare, JPEG mode, other files | The compare: each side its own value (W5-Q3). JPEG mode and JPEG or TIFF files: paused as today (A-Q9). Switching between RAW and JPEG mode with the mode on is the hand check's main test: the middle tones should look alike |
+| W11-Q7 | Steps and place in the plan | **W11, two tasks in a chain:** (a) the view core: the rule as a plain, tested function in `exposure.rs`, the reduced JPEG decode and the fallback in `native.rs` and `state.rs`, the comparison of W11-Q2 and the timing of W11-Q5 on the owner's files; (b) the shell: the hover texts (`preview_text.rs`) and the glossary if a term is new. Then the owner's hand check and `latency.ps1` with the mode on. The owner places it in the step plan; proposed after the step now under way, since it is small |
 
 ## 5. Steps
 

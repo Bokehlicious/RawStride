@@ -48,7 +48,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   in some formats and matches the camera's JPEG only roughly. An offset worked out by comparing
   the embedded JPEG's histogram with the RAW view's would serve every format (ARW and RW2
   included). A new design with its own questions (which part of the histogram, the JPEG's tone
-  curve, the cost per image); an ADR question before any task.
+  curve, the cost per image); an ADR question before any task. **Questions written** as W11-Q1–Q7
+  in ADR 0027 §4.10 (2026-12-05), waiting for the owner's answers.
 - **The auto exposure rule's target** (W5's hand check, 2026-11-26; ADR 0027 §3.4, §4.4): the
   owner may want the auto-exposed view a little brighter than the 99.9th percentile 1/3 EV
   below clipping; to be tuned after T338–T340, when the owner has used auto exposure at start
