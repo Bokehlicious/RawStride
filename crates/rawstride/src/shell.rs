@@ -166,7 +166,7 @@ pub const DEFAULT_RIGHT_WIDTH: u32 = 300;
 pub const COLLAPSED_WIDTH: f32 = 28.0;
 
 /// The widths a side column may have in a window `window_width` points wide: at least
-/// [`MIN_COLUMN_WIDTH`], at most [`MAX_COLUMN_SHARE`] of the window, but never a range below the
+/// `MIN_COLUMN_WIDTH`, at most `MAX_COLUMN_SHARE` of the window, but never a range below the
 /// minimum (a window narrower than two minimum columns keeps the minimum).
 pub fn column_width_range(window_width: f32) -> (f32, f32) {
     let max = if window_width.is_finite() {
@@ -195,10 +195,10 @@ pub const KEY_ACTION_WIDTH_DEFAULT: f32 = 220.0;
 pub const KEY_ACTION_WIDTH_MIN: f32 = 120.0;
 
 /// The Action column's width on the page Keyboard Shortcuts (ADR 0017 U8-Q15, T286): `width`
-/// clamped between [`KEY_ACTION_WIDTH_MIN`] and the room the two key columns leave on a page
+/// clamped between `KEY_ACTION_WIDTH_MIN` and the room the two key columns leave on a page
 /// `page_width` points wide (`page_width − keys_width`). The minimum wins when the page is too
 /// narrow (the page then scrolls sideways); a `width` that is not finite gives
-/// [`KEY_ACTION_WIDTH_DEFAULT`] before clamping.
+/// `KEY_ACTION_WIDTH_DEFAULT` before clamping.
 pub fn key_action_width(width: f32, page_width: f32, keys_width: f32) -> f32 {
     let width = if width.is_finite() {
         width
@@ -220,7 +220,7 @@ pub const LABEL_VALUE_MIN_WIDTH: f32 = 240.0;
 
 /// The width of the labels beside their values in a column `column_width` points wide (ADR 0017
 /// U19-Q7, T397): the widest label, at most 40 % of the column; `None` when the column is narrower
-/// than [`LABEL_VALUE_MIN_WIDTH`], where each label stands above its value.
+/// than `LABEL_VALUE_MIN_WIDTH`, where each label stands above its value.
 pub fn label_column_width(column_width: f32, widest_label: f32) -> Option<f32> {
     if column_width < LABEL_VALUE_MIN_WIDTH {
         None
@@ -237,8 +237,8 @@ pub const SETTINGS_WINDOW_DEFAULT: egui::Vec2 = egui::vec2(740.0, 560.0);
 pub const SETTINGS_WINDOW_MARGIN: f32 = 24.0;
 
 /// The size the Settings window opens with in a program window `screen` points large (ADR 0017
-/// U8-Q14, T283): the program window less [`SETTINGS_WINDOW_MARGIN`] on each side, between
-/// [`SETTINGS_WINDOW_MIN`] and [`SETTINGS_WINDOW_DEFAULT`], each side apart; never larger than the
+/// U8-Q14, T283): the program window less `SETTINGS_WINDOW_MARGIN` on each side, between
+/// [`SETTINGS_WINDOW_MIN`] and `SETTINGS_WINDOW_DEFAULT`, each side apart; never larger than the
 /// program window itself, so fitting wins over the minimum.
 pub fn settings_window_size(screen: egui::Vec2) -> egui::Vec2 {
     (screen - egui::Vec2::splat(2.0 * SETTINGS_WINDOW_MARGIN))
@@ -281,8 +281,8 @@ pub const TEMPLATE_WINDOW_DEFAULT: egui::Vec2 =
 pub const TEMPLATE_WINDOW_MARGIN: f32 = 24.0;
 
 /// The size the template window opens with in a program window `screen` points large (ADR 0017
-/// U13-Q13, T293): the program window less [`TEMPLATE_WINDOW_MARGIN`] on each side, between
-/// [`TEMPLATE_WINDOW_MIN`] and [`TEMPLATE_WINDOW_DEFAULT`], each side apart; never larger than the
+/// U13-Q13, T293): the program window less `TEMPLATE_WINDOW_MARGIN` on each side, between
+/// [`TEMPLATE_WINDOW_MIN`] and `TEMPLATE_WINDOW_DEFAULT`, each side apart; never larger than the
 /// program window itself. The default is wide enough for two columns.
 pub fn template_window_size(screen: egui::Vec2) -> egui::Vec2 {
     (screen - egui::Vec2::splat(2.0 * TEMPLATE_WINDOW_MARGIN))
@@ -292,12 +292,12 @@ pub fn template_window_size(screen: egui::Vec2) -> egui::Vec2 {
 
 /// The size in points the metadata window opens with in a large program window (ADR 0017
 /// U10b-Q10, T304): room for two columns of [`TEMPLATE_COLUMN_MIN_WIDTH`], with the scroll bar
-/// and the spacing between the columns, as [`TEMPLATE_WINDOW_DEFAULT`]; 640 high, as before.
+/// and the spacing between the columns, as `TEMPLATE_WINDOW_DEFAULT`; 640 high, as before.
 pub const METADATA_WINDOW_DEFAULT: egui::Vec2 =
     egui::vec2(2.0 * TEMPLATE_COLUMN_MIN_WIDTH + 80.0, 640.0);
 
 /// The size the metadata window opens with in a program window `screen` points large (ADR 0017
-/// U10b-Q10, T304): the program window less [`TEMPLATE_WINDOW_MARGIN`] on each side, between
+/// U10b-Q10, T304): the program window less `TEMPLATE_WINDOW_MARGIN` on each side, between
 /// [`TEMPLATE_WINDOW_MIN`] and [`METADATA_WINDOW_DEFAULT`], each side apart; never larger than the
 /// program window itself. The default is wide enough for two columns.
 pub fn metadata_window_size(screen: egui::Vec2) -> egui::Vec2 {
@@ -322,7 +322,7 @@ pub enum StartWindow {
 }
 
 /// The window at start: maximized when nothing is saved, when it was maximized, when it is
-/// smaller than [`MIN_START_SIZE`], or when `on_screen` says that its rectangle in pixels
+/// smaller than `MIN_START_SIZE`, or when `on_screen` says that its rectangle in pixels
 /// (`[left, top, right, bottom]`, from the saved scale) lies on no screen; otherwise the saved
 /// position and size. Full screen is applied on top of this by the caller.
 pub fn start_window(shell: &ShellSettings, on_screen: impl Fn([i32; 4]) -> bool) -> StartWindow {
@@ -420,7 +420,7 @@ const fn grey(value: u8) -> Color32 {
 }
 
 /// The palette of `theme`: the Style Lab's while it holds values (a debug build only, ADR 0017
-/// §6.8, T378), otherwise [`palette_today`].
+/// §6.8, T378), otherwise `palette_today`.
 pub fn palette(theme: Theme) -> Palette {
     crate::style_lab::palette_from(theme, crate::style_lab::current().as_ref())
 }
@@ -558,7 +558,7 @@ pub const SMALL_TEXT_SIZE: f32 = 11.0;
 pub const HEADING_TEXT_SIZE: f32 = 16.0;
 pub const STATUS_TEXT_SIZE: f32 = 13.0;
 
-/// The text sizes of [`BODY_TEXT_SIZE`] and its siblings set in `style` (the spacing is
+/// The text sizes of `BODY_TEXT_SIZE` and its siblings set in `style` (the spacing is
 /// [`crate::style_lab::apply_shapes`]'s).
 pub fn apply_text_sizes(style: &mut egui::Style) {
     use egui::{FontFamily, FontId, TextStyle};

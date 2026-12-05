@@ -396,7 +396,7 @@ impl EditorField {
     }
 
     /// The tooltip of the field's name: the full IPTC name when the name leaves part of it out
-    /// (the legacy properties and the contact fields; [`property_tooltip`], T117).
+    /// (the legacy properties and the contact fields; `property_tooltip`, T117).
     pub fn tooltip(self) -> Option<String> {
         property_tooltip(self.struct_field().unwrap_or(self.property()))
     }
@@ -1330,7 +1330,7 @@ struct BatchLists {
 impl BatchEdits {
     /// How many fields were changed: given a value, emptied, or emptied on this image only; each
     /// changed structure list counts as one field (U11a-Q5, U11b-Q5), and so does each list
-    /// field's [`ListChange`] (U12d, T180).
+    /// field's `ListChange` (U12d, T180).
     pub fn field_count(&self) -> usize {
         let lists = self.lists();
         self.changed.len()
@@ -1637,7 +1637,7 @@ impl EditorForm {
     /// changed text is wrong; [`EditorForm::edits`] then writes nothing: an Artwork or Object's
     /// Date Created that is not an IPTC date gets the error of the form's Date Created (U11c-Q4,
     /// T143); a text, list or Lang Alt sub-field with an unknown variable or a brace that is not
-    /// closed gets [`variable_error_text`] (U13-Q9, T289). `None` for a right or unchanged text, a
+    /// closed gets `variable_error_text` (U13-Q9, T289). `None` for a right or unchanged text, a
     /// choice, a read-only list or an entry that does not exist.
     pub fn list_error(&self, list: &str, entry: usize, field: &str) -> Option<String> {
         if self.list_read_only(list).is_some() {

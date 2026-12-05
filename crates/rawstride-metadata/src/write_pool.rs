@@ -9,7 +9,7 @@
 //!   (a caller with one process uses no pool). [`WritePool::start`] and [`WritePool::start_with`]
 //!   select an [`ExifToolFactory`]. A thread uses the factory when it first needs an instance, so
 //!   its first job pays for starting it and asking its version. A process older than
-//!   [`MIN_EXIFTOOL_VERSION`](crate::MIN_EXIFTOOL_VERSION), or whose version cannot be read,
+//!   [`MIN_EXIFTOOL_VERSION`], or whose version cannot be read,
 //!   answers [`JobAnswer::TooOld`] without running the job (D9). A process that breaks
 //!   ([`MetadataBackend::is_broken`]) is dropped and the thread's next job starts a new one.
 //! - **Order:** every job has a [`WriteKey`] ([`write_key`]: the image's folder and its file stem
@@ -125,7 +125,7 @@ pub enum JobAnswer<T> {
     Done(T),
     /// The thread's ExifTool process could not be started; the error's text. The job did not run.
     StartFailed(String),
-    /// The thread's ExifTool is older than [`MIN_EXIFTOOL_VERSION`](crate::MIN_EXIFTOOL_VERSION)
+    /// The thread's ExifTool is older than [`MIN_EXIFTOOL_VERSION`]
     /// (its version), or its version is unknown (the version error's text) (D9). The job did not
     /// run.
     TooOld(std::result::Result<ToolVersion, String>),
