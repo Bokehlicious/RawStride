@@ -533,8 +533,10 @@ use rawstride_viewcore::{SharpenState, Sharpening};
 fn fit_view(sharpening: Option<Sharpening>, state: SharpenState) -> ViewOut {
     let core = start(Fake::default(), Config::default());
     core.set_sharpening(sharpening);
-    core.open_folder(files(&["a"]));
     let mut screen = Screen::new(&core);
+    // Set the view size before opening the folder so the first render uses it.
+    screen.frame();
+    core.open_folder(files(&["a"]));
     let f = screen.until(WAIT, |f| ready(f) && f.sharpen == state);
     assert_eq!(f.status, Status::Ready);
     assert_eq!(f.sharpen, state);
@@ -551,6 +553,7 @@ fn the_fit_view_made_with_sharpening_on_is_sharpened() {
     assert_eq!(plain.kind, ViewKind::Reduced);
     assert_eq!(sharp.sharpen, Some(s));
     assert_eq!(plain.sharpen, None);
+    assert_eq!((plain.image.width, plain.image.height), (1000, 750));
     assert_eq!(
         (sharp.image.width, sharp.image.height),
         (plain.image.width, plain.image.height)

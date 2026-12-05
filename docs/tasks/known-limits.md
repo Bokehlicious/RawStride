@@ -595,8 +595,11 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   `Screen::frame` (longer than the 150 ms dwell), `the_texture_budget_holds_while_stepping_through_a_folder`
   failed in both of T438's runs and
   `with_fine_details_on_a_raw_image_at_fit_gets_a_fine_view_from_the_whole_image` in one. Neither
-  has failed in CI or in `check.ps1`, and the cause was not looked into. A task like T438 only if
-  one of them fails without the sleep.
+  has failed in CI or in `check.ps1`. A task like T438 only if one of them fails without the sleep.
+  At T439's review (2026-12-05) the fine details test was found to have T439's cause: it opens the
+  folder before the first frame, so a view may be rendered for the starting 1920 × 1080 size, and
+  it asserts the 25 % size of the 1000 × 800 view. T439's fix (one `screen.frame()` before
+  `open_folder`) fits it. The texture budget test's cause is still not looked into.
 
 ## The tested state (`tools/test-state.ps1`)
 
