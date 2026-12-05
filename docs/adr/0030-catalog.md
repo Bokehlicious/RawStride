@@ -83,7 +83,7 @@ is still searchable; its images are shown as offline (§3.7).
 | `images` | folder, file name, size, mtime, file type, rating, label, reject, capture time, camera, lens, … |
 | `keywords`, `image_keywords` | each keyword once, and the link to its images |
 | `iptc` | Title, Headline, Description, Person Shown, Creator, City, Country, Location (Sublocation), … |
-| `search` | an FTS5 table over keywords, place fields, Title, Headline and Description |
+| `search` | an FTS5 table (`trigram`) over the search box's ten fields (K-Q14, K-Q15, §5.1) |
 
 Indexes on rating, capture time and keyword. A query is an FTS5 match intersected with the index
 conditions. The fields are those of ADR 0022 §2.1, so one filter model serves both a folder tab
@@ -132,8 +132,8 @@ and a catalog tab.
 - The search box and the "Filter…" window of ADR 0022 are the same in a catalog tab; the values
   come from the catalog instead of being read per folder.
 - Case-insensitive, including å, ä and ö: text is normalised in Rust before it is stored and
-  searched (SQLite's `LOWER()` and `NOCASE` only know ASCII). No Swedish stemming: a prefix
-  (`fiskgjus*`) finds the inflected forms.
+  searched (SQLite's `LOWER()` and `NOCASE` only know ASCII). No Swedish stemming: a word is found
+  anywhere inside a field, as in a folder tab (K-Q14, K-Q16, §5.1).
 - **Value lists with counts** (as ADR 0022 S-Q10) over the whole catalog, so spelling variants of a
   keyword or a city stand out. A list of keywords that break the owner's lower-case rule is a cheap
   check (K-Q6).
@@ -199,6 +199,27 @@ Sizes: the catalog 0.3–0.5 GB; a disk thumbnail cache (K-Q8) about 2.5 GB at 2
 | K-Q11 | The catalog off by default? | Yes: turned on by the owner in Settings (as proposed) |
 | K-Q12 | Priority against the work under way (ADR 0019 E4, 0024 O1, 0027 W1–W9, 0029) | After them; K0 may be run earlier, as it touches nothing in the program (as proposed) |
 | K-Q13 | Watch the catalog roots for changes while RawStride runs, beyond the open folders of ADR 0026? | No: the change check at start and on "Update Catalog" is enough. K0: the listing takes about 80 s for all roots, so a check at start is cheap (as proposed) |
+
+### 5.1 K1's questions (decided by the owner, 2026-12-05: every proposal approved)
+
+Taken up from `backlog.md`, "The catalog search against the folder tab's search", points (1)–(3),
+before K1 is written. They change §3.3's FTS table and §3.6's prefix search.
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q14 | Part of a word: a folder tab finds `gjuse` in `fiskgjuse` (ADR 0022 §2.2); FTS5's word tokenizers find only the start of a word | The catalog follows ADR 0022's rule: every word of the search box is found anywhere inside a field, all words (AND). The FTS5 table uses the `trigram` tokenizer; a search word under three characters, which a trigram cannot match, is looked for by a scan of the stored text instead (slower, the same hits). §3.6's prefix (`fiskgjus*`) is no longer needed. K1 measures the catalog file's size and a search's time on about 250,000 made-up images: a file over 1 GB, or a search over 1 s (any search word length), and the owner chooses how to go on |
+| K-Q15 | The fields of the search box (the owner asked about camera, lens and ISO) | The same ten as a folder tab (ADR 0022 S-Q1): file name, Title, Headline, Description, Keywords, Person Shown, Location (Sublocation), City, Country, Creator. Camera, lens, ISO and the other Exif values are not in the search box; they are reached through the "Filter…" window, which works the same in a catalog tab (K5). The catalog keeps all of ADR 0022 §2.1's fields per image, so every filter row can run in SQL |
+| K-Q16 | Case, å, ä and ö | As a folder tab: case is ignored, å and ä are told from a, ö from o. Both tabs use one normalisation function, moved to `rawstride-core`; the catalog stores and searches the normalised text and SQLite folds nothing itself (the tokenizer keeps case and diacritics). A test shows that `a` does not find `å`. The filter model itself moves with K5 |
+| K-Q17 | Where the catalog file lies | `%LOCALAPPDATA%\RawStride\catalog.sqlite`, beside `settings.txt` on the program's data drive (§3.1); created only when the owner turns the catalog on (K2) |
+| K-Q18 | A damaged catalog, or one made by a newer RawStride | A catalog of an older schema is migrated forward in one transaction; if that fails, the file is left as it was. A catalog of a newer schema is neither opened nor changed. K1 never deletes or renames a catalog file; it returns a distinct error for each case. What the user sees (for example an offer to rebuild, which takes hours, §6.1) is decided in K2 and K3 |
+| K-Q19 | The hand check of K1, which has no interface | None of its own (as UC1, ADR 0031 §9): the owner gets K-Q14's measurement, and the hand check comes with K2 |
+
+Edge cases (`docs/tasks/reviewing.md` §6): the writer writes a batch in one transaction, so a batch
+that fails halfway leaves the catalog as before the batch (it can be rebuilt from the files); a
+missing value (for example no capture time) is stored as empty, not as 0, so the image is found by
+its text but not by a date condition; the catalog takes only values read from the file, and a value
+the user typed reaches it only after the write has answered (K4); the import is K3's. K1 also keeps
+a position per image (the step plan's note of 2026-11-27).
 
 ## 6. Steps
 
