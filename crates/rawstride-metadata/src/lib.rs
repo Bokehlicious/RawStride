@@ -80,10 +80,6 @@ pub enum Error {
     ExifTool(String),
     /// The file type cannot carry ratings yet (DNG, JPEG, …).
     Unsupported(String),
-    /// ExifTool refused a write because the file that holds the metadata is read-only.
-    ReadOnly(PathBuf),
-    /// ExifTool refused a write for another reason; holds ExifTool's answer.
-    NotWritten(String),
 }
 
 impl fmt::Display for Error {
@@ -92,8 +88,6 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "I/O error: {e}"),
             Error::ExifTool(m) => write!(f, "ExifTool: {m}"),
             Error::Unsupported(m) => write!(f, "{m}"),
-            Error::ReadOnly(path) => write!(f, "{} is read-only", path.display()),
-            Error::NotWritten(m) => write!(f, "ExifTool did not write the file: {m}"),
         }
     }
 }
@@ -129,11 +123,7 @@ pub enum WriteError {
 
 impl From<Error> for WriteError {
     fn from(error: Error) -> Self {
-        match error {
-            Error::ReadOnly(_) => WriteError::ReadOnly,
-            Error::NotWritten(answer) => WriteError::NotWritten(answer),
-            other => WriteError::Other(other.to_string()),
-        }
+        WriteError::Other(error.to_string())
     }
 }
 
@@ -427,18 +417,14 @@ mod write_error_tests {
     use super::{Error, WriteError};
 
     #[test]
-    fn write_error_keeps_the_kind_of_the_error() {
-        assert_eq!(
-            WriteError::from(Error::ReadOnly("a.xmp".into())),
-            WriteError::ReadOnly
-        );
-        assert_eq!(
-            WriteError::from(Error::NotWritten("0 image files updated".into())),
-            WriteError::NotWritten("0 image files updated".into())
-        );
+    fn remaining_error_variants_become_other_write_errors() {
         assert_eq!(
             WriteError::from(Error::ExifTool("ExifTool exited unexpectedly".into())),
             WriteError::Other("ExifTool: ExifTool exited unexpectedly".into())
+        );
+        assert_eq!(
+            WriteError::from(Error::Unsupported("ratings are not supported".into())),
+            WriteError::Other("ratings are not supported".into())
         );
     }
 
@@ -562,18 +548,14 @@ mod edit_error_tests {
     }
 
     #[test]
-    fn a_read_error_keeps_its_kind() {
-        assert_eq!(
-            WriteError::from(EditError::Read(Error::ReadOnly("a.xmp".into()))),
-            WriteError::ReadOnly
-        );
-        assert_eq!(
-            WriteError::from(EditError::Read(Error::NotWritten("0 image files".into()))),
-            WriteError::NotWritten("0 image files".into())
-        );
+    fn a_read_error_uses_the_write_error_conversion() {
         assert_eq!(
             WriteError::from(EditError::Read(Error::ExifTool("no answer".into()))),
             WriteError::Other("ExifTool: no answer".into())
+        );
+        assert_eq!(
+            WriteError::from(EditError::Read(Error::Unsupported("unsupported".into()))),
+            WriteError::Other("unsupported".into())
         );
     }
 
