@@ -253,6 +253,13 @@ K2's folder picker uses ordinary drive-letter paths. Volumes mounted only in fol
 until the drive-letter question is taken up with This Volume Moved in K6. The catalog folder
 helper also refuses verbatim Windows paths, which the picker does not supply.
 
+2026-12-06 (owner, T457 review, T459): a catalog folder is stored with the spelling the disk
+itself gives each folder name, whatever the user typed or the picker returned: `photos` is stored
+as `Photos`, and a short 8.3 name as the long name. A doubled `\` is read as one. So one folder has
+one stored path, and the comparisons of catalog folders (nesting, the writer's check) stay exact.
+A folder renamed on disk only in case after it was added keeps its stored spelling; Windows finds
+it under either spelling.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
