@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc::TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
@@ -254,6 +254,7 @@ const WINDOW_BUTTON_SPACING: f32 = 4.0;
 const BACKDROP: egui::Color32 = egui::Color32::from_black_alpha(60);
 /// How often a frame is asked for while the metadata window waits for the worker.
 const WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const GIVE_WAY_QUIET: Duration = Duration::from_secs(5);
 /// How often a frame is requested while an update check is running (T432).
 const UPDATE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// The fixed width of the About and Check for Updates windows, where long sentences wrap.
@@ -2015,8 +2016,30 @@ impl MoveRun {
     }
 }
 
+#[derive(Default)]
+struct DiskUse {
+    last: HashMap<char, Instant>,
+}
+
+impl DiskUse {
+    fn note(&mut self, letter: Option<char>, now: Instant) {
+        if let Some(letter) = letter {
+            self.last.insert(letter, now);
+        }
+    }
+
+    fn until(&mut self, now: Instant) -> HashMap<char, Instant> {
+        self.last.retain(|_, last| now < *last + GIVE_WAY_QUIET);
+        self.last
+            .iter()
+            .map(|(&letter, &last)| (letter, last + GIVE_WAY_QUIET))
+            .collect()
+    }
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
+    disk_use: DiskUse,
     catalog: CatalogShell,
     catalog_index_write_error: Option<CatalogError>,
     core: ViewCore<NativeBackend>,
@@ -2118,6 +2141,7 @@ struct Loupe {
     tasks: Tasks,
     thumb_worker: ThumbWorker,
     thumb_grid: ThumbGrid,
+    thumbs_waiting: bool,
     /// The active tab's files (in the tab's own form) the current `thumb_grid` was made for, so
     /// a change of those files carries the made thumbnails to their new places (ADR 0026 §3.5,
     /// T257). Empty when no tab is open.
@@ -6468,6 +6492,7 @@ impl Loupe {
                     .iter()
                     .any(|&index| matches!(self.thumb_grid.state(index), CellState::Requested))
                 {
+                    self.thumbs_waiting = true;
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
                 if let Some(click) = clicked {
@@ -9384,6 +9409,7 @@ impl Loupe {
                     .iter()
                     .any(|&index| matches!(self.thumb_grid.state(index), CellState::Requested))
                 {
+                    self.thumbs_waiting = true;
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
             }
@@ -15321,6 +15347,27 @@ fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
     cwd.join(path)
 }
 
+fn window_disk(folder: Option<&Path>, cwd: Option<&Path>, working: bool) -> Option<char> {
+    let folder = folder.filter(|_| working)?;
+    let resolved;
+    let folder = match cwd {
+        Some(cwd) if !folder.is_absolute() => {
+            resolved = resolve_path(cwd, folder);
+            resolved.as_path()
+        }
+        _ => folder,
+    };
+    match folder.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                Some(char::from(letter).to_ascii_uppercase())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn metadata_key(path: &Path, cwd: Option<&Path>) -> PathBuf {
     cwd.map_or_else(|| path.to_path_buf(), |cwd| resolve_path(cwd, path))
 }
@@ -18085,7 +18132,18 @@ impl eframe::App for Loupe {
     /// The main window (ADR 0017 §2.1, T109): the menu bar, the command bar, the status bar, the
     /// side columns and, in the middle, the folder tabs with the contact sheet or the loupe.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let thumbs_waiting = std::mem::take(&mut self.thumbs_waiting);
         let ctx = ui.ctx().clone();
+        let input_work = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
         // The Style Lab takes its key first (a debug build only, T378).
         #[cfg(debug_assertions)]
         draw_style_lab(&ctx);
@@ -18101,6 +18159,17 @@ impl eframe::App for Loupe {
         self.check_exiftool(&ctx);
         self.poll_update_check(&ctx);
         self.poll_catalog();
+        let working = input_work
+            || thumbs_waiting
+            || (self.in_preview() && matches!(self.last_frame_status, Status::Preparing { .. }));
+        let folder = self.tabs.active().and_then(|tab| tab.folder.as_deref());
+        let cwd = folder
+            .filter(|folder| working && !folder.is_absolute())
+            .and_then(|_| std::env::current_dir().ok());
+        let now = Instant::now();
+        self.disk_use
+            .note(window_disk(folder, cwd.as_deref(), working), now);
+        self.catalog_index.give_way(self.disk_use.until(now));
         if self.send_pending_options() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
@@ -18783,6 +18852,7 @@ fn prepare_loupe(
         let mut loupe = Loupe {
             catalog,
             catalog_index,
+            disk_use: DiskUse::default(),
             catalog_index_write_error: None,
             core,
             second_core,
@@ -18839,6 +18909,7 @@ fn prepare_loupe(
             import_hidden: false,
             thumb_worker,
             thumb_grid: ThumbGrid::new(0, 0),
+            thumbs_waiting: false,
             thumb_files: Vec::new(),
             added_files: AddedFiles::default(),
             thumb_generation: 0,
@@ -18980,6 +19051,53 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn window_disk_uses_the_working_folders_drive() {
+        use super::{Path, window_disk};
+
+        let folder = Path::new(r"g:\photos");
+        let cwd = Path::new(r"d:\work");
+        assert_eq!(window_disk(Some(folder), Some(cwd), true), Some('G'));
+        assert_eq!(
+            window_disk(Some(Path::new("photos")), Some(cwd), true),
+            Some('D')
+        );
+        assert_eq!(window_disk(None, Some(cwd), true), None);
+        assert_eq!(
+            window_disk(Some(Path::new(r"\\server\share\photos")), Some(cwd), true),
+            None
+        );
+        assert_eq!(window_disk(Some(folder), Some(cwd), false), None);
+    }
+
+    #[test]
+    fn disk_use_expires_each_drives_deadline_exactly() {
+        use super::{DiskUse, Duration, HashMap, Instant};
+
+        let start = Instant::now();
+        let end = start + Duration::from_secs(5);
+        let renewed_end = start + Duration::from_secs(8);
+        let mut usage = DiskUse::default();
+        usage.note(Some('G'), start);
+        usage.note(Some('D'), start);
+        assert_eq!(usage.until(start), HashMap::from([('D', end), ('G', end)]));
+
+        usage.note(Some('D'), start + Duration::from_secs(3));
+        usage.note(None, start + Duration::from_secs(4));
+        assert_eq!(
+            usage.until(start + Duration::from_millis(4999)),
+            HashMap::from([('D', renewed_end), ('G', end)])
+        );
+        assert_eq!(usage.until(end), HashMap::from([('D', renewed_end)]));
+        assert_eq!(
+            usage.until(start + Duration::from_millis(7999)),
+            HashMap::from([('D', renewed_end)])
+        );
+        assert!(usage.until(renewed_end).is_empty());
+        assert!(usage.last.is_empty());
+    }
+
     #[test]
     fn shown_paths_replace_exports_in_place_and_keep_originals_without_one() {
         use super::{Path, PathBuf, shown_paths};

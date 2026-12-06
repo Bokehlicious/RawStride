@@ -18,6 +18,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Update Catalog; Catalog ▸ Read Every Image Again… reads them all again. The Tasks list shows the
   progress with Pause and Resume, and Settings ▸ Catalog shows how many images each folder has.
 - An import into a catalog folder adds its images to the catalog as they are copied.
+- While you work in a folder on a disk the catalog is reading, the catalog waits, so the folder
+  stays quick; it goes on by itself a few seconds after you stop.
 
 ### Changed
 

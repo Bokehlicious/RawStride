@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T466](T466-catalog-index-gives-way.md) | Catalog: the index gives way on the window's disk (ADR 0030 K3, K-Q43) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

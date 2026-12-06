@@ -372,6 +372,7 @@ enum Message {
 struct Shared {
     stop: AtomicBool,
     paused: Arc<AtomicBool>,
+    yielding: Arc<Mutex<HashMap<char, Instant>>>,
     counts: Mutex<Counts>,
     volume_check: Arc<VolumeCheck>,
     notices: Sender<Message>,
@@ -435,13 +436,18 @@ struct Run {
 }
 
 impl Run {
-    fn new(paused: Arc<AtomicBool>, volume_check: Arc<VolumeCheck>) -> Self {
+    fn new(
+        paused: Arc<AtomicBool>,
+        volume_check: Arc<VolumeCheck>,
+        yielding: Arc<Mutex<HashMap<char, Instant>>>,
+    ) -> Self {
         let (notice_tx, notices) = mpsc::channel();
         let (batch_tx, batches) = mpsc::sync_channel(1);
         Self {
             shared: Arc::new(Shared {
                 stop: AtomicBool::new(false),
                 paused,
+                yielding,
                 counts: Mutex::default(),
                 volume_check,
                 notices: notice_tx,
@@ -559,6 +565,7 @@ pub struct CatalogIndex {
     reads: Arc<ReadsFactory>,
     volume_check: Arc<VolumeCheck>,
     paused: Arc<AtomicBool>,
+    yielding: Arc<Mutex<HashMap<char, Instant>>>,
     live: Arc<Mutex<HashSet<String>>>,
     run: Option<Run>,
     #[cfg(test)]
@@ -583,6 +590,7 @@ impl CatalogIndex {
             reads,
             volume_check: Arc::new(volume_matches),
             paused: Arc::default(),
+            yielding: Arc::default(),
             live: Arc::default(),
             run: None,
             #[cfg(test)]
@@ -597,9 +605,13 @@ impl CatalogIndex {
         if roots.is_empty() {
             return;
         }
-        let run = self
-            .run
-            .get_or_insert_with(|| Run::new(self.paused.clone(), self.volume_check.clone()));
+        let run = self.run.get_or_insert_with(|| {
+            Run::new(
+                self.paused.clone(),
+                self.volume_check.clone(),
+                self.yielding.clone(),
+            )
+        });
         for root in roots {
             run.enqueue(root, Work::Root { full });
         }
@@ -616,9 +628,13 @@ impl CatalogIndex {
         let Some(path) = &self.catalog_path else {
             return;
         };
-        let run = self
-            .run
-            .get_or_insert_with(|| Run::new(self.paused.clone(), self.volume_check.clone()));
+        let run = self.run.get_or_insert_with(|| {
+            Run::new(
+                self.paused.clone(),
+                self.volume_check.clone(),
+                self.yielding.clone(),
+            )
+        });
         run.enqueue(root, work);
         start_disks(run, path, &self.reads, &self.live);
     }
@@ -654,6 +670,18 @@ impl CatalogIndex {
 
     pub fn paused(&self) -> bool {
         self.paused.load(Relaxed)
+    }
+
+    /// Delay new reads on each drive until its deadline, including across index runs.
+    pub fn give_way(&mut self, until: HashMap<char, Instant>) {
+        let mut deadlines = HashMap::new();
+        for (letter, end) in until {
+            deadlines
+                .entry(letter.to_ascii_uppercase())
+                .and_modify(|previous| *previous = end.max(*previous))
+                .or_insert(end);
+        }
+        *lock(&self.yielding) = deadlines;
     }
 
     pub fn stop(&mut self) {
@@ -1048,11 +1076,18 @@ impl DiskThread {
     }
 
     fn ready(&self, item: &Item) -> bool {
-        while self.shared.paused.load(Relaxed) && !self.cancelled(item) && !self.gone.load(Relaxed)
-        {
+        let letter = item.root.letter.to_ascii_uppercase();
+        while !self.cancelled(item) && !self.gone.load(Relaxed) {
+            if !self.shared.paused.load(Relaxed)
+                && !lock(&self.shared.yielding)
+                    .get(&letter)
+                    .is_some_and(|&end| Instant::now() < end)
+            {
+                return !self.cancelled(item) && !self.gone.load(Relaxed);
+            }
             thread::sleep(WAIT);
         }
-        !self.cancelled(item)
+        false
     }
 
     fn notice(&self, item: &Item, notice: IndexNotice) {
@@ -2282,6 +2317,84 @@ mod tests {
         assert_eq!(fixture.finish(), [IndexNotice::Finished]);
         assert_eq!(fixture.fake.calls(), [vec![path], vec![imported]]);
         assert!(fixture.image(&root, "paused.jpg").is_some());
+    }
+
+    #[test]
+    fn give_way_before_start_holds_reads_until_cleared() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "photo.jpg");
+        fixture.index.give_way(HashMap::from([(
+            root.letter.to_ascii_lowercase(),
+            Instant::now() + Duration::from_secs(3600),
+        )]));
+        fixture.index.start(vec![root.clone()], false);
+        for _ in 0..5 {
+            fixture.poll();
+            thread::sleep(WAIT);
+        }
+        let progress = fixture.index.progress().unwrap();
+        assert!(!fixture.index.paused());
+        assert!(!progress.paused);
+        assert_eq!((progress.done, progress.total), (0, 0));
+        assert!(fixture.fake.calls().is_empty());
+        fixture.index.give_way(HashMap::new());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![path]]);
+        assert!(fixture.image(&root, "photo.jpg").is_some());
+    }
+
+    #[test]
+    fn an_expired_deadline_and_another_drive_do_not_hold_reads() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "photo.jpg");
+        let letter = root.letter.to_ascii_uppercase();
+        let other = if letter == 'Z' { 'Y' } else { 'Z' };
+        let now = Instant::now();
+        fixture.index.give_way(HashMap::from([
+            (letter, now - Duration::from_secs(1)),
+            (other, now + Duration::from_secs(3600)),
+        ]));
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![path]]);
+        assert!(fixture.image(&root, "photo.jpg").is_some());
+    }
+
+    #[test]
+    fn stop_releases_a_worker_giving_way() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "photo.jpg");
+        fixture.index.give_way(HashMap::from([(
+            root.letter,
+            Instant::now() + Duration::from_secs(3600),
+        )]));
+        fixture.index.start(vec![root.clone()], false);
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        until(|| lock(&queue).active_path.as_deref() == Some(root.path.as_str()));
+        fixture.index.stop();
+        assert!(!fixture.index.running());
+        until(|| !lock(&fixture.index.live).contains(&root.volume_key));
+        assert!(fixture.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_root_releases_its_worker_and_drops_its_reads() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "photo.jpg");
+        fixture.index.give_way(HashMap::from([(
+            root.letter,
+            Instant::now() + Duration::from_secs(3600),
+        )]));
+        fixture.index.start(vec![root.clone()], false);
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        until(|| lock(&queue).active_path.as_deref() == Some(root.path.as_str()));
+        fixture.index.forget_root(&root.volume_key, &root.path);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.fake.calls().is_empty());
+        assert!(fixture.image(&root, "photo.jpg").is_none());
     }
 
     #[test]

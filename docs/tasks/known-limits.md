@@ -633,6 +633,16 @@ only if it is seen in use.)
   `Wedding`, the disk has `wedding`) is stored in the import's spelling, not the disk's, until the
   next Update Catalog reads the folder. A task only if seen in use.
 
+(T466's review, 2026-12-06.)
+
+- *Giving way waits for the chunk in flight:* when the window starts working on a disk the index
+  reads, a chunk already sent to ExifTool (up to 20 images, `READ_CHUNK`) is finished first, and
+  ExifTool has no low disk priority (K-Q33). The hand check of point 8's second half shows whether
+  the first step after a quiet spell is slow; a smaller chunk only if seen in use.
+- *The window's own reads count only through input:* the window's metadata, sort and filter reads
+  on the disk make the index give way only through the key, click or scroll that started them and
+  the 5 s after (K-Q43). A task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which
