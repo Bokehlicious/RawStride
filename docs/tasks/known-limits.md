@@ -604,11 +604,6 @@ only if it is seen in use.)
   two names that differ only in case in a folder with Windows' per-folder case sensitivity
   should stay two images. No test shows it: Windows refused to set the flag on the test's
   folder. A task only if seen in use.
-- *Checks on the UI thread before each write:* before a batch of up to 200 records is handed to
-  the catalog, each file's folder chain, name spelling, size, mtime and sidecar are checked
-  again on the UI thread (T463 point 5, made stricter in its review). The files were read
-  seconds before, so this is cached; K3's hand check point 8 shows whether a folder tab stays
-  quick while it runs.
 
 (T464's review, 2026-12-06.)
 
@@ -618,8 +613,8 @@ only if it is seen in use.)
   Catalog. Only catalogs made before T460 have it. A task only if seen in use.
 - *The page Catalog's counts on the UI thread:* `refresh_catalog_page` reads `root_counts` (a
   count over every image row per catalog folder) on the UI thread when the page opens and after
-  each add, remove or Start a New Catalog. K3's hand check shows whether the page stays quick
-  with a large catalog.
+  each add, remove or Start a New Catalog. K3's hand check (point 1) used a small folder only; a
+  task only if the page is slow with a large catalog.
 - *A failed folder add at Save:* the run for a folder added at Save starts from the draft before
   its `AddRoot` batch is answered (T464 point 2b). If that batch fails (for example a full disk)
   while the index's own batches succeed, image records can be left under a folder the catalog
@@ -635,10 +630,6 @@ only if it is seen in use.)
 
 (T466's review, 2026-12-06.)
 
-- *Giving way waits for the chunk in flight:* when the window starts working on a disk the index
-  reads, a chunk already sent to ExifTool (up to 20 images, `READ_CHUNK`) is finished first, and
-  ExifTool has no low disk priority (K-Q33). The hand check of point 8's second half shows whether
-  the first step after a quiet spell is slow; a smaller chunk only if seen in use.
 - *The window's own reads count only through input:* the window's metadata, sort and filter reads
   on the disk make the index give way only through the key, click or scroll that started them and
   the 5 s after (K-Q43). A task only if seen in use.
