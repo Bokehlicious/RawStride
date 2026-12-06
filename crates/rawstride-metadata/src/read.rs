@@ -188,52 +188,83 @@ impl ExifTool {
         images: &[PathBuf],
         fallback: Fallback,
     ) -> Vec<(PathBuf, Result<MetadataRead>)> {
+        self.read_metadata_batch(images, &[]).reads(
+            images,
+            |image, file, sidecar, sidecars, kind| {
+                Ok(metadata_from_objects(image, file, sidecar, sidecars, kind, fallback).0)
+            },
+        )
+    }
+
+    /// Keeps the raw JSON alongside the reconciled reads and reports batch failures separately.
+    pub(crate) fn read_metadata_objects_many(
+        &mut self,
+        images: &[PathBuf],
+        fallback: Fallback,
+    ) -> Result<Vec<(PathBuf, Result<MetadataObjects>)>> {
+        // ExifTool can emit a SourceFile object even for unreadable files. Ask it to include
+        // the per-file error in the object, for both images and sidecars.
+        let batch = self.read_metadata_batch(images, &["-Error"]);
+        for answer in [&batch.files, &batch.sidecars] {
+            if let Err(reason) = answer {
+                return Err(Error::ExifTool(reason.clone()));
+            }
+        }
+        Ok(batch.reads(images, |image, file, sidecar, sidecars, kind| {
+            if let Some(reason) = [Some(file), sidecar]
+                .into_iter()
+                .flatten()
+                .find_map(|object| object.get("ExifTool:Error").and_then(Json::as_str))
+            {
+                return Err(Error::ExifTool(format!("{}: {reason}", image.display())));
+            }
+            Ok(MetadataObjects {
+                kind,
+                file: file.clone(),
+                sidecar: sidecar.cloned(),
+                metadata: metadata_from_objects(image, file, sidecar, sidecars, kind, fallback),
+            })
+        }))
+    }
+
+    fn read_metadata_batch(&mut self, images: &[PathBuf], extra_tags: &[&str]) -> MetadataBatch {
         let prepared: Vec<_> = images
             .iter()
             .map(|image| Ok((file_kind(image)?, find_sidecars(image)?)))
             .collect();
         let files = self.read_batch(
-            IMAGE_TAGS,
+            IMAGE_TAGS.iter().chain(extra_tags).copied(),
             images
                 .iter()
                 .zip(&prepared)
                 .filter(|(_, info)| info.is_ok())
                 .map(|(image, _)| image.as_path()),
         );
-        let sidecar_files = files.as_ref().map_err(Clone::clone).and_then(|_| {
+        let sidecars = files.as_ref().map_err(Clone::clone).and_then(|_| {
             self.read_batch(
-                &[],
+                extra_tags.iter().copied(),
                 prepared.iter().filter_map(|info| {
                     let (kind, sidecars) = info.as_ref().ok()?;
                     sidecars.raw_sidecar(*kind)
                 }),
             )
         });
-        images
-            .iter()
-            .zip(prepared)
-            .map(|(image, info)| {
-                let read = info.and_then(|(kind, sidecars)| {
-                    let file = batch_object(&files, image)?;
-                    let sidecar = sidecars
-                        .raw_sidecar(kind)
-                        .map(|path| batch_object(&sidecar_files, path))
-                        .transpose()?;
-                    Ok(metadata_from_objects(image, file, sidecar, sidecars, kind, fallback).0)
-                });
-                (image.clone(), read)
-            })
-            .collect()
+        MetadataBatch {
+            prepared,
+            files,
+            sidecars,
+        }
     }
 
     fn read_batch<'a>(
         &mut self,
-        tags: &[&str],
+        tags: impl Iterator<Item = &'a str>,
         paths: impl Iterator<Item = &'a Path>,
     ) -> std::result::Result<BatchAnswer, String> {
         let mut sent = HashSet::new();
         let mut args: Vec<String> = JSON_OPTIONS
             .iter()
+            .copied()
             .chain(tags)
             .map(|arg| arg.to_string())
             .collect();
@@ -310,6 +341,42 @@ impl ExifTool {
 struct BatchAnswer {
     objects: HashMap<String, Map<String, Json>>,
     stderr: String,
+}
+
+struct MetadataBatch {
+    prepared: Vec<Result<(FileKind, Sidecars)>>,
+    files: std::result::Result<BatchAnswer, String>,
+    sidecars: std::result::Result<BatchAnswer, String>,
+}
+
+impl MetadataBatch {
+    fn reads<T>(
+        self,
+        images: &[PathBuf],
+        read: impl Fn(
+            &Path,
+            &Map<String, Json>,
+            Option<&Map<String, Json>>,
+            Sidecars,
+            FileKind,
+        ) -> Result<T>,
+    ) -> Vec<(PathBuf, Result<T>)> {
+        images
+            .iter()
+            .zip(self.prepared)
+            .map(|(image, info)| {
+                let result = info.and_then(|(kind, sidecars)| {
+                    let file = batch_object(&self.files, image)?;
+                    let sidecar = sidecars
+                        .raw_sidecar(kind)
+                        .map(|path| batch_object(&self.sidecars, path))
+                        .transpose()?;
+                    read(image, file, sidecar, sidecars, kind)
+                });
+                (image.clone(), result)
+            })
+            .collect()
+    }
 }
 
 fn source_key(text: &str) -> String {
@@ -940,7 +1007,7 @@ fn iim_digest(stored: Option<&str>, current: Option<&str>) -> IimDigest {
 }
 
 /// The Exif fields of the image (§6.2, §6.5). Blank values are `None`.
-fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
+pub(crate) fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
     let text = |value: Option<&Json>| {
         value
             .and_then(|json| exif_text(json, fallback))

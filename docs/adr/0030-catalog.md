@@ -292,6 +292,10 @@ RawStride's own index threads (the listing and the fast Exif read). ExifTool, a 
 gets a lower processor priority only: Windows documents no way to give another process a low disk
 priority. Hand check point 8 shows whether a folder tab stays quick while the index runs.
 
+2026-12-06 (owner, T461 review): the catalog initially reads legacy metadata with the default
+fallback encoding (Windows-1252). Applying the user's fallback encoding to the catalog and
+handling a re-read of existing rows when that setting changes are follow-up work under K-Q29.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

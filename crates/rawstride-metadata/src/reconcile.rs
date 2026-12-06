@@ -375,11 +375,11 @@ fn reconcile_exif(work: &mut Work, exif: &ExifFields, digest: Option<IimDigest>)
 /// The camera's position from the Exif GPS tags (§6.7): signed decimal degrees as text, and the
 /// altitude with its ref when they can be used.
 #[derive(Clone, Debug, PartialEq)]
-struct CameraPosition {
+pub(crate) struct CameraPosition {
     latitude: String,
     longitude: String,
-    latitude_degrees: f64,
-    longitude_degrees: f64,
+    pub(crate) latitude_degrees: f64,
+    pub(crate) longitude_degrees: f64,
     /// GPSAltitude and GPSAltitudeRef.
     altitude: Option<(String, String)>,
 }
@@ -387,7 +387,7 @@ struct CameraPosition {
 /// The camera's position (§6.7). `None` when Exif has neither GPSLatitude nor GPSLongitude;
 /// `Some(Err(text))` when it has one of them but no usable position, `text` being GPSLatitude,
 /// GPSLatitudeRef, GPSLongitude and GPSLongitudeRef as read, those present, joined with a space.
-fn camera_position(exif: &ExifFields) -> Option<Result<CameraPosition, String>> {
+pub(crate) fn camera_position(exif: &ExifFields) -> Option<Result<CameraPosition, String>> {
     let latitude = present(&exif.gps_latitude);
     let longitude = present(&exif.gps_longitude);
     if latitude.is_none() && longitude.is_none() {

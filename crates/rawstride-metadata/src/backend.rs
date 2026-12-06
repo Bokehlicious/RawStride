@@ -12,8 +12,8 @@ use crate::read::MetadataRead;
 use crate::safe_write::{ImageCheck, WriteReport};
 use crate::template_file::TemplateFile;
 use crate::{
-    CameraData, CaptureTimeChange, CaptureTimeReport, ExifTool, FocusPoint, FolderValues, Rating,
-    Result, ToolVersion, exiftool_program,
+    CameraData, CaptureTimeChange, CaptureTimeReport, CatalogValues, Error, ExifTool, FocusPoint,
+    FolderValues, Rating, Result, ToolVersion, exiftool_program,
 };
 
 /// The metadata operations used by the worker, the write pool and the import.
@@ -24,6 +24,13 @@ pub trait MetadataBackend: Send {
     fn is_broken(&self) -> bool;
     /// Corresponds to [`ExifTool::read_folder_values`].
     fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues>;
+    /// Reads the metadata used by the catalog.
+    fn read_catalog_values(
+        &mut self,
+        _images: &[PathBuf],
+    ) -> Result<Vec<(PathBuf, Result<CatalogValues>)>> {
+        Err(Error::Unsupported("not supported by this backend".into()))
+    }
     /// Corresponds to [`ExifTool::read_metadata`].
     fn read_metadata(&mut self, image: &Path, fallback: Fallback) -> Result<MetadataRead>;
     /// Corresponds to [`ExifTool::read_metadata_many`].
@@ -98,6 +105,7 @@ pub trait BackendFactory: Send + Sync {
 pub struct ExifToolFactory {
     program: String,
     pre_args: Vec<String>,
+    low_priority: bool,
 }
 
 impl ExifToolFactory {
@@ -106,6 +114,7 @@ impl ExifToolFactory {
         Self {
             program: program.to_owned(),
             pre_args: pre_args.iter().map(|arg| (*arg).to_owned()).collect(),
+            low_priority: false,
         }
     }
 
@@ -114,14 +123,25 @@ impl ExifToolFactory {
         Self {
             program: exiftool_program(),
             pre_args: Vec::new(),
+            low_priority: false,
         }
+    }
+
+    /// Runs the ExifTool process at below-normal CPU priority on Windows.
+    pub fn low_priority(mut self) -> Self {
+        self.low_priority = true;
+        self
     }
 }
 
 impl BackendFactory for ExifToolFactory {
     fn start(&self) -> Result<Box<dyn MetadataBackend>> {
         let pre_args: Vec<_> = self.pre_args.iter().map(String::as_str).collect();
-        Ok(Box::new(ExifTool::start_with(&self.program, &pre_args)?))
+        Ok(Box::new(ExifTool::start_with_priority(
+            &self.program,
+            &pre_args,
+            self.low_priority,
+        )?))
     }
 
     #[cfg(test)]
@@ -142,6 +162,13 @@ impl MetadataBackend for ExifTool {
 
     fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
         ExifTool::read_folder_values(self, images)
+    }
+
+    fn read_catalog_values(
+        &mut self,
+        images: &[PathBuf],
+    ) -> Result<Vec<(PathBuf, Result<CatalogValues>)>> {
+        ExifTool::read_catalog_values(self, images)
     }
 
     fn read_metadata(&mut self, image: &Path, fallback: Fallback) -> Result<MetadataRead> {
@@ -222,7 +249,6 @@ impl MetadataBackend for ExifTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Error;
     use crate::test_support::fake_exiftool;
 
     #[test]

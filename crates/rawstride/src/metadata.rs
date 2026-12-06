@@ -2201,6 +2201,7 @@ impl MetadataCache {
                 }
             }
             WorkerEvent::RatingsRead { .. } => {}
+            WorkerEvent::CatalogValuesRead { .. } => {}
             WorkerEvent::FilterValuesRead { id, values } => {
                 if self
                     .filter_read

@@ -20,6 +20,7 @@
 pub mod backend;
 pub mod camera_data;
 pub mod capture_time;
+mod catalog_values;
 pub mod date;
 pub mod edit;
 mod editor_crop;
@@ -57,6 +58,7 @@ use std::path::{Path, PathBuf};
 pub use backend::{BackendFactory, ExifToolFactory, MetadataBackend};
 pub use camera_data::{CameraData, CameraGroup, CameraTag, CameraValue};
 pub use capture_time::{CaptureTimeChange, CaptureTimeReport, DateCreatedChange};
+pub use catalog_values::{CatalogValues, LanguageTexts};
 pub use editor_crop::EditorCrop;
 pub use exiftool::{ExifTool, MIN_EXIFTOOL_VERSION, ToolVersion, exiftool_program};
 pub use filter_values::FilterValues;

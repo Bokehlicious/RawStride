@@ -467,3 +467,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T459](T459-catalog-folder-spelling.md) | Catalog: a catalog folder stored with the disk's own spelling (ADR 0030 K2) |
 | [T458](T458-catalog-settings-page.md) | Catalog: the Settings page Catalog (ADR 0030 K2d) |
 | [T460](T460-catalog-schema-2.md) | Catalog: schema 2 for sidecars, languages, missing and unreadable images (ADR 0030 K3a) |
+| [T461](T461-catalog-values-read.md) | Metadata: the catalog's read and a low-priority read worker (ADR 0030 K3b) |

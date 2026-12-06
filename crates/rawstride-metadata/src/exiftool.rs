@@ -6,6 +6,8 @@
 //! out-of-date checksum the safe write relied on working around (T269), and the safe write (§9)
 //! also relies on newer features (`-api ImageHashType`, `ImageDataHash`). The metadata worker asks
 //! it each time it starts a process (T94).
+//! The catalog's ExifTool runs at below-normal CPU priority on Windows. Its disk reads retain
+//! normal priority.
 
 use std::fmt;
 use std::fmt::Write as _;
@@ -55,6 +57,18 @@ fn start_error_text(program: &str, error: &std::io::Error) -> String {
 
 /// How long `Drop` waits for ExifTool to exit on its own before killing it.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+fn creation_flags(low_priority: bool) -> u32 {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    CREATE_NO_WINDOW
+        | if low_priority {
+            BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            0
+        }
+}
 
 /// An ExifTool version as ExifTool prints it with `-ver` (`13.59`). The field order makes the
 /// derived order numeric: 12.67 < 13.10.
@@ -115,6 +129,7 @@ pub struct ExifTool {
     /// The program and leading arguments it was started with, for [`ExifTool::restart`].
     program: String,
     pre_args: Vec<String>,
+    low_priority: bool,
 }
 
 impl ExifTool {
@@ -127,6 +142,14 @@ impl ExifTool {
     /// Starts ExifTool with an explicit program and leading arguments
     /// (e.g. `("perl", &["/path/to/exiftool"])` in tests).
     pub fn start_with(program: &str, pre_args: &[&str]) -> Result<Self> {
+        Self::start_with_priority(program, pre_args, false)
+    }
+
+    pub(crate) fn start_with_priority(
+        program: &str,
+        pre_args: &[&str],
+        low_priority: bool,
+    ) -> Result<Self> {
         let mut cmd = Command::new(program);
         cmd.args(pre_args)
             .args(["-stay_open", "True", "-@", "-"])
@@ -136,8 +159,7 @@ impl ExifTool {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(creation_flags(low_priority));
         }
         let mut child = cmd
             .spawn()
@@ -169,6 +191,7 @@ impl ExifTool {
             broken: false,
             program: program.to_string(),
             pre_args: pre_args.iter().map(|arg| arg.to_string()).collect(),
+            low_priority,
         };
         if let Some(err) = stderr_pipe {
             let sink = Arc::clone(&tool.stderr);
@@ -196,7 +219,7 @@ impl ExifTool {
     /// one when [`ExifTool::is_broken`] do so.
     pub fn restart(&mut self) -> Result<()> {
         let pre_args: Vec<&str> = self.pre_args.iter().map(String::as_str).collect();
-        match Self::start_with(&self.program, &pre_args) {
+        match Self::start_with_priority(&self.program, &pre_args, self.low_priority) {
             Ok(fresh) => {
                 // The old process is stopped when it is dropped here.
                 *self = fresh;
@@ -333,6 +356,13 @@ mod tests {
     use super::*;
     use crate::test_support::start_fake;
     use std::sync::mpsc;
+
+    #[cfg(windows)]
+    #[test]
+    fn low_priority_keeps_the_no_window_flag() {
+        assert_eq!(creation_flags(true), 0x0800_4000);
+        assert_eq!(creation_flags(false), 0x0800_0000);
+    }
 
     #[test]
     fn invalid_utf8_output_does_not_desync_the_stream() {

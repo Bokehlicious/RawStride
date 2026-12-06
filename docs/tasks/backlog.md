@@ -16,6 +16,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
+- **The catalog's fallback encoding** (ADR 0030 K-Q29, owner, 2026-12-06, T461 review).
+  The catalog uses Windows-1252 for legacy metadata that needs a fallback encoding. Decide how the
+  catalog will use the encoding chosen in Settings and when existing index rows are read again
+  after a change. Until then a folder set to Latin-1 can show different text from the catalog.
+
 - **DNG ratings can still fail while stepping very fast** (T450 hand check, 2026-12-05).
   The short retry helps at a moderate pace. The lock precheck still refuses some writes during
   very fast stepping, reproduced on copies. Decide whether to coordinate preview reads with
@@ -252,3 +257,8 @@ code leaves them alone.
 - [#13](https://github.com/Bokehlicious/RawStride/issues/13): the same in `rawstride-ingest`
   (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata` (`lib.rs`); `editor.rs`'s
   `const` block is left as it is (2026-12-05).
+- **Next issue when a slot opens:** `rawstride-metadata`: keep folder values for every image that
+  shares an XMP sidecar (T461 review, 2026-12-06). `IMG_1.NEF` and `IMG_1.ARW` both read
+  `IMG_1.xmp`. A batch maps the sidecar to only one image, so the other loses its rating and
+  corrected capture time. Give both paths the sidecar values from one read. Cover both input
+  orders with synthetic RAW stand-ins and a sidecar holding a rating and capture time.

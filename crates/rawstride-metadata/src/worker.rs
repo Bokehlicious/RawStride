@@ -107,9 +107,13 @@ use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
 };
-use crate::{CameraData, EditorCrop, FilterValues, FocusPoint, Rating, Result, WriteError};
+use crate::{
+    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Rating, Result, WriteError,
+};
 
 const REQUEST_CAPACITY: usize = 8;
+
+type CatalogRead = (PathBuf, std::result::Result<CatalogValues, String>);
 
 /// The most write processes of a worker (ADR 0007 §9.6 point 2).
 const MAX_WRITE_PROCESSES: usize = 4;
@@ -180,6 +184,11 @@ pub enum Event {
     FilterValuesRead {
         id: RequestId,
         values: Vec<(PathBuf, std::result::Result<FilterValues, String>)>,
+    },
+    /// A batch error, or one entry per image in input order with each image's error as text.
+    CatalogValuesRead {
+        id: RequestId,
+        values: std::result::Result<Vec<CatalogRead>, String>,
     },
     RatingsRead {
         id: RequestId,
@@ -289,6 +298,10 @@ enum Request {
         id: RequestId,
         images: Vec<PathBuf>,
     },
+    ReadCatalogValues {
+        id: RequestId,
+        images: Vec<PathBuf>,
+    },
     Read {
         id: RequestId,
         images: Vec<PathBuf>,
@@ -388,6 +401,11 @@ impl MetadataWorker {
         Self::start_with_backend(Arc::new(ExifToolFactory::shipped()), setup)
     }
 
+    /// Starts a read-only worker with a separate ExifTool at below-normal CPU priority on Windows.
+    pub fn start_low_priority() -> Result<Self> {
+        Self::start_with_backend(Arc::new(ExifToolFactory::shipped().low_priority()), None)
+    }
+
     /// Starts a worker with an [`ExifToolFactory`] for the given program and leading arguments.
     pub fn start_with(program: &str, pre_args: &[&str], setup: Option<WriteSetup>) -> Result<Self> {
         Self::start_with_backend(Arc::new(ExifToolFactory::new(program, pre_args)), setup)
@@ -442,6 +460,16 @@ impl MetadataWorker {
     ) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::ReadFilterValues { id, images })?;
+        Ok(id)
+    }
+
+    /// Queues a catalog metadata read for a batch of images in one folder (ADR 0030 K3b).
+    pub fn read_catalog_values(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::ReadCatalogValues { id, images })?;
         Ok(id)
     }
 
@@ -1151,6 +1179,22 @@ fn handle(
             };
             Event::FilterValuesRead { id, values }
         }
+        Request::ReadCatalogValues { id, images } => {
+            let values = match running {
+                Some(running) => running
+                    .tool
+                    .read_catalog_values(&images)
+                    .map(|reads| {
+                        reads
+                            .into_iter()
+                            .map(|(path, read)| (path, read.map_err(|error| error.to_string())))
+                            .collect()
+                    })
+                    .map_err(|error| error.to_string()),
+                None => Err(unavailable()),
+            };
+            Event::CatalogValuesRead { id, values }
+        }
         Request::Read { id, images } => {
             let read = match running {
                 Some(running) => running
@@ -1808,6 +1852,7 @@ mod tests {
                     | Event::EditorCropRead { .. }
                     | Event::CameraDataRead { .. }
                     | Event::FilterValuesRead { .. }
+                    | Event::CatalogValuesRead { .. }
                     | Event::OrientationWritten { .. }
                     | Event::CaptureTimeWritten { .. }
                     | Event::EditsWritten { .. }
@@ -3115,6 +3160,7 @@ mod tests {
             match event {
                 Event::RatingsRead { id, .. }
                 | Event::FilterValuesRead { id, .. }
+                | Event::CatalogValuesRead { id, .. }
                 | Event::RatingWritten { id, .. }
                 | Event::OrientationWritten { id, .. }
                 | Event::CaptureTimeWritten { id, .. }

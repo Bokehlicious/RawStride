@@ -1,4 +1,4 @@
-# T462. Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) — Blocked: waits for T461
+# T462. Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) — Open
 
 - **Why:** ADR 0030 §3.4 and §5.3: the change check lists each catalog folder with every image's
   size and mtime, and its sidecar's (K-Q31); a file that is new or changed is read, a file gone is
@@ -124,4 +124,5 @@
 |---|---|---|
 | 2026-12-06 | Blocked | Added (ADR 0030 K3, K-Q29–K-Q42 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: doable with the named files. Changed: files kept by `is_listed` (RawStride's own temporary files left out); hidden or system folders skipped as the library's tree does; links to files skipped too; names not valid UTF-8 skipped; `stamp_file` for one file (used by T465), with the sidecar's lookup and errors said; a file that cannot be stamped leaves only that image unmarked (`unreadable_files`), not its subtree; `stored`'s scope, the sidecar comparison, `full` with Missing images and the sort order said; the junction made with `mklink /J` as `recycle.rs` does; the temporary folder as `catalog_volumes.rs`'s tests. Sonnet kept: the open choices are now settled in the text |
+| 2026-12-06 | Open | T461 is Done. |
 | 2026-12-06 | Blocked | Chain review: an error in the middle of a folder makes it unreadable (no image under it marked Missing), with test 5a |
