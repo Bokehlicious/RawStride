@@ -19,7 +19,9 @@ mod schema;
 mod writer;
 
 pub use reader::Reader;
-pub use record::{Change, ImageRecord, RootRow, WriteReport};
+pub use record::{
+    Change, ImageRecord, LanguageField, RootCounts, RootRow, StoredStamp, WriteReport,
+};
 pub use schema::SCHEMA_VERSION;
 pub use writer::Writer;
 

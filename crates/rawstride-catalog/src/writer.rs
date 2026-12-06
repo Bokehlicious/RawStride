@@ -17,15 +17,9 @@ use rusqlite::{
 };
 
 use crate::{
-    CatalogError, CatalogIdentity, Change, ImageRecord, WriteReport, from_sqlite,
-    schema::open_write,
+    CatalogError, CatalogIdentity, Change, ImageRecord, LanguageField, WriteReport, from_sqlite,
+    schema::{open_write, path_under_root},
 };
-
-// f is the candidate folder and r is a catalog folder. Use byte lengths for the prefix.
-const UNDER_ROOT: &str = r"(r.volume_id = f.volume_id AND
-    (r.path = '' OR f.path = r.path OR
-     substr(CAST(f.path AS BLOB), 1, length(CAST(r.path || '\' AS BLOB))) =
-         CAST(r.path || '\' AS BLOB)))";
 
 #[cfg(windows)]
 pub(crate) fn open_lock(path: &Path) -> Result<File, CatalogError> {
@@ -147,6 +141,7 @@ fn apply_batch(
         upserted: 0,
         removed: 0,
         roots_removed: 0,
+        missing_changed: 0,
     };
     if changes.is_empty() {
         return Ok(report);
@@ -191,6 +186,18 @@ fn apply_batch(
                     letter,
                     path,
                 } => add_root(&transaction, &volume_key, label, letter, last_seen, path)?,
+                Change::SetMissing {
+                    volume_key,
+                    folder,
+                    file_name,
+                    missing,
+                } => {
+                    validate_volume_key(&volume_key)?;
+                    report.missing_changed += statements
+                        .set_missing
+                        .execute(params![volume_key, folder, file_name, missing])
+                        .map_err(from_sqlite)?;
+                }
                 Change::RemoveRoot { volume_key, path } => {
                     remove_root(&transaction, &volume_key, &path, &mut report)?;
                 }
@@ -268,11 +275,12 @@ fn add_root(
         )
         .map_err(from_sqlite)?;
     if inserted != 0 {
+        let under_root = path_under_root("r.path");
         let nested = connection
             .query_row(
                 &format!(
                     "SELECT EXISTS (SELECT 1 FROM roots AS f JOIN roots AS r
-                     ON r.id <> f.id AND {UNDER_ROOT}
+                     ON r.id <> f.id AND r.volume_id = f.volume_id AND {under_root}
                      WHERE f.volume_id = ?1 AND f.path = ?2)"
                 ),
                 params![volume_id, path],
@@ -311,9 +319,11 @@ fn remove_root(
         )
         .map_err(from_sqlite)?;
 
+    let under_root = path_under_root("r.path");
     let uncovered_folders = format!(
         "SELECT f.id FROM folders AS f WHERE f.volume_id = ?1
-         AND NOT EXISTS (SELECT 1 FROM roots AS r WHERE {UNDER_ROOT})"
+         AND NOT EXISTS (SELECT 1 FROM roots AS r
+                         WHERE r.volume_id = f.volume_id AND {under_root})"
     );
     connection
         .execute(
@@ -357,7 +367,10 @@ struct BatchStatements<'connection> {
     link_keyword: Statement<'connection>,
     clear_texts: Statement<'connection>,
     insert_text: Statement<'connection>,
+    clear_languages: Statement<'connection>,
+    insert_language: Statement<'connection>,
     remove_image: Statement<'connection>,
+    set_missing: Statement<'connection>,
     delete_search: Statement<'connection>,
     insert_search: Statement<'connection>,
 }
@@ -378,18 +391,22 @@ impl<'connection> BatchStatements<'connection> {
                 .prepare("SELECT id FROM folders WHERE volume_id = ?1 AND path = ?2")?,
             upsert_image: connection.prepare(
                 "INSERT INTO images (
-                    folder_id, file_name, size, mtime, missing, file_type, stars, label,
+                    folder_id, file_name, size, mtime, sidecar_size, sidecar_mtime, unreadable,
+                    missing, file_type, stars, label,
                     capture_time, camera, lens, focal_length, aperture, exposure_time, iso,
                     title, headline, description, copyright_notice, city, country, location,
                     latitude, longitude
                  ) VALUES (
-                    :folder_id, :file_name, :size, :mtime, 0, :file_type, :stars, :label,
+                    :folder_id, :file_name, :size, :mtime, :sidecar_size, :sidecar_mtime, :unreadable,
+                    0, :file_type, :stars, :label,
                     :capture_time, :camera, :lens, :focal_length, :aperture, :exposure_time, :iso,
                     :title, :headline, :description, :copyright_notice, :city, :country, :location,
                     :latitude, :longitude
                  )
                  ON CONFLICT (folder_id, file_name) DO UPDATE SET
                     size = excluded.size, mtime = excluded.mtime, missing = 0,
+                    sidecar_size = excluded.sidecar_size, sidecar_mtime = excluded.sidecar_mtime,
+                    unreadable = excluded.unreadable,
                     file_type = excluded.file_type, stars = excluded.stars, label = excluded.label,
                     capture_time = excluded.capture_time, camera = excluded.camera,
                     lens = excluded.lens, focal_length = excluded.focal_length,
@@ -410,12 +427,25 @@ impl<'connection> BatchStatements<'connection> {
             insert_text: connection.prepare(
                 "INSERT INTO image_texts (image_id, field, position, text) VALUES (?1, ?2, ?3, ?4)",
             )?,
+            clear_languages: connection.prepare("DELETE FROM image_languages WHERE image_id = ?1")?,
+            insert_language: connection.prepare(
+                "INSERT INTO image_languages (image_id, field, position, text)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?,
             remove_image: connection.prepare(
                 "DELETE FROM images WHERE file_name = ?3 AND folder_id = (
                      SELECT f.id FROM folders AS f
                      JOIN volumes AS v ON v.id = f.volume_id
                      WHERE v.volume_key = ?1 AND f.path = ?2
                  ) RETURNING id",
+            )?,
+            set_missing: connection.prepare(
+                "UPDATE images SET missing = ?4
+                 WHERE missing <> ?4 AND file_name = ?3 AND folder_id = (
+                     SELECT f.id FROM folders AS f
+                     JOIN volumes AS v ON v.id = f.volume_id
+                     WHERE v.volume_key = ?1 AND f.path = ?2
+                 )",
             )?,
             delete_search: connection.prepare("DELETE FROM search WHERE rowid = ?1")?,
             insert_search: connection.prepare("INSERT INTO search(rowid, text) VALUES (?1, ?2)")?,
@@ -460,6 +490,9 @@ fn store_record(
                 ":file_name": record.file_name,
                 ":size": record.size,
                 ":mtime": record.mtime_ns,
+                ":sidecar_size": record.sidecar_size,
+                ":sidecar_mtime": record.sidecar_mtime_ns,
+                ":unreadable": record.unreadable,
                 ":file_type": optional_text(record.file_type.as_deref()),
                 ":stars": record.stars,
                 ":label": optional_text(record.label.as_deref()),
@@ -524,6 +557,20 @@ fn store_record(
         }
     }
     statements
+        .clear_languages
+        .execute([image_id])
+        .map_err(from_sqlite)?;
+    for field in LanguageField::ALL {
+        for (position, text) in record.language_texts(field).enumerate() {
+            let position =
+                i64::try_from(position).map_err(|error| CatalogError::Sqlite(error.to_string()))?;
+            statements
+                .insert_language
+                .execute(params![image_id, field.as_str(), position, text])
+                .map_err(from_sqlite)?;
+        }
+    }
+    statements
         .delete_search
         .execute([image_id])
         .map_err(from_sqlite)?;
@@ -536,30 +583,28 @@ fn store_record(
 
 fn search_text(record: &ImageRecord) -> String {
     // Keep these fields in sync with SEARCH_FIELDS in crates/rawstride/src/meta_filter.rs.
-    [
-        Some(record.file_name.as_str()),
-        record.title.as_deref(),
-        record.headline.as_deref(),
-        record.description.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(record.keywords.iter().map(String::as_str))
-    .chain(record.person_shown.iter().map(String::as_str))
-    .chain(
-        [
-            record.location.as_deref(),
-            record.city.as_deref(),
-            record.country.as_deref(),
-        ]
-        .into_iter()
-        .flatten(),
-    )
-    .chain(record.creators.iter().map(String::as_str))
-    .map(normalized_text)
-    .filter(|text| !text.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n")
+    std::iter::once(record.file_name.as_str())
+        .chain(record.title.as_deref())
+        .chain(record.language_texts(LanguageField::Title))
+        .chain(record.headline.as_deref())
+        .chain(record.description.as_deref())
+        .chain(record.language_texts(LanguageField::Description))
+        .chain(record.keywords.iter().map(String::as_str))
+        .chain(record.person_shown.iter().map(String::as_str))
+        .chain(
+            [
+                record.location.as_deref(),
+                record.city.as_deref(),
+                record.country.as_deref(),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .chain(record.creators.iter().map(String::as_str))
+        .map(normalized_text)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn optional_text(text: Option<&str>) -> Option<&str> {

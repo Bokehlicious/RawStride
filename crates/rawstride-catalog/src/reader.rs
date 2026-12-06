@@ -3,7 +3,10 @@ use std::path::Path;
 use rawstride_core::normalized_text;
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params, params_from_iter};
 
-use crate::{CatalogError, ImageRecord, RootRow, from_sqlite, schema::open_read};
+use crate::{
+    CatalogError, ImageRecord, LanguageField, RootCounts, RootRow, StoredStamp, from_sqlite,
+    schema::{open_read, path_under_root},
+};
 
 /// A read-only catalog connection for use on one thread at a time.
 #[derive(Debug)]
@@ -40,6 +43,72 @@ impl Reader {
                     last_letter,
                     last_seen: row.get("last_seen")?,
                     path: row.get("path")?,
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(from_sqlite)
+    }
+
+    /// Reads file stamps under a path in byte order by folder and file name.
+    /// An empty root covers the whole volume.
+    pub fn stamps(&self, volume_key: &str, root: &str) -> Result<Vec<StoredStamp>, CatalogError> {
+        let under_root = path_under_root(":root");
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT f.path, i.file_name, i.size, i.mtime, i.sidecar_size, i.sidecar_mtime,
+                        i.missing, i.unreadable
+                 FROM volumes AS v
+                 JOIN folders AS f ON f.volume_id = v.id
+                 JOIN images AS i ON i.folder_id = f.id
+                 WHERE v.volume_key = :volume_key AND {under_root}
+                 ORDER BY f.path COLLATE BINARY, i.file_name COLLATE BINARY"
+            ))
+            .map_err(from_sqlite)?;
+        statement
+            .query_map(
+                named_params! { ":volume_key": volume_key, ":root": root },
+                |row| {
+                    Ok(StoredStamp {
+                        folder: row.get("path")?,
+                        file_name: row.get("file_name")?,
+                        size: row.get("size")?,
+                        mtime_ns: row.get("mtime")?,
+                        sidecar_size: row.get("sidecar_size")?,
+                        sidecar_mtime_ns: row.get("sidecar_mtime")?,
+                        missing: row.get("missing")?,
+                        unreadable: row.get("unreadable")?,
+                    })
+                },
+            )
+            .and_then(Iterator::collect)
+            .map_err(from_sqlite)
+    }
+
+    /// Counts images, including missing images, under each catalog folder in roots() order.
+    pub fn root_counts(&self) -> Result<Vec<RootCounts>, CatalogError> {
+        let under_root = path_under_root("r.path");
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT v.volume_key, r.path, COUNT(i.id),
+                        COUNT(CASE WHEN i.missing = 1 THEN 1 END),
+                        COUNT(CASE WHEN i.unreadable = 1 THEN 1 END)
+                 FROM roots AS r JOIN volumes AS v ON v.id = r.volume_id
+                 LEFT JOIN folders AS f ON f.volume_id = r.volume_id AND {under_root}
+                 LEFT JOIN images AS i ON i.folder_id = f.id
+                 GROUP BY r.id
+                 ORDER BY v.volume_key COLLATE BINARY, r.path COLLATE BINARY"
+            ))
+            .map_err(from_sqlite)?;
+        statement
+            .query_map([], |row| {
+                Ok(RootCounts {
+                    volume_key: row.get("volume_key")?,
+                    path: row.get("path")?,
+                    images: read_count(row, 2)?,
+                    missing: read_count(row, 3)?,
+                    unreadable: read_count(row, 4)?,
                 })
             })
             .and_then(Iterator::collect)
@@ -114,7 +183,7 @@ impl Reader {
                         i.file_type, i.stars, i.label, i.capture_time, i.camera, i.lens,
                         i.focal_length, i.aperture, i.exposure_time, i.iso, i.title, i.headline,
                         i.description, i.copyright_notice, i.city, i.country, i.location,
-                        i.latitude, i.longitude
+                        i.latitude, i.longitude, i.sidecar_size, i.sidecar_mtime, i.unreadable
                  FROM images AS i
                  JOIN folders AS f ON f.id = i.folder_id
                  JOIN volumes AS v ON v.id = f.volume_id
@@ -155,10 +224,30 @@ impl Reader {
                 .query_map(params![id, "creator"], |row| row.get(0))
                 .and_then(Iterator::collect)
                 .map_err(from_sqlite)?;
+
+            let mut languages = transaction
+                .prepare(
+                    "SELECT text FROM image_languages
+                     WHERE image_id = ?1 AND field = ?2 ORDER BY position",
+                )
+                .map_err(from_sqlite)?;
+            for field in LanguageField::ALL {
+                let rows = languages
+                    .query_map(params![id, field.as_str()], |row| Ok((field, row.get(0)?)))
+                    .map_err(from_sqlite)?;
+                for language in rows {
+                    record.other_languages.push(language.map_err(from_sqlite)?);
+                }
+            }
         }
         transaction.commit().map_err(from_sqlite)?;
         Ok(Some(record))
     }
+}
+
+fn read_count(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let count: i64 = row.get(index)?;
+    u64::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, count))
 }
 
 fn read_image(row: &Row<'_>) -> rusqlite::Result<(i64, ImageRecord)> {
@@ -170,6 +259,9 @@ fn read_image(row: &Row<'_>) -> rusqlite::Result<(i64, ImageRecord)> {
             file_name: row.get("file_name")?,
             size: row.get("size")?,
             mtime_ns: row.get("mtime")?,
+            sidecar_size: row.get("sidecar_size")?,
+            sidecar_mtime_ns: row.get("sidecar_mtime")?,
+            unreadable: row.get("unreadable")?,
             file_type: row.get("file_type")?,
             stars: row.get("stars")?,
             label: row.get("label")?,
@@ -192,6 +284,7 @@ fn read_image(row: &Row<'_>) -> rusqlite::Result<(i64, ImageRecord)> {
             keywords: Vec::new(),
             person_shown: Vec::new(),
             creators: Vec::new(),
+            other_languages: Vec::new(),
         },
     ))
 }

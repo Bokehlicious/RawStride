@@ -379,6 +379,8 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use rawstride_catalog::SCHEMA_VERSION;
+
     use super::*;
     use crate::library::DriveKind;
     use crate::{catalog_error_text, catalog_no_folder_text, catalog_write_error_text};
@@ -697,13 +699,15 @@ mod tests {
         assert!(shell.turn_off().is_empty());
         assert!(!dir.0.join("catalog.sqlite-wal").exists());
         let mut bytes = fs::read(&path).unwrap();
-        bytes[60..64].copy_from_slice(&2_u32.to_be_bytes());
+        let newer = u32::try_from(SCHEMA_VERSION + 1).unwrap();
+        bytes[60..64].copy_from_slice(&newer.to_be_bytes());
         fs::write(&path, &bytes).unwrap();
 
         shell.turn_on();
         assert!(matches!(
             shell.state(),
-            CatalogState::Failed(CatalogError::NewerSchema { found: 2, .. })
+            CatalogState::Failed(CatalogError::NewerSchema { found, .. })
+                if *found == SCHEMA_VERSION + 1
         ));
         assert!(!shell.can_start_new());
         assert_eq!(shell.start_new(RECOVERY_DATE), Err(CatalogError::Closed));

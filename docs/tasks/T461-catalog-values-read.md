@@ -1,4 +1,4 @@
-# T461. Metadata: the catalog's read and a low-priority read worker (ADR 0030 K3b) — Blocked: waits for T460
+# T461. Metadata: the catalog's read and a low-priority read worker (ADR 0030 K3b) — Open
 
 - **Why:** ADR 0030 §5.3: the catalog reads per image the values a folder tab shows and filters on
   (K-Q29), every language of a text (K-Q30), and a position from three places (K-Q29, the step
@@ -140,3 +140,4 @@
 |---|---|---|
 | 2026-12-06 | Blocked | Added (ADR 0030 K3, K-Q29–K-Q42 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: rewritten. Named also `read.rs` (a batch read keeping the JSON objects), `reconcile.rs` (`camera_position` made `pub(crate)`) and `rawstride`'s `metadata.rs` (one arm for the new event); the backend trait gets the read with a default body so the fakes need no change; the position's keys and form said, and (b) taken from Exif before the reconciliation merges it into Location Created; one call's images in one folder, since `read_folder_values` keys by file name; up to three ExifTool calls; an outer error for a failure of the whole batch; a blank `x-default`; the priority kept over a restart and read from a pure flags function; tests use the test's ExifTool and an Exif-against-Location-Created case |
+| 2026-12-06 | Open | T460 is Done. |

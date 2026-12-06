@@ -9,8 +9,8 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OpenFlags, config::DbConfig, types::Value};
 
 use crate::{
-    CatalogError, CatalogIdentity, Change, ImageRecord, Reader, RootRow, SCHEMA_VERSION,
-    WriteReport, Writer, check_version, default_path, from_sqlite,
+    CatalogError, CatalogIdentity, Change, ImageRecord, LanguageField, Reader, RootCounts, RootRow,
+    SCHEMA_VERSION, StoredStamp, WriteReport, Writer, check_version, default_path, from_sqlite,
     schema::{
         MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
         open_write,
@@ -81,12 +81,12 @@ fn make_catalog_with_version(path: &Path, version: i64) {
 }
 
 #[test]
-fn writer_creates_schema_one() {
+fn writer_creates_current_schema() {
     let directory = TestDir::new("new");
     let path = directory.catalog();
     let connection = open_write(&path).unwrap();
     assert!(path.is_file());
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 1);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), SCHEMA_VERSION);
     assert_eq!(pragma::<i64>(&connection, "application_id"), 0x52535443);
     assert_eq!(pragma::<String>(&connection, "journal_mode"), "wal");
     assert_eq!(pragma::<i64>(&connection, "foreign_keys"), 1);
@@ -95,7 +95,7 @@ fn writer_creates_schema_one() {
     assert_eq!(pragma::<i64>(&connection, "busy_timeout"), 5000);
     assert_eq!(pragma::<String>(&connection, "locking_mode"), "normal");
     let reader = open_read(&path).unwrap();
-    assert_eq!(pragma::<i64>(&reader, "user_version"), 1);
+    assert_eq!(pragma::<i64>(&reader, "user_version"), SCHEMA_VERSION);
 
     for table in [
         "volumes",
@@ -167,14 +167,14 @@ fn reader_refuses_missing_and_empty_files() {
 fn newer_catalog_is_refused_unchanged() {
     let directory = TestDir::new("newer");
     let path = directory.catalog();
-    make_catalog_with_version(&path, 2);
+    make_catalog_with_version(&path, SCHEMA_VERSION + 1);
     let before = fs::read(&path).unwrap();
     for open in [open_write, open_read] {
         assert_eq!(
             open(&path).unwrap_err(),
             CatalogError::NewerSchema {
-                found: 2,
-                supported: 1
+                found: SCHEMA_VERSION + 1,
+                supported: SCHEMA_VERSION
             }
         );
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -186,7 +186,7 @@ fn newer_catalog_is_refused_unchanged() {
 fn newer_wal_catalog_is_refused_without_checkpointing() {
     let directory = TestDir::new("newer-wal");
     let path = directory.catalog();
-    make_catalog_with_version(&path, 1);
+    make_catalog_with_version(&path, SCHEMA_VERSION);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -198,7 +198,9 @@ fn newer_wal_catalog_is_refused_without_checkpointing() {
     connection
         .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .unwrap();
-    connection.execute_batch("PRAGMA user_version = 2").unwrap();
+    connection
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
     drop(connection);
     let before = fs::read(&path).unwrap();
 
@@ -206,8 +208,8 @@ fn newer_wal_catalog_is_refused_without_checkpointing() {
         assert_eq!(
             open(&path).unwrap_err(),
             CatalogError::NewerSchema {
-                found: 2,
-                supported: 1
+                found: SCHEMA_VERSION + 1,
+                supported: SCHEMA_VERSION
             }
         );
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -219,7 +221,7 @@ fn writer_refuses_a_hot_rollback_journal_without_replaying_it() {
     let directory = TestDir::new("hot-journal");
     let source = directory.0.join("source.sqlite");
     let path = directory.catalog();
-    make_catalog_with_version(&source, 2);
+    make_catalog_with_version(&source, SCHEMA_VERSION + 1);
     let mut connection = Connection::open(&source).unwrap();
     connection
         .execute_batch(
@@ -376,7 +378,7 @@ fn writer_retries_an_interrupted_migration_from_the_wal() {
     transaction.rollback().unwrap();
 
     let writer = open_write(&path).unwrap();
-    assert_eq!(pragma::<i64>(&writer, "user_version"), 1);
+    assert_eq!(pragma::<i64>(&writer, "user_version"), SCHEMA_VERSION);
     assert_eq!(pragma::<i64>(&writer, "application_id"), 0x52535443);
     assert!(schema_entry_exists(&writer, "images", "table"));
     assert!(!schema_entry_exists(&writer, "unfinished", "table"));
@@ -453,12 +455,13 @@ fn older_catalog_runs_only_missing_migrations() {
     let directory = TestDir::new("upgrade");
     let path = directory.catalog();
     let mut connection = open_write(&path).unwrap();
-    let migrations = [
-        MIGRATIONS[0],
-        "CREATE TABLE additional (id INTEGER PRIMARY KEY)",
-    ];
+    let mut migrations = MIGRATIONS.to_vec();
+    migrations.push("CREATE TABLE additional (id INTEGER PRIMARY KEY)");
     migrate_with(&mut connection, &migrations).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert_eq!(
+        pragma::<i64>(&connection, "user_version"),
+        SCHEMA_VERSION + 1
+    );
     assert!(schema_entry_exists(&connection, "additional", "table"));
 }
 
@@ -547,6 +550,9 @@ fn image_record(file_name: impl Into<String>) -> ImageRecord {
         file_name: file_name.into(),
         size: 12_345,
         mtime_ns: 1_700_000_000_000_000_000,
+        sidecar_size: None,
+        sidecar_mtime_ns: None,
+        unreadable: false,
         file_type: None,
         stars: None,
         label: None,
@@ -569,6 +575,7 @@ fn image_record(file_name: impl Into<String>) -> ImageRecord {
         keywords: Vec::new(),
         person_shown: Vec::new(),
         creators: Vec::new(),
+        other_languages: Vec::new(),
     }
 }
 
@@ -580,6 +587,357 @@ fn read_record(reader: &Reader, record: &ImageRecord) -> Option<ImageRecord> {
     reader
         .image(&record.volume_key, &record.folder, &record.file_name)
         .unwrap()
+}
+
+#[test]
+fn schema_one_migrates_with_its_image_intact() {
+    let directory = TestDir::new("schema-one-image");
+    let path = directory.catalog();
+    let mut record = image_record("old.raw");
+    record.title = Some("Existing title".into());
+    record.stars = Some(3);
+
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch(MIGRATIONS[0]).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO volumes (id, volume_key) VALUES (10, 'test-volume');
+             INSERT INTO folders (id, volume_id, path) VALUES (20, 10, 'photos');",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO images (id, folder_id, file_name, size, mtime, missing, title, stars)
+             VALUES (30, 20, ?1, ?2, ?3, 1, ?4, ?5)",
+            rusqlite::params![
+                record.file_name,
+                record.size,
+                record.mtime_ns,
+                record.title,
+                record.stars
+            ],
+        )
+        .unwrap();
+    drop(connection);
+
+    let writer = Writer::start(&path).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert!(schema_entry_exists(&connection, "image_languages", "table"));
+    let columns: (i64, Option<i64>, Option<i64>, i64) = connection
+        .query_row(
+            "SELECT missing, sidecar_size, sidecar_mtime, unreadable FROM images WHERE id = 30",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(columns, (1, None, None, 0));
+    assert_eq!(
+        read_record(&Reader::open(&path).unwrap(), &record),
+        Some(record)
+    );
+    writer.close().unwrap();
+}
+
+#[test]
+fn sidecar_unreadable_and_languages_round_trip() {
+    let directory = TestDir::new("schema-two-fields");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let record = ImageRecord {
+        sidecar_size: Some(5_760),
+        sidecar_mtime_ns: Some(1_700_000_123_456_789_000),
+        unreadable: true,
+        other_languages: vec![
+            (LanguageField::Title, "Soluppgång".into()),
+            (LanguageField::Title, "Aube".into()),
+            (LanguageField::CopyrightNotice, "Upphovsrätt".into()),
+        ],
+        ..image_record("dawn.raw")
+    };
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &record), Some(record.clone()));
+    let mut written = record.clone();
+    written.other_languages.rotate_right(1);
+    written
+        .other_languages
+        .insert(2, (LanguageField::Title, " \t ".into()));
+    write_batch(&writer, vec![Change::Upsert(written)]).unwrap();
+    assert_eq!(read_record(&reader, &record), Some(record));
+
+    let replacement = image_record("dawn.raw");
+    write_batch(&writer, vec![Change::Upsert(replacement.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &replacement), Some(replacement));
+    writer.close().unwrap();
+}
+
+#[test]
+fn search_includes_title_and_description_languages() {
+    let directory = TestDir::new("language-search");
+    let path = directory.catalog();
+    let record = ImageRecord {
+        title: Some("Morning".into()),
+        description: Some("Mist above the water".into()),
+        other_languages: vec![
+            (LanguageField::Title, "Sonnenaufgang".into()),
+            (LanguageField::Description, "Brouillard".into()),
+            (LanguageField::CopyrightNotice, "Upphovsrätt".into()),
+        ],
+        ..image_record("morning.raw")
+    };
+    let reader = write_search_images(&path, [record]);
+    let id = search_image_id(&path, "morning.raw");
+    assert_eq!(reader.search("sonnenaufgang").unwrap(), vec![id]);
+    assert_eq!(reader.search("brouillard").unwrap(), vec![id]);
+    assert!(reader.search("upphovsrätt").unwrap().is_empty());
+}
+
+#[test]
+fn missing_changes_only_the_flag_and_upsert_clears_it() {
+    let directory = TestDir::new("set-missing");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let record = ImageRecord {
+        sidecar_size: Some(180),
+        sidecar_mtime_ns: Some(1_700_000_000_000_000_010),
+        unreadable: true,
+        ..image_record("tracked.raw")
+    };
+    let set_missing = |volume_key: &str, file_name: &str, missing| Change::SetMissing {
+        volume_key: volume_key.into(),
+        folder: record.folder.clone(),
+        file_name: file_name.into(),
+        missing,
+    };
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    let stamps = || reader.stamps(&record.volume_key, &record.folder).unwrap();
+    let original = StoredStamp {
+        folder: record.folder.clone(),
+        file_name: record.file_name.clone(),
+        size: record.size,
+        mtime_ns: record.mtime_ns,
+        sidecar_size: record.sidecar_size,
+        sidecar_mtime_ns: record.sidecar_mtime_ns,
+        missing: false,
+        unreadable: true,
+    };
+    assert_eq!(stamps(), vec![original.clone()]);
+    for (missing, count) in [(true, 1), (true, 0), (false, 1), (true, 1)] {
+        let report = write_batch(
+            &writer,
+            vec![set_missing(&record.volume_key, &record.file_name, missing)],
+        )
+        .unwrap();
+        assert_eq!(report.missing_changed, count);
+        assert_eq!(
+            stamps(),
+            vec![StoredStamp {
+                missing,
+                ..original.clone()
+            }]
+        );
+        assert_eq!(read_record(&reader, &record).as_ref(), Some(&record));
+    }
+    let report = write_batch(
+        &writer,
+        vec![set_missing(&record.volume_key, "absent.raw", true)],
+    )
+    .unwrap();
+    assert_eq!(report.missing_changed, 0);
+    assert_eq!(
+        write_batch(&writer, vec![set_missing("", &record.file_name, false)]),
+        Err(CatalogError::InvalidRecord("volume_key".into()))
+    );
+    assert!(stamps()[0].missing);
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    assert_eq!(stamps(), vec![original]);
+    writer.close().unwrap();
+}
+
+#[test]
+fn clear_invalid_removes_out_of_range_ratings_and_invalid_positions() {
+    let directory = TestDir::new("clear-invalid");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    for stars in [0, 6, -2] {
+        let mut record = ImageRecord {
+            stars: Some(stars),
+            ..image_record("rating.raw")
+        };
+        assert_eq!(record.clear_invalid(), vec!["stars"]);
+        assert_eq!(record.stars, None);
+    }
+    for (latitude, longitude) in [(95.0, 14.0), (55.0, f64::NAN), (55.0, 181.0)] {
+        let mut record = ImageRecord {
+            latitude: Some(latitude),
+            longitude: Some(longitude),
+            ..image_record("position.raw")
+        };
+        assert_eq!(record.clear_invalid(), vec!["latitude", "longitude"]);
+        assert_eq!((record.latitude, record.longitude), (None, None));
+    }
+    let mut partial = ImageRecord {
+        latitude: Some(55.0),
+        ..image_record("partial.raw")
+    };
+    assert_eq!(partial.clear_invalid(), vec!["latitude"]);
+    assert_eq!(partial.latitude, None);
+    let mut valid = ImageRecord {
+        stars: Some(-1),
+        latitude: Some(-90.0),
+        longitude: Some(180.0),
+        ..image_record("valid.raw")
+    };
+    let original = valid.clone();
+    assert!(valid.clear_invalid().is_empty());
+    assert_eq!(valid, original);
+
+    let mut bad = ImageRecord {
+        stars: Some(6),
+        latitude: Some(95.0),
+        longitude: Some(14.0),
+        ..image_record("bad.raw")
+    };
+    assert!(
+        write_batch(
+            &writer,
+            vec![Change::Upsert(valid.clone()), Change::Upsert(bad.clone())]
+        )
+        .is_err()
+    );
+    assert_eq!(reader.image_count().unwrap(), 0);
+    assert_eq!(bad.clear_invalid(), vec!["stars", "latitude", "longitude"]);
+    write_batch(
+        &writer,
+        vec![Change::Upsert(valid), Change::Upsert(bad.clone())],
+    )
+    .unwrap();
+    assert_eq!(reader.image_count().unwrap(), 2);
+    assert_eq!(read_record(&reader, &bad), Some(bad));
+    writer.close().unwrap();
+}
+
+#[test]
+fn stamps_match_volume_exact_path_and_descendants_in_byte_order() {
+    let directory = TestDir::new("stamp-paths");
+    let path = directory.catalog();
+    let reader = write_search_images(
+        &path,
+        [
+            ("test-volume", "Photos2", "prefix.raw"),
+            ("test-volume", "photos\\2024", "case.raw"),
+            ("other-volume", "Photos", "other.raw"),
+            ("test-volume", "Photos\\2024", "child.raw"),
+            ("test-volume", "Photos", "a.raw"),
+            ("test-volume", "Photos", "Z.raw"),
+        ]
+        .map(|(volume_key, folder, file_name)| ImageRecord {
+            volume_key: volume_key.into(),
+            folder: folder.into(),
+            ..image_record(file_name)
+        }),
+    );
+    assert!(reader.roots().unwrap().is_empty());
+    let stamps = reader.stamps("test-volume", "Photos").unwrap();
+    let paths: Vec<_> = stamps
+        .iter()
+        .map(|stamp| (stamp.folder.as_str(), stamp.file_name.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("Photos", "Z.raw"),
+            ("Photos", "a.raw"),
+            ("Photos\\2024", "child.raw")
+        ]
+    );
+    assert_eq!(reader.stamps("test-volume", "").unwrap().len(), 5);
+}
+
+#[test]
+fn root_counts_include_missing_and_unreadable_images_and_empty_roots() {
+    let directory = TestDir::new("root-counts");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(
+        &writer,
+        vec![
+            add_root("test-volume", "Photos"),
+            add_root("test-volume", "Empty"),
+            Change::Upsert(ImageRecord {
+                folder: "Photos".into(),
+                ..image_record("present.raw")
+            }),
+            Change::Upsert(ImageRecord {
+                folder: "Photos\\2024".into(),
+                ..image_record("missing.raw")
+            }),
+            Change::Upsert(ImageRecord {
+                folder: "Photos".into(),
+                unreadable: true,
+                ..image_record("unreadable.raw")
+            }),
+            Change::SetMissing {
+                volume_key: "test-volume".into(),
+                folder: "Photos\\2024".into(),
+                file_name: "missing.raw".into(),
+                missing: true,
+            },
+        ],
+    )
+    .unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(
+        reader.root_counts().unwrap(),
+        vec![
+            RootCounts {
+                volume_key: "test-volume".into(),
+                path: "Empty".into(),
+                images: 0,
+                missing: 0,
+                unreadable: 0
+            },
+            RootCounts {
+                volume_key: "test-volume".into(),
+                path: "Photos".into(),
+                images: 3,
+                missing: 1,
+                unreadable: 1
+            },
+        ]
+    );
+    writer.close().unwrap();
+}
+
+#[test]
+fn reopening_schema_two_preserves_schema_and_data() {
+    let directory = TestDir::new("reopen-schema-two");
+    let path = directory.catalog();
+    let record = ImageRecord {
+        sidecar_size: Some(100),
+        sidecar_mtime_ns: Some(1_700_000_000_000_000_001),
+        other_languages: vec![(LanguageField::Description, "Strand".into())],
+        ..image_record("shore.raw")
+    };
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    writer.close().unwrap();
+    let connection = Connection::open(&path).unwrap();
+    let before = schema_rows(&connection);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    drop(connection);
+
+    let writer = Writer::start(&path).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert_eq!(schema_rows(&connection), before);
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &record), Some(record));
+    writer.close().unwrap();
 }
 
 #[test]
@@ -901,11 +1259,11 @@ fn public_open_reports_a_newer_catalog_and_a_missing_file() {
     let path = directory.catalog();
     assert!(Reader::open(&path).is_err());
     assert!(!path.exists());
-    make_catalog_with_version(&path, 2);
+    make_catalog_with_version(&path, SCHEMA_VERSION + 1);
     assert_eq!(
         Writer::start(&path).unwrap_err(),
         CatalogError::NewerSchema {
-            found: 2,
+            found: SCHEMA_VERSION + 1,
             supported: SCHEMA_VERSION,
         }
     );
@@ -986,6 +1344,7 @@ fn write_reports_count_each_upsert_and_only_deleted_images() {
             upserted: 2,
             removed: 1,
             roots_removed: 0,
+            missing_changed: 0,
         })
     );
     assert_eq!(
@@ -994,6 +1353,7 @@ fn write_reports_count_each_upsert_and_only_deleted_images() {
             upserted: 0,
             removed: 0,
             roots_removed: 0,
+            missing_changed: 0,
         })
     );
     writer.close().unwrap();
@@ -1543,7 +1903,8 @@ fn removing_a_root_sweeps_uncovered_folders_images_and_search_rows() {
         Ok(WriteReport {
             upserted: 0,
             removed: 3,
-            roots_removed: 1
+            roots_removed: 1,
+            missing_changed: 0,
         })
     );
     for id in removed_ids {
@@ -1607,7 +1968,8 @@ fn removing_the_last_root_drops_its_volume_and_unknown_roots_still_sweep() {
         Ok(WriteReport {
             upserted: 0,
             removed: 1,
-            roots_removed: 0
+            roots_removed: 0,
+            missing_changed: 0,
         })
     );
     write_batch(&writer, vec![remove_root(ROOT_VOLUME, "A")]).unwrap();
@@ -1641,7 +2003,8 @@ fn replacing_a_root_with_its_parent_keeps_images() {
         Ok(WriteReport {
             upserted: 0,
             removed: 0,
-            roots_removed: 1
+            roots_removed: 1,
+            missing_changed: 0,
         })
     );
     let reader = Reader::open(&path).unwrap();

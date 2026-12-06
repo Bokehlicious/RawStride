@@ -6,6 +6,9 @@ pub struct ImageRecord {
     pub file_name: String,
     pub size: i64,
     pub mtime_ns: i64,
+    pub sidecar_size: Option<i64>,
+    pub sidecar_mtime_ns: Option<i64>,
+    pub unreadable: bool,
     pub file_type: Option<String>,
     pub stars: Option<i8>,
     pub label: Option<String>,
@@ -28,6 +31,63 @@ pub struct ImageRecord {
     pub keywords: Vec<String>,
     pub person_shown: Vec<String>,
     pub creators: Vec<String>,
+    pub other_languages: Vec<(LanguageField, String)>,
+}
+
+impl ImageRecord {
+    /// Clears invalid ratings and positions, returning the names of the fields cleared.
+    pub fn clear_invalid(&mut self) -> Vec<&'static str> {
+        let mut cleared = Vec::new();
+        if self.stars.is_some_and(|stars| !matches!(stars, -1 | 1..=5)) {
+            self.stars = None;
+            cleared.push("stars");
+        }
+        let valid_position = match (self.latitude, self.longitude) {
+            (None, None) => true,
+            (Some(latitude), Some(longitude)) => {
+                (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude)
+            }
+            _ => false,
+        };
+        if !valid_position {
+            if self.latitude.take().is_some() {
+                cleared.push("latitude");
+            }
+            if self.longitude.take().is_some() {
+                cleared.push("longitude");
+            }
+        }
+        cleared
+    }
+
+    pub(crate) fn language_texts(&self, field: LanguageField) -> impl Iterator<Item = &str> {
+        self.other_languages
+            .iter()
+            .filter(move |(language_field, text)| {
+                *language_field == field && !text.trim().is_empty()
+            })
+            .map(|(_, text)| text.as_str())
+    }
+}
+
+/// A metadata field with alternate language values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageField {
+    Title,
+    Description,
+    CopyrightNotice,
+}
+
+impl LanguageField {
+    pub(crate) const ALL: [Self; 3] = [Self::Title, Self::Description, Self::CopyrightNotice];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Description => "description",
+            Self::CopyrightNotice => "copyright_notice",
+        }
+    }
 }
 
 /// One change in a catalog write batch.
@@ -39,6 +99,12 @@ pub enum Change {
         volume_key: String,
         folder: String,
         file_name: String,
+    },
+    SetMissing {
+        volume_key: String,
+        folder: String,
+        file_name: String,
+        missing: bool,
     },
     AddRoot {
         volume_key: String,
@@ -67,6 +133,29 @@ pub struct RootRow {
     pub path: String,
 }
 
+/// A stored image's file stamps and indexing state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredStamp {
+    pub folder: String,
+    pub file_name: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub sidecar_size: Option<i64>,
+    pub sidecar_mtime_ns: Option<i64>,
+    pub missing: bool,
+    pub unreadable: bool,
+}
+
+/// Image counts under one catalog folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootCounts {
+    pub volume_key: String,
+    pub path: String,
+    pub images: u64,
+    pub missing: u64,
+    pub unreadable: u64,
+}
+
 /// Counts from one committed batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteReport {
@@ -76,4 +165,6 @@ pub struct WriteReport {
     pub removed: usize,
     /// Counts only catalog folder rows that were deleted.
     pub roots_removed: usize,
+    /// Counts only rows whose missing flag changed through SetMissing.
+    pub missing_changed: usize,
 }

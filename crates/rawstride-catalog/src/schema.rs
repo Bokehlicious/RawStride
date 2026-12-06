@@ -5,12 +5,13 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, config::
 use crate::{CatalogError, check_version, from_sqlite};
 
 /// The latest catalog schema this build supports.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const APPLICATION_ID: i64 = 0x52535443; // RSTC
 const NO_CHECKPOINT_ON_CLOSE: DbConfig = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
 
-pub(crate) const MIGRATIONS: &[&str] = &[r"
+pub(crate) const MIGRATIONS: &[&str] = &[
+    r"
 PRAGMA application_id = 0x52535443;
 CREATE TABLE volumes (
   id INTEGER PRIMARY KEY,
@@ -80,7 +81,30 @@ CREATE INDEX images_stars ON images(stars);
 CREATE INDEX images_capture_time ON images(capture_time);
 CREATE INDEX image_keywords_keyword ON image_keywords(keyword_id);
 CREATE VIRTUAL TABLE search USING fts5(text, tokenize = 'trigram case_sensitive 1');
-"];
+",
+    r"
+ALTER TABLE images ADD COLUMN sidecar_size INTEGER;
+ALTER TABLE images ADD COLUMN sidecar_mtime INTEGER; -- nanoseconds since 1970-01-01 UTC
+ALTER TABLE images ADD COLUMN unreadable INTEGER NOT NULL DEFAULT 0 CHECK (unreadable IN (0, 1));
+CREATE TABLE image_languages (
+  image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  field TEXT NOT NULL CHECK (field IN ('title', 'description', 'copyright_notice')),
+  position INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (image_id, field, position)
+) WITHOUT ROWID;
+",
+];
+
+// Match the candidate folder f.path against a SQL root path expression on the same volume.
+// Use byte lengths for the prefix, including the separator, and match case exactly.
+pub(crate) fn path_under_root(root: &str) -> String {
+    format!(
+        r"({root} = '' OR f.path = {root} OR
+            substr(CAST(f.path AS BLOB), 1, length(CAST({root} || '\' AS BLOB))) =
+                CAST({root} || '\' AS BLOB))"
+    )
+}
 
 pub(crate) fn open_write(path: &Path) -> Result<Connection, CatalogError> {
     let mut connection = open_writer_connection(path)?;

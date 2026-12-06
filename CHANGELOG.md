@@ -16,6 +16,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   under a new one, and can set a damaged catalog file aside and start a new, empty catalog. The
   catalog does not read the folders' images yet.
 
+### Changed
+
+- Turning on the catalog upgrades its database to schema 2 and preserves existing folders and images.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

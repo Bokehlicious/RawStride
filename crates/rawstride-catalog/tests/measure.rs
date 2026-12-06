@@ -140,6 +140,9 @@ fn image(
         file_name: format!("DSC{number:05}.{extension}"),
         size,
         mtime_ns: (capture_time + 10) * 1_000_000_000,
+        sidecar_size: None,
+        sidecar_mtime_ns: None,
+        unreadable: false,
         file_type: Some(extension.to_owned()),
         stars: (stars != 0).then_some(stars),
         label,
@@ -162,6 +165,7 @@ fn image(
         keywords,
         person_shown,
         creators,
+        other_languages: Vec::new(),
     }
 }
 
