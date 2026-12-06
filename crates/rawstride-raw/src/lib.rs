@@ -384,6 +384,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn neutralize_orientation_ignores_truncated_exif_and_oversized_ifd_count() {
+        // (a) EXIF block cut short (both inside TIFF header and mid-entry).
+        let mut short_header = tiny_jpeg(100, 50, Some(6));
+        short_header.truncate(18);
+        assert!(!neutralize_orientation(&mut short_header));
+
+        let mut short_entry = tiny_jpeg(100, 50, Some(6));
+        short_entry.truncate(24);
+        assert!(!neutralize_orientation(&mut short_entry));
+
+        // (b) IFD entry count runs past the end of the block, with no earlier orientation entry.
+        let mut bad_count = tiny_jpeg(100, 50, Some(6));
+        // IFD0 starts at 12 (TIFF base) + 8 = 20: 2-byte count at 20..22, first entry tag at 22..24.
+        bad_count[20..22].copy_from_slice(&100u16.to_le_bytes());
+        bad_count[22..24].copy_from_slice(&0x0100u16.to_le_bytes());
+        assert!(!neutralize_orientation(&mut bad_count));
+    }
+
+    #[test]
     fn garbage_is_an_error() {
         assert!(inspect_source(&mut SliceSource(b"hello world")).is_err());
         assert!(inspect_source(&mut SliceSource(b"II*\0\xff\xff\xff\xff")).is_err());
