@@ -625,6 +625,14 @@ only if it is seen in use.)
   while the index's own batches succeed, image records can be left under a folder the catalog
   does not list, and nothing removes them. A task only if seen in use.
 
+(T465's review, 2026-12-06.)
+
+- *An import's subfolder that exists in another case:* an imported image's folder is stored as
+  the destination's disk spelling joined with the subfolders the import names (T465 point 2). A
+  subfolder below the destination that already exists in another case (the import names
+  `Wedding`, the disk has `wedding`) is stored in the import's spelling, not the disk's, until the
+  next Update Catalog reads the folder. A task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

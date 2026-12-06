@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc::TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
@@ -73,7 +73,7 @@ use rawstride::{
     catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_place,
     catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
     catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
-    folder_on_letter, local_date_text, local_offset_seconds, root_state,
+    folder_on_letter, lies_under, local_date_text, local_offset_seconds, root_state,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -2367,6 +2367,76 @@ struct Loupe {
     /// stopped, and while no import runs. While it is `Some`, a listing of a folder leaves out the
     /// images the import has not shown yet (`leave_out_waiting`).
     import_tabs: Option<ImportTabs>,
+    /// The running import's destination as the catalog sees it (ADR 0030 §3.4, K3f, T465): made
+    /// at its first `Placed` while the catalog is open (`import_catalog_place`), and `None` where
+    /// `import_tabs` is cleared. `None` also when the destination has no catalog place.
+    import_catalog: Option<ImportCatalog>,
+    /// Whether the running import's destination has been looked up for `import_catalog`, so a
+    /// refusal is not tried again at each `Placed` (T465).
+    import_catalog_looked: bool,
+}
+
+/// An import's destination as a catalog sees it (ADR 0030 §3.4, K3f, T465): its volume, its
+/// stored path (the disk's spelling, from the volume's root), its directory as the import writes
+/// to it, and the connected catalog folders on that volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImportCatalog {
+    volume_key: String,
+    path: String,
+    directory: PathBuf,
+    roots: Vec<IndexRoot>,
+}
+
+/// The placed images that lie in a catalog folder, grouped by that folder in the order first
+/// met, each with its folder's stored form (T465): the destination's stored path joined with `\`
+/// to the image's parent below the destination directory (the import named those subfolders, so
+/// their spelling is the disk's). An image whose parent is not under the destination directory,
+/// whose path below it is not plain names, or that lies under no catalog folder is left out.
+fn import_catalog_files(
+    import: &ImportCatalog,
+    images: &[PathBuf],
+) -> Vec<(IndexRoot, Vec<(String, PathBuf)>)> {
+    let mut groups: Vec<(IndexRoot, Vec<(String, PathBuf)>)> = Vec::new();
+    for image in images {
+        let Some(below) = image
+            .parent()
+            .and_then(|parent| parent.strip_prefix(&import.directory).ok())
+        else {
+            continue;
+        };
+        let mut folder = import.path.clone();
+        let mut plain = true;
+        for component in below.components() {
+            let Component::Normal(name) = component else {
+                plain = false;
+                break;
+            };
+            let Some(name) = name.to_str() else {
+                plain = false;
+                break;
+            };
+            if !folder.is_empty() {
+                folder.push('\\');
+            }
+            folder.push_str(name);
+        }
+        if !plain {
+            continue;
+        }
+        let Some(root) = import
+            .roots
+            .iter()
+            .find(|root| root.volume_key == import.volume_key && lies_under(&folder, &root.path))
+        else {
+            continue;
+        };
+        let file = (folder, image.clone());
+        match groups.iter_mut().find(|(group, _)| group == root) {
+            Some((_, files)) => files.push(file),
+            None => groups.push((root.clone(), vec![file])),
+        }
+    }
+    groups
 }
 
 impl Loupe {
@@ -4990,12 +5060,11 @@ impl Loupe {
                     }
                     // The destination tabs open on the first image and fill while importing
                     // (ADR 0026 §3.4, T260).
+                    // Placed images inside a catalog folder go to the catalog (ADR 0030 §3.4, T465).
                     match event {
-                        ImportEvent::Planned { images, .. } => {
-                            self.import_tabs = Some(ImportTabs::new(images));
-                        }
-                        ImportEvent::Placed { images, .. } => self.import_placed(ctx, &images),
-                        ImportEvent::Done { .. } => self.import_tabs = None,
+                        ImportEvent::Planned { images, .. } => self.import_planned(images),
+                        ImportEvent::Placed { images, .. } => self.import_shot_placed(ctx, &images),
+                        ImportEvent::Done { .. } => self.import_ended(),
                         _ => {}
                     }
                     if refresh_cards {
@@ -5015,7 +5084,7 @@ impl Loupe {
                 Err(TryRecvError::Disconnected) => {
                     self.ejecting_drive = None;
                     self.import_destination = None;
-                    self.import_tabs = None;
+                    self.import_ended();
                     if let Some(dialog) = &mut self.import_dialog {
                         dialog.disconnected();
                     }
@@ -5032,6 +5101,77 @@ impl Loupe {
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    /// An import's `Planned` event: its tabs' images (ADR 0026 §3.4, T260).
+    fn import_planned(&mut self, images: Vec<PathBuf>) {
+        self.import_tabs = Some(ImportTabs::new(images));
+    }
+
+    /// An import's `Placed` event: the images inside a catalog folder are handed to the catalog's
+    /// index (T465), then the destination tabs get them (`import_placed`). Nothing is handed over
+    /// while the catalog is not open at this `Placed`: it may have been turned off, become in use
+    /// or failed since the import's first one.
+    fn import_shot_placed(&mut self, ctx: &egui::Context, images: &[PathBuf]) {
+        self.import_catalog_place();
+        if self.catalog.state() == &CatalogState::Open
+            && let Some(import) = &self.import_catalog
+        {
+            for (root, files) in import_catalog_files(import, images) {
+                self.catalog_index.add_files(root, files);
+            }
+        }
+        self.import_placed(ctx, images);
+    }
+
+    /// The import has ended or its worker has stopped: no tabs or catalog place kept for it.
+    fn import_ended(&mut self) {
+        self.import_tabs = None;
+        self.import_catalog = None;
+        self.import_catalog_looked = false;
+    }
+
+    /// Once per import, at its first `Placed` while the catalog is open (ADR 0030 §3.4, K3f,
+    /// T465): the destination's catalog place (one disk call), the drives and the catalog's
+    /// connected folders on that volume make `import_catalog`. A refusal (a network drive, a
+    /// relative path, an unreadable catalog) gives none, and the next Update Catalog finds the
+    /// images. Not tried while the catalog is not open (off, or in use by another window).
+    fn import_catalog_place(&mut self) {
+        if self.import_catalog_looked || self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        self.import_catalog_looked = true;
+        let Some(directory) = self.import_destination.clone() else {
+            return;
+        };
+        let Ok(place) = catalog_place(&directory) else {
+            return;
+        };
+        let Ok(rows) = self.catalog.roots() else {
+            return;
+        };
+        let drives = read_drives();
+        let roots = rows
+            .into_iter()
+            .filter(|row| row.volume_key == place.volume_key)
+            .filter_map(
+                |row| match root_state(&row.volume_key, &row.path, &drives, Path::is_dir) {
+                    RootState::Connected(letter) => Some(IndexRoot {
+                        volume_key: row.volume_key,
+                        label: row.label,
+                        letter,
+                        path: row.path,
+                    }),
+                    _ => None,
+                },
+            )
+            .collect();
+        self.import_catalog = Some(ImportCatalog {
+            volume_key: place.volume_key,
+            path: place.path,
+            directory,
+            roots,
+        });
     }
 
     /// The active tab's position, kept when the import makes a tab active and compared when a
@@ -18798,6 +18938,8 @@ fn prepare_loupe(
             ejecting_drive: None,
             import_destination: None,
             import_tabs: None,
+            import_catalog: None,
+            import_catalog_looked: false,
         };
         if loupe.settings.catalog {
             loupe.catalog.turn_on();
@@ -23491,6 +23633,144 @@ mod tests {
                         assert_eq!(window.reads.calls.load(Relaxed), 1);
                         assert_eq!(window.loupe.catalog.root_counts().unwrap()[0].images, 1);
                     }
+                }
+
+                // --- An import into a catalog folder adds its images (ADR 0030 K3f, T465) ---
+
+                impl Window {
+                    /// A copy of the test's image at `path`, its folders made as an import makes
+                    /// them.
+                    fn place_image(&self, path: &Path) {
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::copy(self.dir.0.join("a.jpg"), path).unwrap();
+                    }
+
+                    /// An import into `destination`: its `Planned` of `images`, then the images
+                    /// made, then one `Placed` of them, through the event loop's functions.
+                    fn import(&mut self, destination: PathBuf, images: &[PathBuf]) {
+                        self.loupe.import_destination = Some(destination);
+                        self.loupe.import_planned(images.to_vec());
+                        assert_eq!(self.loupe.import_catalog, None);
+                        for image in images {
+                            self.place_image(image);
+                        }
+                        self.loupe.import_shot_placed(&self.ctx, images);
+                    }
+
+                    fn stored(&self, volume_key: &str, folder: &str, name: &str) -> bool {
+                        Reader::open(self.loupe.catalog.path().unwrap())
+                            .unwrap()
+                            .image(volume_key, folder, name)
+                            .unwrap()
+                            .is_some()
+                    }
+                }
+
+                #[test]
+                fn an_imported_image_in_a_catalog_folder_is_stored_with_its_folder() {
+                    let mut window = Window::new("catalog-import");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    // The destination is made by the import, after `Planned`.
+                    let destination = window.dir.0.join(r"Photos\Import");
+                    assert!(!destination.exists());
+                    let image = destination.join(r"2024\shot.jpg");
+                    window.import(destination.clone(), std::slice::from_ref(&image));
+                    let import = window.loupe.import_catalog.clone().unwrap();
+                    assert_eq!(import.path, format!(r"{}\Import", place.path));
+                    assert_eq!(import.directory, destination);
+                    assert_eq!(import.roots.len(), 1);
+                    assert!(window.loupe.catalog_index.running());
+                    window.finish();
+                    assert_eq!(window.reads.calls.load(Relaxed), 1);
+                    let folder = format!(r"{}\Import\2024", place.path);
+                    assert!(window.stored(&place.volume_key, &folder, "shot.jpg"));
+                }
+
+                #[test]
+                fn an_imported_images_folder_is_stored_in_the_disks_spelling() {
+                    let mut window = Window::new("catalog-import-case");
+                    let Some(place) = window.photos() else { return };
+                    assert!(place.path.ends_with(r"\Photos"));
+                    window.open();
+                    window.store(&place);
+                    let destination = window.dir.0.join("photos");
+                    let image = destination.join(r"Day\shot.jpg");
+                    window.import(destination, std::slice::from_ref(&image));
+                    window.finish();
+                    let folder = format!(r"{}\Day", place.path);
+                    assert!(window.stored(&place.volume_key, &folder, "shot.jpg"));
+                }
+
+                #[test]
+                fn only_imported_images_under_a_catalog_folder_are_stored() {
+                    let mut window = Window::new("catalog-import-outside");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let inside = window.dir.0.join(r"Photos\Day\inside.jpg");
+                    let outside = window.dir.0.join(r"Other\outside.jpg");
+                    window.import(window.dir.0.clone(), &[inside, outside]);
+                    window.finish();
+                    assert_eq!(window.reads.calls.load(Relaxed), 1);
+                    let parent = place.path.strip_suffix(r"\Photos").unwrap();
+                    let folder = format!(r"{}\Day", place.path);
+                    assert!(window.stored(&place.volume_key, &folder, "inside.jpg"));
+                    let other = format!(r"{parent}\Other");
+                    assert!(!window.stored(&place.volume_key, &other, "outside.jpg"));
+                    assert_eq!(window.loupe.catalog.root_counts().unwrap()[0].images, 1);
+                }
+
+                #[test]
+                fn an_import_with_the_catalog_off_hands_nothing_over_and_done_clears_it() {
+                    let mut window = Window::new("catalog-import-off");
+                    let Some(place) = window.photos() else { return };
+                    let destination = window.dir.0.join("Photos");
+                    let first = destination.join(r"Day\first.jpg");
+                    window.import(destination.clone(), std::slice::from_ref(&first));
+                    assert_eq!(window.loupe.import_catalog, None);
+                    assert!(!window.loupe.catalog_index.running());
+                    window.loupe.import_ended();
+                    assert_eq!(window.loupe.import_catalog, None);
+                    // With the catalog open, the next import has one until its `Done`.
+                    window.open();
+                    window.store(&place);
+                    let second = destination.join(r"Day\second.jpg");
+                    window.import(destination, std::slice::from_ref(&second));
+                    assert!(window.loupe.import_catalog.is_some());
+                    window.loupe.import_ended();
+                    assert_eq!(window.loupe.import_catalog, None);
+                    assert!(!window.loupe.import_catalog_looked);
+                    window.finish();
+                }
+
+                #[test]
+                fn a_catalog_turned_off_during_an_import_gets_none_of_its_later_images() {
+                    let mut window = Window::new("catalog-import-turned-off");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let destination = window.dir.0.join("Photos");
+                    let first = destination.join(r"Day\first.jpg");
+                    window.import(destination.clone(), std::slice::from_ref(&first));
+                    assert!(window.loupe.catalog_index.running());
+                    window.finish();
+                    let folder = format!(r"{}\Day", place.path);
+                    assert!(window.stored(&place.volume_key, &folder, "first.jpg"));
+                    // Turned off in Settings while the import runs.
+                    let stored = window.loupe.catalog.roots().unwrap();
+                    let draft = CatalogDraft::new(false, &stored);
+                    window.loupe.save_catalog_page(draft, &stored, true);
+                    assert_eq!(window.loupe.catalog.state(), &CatalogState::Off);
+                    assert!(window.loupe.import_catalog.is_some());
+                    let second = destination.join(r"Day\second.jpg");
+                    window.place_image(&second);
+                    window
+                        .loupe
+                        .import_shot_placed(&window.ctx, std::slice::from_ref(&second));
+                    assert!(!window.loupe.catalog_index.running());
+                    assert!(!window.stored(&place.volume_key, &folder, "second.jpg"));
                 }
             }
         }
