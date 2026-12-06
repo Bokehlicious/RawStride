@@ -300,6 +300,11 @@ priority. Hand check point 8 shows whether a folder tab stays quick while the in
 2026-12-06 (owner, hand check point 8): it did not on the same HDD; K-Q43 decides that the index
 gives way on the window's disk (T466).
 
+2026-12-06 (owner, hand check point 8, the time): the first index read 161,449 images in 148
+minutes with two disks at once (about 1,090 images a minute), then 17,634 images in 42 minutes
+with one disk left (about 420 a minute): 179,083 images in 190 minutes. The owner counts point 8
+as done; its other half, a folder tab as quick as usual, is T466 and its own hand check.
+
 2026-12-06 (owner, T461 review): the catalog initially reads legacy metadata with the default
 fallback encoding (Windows-1252). Applying the user's fallback encoding to the catalog and
 handling a re-read of existing rows when that setting changes are follow-up work under K-Q29.
