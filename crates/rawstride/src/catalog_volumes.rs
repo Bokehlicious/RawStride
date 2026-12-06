@@ -122,6 +122,7 @@ pub fn catalog_place(folder: &Path) -> Result<CatalogPlace, PlaceRefusal> {
         return Err(PlaceRefusal::Unreadable("path is not a directory".into()));
     }
 
+    let path = disk_spelling(&root_text, &path)?;
     let label = volume_text(&label);
     Ok(CatalogPlace {
         volume_key,
@@ -129,6 +130,49 @@ pub fn catalog_place(folder: &Path) -> Result<CatalogPlace, PlaceRefusal> {
         letter: char::from(*letter),
         path,
     })
+}
+
+#[cfg(windows)]
+fn disk_spelling(root: &str, path: &str) -> Result<String, PlaceRefusal> {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    if path.contains(['*', '?']) {
+        return Err(PlaceRefusal::Unreadable(
+            "path holds a wildcard character".into(),
+        ));
+    }
+
+    let mut spelling = String::new();
+    for component in path.split_terminator('\\') {
+        if !spelling.is_empty() {
+            spelling.push('\\');
+        }
+        // The root is absolute and ends with a backslash. relative_path removed empty components
+        // and rejected dot and parent components, so the verbatim prefix can support long paths.
+        let lookup: Vec<u16> = format!(r"\\?\{root}{spelling}{component}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut data = WIN32_FIND_DATAW::default();
+        // SAFETY: lookup is NUL-terminated and data is writable for the duration of the call.
+        let handle = unsafe { FindFirstFileW(lookup.as_ptr(), &mut data) };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(PlaceRefusal::Unreadable(
+                io::Error::last_os_error().to_string(),
+            ));
+        }
+        // SAFETY: handle is a valid search handle returned by FindFirstFileW and is closed once.
+        if unsafe { FindClose(handle) } == 0 {
+            return Err(PlaceRefusal::Unreadable(
+                io::Error::last_os_error().to_string(),
+            ));
+        }
+        spelling.push_str(&volume_text(&data.cFileName));
+    }
+    Ok(spelling)
 }
 
 #[cfg(windows)]
@@ -141,24 +185,29 @@ pub fn catalog_place(_folder: &Path) -> Result<CatalogPlace, PlaceRefusal> {
     Err(PlaceRefusal::Unreadable("not supported".into()))
 }
 
-/// Remove the volume root, preserving the spelling of the folder within it.
+/// Remove the volume root and empty components, preserving each folder name's spelling.
+/// Reject paths with dot or parent components.
 pub fn relative_path(volume_root: &str, folder: &str) -> Option<String> {
     let folder = folder.replace('/', "\\");
     let (prefix, path) = folder.split_at_checked(volume_root.len())?;
     if !prefix.eq_ignore_ascii_case(volume_root) {
         return None;
     }
-    let path = path.trim_matches('\\');
-    if path
+    let components: Vec<_> = path
         .split('\\')
-        .any(|component| matches!(component, "." | ".."))
+        .filter(|component| !component.is_empty())
+        .collect();
+    if components
+        .iter()
+        .any(|&component| matches!(component, "." | ".."))
     {
         return None;
     }
-    Some(path.to_owned())
+    Some(components.join("\\"))
 }
 
 /// Whether a stored path equals or descends from a stored root on the same volume.
+/// The comparison is exact because stored paths use the disk's spelling (ADR 0030 §5.2).
 pub fn lies_under(path: &str, root: &str) -> bool {
     root.is_empty()
         || path == root
@@ -176,6 +225,7 @@ pub enum Nesting {
 }
 
 /// Compare a proposed (volume key, path) with the existing catalog folders.
+/// Path comparisons are exact because stored paths use the disk's spelling (ADR 0030 §5.2).
 pub fn nesting(existing: &[(String, String)], new: &(String, String)) -> Nesting {
     if existing.contains(new) {
         return Nesting::Same;
@@ -271,6 +321,20 @@ mod tests {
         assert_eq!(relative_path("E:\\", "F:\\Foto"), None);
         assert_eq!(relative_path("E:\\", "E:\\Foto\\..\\x"), None);
         assert_eq!(relative_path("E:\\", "E:\\Foto\\.\\x"), None);
+    }
+
+    #[test]
+    fn relative_path_drops_empty_components() {
+        assert_eq!(
+            relative_path(r"E:\", r"E:\Foto\\2024").as_deref(),
+            Some(r"Foto\2024")
+        );
+        assert_eq!(relative_path(r"E:\", r"E:\\Foto").as_deref(), Some("Foto"));
+        assert_eq!(
+            relative_path(r"E:\", "e:/Foto//2024/").as_deref(),
+            Some(r"Foto\2024")
+        );
+        assert_eq!(relative_path(r"E:\", r"E:\Foto\\..\x"), None);
     }
 
     #[test]
@@ -411,6 +475,70 @@ mod tests {
             .expect("system drive in the drive list");
         assert_eq!(drive.volume_key.as_deref(), Some(place.volume_key.as_str()));
         assert_eq!(drive.label, place.label);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn catalog_place_uses_the_disks_folder_spelling() {
+        use std::{fs, time::SystemTime};
+
+        struct TempDir(PathBuf);
+
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let timestamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "rawstride-catalog-spelling-{}-{timestamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        let directory = TempDir(path);
+        let real_path = directory.0.join(r"Photos\Åland 2024");
+        fs::create_dir_all(&real_path).unwrap();
+
+        let real = catalog_place(&real_path).unwrap();
+        let lower = catalog_place(&directory.0.join(r"photos\åLAND 2024")).unwrap();
+        let doubled = catalog_place(&directory.0.join(r"PHOTOS\\Åland 2024")).unwrap();
+        assert_eq!(real, lower);
+        assert_eq!(real, doubled);
+        assert!(real.path.ends_with(r"\Photos\Åland 2024"));
+
+        let parent = catalog_place(&directory.0.join("Photos")).unwrap();
+        assert_eq!(
+            nesting(
+                &[(parent.volume_key, parent.path.clone())],
+                &(lower.volume_key, lower.path)
+            ),
+            Nesting::Inside(parent.path)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disk_spelling_refuses_wildcards_and_accepts_the_volume_root() {
+        let system_root = match std::env::var("SystemRoot") {
+            Ok(path) => path,
+            Err(std::env::VarError::NotPresent) => {
+                eprintln!("Skipped: SystemRoot is unset");
+                return;
+            }
+            Err(error) => panic!("Could not read SystemRoot: {error}"),
+        };
+        let root = system_root.get(..3).expect("system drive root");
+        assert_eq!(
+            disk_spelling(root, "Pho*os"),
+            Err(PlaceRefusal::Unreadable(
+                "path holds a wildcard character".into()
+            ))
+        );
+        assert_eq!(disk_spelling(root, ""), Ok(String::new()));
     }
 
     #[cfg(windows)]

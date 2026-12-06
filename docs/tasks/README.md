@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T459](T459-catalog-folder-spelling.md) | Catalog: a catalog folder stored with the disk's own spelling | Open | Opus |
-| [T458](T458-catalog-settings-page.md) | Catalog: the Settings page Catalog | Blocked: waits for T459 | Opus |
+| [T458](T458-catalog-settings-page.md) | Catalog: the Settings page Catalog | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

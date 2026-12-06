@@ -1,4 +1,4 @@
-# T458. Catalog: the Settings page Catalog (ADR 0030 K2d) — Blocked: waits for T459
+# T458. Catalog: the Settings page Catalog (ADR 0030 K2d) — Open
 
 - **Why:** ADR 0030 §5.2: the owner turns the catalog on and off and chooses the catalog folders on
   a page **Catalog** of the Settings window (K-Q22), a folder inside another is refused and one
@@ -174,3 +174,4 @@
 | 2026-12-06 | Blocked | Added (ADR 0030 K2, K-Q20–K-Q28 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: `shell_text.rs` was missing (`settings_text`'s page match has no wildcard; the page name and the warning title are `&'static str`): added to the files. Changed: every `match` on the page named; Restore Defaults' own flag; the draft's fields on `Loupe`, cleared with `close_key_page`; dialogs after the window's closure as `pick_program`; a new question helper with catalog buttons; `chosen.catalog` set before `save_settings_window` and the catalog steps after it, with each case of Save; a roots error not shown twice; `local_date_text` in `catalog_shell.rs` with tests; MB of 1,048,576 bytes; existing page-list tests extended |
 | 2026-12-06 | Blocked | T457 done. Now waits for T459: catalog folders compared as Windows compares paths, before the page lets the user add them (owner, 2026-12-06). |
+| 2026-12-06 | Open | T459 done: `catalog_place` now returns the folder with the disk's spelling, so the page adds each folder under one path. |

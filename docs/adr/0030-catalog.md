@@ -258,7 +258,8 @@ itself gives each folder name, whatever the user typed or the picker returned: `
 as `Photos`, and a short 8.3 name as the long name. A doubled `\` is read as one. So one folder has
 one stored path, and the comparisons of catalog folders (nesting, the writer's check) stay exact.
 A folder renamed on disk only in case after it was added keeps its stored spelling; Windows finds
-it under either spelling.
+it under either spelling. A typed folder name ending in a dot or a space is refused, since the
+disk's spelling is looked up without Windows' trimming of such names (T459).
 
 ## 6. Steps
 
