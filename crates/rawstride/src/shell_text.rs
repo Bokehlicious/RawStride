@@ -521,6 +521,7 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::Page(SettingsPage::KeyboardShortcuts) => "Keyboard Shortcuts",
         SettingsText::Page(SettingsPage::Preview) => "Preview",
         SettingsText::Page(SettingsPage::MarksAndHistogram) => "Marks and Histogram",
+        SettingsText::Page(SettingsPage::Catalog) => "Catalog",
         SettingsText::RestoreDefaults => "Restore Defaults",
         SettingsText::ChangeKey => "Change",
         SettingsText::ClearKey => "Clear",
@@ -1747,6 +1748,7 @@ mod tests {
                 SettingsPage::KeyboardShortcuts,
                 SettingsPage::Preview,
                 SettingsPage::MarksAndHistogram,
+                SettingsPage::Catalog,
             ]
         );
         let names: Vec<&str> = SettingsPage::ALL
@@ -1762,6 +1764,7 @@ mod tests {
                 "Keyboard Shortcuts",
                 "Preview",
                 "Marks and Histogram",
+                "Catalog",
             ]
         );
         for (index, name) in names.iter().enumerate() {

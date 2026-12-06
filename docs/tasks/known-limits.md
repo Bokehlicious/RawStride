@@ -570,6 +570,25 @@ only if it is seen in use.)
 - `search_treats_quotes_as_literal_text` shows that quotes give no error and no hit, not that
   a stored `"` is found (review of T453).
 
+## The catalog's folders (ADR 0030 K2)
+
+(T458's independent review, 2026-12-06.)
+
+- *A roots read error in `Off` leaves an editable, empty list:* when the catalog is off and its
+  file cannot be read (only an older schema, and none exists yet), the page Catalog shows the
+  error and "No catalog folders yet.", and the list can be changed once Use the Catalog is
+  ticked. A folder added above a hidden stored folder would then be stored above it (nested
+  catalog folders); one added under a hidden folder makes the batch fail with `NestedRoot`.
+  Taken up with the first schema change of the catalog (grey the list while a roots error is
+  shown).
+- *Disk names and letters refreshed only at opening:* `see_volumes` is called when the Settings
+  window opens, not after Start a New Catalog… or after a Save that turns the catalog on, so a
+  new catalog's disk rows get their label and letter at the next opening or start. A task only if
+  seen in use.
+- *Settings opened again before a batch is answered:* the page's list is read from the catalog,
+  so a folder saved a moment ago is missing until its batch is written; adding it again gives a
+  write error in the Tasks list. Harmless; a task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

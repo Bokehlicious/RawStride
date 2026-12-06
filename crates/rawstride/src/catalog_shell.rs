@@ -9,7 +9,163 @@ use rawstride_catalog::{
     CatalogError, CatalogIdentity, Change, Reader, RootRow, WriteReport, Writer, set_aside,
 };
 
+use crate::catalog_volumes::{CatalogPlace, Nesting, RootState, lies_under, nesting, root_state};
 use crate::library::Drive;
+
+#[derive(Debug)]
+pub struct CatalogDraft {
+    pub enabled: bool,
+    pub roots: Vec<DraftRoot>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DraftRoot {
+    pub volume_key: String,
+    pub label: Option<String>,
+    pub letter: Option<char>,
+    pub path: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AddOutcome {
+    Added,
+    AlreadyThere,
+    Inside(String),
+    Above(Vec<String>),
+}
+
+impl CatalogDraft {
+    pub fn new(enabled: bool, roots: &[RootRow]) -> CatalogDraft {
+        CatalogDraft {
+            enabled,
+            roots: roots
+                .iter()
+                .map(|root| DraftRoot {
+                    volume_key: root.volume_key.clone(),
+                    label: root.label.clone(),
+                    letter: root.last_letter,
+                    path: root.path.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn add(&mut self, place: CatalogPlace) -> AddOutcome {
+        let existing: Vec<_> = self
+            .roots
+            .iter()
+            .map(|root| (root.volume_key.clone(), root.path.clone()))
+            .collect();
+        match nesting(&existing, &(place.volume_key.clone(), place.path.clone())) {
+            Nesting::Same => AddOutcome::AlreadyThere,
+            Nesting::Inside(root) => AddOutcome::Inside(root),
+            Nesting::Above(paths) => AddOutcome::Above(paths),
+            Nesting::Separate => {
+                self.insert(place);
+                AddOutcome::Added
+            }
+        }
+    }
+
+    pub fn replace(&mut self, place: CatalogPlace) {
+        self.roots.retain(|root| {
+            root.volume_key != place.volume_key || !lies_under(&root.path, &place.path)
+        });
+        self.insert(place);
+    }
+
+    fn insert(&mut self, place: CatalogPlace) {
+        // The reader sorts by volume key and path with SQLite's BINARY collation.
+        let index = self.roots.partition_point(|root| {
+            (&root.volume_key, &root.path) < (&place.volume_key, &place.path)
+        });
+        self.roots.insert(
+            index,
+            DraftRoot {
+                volume_key: place.volume_key,
+                label: place.label,
+                letter: Some(place.letter),
+                path: place.path,
+            },
+        );
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.roots.len() {
+            self.roots.remove(index);
+        }
+    }
+
+    pub fn changes(&self, stored: &[RootRow]) -> Vec<Change> {
+        let stored_keys: HashSet<_> = stored
+            .iter()
+            .map(|root| (&root.volume_key, &root.path))
+            .collect();
+        let draft_keys: HashSet<_> = self
+            .roots
+            .iter()
+            .map(|root| (&root.volume_key, &root.path))
+            .collect();
+        let added: Vec<_> = self
+            .roots
+            .iter()
+            .filter(|root| !stored_keys.contains(&(&root.volume_key, &root.path)))
+            .collect();
+        let mut changes = Vec::new();
+        let mut covered = Vec::new();
+        for root in stored {
+            if draft_keys.contains(&(&root.volume_key, &root.path)) {
+                continue;
+            }
+            let removal = Change::RemoveRoot {
+                volume_key: root.volume_key.clone(),
+                path: root.path.clone(),
+            };
+            if added
+                .iter()
+                .any(|new| new.volume_key == root.volume_key && lies_under(&root.path, &new.path))
+            {
+                covered.push(removal);
+            } else {
+                changes.push(removal);
+            }
+        }
+        // Remove an old parent before adding a narrower root. Keep an old child until the
+        // replacement parent exists so removing the child preserves its catalog images.
+        changes.extend(added.into_iter().map(|root| Change::AddRoot {
+            volume_key: root.volume_key.clone(),
+            label: root.label.clone(),
+            letter: root.letter,
+            path: root.path.clone(),
+        }));
+        changes.extend(covered);
+        changes
+    }
+}
+
+pub fn catalog_place_conflict(drives: &[Drive], place: &CatalogPlace) -> Option<Vec<char>> {
+    // This check needs only volume identity, without probing the chosen folder again.
+    match root_state(&place.volume_key, &place.path, drives, |_| true) {
+        RootState::Conflict(letters) => Some(letters),
+        _ => None,
+    }
+}
+
+pub fn local_date_text(unix_seconds: i64, offset_seconds: i64) -> String {
+    let seconds = i128::from(unix_seconds) + i128::from(offset_seconds);
+    // Count from March in each 400-year Gregorian era so the leap day ends the year.
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_month + 2) / 5 + 1;
+    let month = (march_month + 2) % 12 + 1;
+    let year = year_of_era + era * 400 + i128::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CatalogState {
@@ -274,6 +430,187 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("The catalog writer did not answer");
+    }
+
+    fn place(key: &str, path: &str) -> CatalogPlace {
+        CatalogPlace {
+            volume_key: key.into(),
+            label: None,
+            letter: 'E',
+            path: path.into(),
+        }
+    }
+
+    fn stored_root(key: &str, path: &str) -> RootRow {
+        RootRow {
+            volume_key: key.into(),
+            label: Some("Photos disk".into()),
+            last_letter: Some('E'),
+            last_seen: Some(10),
+            path: path.into(),
+        }
+    }
+
+    fn remove_root(key: &str, path: &str) -> Change {
+        Change::RemoveRoot {
+            volume_key: key.into(),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn adding_compares_folders_only_on_the_same_volume_and_keeps_draft_order() {
+        let stored = [stored_root(VOLUME, r"A\One"), stored_root(VOLUME, r"A\Two")];
+        let mut draft = CatalogDraft::new(true, &stored);
+        assert!(draft.enabled);
+        assert_eq!(draft.roots[0].label.as_deref(), Some("Photos disk"));
+        assert_eq!(draft.roots[0].letter, Some('E'));
+        assert_eq!(draft.add(place(VOLUME, r"A\One")), AddOutcome::AlreadyThere);
+        assert_eq!(
+            draft.add(place(VOLUME, r"A\One\Sub")),
+            AddOutcome::Inside(r"A\One".into())
+        );
+        assert_eq!(
+            draft.add(place(VOLUME, "A")),
+            AddOutcome::Above(vec![r"A\One".into(), r"A\Two".into()])
+        );
+        assert_eq!(draft.roots, CatalogDraft::new(true, &stored).roots);
+        assert_eq!(draft.add(place("other", "A")), AddOutcome::Added);
+        assert_eq!(draft.add(place("third", r"A\One\Sub")), AddOutcome::Added);
+        assert_eq!(draft.add(place(VOLUME, "B")), AddOutcome::Added);
+        assert_eq!(
+            draft
+                .roots
+                .iter()
+                .map(|root| root.path.as_str())
+                .collect::<Vec<_>>(),
+            ["A", r"A\One", r"A\Two", "B", r"A\One\Sub"]
+        );
+    }
+
+    #[test]
+    fn replacement_removes_only_children_on_the_same_volume() {
+        let mut draft = CatalogDraft::new(
+            true,
+            &[
+                stored_root("other", r"A\One"),
+                stored_root(VOLUME, r"A\One"),
+                stored_root(VOLUME, r"A\Two\Sub"),
+                stored_root(VOLUME, "Ab"),
+            ],
+        );
+        draft.replace(place(VOLUME, "A"));
+        assert_eq!(
+            draft
+                .roots
+                .iter()
+                .map(|root| (root.volume_key.as_str(), root.path.as_str()))
+                .collect::<Vec<_>>(),
+            [("other", r"A\One"), (VOLUME, "A"), (VOLUME, "Ab")]
+        );
+        draft.remove(3);
+        assert_eq!(draft.roots.len(), 3);
+    }
+
+    #[test]
+    fn draft_changes_order_removals_around_additions_and_ignore_unchanged_roots() {
+        let stored = [
+            stored_root("other", r"A\One"),
+            stored_root(VOLUME, r"A\One"),
+            stored_root(VOLUME, r"A\Two"),
+            stored_root(VOLUME, "Old"),
+        ];
+        let mut draft = CatalogDraft::new(true, &stored);
+        assert!(draft.changes(&stored).is_empty());
+        draft.remove(3);
+        draft.replace(place(VOLUME, "A"));
+        assert_eq!(
+            draft.changes(&stored),
+            [
+                remove_root(VOLUME, "Old"),
+                add_root(VOLUME, "A", 'E'),
+                remove_root(VOLUME, r"A\One"),
+                remove_root(VOLUME, r"A\Two"),
+            ]
+        );
+
+        let stored = [stored_root(VOLUME, "A")];
+        let mut draft = CatalogDraft::new(true, &stored);
+        draft.remove(0);
+        assert_eq!(draft.add(place(VOLUME, r"A\x")), AddOutcome::Added);
+        assert_eq!(
+            draft.changes(&stored),
+            [remove_root(VOLUME, "A"), add_root(VOLUME, r"A\x", 'E')]
+        );
+    }
+
+    #[test]
+    fn catalog_batches_save_draft_additions_removals_and_a_narrowed_folder() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.turn_on();
+        let stored = shell.roots().unwrap();
+        let mut draft = CatalogDraft::new(true, &stored);
+        assert_eq!(draft.add(place(VOLUME, "A")), AddOutcome::Added);
+        assert_eq!(
+            draft.add(CatalogPlace {
+                label: Some("Photo disk".into()),
+                ..place(VOLUME, "B")
+            }),
+            AddOutcome::Added
+        );
+        shell.write(draft.changes(&stored)).unwrap();
+        poll_all(&mut shell);
+
+        let stored = shell.roots().unwrap();
+        let mut draft = CatalogDraft::new(true, &stored);
+        assert_eq!(draft.roots.len(), 2);
+        assert_eq!(draft.roots[0].path, "A");
+        assert_eq!(draft.roots[1].path, "B");
+        assert_eq!(draft.roots[1].label.as_deref(), Some("Photo disk"));
+        assert_eq!(draft.roots[1].letter, Some('E'));
+        draft.remove(1);
+        shell.write(draft.changes(&stored)).unwrap();
+        poll_all(&mut shell);
+
+        let stored = shell.roots().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].path, "A");
+        let mut draft = CatalogDraft::new(true, &stored);
+        draft.remove(0);
+        assert_eq!(draft.add(place(VOLUME, r"A\x")), AddOutcome::Added);
+        shell.write(draft.changes(&stored)).unwrap();
+        poll_all(&mut shell);
+        let roots = shell.roots().unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].path, r"A\x");
+    }
+
+    #[test]
+    fn local_date_crosses_midnight_and_handles_leap_days_and_pre_epoch_times() {
+        assert_eq!(local_date_text(0, 0), "1970-01-01");
+        assert_eq!(local_date_text(951_782_400, 0), "2000-02-29");
+        assert_eq!(local_date_text(1_798_761_599, 0), "2026-12-31");
+        assert_eq!(local_date_text(1_798_761_599, 3_600), "2027-01-01");
+        assert_eq!(local_date_text(-1, 0), "1969-12-31");
+    }
+
+    #[test]
+    fn a_catalog_place_conflicts_only_when_connected_drives_share_its_key() {
+        let drive = |letter, key: &str| Drive {
+            volume_key: Some(key.into()),
+            ..Drive::new(letter, DriveKind::Fixed, None)
+        };
+        let drives = [drive('E', VOLUME), drive('F', "other"), drive('G', VOLUME)];
+        assert_eq!(
+            catalog_place_conflict(&drives, &place(VOLUME, "A")),
+            Some(vec!['E', 'G'])
+        );
+        assert_eq!(catalog_place_conflict(&drives, &place("other", "A")), None);
+        assert_eq!(
+            catalog_place_conflict(&drives, &place("missing", "A")),
+            None
+        );
     }
 
     #[test]

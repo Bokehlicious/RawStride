@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T458](T458-catalog-settings-page.md) | Catalog: the Settings page Catalog | Open | Opus |
+| – | No open tasks | – | – |
 
 ## Writing a task (owner and reviewer)
 

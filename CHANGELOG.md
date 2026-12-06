@@ -9,6 +9,13 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Added
+
+- The first part of a catalog across folders, off by default: Settings ▸ Catalog turns it on and
+  chooses the catalog folders, refuses a folder inside another, offers to replace the folders
+  under a new one, and can set a damaged catalog file aside and start a new, empty catalog. The
+  catalog does not read the folders' images yet.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

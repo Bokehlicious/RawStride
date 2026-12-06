@@ -60,17 +60,20 @@ pub enum SettingsPage {
     Preview,
     /// The preview's clipping and focus marks, and the histogram scale.
     MarksAndHistogram,
+    /// The catalog switch and its folders (ADR 0030 K2).
+    Catalog,
 }
 
 impl SettingsPage {
     /// The pages in the order of the menu.
-    pub const ALL: [SettingsPage; 6] = [
+    pub const ALL: [SettingsPage; 7] = [
         SettingsPage::General,
         SettingsPage::ExternalPrograms,
         SettingsPage::MetadataWindow,
         SettingsPage::KeyboardShortcuts,
         SettingsPage::Preview,
         SettingsPage::MarksAndHistogram,
+        SettingsPage::Catalog,
     ];
 }
 
@@ -1930,6 +1933,7 @@ mod tests {
                 SettingsPage::KeyboardShortcuts,
                 SettingsPage::Preview,
                 SettingsPage::MarksAndHistogram,
+                SettingsPage::Catalog,
             ]
         );
     }

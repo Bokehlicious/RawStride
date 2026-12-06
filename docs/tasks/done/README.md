@@ -465,3 +465,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T456](T456-catalog-disk-keys.md) | Catalog: a disk's key and a catalog folder's place (ADR 0030 K2b) |
 | [T457](T457-catalog-in-the-shell.md) | Catalog: turned on and off in the shell, and its errors (ADR 0030 K2c) |
 | [T459](T459-catalog-folder-spelling.md) | Catalog: a catalog folder stored with the disk's own spelling (ADR 0030 K2) |
+| [T458](T458-catalog-settings-page.md) | Catalog: the Settings page Catalog (ADR 0030 K2d) |

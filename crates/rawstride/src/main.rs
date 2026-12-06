@@ -67,6 +67,14 @@ use rawstride::{
     status_line, status_text, step_allowed, step_thumbnail_size, take_wheel_steps, visible_range,
     wheel_factor, window_title,
 };
+use rawstride::{
+    AddOutcome, CatalogDraft, CatalogShell, CatalogState, CatalogText, RootState,
+    catalog_conflict_text, catalog_disk_text, catalog_error_text, catalog_file_text,
+    catalog_folder_text, catalog_inside_text, catalog_place, catalog_place_conflict,
+    catalog_place_refusal_text, catalog_replace_text, catalog_start_new_result_text,
+    catalog_state_text, catalog_text, catalog_write_error_text, folder_on_letter, local_date_text,
+    local_offset_seconds, root_state,
+};
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
     Batch, MoveKind, MovedImage, UndoMoves, move_failed_text, move_running_text, moved_to_folders,
@@ -104,10 +112,6 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, SavedLibrary};
-use rawstride::{
-    CatalogShell, CatalogState, catalog_error_text, catalog_no_folder_text,
-    catalog_write_error_text,
-};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -2040,6 +2044,13 @@ struct Loupe {
     /// The page Keyboard Shortcuts' copy of the key map while the Settings window is open (ADR
     /// 0017 U8-Q7, T281): set when it opens, put in use by Save, dropped by Cancel.
     settings_keys: Option<KeyMap>,
+    settings_catalog: Option<CatalogDraft>,
+    settings_catalog_stored: Vec<rawstride_catalog::RootRow>,
+    settings_catalog_drives: Vec<Drive>,
+    settings_catalog_root_states: Vec<RootState>,
+    settings_catalog_file_text: Option<String>,
+    settings_catalog_roots_error: Option<String>,
+    settings_catalog_recovery: Option<String>,
     /// The key slot whose Change waits for a key (T281); at most one. The key is taken at the top
     /// of `ui()`, before anything is drawn.
     key_wait: Option<KeySlot>,
@@ -2418,6 +2429,12 @@ impl Loupe {
             self.settings_opening = self.settings_opening.wrapping_add(1);
             // The page Keyboard Shortcuts and the suffixes' field (ADR 0017 U8-Q7, U8-Q10, T281).
             self.settings_keys = Some(self.key_map.clone());
+            self.load_catalog_draft(self.settings.catalog);
+            self.settings_catalog_drives = read_drives();
+            if self.catalog.state() == &CatalogState::Open {
+                self.catalog.see_volumes(&self.settings_catalog_drives);
+            }
+            self.refresh_catalog_page();
             self.key_wait = None;
             self.key_refusal = None;
             // A new window id each opening starts its scroll area at 0 (U8-Q15, T286).
@@ -2432,10 +2449,47 @@ impl Loupe {
         }
     }
 
-    /// Ends the page Keyboard Shortcuts' state when the Settings window closes (Save or Cancel,
-    /// T281).
+    fn load_catalog_draft(&mut self, enabled: bool) {
+        let (stored, error) = match self.catalog.roots() {
+            Ok(roots) => (roots, None),
+            Err(error) => (Vec::new(), Some(catalog_error_text(&error))),
+        };
+        self.settings_catalog = Some(CatalogDraft::new(enabled, &stored));
+        self.settings_catalog_stored = stored;
+        self.settings_catalog_roots_error = error;
+    }
+
+    /// Probe the disk only when the page opens or an action changes the draft.
+    fn refresh_catalog_page(&mut self) {
+        self.settings_catalog_root_states = self
+            .settings_catalog
+            .iter()
+            .flat_map(|draft| &draft.roots)
+            .map(|root| {
+                root_state(
+                    &root.volume_key,
+                    &root.path,
+                    &self.settings_catalog_drives,
+                    Path::is_dir,
+                )
+            })
+            .collect();
+        self.settings_catalog_file_text = self
+            .catalog
+            .path()
+            .map(|path| catalog_file_text(path, self.catalog.file_size()));
+    }
+
+    /// Clears the transient page state when the Settings window closes (Save or Cancel).
     fn close_key_page(&mut self) {
         self.settings_keys = None;
+        self.settings_catalog = None;
+        self.settings_catalog_stored.clear();
+        self.settings_catalog_drives.clear();
+        self.settings_catalog_root_states.clear();
+        self.settings_catalog_file_text = None;
+        self.settings_catalog_roots_error = None;
+        self.settings_catalog_recovery = None;
         self.key_wait = None;
         self.key_refusal = None;
         self.suffixes_text.clear();
@@ -2711,6 +2765,10 @@ impl Loupe {
         let mut restore_keys = false;
         let mut restore_preview = false;
         let mut restore_marks = false;
+        let mut restore_catalog = false;
+        let mut add_catalog_folder = false;
+        let mut start_new_catalog = false;
+        let mut remove_catalog_folder = None;
         let mut wait_hovered = false;
         let pointer_pressed = ctx.input(|input| input.pointer.any_pressed());
         let keys = self.settings_keys.clone();
@@ -2769,6 +2827,12 @@ impl Loupe {
                                     .clicked();
                                 ui.add_space(PANEL_ROW_SPACING);
                             }
+                            SettingsPage::Catalog => {
+                                restore_catalog = ui
+                                    .button(settings_text(SettingsText::RestoreDefaults))
+                                    .clicked();
+                                ui.add_space(PANEL_ROW_SPACING);
+                            }
                             SettingsPage::General | SettingsPage::ExternalPrograms => {}
                         }
                         ui.horizontal(|ui| {
@@ -2821,6 +2885,7 @@ impl Loupe {
                     SettingsPage::KeyboardShortcuts => "settings-keyboard-shortcuts",
                     SettingsPage::Preview => "settings-preview",
                     SettingsPage::MarksAndHistogram => "settings-marks-and-histogram",
+                    SettingsPage::Catalog => "settings-catalog",
                 };
                 // The page Keyboard Shortcuts: its widths worked out with the page's width before
                 // the scroll area, then the heading row above it, which stays at the top while the
@@ -2993,6 +3058,10 @@ impl Loupe {
                                 |ui| draw_histogram_section(ui, &mut chosen.shell.histogram_scale),
                             );
                         }
+                        SettingsPage::Catalog => {
+                            (add_catalog_folder, start_new_catalog, remove_catalog_folder) =
+                                self.draw_catalog_page(ui);
+                        }
                     });
                 if page == SettingsPage::KeyboardShortcuts {
                     new_key_scroll_x = Some(scrolled.state.clamped_offset().x);
@@ -3065,6 +3134,24 @@ impl Loupe {
             });
             profile_texts.push(ProfileTexts::default());
         }
+        if restore_catalog && let Some(draft) = self.settings_catalog.as_mut() {
+            draft.enabled = false;
+        }
+        if let Some(index) = remove_catalog_folder
+            && let Some(draft) = self.settings_catalog.as_mut()
+        {
+            draft.remove(index);
+            self.refresh_catalog_page();
+            ctx.request_repaint();
+        }
+        if add_catalog_folder {
+            self.add_catalog_folder();
+            ctx.request_repaint();
+        }
+        if start_new_catalog {
+            self.start_new_catalog();
+            ctx.request_repaint();
+        }
         if patterns_ok != profile_texts.iter().all(|texts| texts.profile().is_ok()) {
             ctx.request_repaint();
         }
@@ -3076,9 +3163,18 @@ impl Loupe {
             add_profile_suffixes(&mut chosen);
             // Saved without a Change that still waits (T281).
             let keys = self.settings_keys.take();
+            let catalog = self.settings_catalog.take();
+            let stored = std::mem::take(&mut self.settings_catalog_stored);
+            let catalog_was_enabled = self.settings.catalog;
+            if let Some(draft) = &catalog {
+                chosen.catalog = draft.enabled;
+            }
             self.settings_window = None;
             self.close_key_page();
             self.save_settings_window(chosen);
+            if let Some(draft) = catalog {
+                self.save_catalog_page(draft, &stored, catalog_was_enabled);
+            }
             // The editor profiles may have changed (T415).
             self.editor_files.clear();
             self.editor_files_read.clear();
@@ -3096,6 +3192,162 @@ impl Loupe {
         } else {
             self.settings_window = Some(chosen);
             self.profile_texts = profile_texts;
+        }
+    }
+
+    fn draw_catalog_page(&mut self, ui: &mut egui::Ui) -> (bool, bool, Option<usize>) {
+        let Some(draft) = self.settings_catalog.as_mut() else {
+            return (false, false, None);
+        };
+        ui.checkbox(&mut draft.enabled, catalog_text(CatalogText::UseCatalog));
+        let state = self.catalog.state();
+        if let Some(line) =
+            catalog_state_text(state).or_else(|| self.settings_catalog_roots_error.clone())
+        {
+            ui.label(line);
+        }
+        let start = self.catalog.can_start_new()
+            && ui.button(catalog_text(CatalogText::StartNew)).clicked();
+        if let Some(line) = &self.settings_catalog_recovery {
+            ui.label(line);
+        }
+
+        ui.add_space(PANEL_ROW_SPACING);
+        ui.heading(catalog_text(CatalogText::Folders));
+        let editable = draft.enabled && matches!(state, CatalogState::Off | CatalogState::Open);
+        let mut remove = None;
+        if draft.roots.is_empty() {
+            ui.label(catalog_text(CatalogText::NoFolders));
+        }
+        for (index, (root, state)) in draft
+            .roots
+            .iter()
+            .zip(&self.settings_catalog_root_states)
+            .enumerate()
+        {
+            let disk = root.label.as_deref().unwrap_or(&root.volume_key);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(catalog_disk_text(disk, state));
+                ui.label(catalog_folder_text(state, &root.path));
+                if ui
+                    .add_enabled(
+                        editable,
+                        egui::Button::new(catalog_text(CatalogText::Remove)),
+                    )
+                    .clicked()
+                {
+                    remove = Some(index);
+                }
+            });
+        }
+        let add = ui
+            .add_enabled(
+                editable,
+                egui::Button::new(catalog_text(CatalogText::AddFolder)),
+            )
+            .clicked();
+        if let Some(text) = &self.settings_catalog_file_text {
+            ui.add_space(PANEL_ROW_SPACING);
+            ui.label(text);
+        }
+        (add, start, remove)
+    }
+
+    fn add_catalog_folder(&mut self) {
+        let Some(draft) = self.settings_catalog.as_mut() else {
+            return;
+        };
+        let Some(folder) = pick_folder(
+            catalog_text(CatalogText::AddFolderTitle),
+            <&str>::default(),
+            None,
+        ) else {
+            return;
+        };
+        let title = settings_text(SettingsText::Page(SettingsPage::Catalog));
+        let place = match catalog_place(&folder) {
+            Ok(place) => place,
+            Err(refusal) => {
+                show_warning(title, catalog_place_refusal_text(&folder, &refusal));
+                return;
+            }
+        };
+        if let Some(letters) = catalog_place_conflict(&self.settings_catalog_drives, &place) {
+            show_warning(title, catalog_conflict_text(&folder, &letters));
+            return;
+        }
+
+        match draft.add(place.clone()) {
+            AddOutcome::Added => {}
+            AddOutcome::AlreadyThere => return,
+            AddOutcome::Inside(root) => {
+                let root = folder_on_letter(place.letter, &root);
+                show_warning(title, catalog_inside_text(&folder, &root));
+                return;
+            }
+            AddOutcome::Above(paths) => {
+                if !catalog_question(
+                    catalog_replace_text(&folder, &paths, place.letter),
+                    CatalogText::Replace,
+                ) {
+                    return;
+                }
+                draft.replace(place);
+            }
+        }
+        self.refresh_catalog_page();
+    }
+
+    fn start_new_catalog(&mut self) {
+        let Some(draft) = &self.settings_catalog else {
+            return;
+        };
+        let enabled = draft.enabled;
+        if catalog_question(
+            catalog_text(CatalogText::StartNewQuestion),
+            CatalogText::StartNewConfirm,
+        ) {
+            let seconds = unix_now()
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .unwrap_or(0);
+            let date = local_date_text(seconds, local_offset_seconds(seconds));
+            let result = self.catalog.start_new(&date);
+            self.load_catalog_draft(enabled);
+            self.refresh_catalog_page();
+            self.settings_catalog_recovery = Some(catalog_start_new_result_text(result.as_deref()));
+        }
+    }
+
+    fn save_catalog_page(
+        &mut self,
+        draft: CatalogDraft,
+        stored: &[rawstride_catalog::RootRow],
+        was_enabled: bool,
+    ) {
+        if draft.enabled && self.catalog.state() != &CatalogState::Open {
+            self.catalog.turn_on();
+            if let Some(text) = catalog_state_text(self.catalog.state()) {
+                self.tasks.add_error(&text, ClockTime::now());
+                show_warning(
+                    settings_text(SettingsText::Page(SettingsPage::Catalog)),
+                    text,
+                );
+            }
+        }
+        if (draft.enabled || was_enabled) && self.catalog.state() == &CatalogState::Open {
+            let changes = draft.changes(stored);
+            if !changes.is_empty()
+                && let Err(error) = self.catalog.write(changes)
+            {
+                self.tasks
+                    .add_error(&catalog_write_error_text(&error), ClockTime::now());
+            }
+        }
+        if was_enabled && !draft.enabled {
+            for error in self.catalog.turn_off() {
+                self.tasks
+                    .add_error(&catalog_write_error_text(&error), ClockTime::now());
+            }
         }
     }
 
@@ -17792,6 +18044,25 @@ fn template_question(question: TemplateText, yes: TemplateText) -> bool {
     }
 }
 
+fn catalog_question(question: impl Into<String>, yes: CatalogText) -> bool {
+    let yes = catalog_text(yes);
+    let answer = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(settings_text(SettingsText::Page(SettingsPage::Catalog)))
+        .set_description(question)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            yes.into(),
+            catalog_text(CatalogText::Cancel).into(),
+        ))
+        .show();
+    // The fallback Windows message box uses the standard OK and Cancel buttons.
+    match answer {
+        rfd::MessageDialogResult::Ok => true,
+        rfd::MessageDialogResult::Custom(chosen) => chosen == yes,
+        _ => false,
+    }
+}
+
 /// A message of the right-click menu's Apply Template (ADR 0017 U13-Q27, T303) in a Windows
 /// message box titled `Metadata Template – {name}` with OK only.
 fn template_message(name: &str, text: &str) {
@@ -18192,6 +18463,13 @@ fn prepare_loupe(
             keys_path,
             settings_window: None,
             settings_keys: None,
+            settings_catalog: None,
+            settings_catalog_stored: Vec::new(),
+            settings_catalog_drives: Vec::new(),
+            settings_catalog_root_states: Vec::new(),
+            settings_catalog_file_text: None,
+            settings_catalog_roots_error: None,
+            settings_catalog_recovery: None,
             key_wait: None,
             key_refusal: None,
             key_scroll_x: 0.0,
@@ -18327,19 +18605,10 @@ fn prepare_loupe(
         };
         if loupe.settings.catalog {
             loupe.catalog.turn_on();
-            let error = match loupe.catalog.state() {
-                CatalogState::Open => {
-                    loupe.catalog.see_volumes(&drives);
-                    None
-                }
-                CatalogState::InUse => {
-                    Some(catalog_error_text(&rawstride_catalog::CatalogError::InUse))
-                }
-                CatalogState::NoFolder => Some(catalog_no_folder_text()),
-                CatalogState::Failed(error) => Some(catalog_error_text(error)),
-                CatalogState::Off => None,
-            };
-            if let Some(text) = error {
+            if loupe.catalog.state() == &CatalogState::Open {
+                loupe.catalog.see_volumes(&drives);
+            }
+            if let Some(text) = catalog_state_text(loupe.catalog.state()) {
                 loupe.tasks.add_error(&text, ClockTime::now());
             }
         }
