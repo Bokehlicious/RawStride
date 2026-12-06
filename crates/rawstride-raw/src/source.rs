@@ -46,8 +46,12 @@ impl Source for FileSource {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::UnexpectedEof, "read beyond end of file")
             })?;
-        if end <= self.head.len() as u64 {
-            buf.copy_from_slice(&self.head[offset as usize..end as usize]);
+        if let Some(src) = usize::try_from(offset)
+            .ok()
+            .zip(usize::try_from(end).ok())
+            .and_then(|(start, end)| self.head.get(start..end))
+        {
+            buf.copy_from_slice(src);
             return Ok(());
         }
         self.file.seek(SeekFrom::Start(offset))?;
