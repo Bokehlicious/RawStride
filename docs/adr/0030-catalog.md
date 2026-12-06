@@ -223,6 +223,26 @@ its text but not by a date condition; the catalog takes only values read from th
 the user typed reaches it only after the write has answered (K4); the import is K3's. K1 also keeps
 a position per image (the step plan's note of 2026-11-27).
 
+### 5.2 K2's questions (decided by the owner, 2026-12-06: every proposal approved)
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q20 | How a disk is recognised (§3.5) | By the file system's serial number and type, kept as the volume key, for example `NTFS:1234-ABCD` (`GetVolumeInformationW`). The Windows volume GUID is not used: it changes on another computer or after a reinstall. The drive letter and the disk's label are kept only to be shown. The disks are read at start and whenever RawStride reads the drives (the library's Refresh, the Settings page Catalog); a notice when a disk is connected is not part of K2 |
+| K-Q21 | Disks that cannot be used (K-Q3) | A network drive, or a disk without a serial number, cannot hold a catalog folder: it is refused with a message. A connected disk whose key another connected disk also has (a clone) is shown as a conflict and is not used; it is never merged with the original |
+| K-Q22 | The settings | A new page **Catalog** in the Settings window: a check box **Use the Catalog** (off by default) and a list **Catalog Folders** with **Add Folder…** and **Remove**. Each row shows the disk (label, connected as which letter or not connected) and the path. The page also shows where the catalog file lies and its size. On or off is kept in `settings.txt`; the catalog folders in the catalog's `roots` table, so no SQLite file is made while the catalog has never been turned on |
+| K-Q23 | A catalog folder inside another | A folder inside an existing catalog folder is refused with a message. A folder above existing catalog folders replaces them, after a question |
+| K-Q24 | Removing a catalog folder | At Save its folders and images leave the catalog (their `search` rows first, T453); its volume leaves too if no other catalog folder lies on it. The files on disk are never touched |
+| K-Q25 | Turning the catalog off | The writer finishes its queue and closes; the file is kept and used again when the catalog is turned on. It cannot be turned on again before the old writer has closed, so two writers never open one file. No "delete the catalog" in K2 |
+| K-Q26 | Two RawStride windows | Only the first opens the catalog, guarded by a lock file beside the catalog file. The second runs without it and the page Catalog says "The catalog is in use by another RawStride window." |
+| K-Q27 | What the user sees for K-Q18's cases | The folder tabs work as usual and the catalog stays off for the session; the error is shown in words in the Tasks list and on the page Catalog. **A newer RawStride's catalog:** the file is never touched; the text asks the user to use the newer version. **Damaged, not a catalog, or a failed migration:** a button **Start a New Catalog…**, which after a confirmation renames the old file to `catalog-damaged-<date>.sqlite` (kept, never deleted) and makes a new empty catalog. It is filled again by K3's first index; the text says that takes hours |
+| K-Q28 | K2's hand check (also K1's, K-Q19) | (1) No file before the catalog is turned on; (2) turned on, catalog folders added, RawStride restarted: all kept; (3) a USB disk under a new letter is recognised; (4) turned off and on; (5) a damaged **copy** of the catalog: Start a New Catalog keeps the old file; (6) two windows |
+
+Edge cases (`docs/tasks/reviewing.md` §6): a disk removed while its folder is added refuses the
+folder with a message and saves nothing; a catalog folder that no longer exists on disk is shown as
+"not found" (Locate Folder is K6's); a removal that fails halfway is one transaction, so the
+catalog stays as before; one image or a batch, the import and a value the user typed are K3's and
+K4's. The names (K-Q9) are added to the glossary with the tasks.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
