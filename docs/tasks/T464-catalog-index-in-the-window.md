@@ -1,4 +1,4 @@
-# T464. Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) — Blocked: waits for T463
+# T464. Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) — Open
 
 - **Why:** ADR 0030 §5.3: the change check runs at each start, after Save has added a catalog
   folder, and on Update Catalog (K-Q32); a Catalog menu holds Update Catalog and Read Every Image
@@ -179,3 +179,4 @@
 | 2026-12-06 | Blocked | Added (ADR 0030 K3, K-Q29–K-Q42 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: rewritten. `catalog_shell.rs` named (`root_counts`) and `keymap.rs` dropped (no change needed); the menu-count test in `shell.rs` named; the added folders on Save computed from the draft against the stored list, and a run when Save turns the catalog on; `RootNotFound` made by the shell for a root not found before the run; the index stopped when the catalog fails; the `Unreadable` list capped at 100 paths and added in reverse for the Tasks list's 200-entry, newest-first order; numbers written plainly (no thousands separator exists); the status part also with no tab open; texts for every state; the existing repaint interval; editability as a pure function; test construction said; Read Every Image Again… tested through the helper |
 | 2026-12-06 | Blocked | Chain review: the folders added at Save taken from the draft (the reader does not see the queued batch yet), test 10; `lib.rs` named for the texts' `pub use`; `shell_text.rs`'s two menu-order tests named; a failed batch stops the run (one error, not one per batch); `WorkerReads::start` and the free `prepare_loupe` said; a version 1 catalog while off: list greyed, check box usable, test 11 |
+| 2026-12-06 | Open | T463 is Done. Changed there in its review: Missing and Found marks are written only after the disk's queue ends without a failure; `RootNotFound` can also come from a write check when the folder was renamed while its disk stays connected; `Unreadable` names only images whose record was written. |

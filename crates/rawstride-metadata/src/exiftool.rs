@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
@@ -119,7 +119,7 @@ impl fmt::Display for ToolVersion {
 /// drop it on a worker thread rather than the UI thread.
 #[derive(Debug)]
 pub struct ExifTool {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     /// `None` only while shutting down: taken in `Drop` so the pipe closes before waiting.
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
@@ -130,6 +130,53 @@ pub struct ExifTool {
     program: String,
     pre_args: Vec<String>,
     low_priority: bool,
+}
+
+/// Cancels a read-only worker's process even while its worker is blocked on a pipe.
+#[derive(Debug, Default)]
+pub(crate) struct ProcessInterrupt(Mutex<InterruptState>);
+
+#[derive(Debug, Default)]
+struct InterruptState {
+    stopped: bool,
+    child: Weak<Mutex<Child>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl ProcessInterrupt {
+    pub(crate) fn start(
+        &self,
+        program: &str,
+        pre_args: &[&str],
+        low_priority: bool,
+    ) -> Result<ExifTool> {
+        let mut state = lock(&self.0);
+        if state.stopped {
+            return Err(Error::ExifTool("The ExifTool worker was stopped.".into()));
+        }
+        let tool = ExifTool::start_with_priority(program, pre_args, low_priority)?;
+        state.child = Arc::downgrade(&tool.child);
+        Ok(tool)
+    }
+
+    pub(crate) fn interrupt(&self) -> std::io::Result<()> {
+        let mut state = lock(&self.0);
+        state.stopped = true;
+        if let Some(child) = state.child.upgrade() {
+            let mut child = lock(&child);
+            // Even if the process exits between try_wait and kill, wait confirms its exit.
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                child.wait()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ExifTool {
@@ -183,7 +230,7 @@ impl ExifTool {
         let stderr_pipe = child.stderr.take();
         // From here on `Drop` owns the cleanup of the child process, also on the error path below.
         let tool = Self {
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdin: Some(stdin),
             stdout,
             stderr: Arc::new(Mutex::new(String::new())),
@@ -338,7 +385,8 @@ impl Drop for ExifTool {
         }
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         loop {
-            match self.child.try_wait() {
+            let status = lock(&self.child).try_wait();
+            match status {
                 Ok(Some(_)) => return,
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -346,8 +394,9 @@ impl Drop for ExifTool {
                 Ok(None) | Err(_) => break,
             }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -406,9 +455,9 @@ mod tests {
     fn restart_starts_a_new_process_that_answers() {
         let mut et = start_fake("normal");
         assert!(et.execute(&["-ver".into()]).is_ok());
-        let first = et.child.id();
+        let first = lock(&et.child).id();
         assert!(et.restart().is_ok());
-        assert_ne!(et.child.id(), first);
+        assert_ne!(lock(&et.child).id(), first);
         assert!(!et.is_broken());
         assert!(et.execute(&["-ver".into()]).is_ok());
     }

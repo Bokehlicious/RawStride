@@ -123,7 +123,7 @@ pub fn exif_values(path: &Path, summary: Option<&ExifSummary>) -> Vec<(Field, Va
     exif_values_with_capture(path, summary, None)
 }
 
-fn exif_values_with_capture(
+pub(crate) fn exif_values_with_capture(
     path: &Path,
     summary: Option<&ExifSummary>,
     xmp: Option<&CaptureTime>,

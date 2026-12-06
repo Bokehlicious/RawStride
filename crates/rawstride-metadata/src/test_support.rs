@@ -45,6 +45,7 @@ pub(crate) const LOG_PREFIX: &str = "fake-exiftool-log=";
 /// - `invalid-utf8`: like `normal`, but the first answer also contains invalid UTF-8.
 /// - `exit-after-first`: answers the first command, then exits without answering.
 /// - `hang`: answers commands but ignores `-stay_open False` and end-of-input.
+/// - `hang-request`: answers `-ver` but never sends the ready marker for later commands.
 /// - `version=<text>`: answers a `-ver` command with `<text>` and every other command like
 ///   `normal` (T94).
 /// - `exit-after-first-request`: answers every `-ver` command with `13.64`, answers the first
@@ -110,7 +111,7 @@ fn run(mode: &str) {
         if line == "-ver" {
             asks_version = true;
         }
-        if mode == "slow"
+        if matches!(mode, "slow" | "hang-request")
             && line.contains(SLOW_MARKER)
             && let Some(log) = &log
         {
@@ -141,9 +142,15 @@ fn run(mode: &str) {
         if mode == "slow" && is_slow {
             std::thread::sleep(SLOW_WAIT);
         }
+        if mode == "hang-request" && !is_version {
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
         let version = match (mode, version) {
             (_, Some(text)) if is_version => Some(text),
-            ("exit-after-first-request" | "slow", _) if is_version => Some("13.64"),
+            ("exit-after-first-request" | "slow" | "hang-request", _) if is_version => {
+                Some("13.64")
+            }
             _ => None,
         };
         if mode == "exit-after-first-request" && !is_version {

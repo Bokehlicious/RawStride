@@ -469,3 +469,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T460](T460-catalog-schema-2.md) | Catalog: schema 2 for sidecars, languages, missing and unreadable images (ADR 0030 K3a) |
 | [T461](T461-catalog-values-read.md) | Metadata: the catalog's read and a low-priority read worker (ADR 0030 K3b) |
 | [T462](T462-catalog-listing-and-plan.md) | Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) |
+| [T463](T463-catalog-index.md) | Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) |

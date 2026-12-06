@@ -300,6 +300,10 @@ priority. Hand check point 8 shows whether a folder tab stays quick while the in
 fallback encoding (Windows-1252). Applying the user's fallback encoding to the catalog and
 handling a re-read of existing rows when that setting changes are follow-up work under K-Q29.
 
+2026-12-06 (owner, T463 review): when the index stops, or a catalog read gets no answer within
+120 s, its ExifTool process is ended at once, so no third process outlives a stopped disk
+(K-Q33, K-Q34). `rawstride-metadata`'s low-priority worker gives the index a way to end it.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

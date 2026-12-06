@@ -97,7 +97,7 @@ use std::time::Duration;
 use crate::backend::{BackendFactory, ExifToolFactory, MetadataBackend};
 use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
 use crate::edit::{Edit, EditOptions, EditReport};
-use crate::exiftool::ToolVersion;
+use crate::exiftool::{ProcessInterrupt, ToolVersion};
 use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
@@ -392,6 +392,7 @@ pub struct MetadataWorker {
     /// Set when the worker is dropped: with several write processes the worker thread takes no
     /// further request from the queue (T266).
     stopped: Arc<AtomicBool>,
+    interrupt: Option<Arc<ProcessInterrupt>>,
 }
 
 impl MetadataWorker {
@@ -403,7 +404,24 @@ impl MetadataWorker {
 
     /// Starts a read-only worker with a separate ExifTool at below-normal CPU priority on Windows.
     pub fn start_low_priority() -> Result<Self> {
-        Self::start_with_backend(Arc::new(ExifToolFactory::shipped().low_priority()), None)
+        Self::start_interruptible(ExifToolFactory::shipped().low_priority())
+    }
+
+    fn start_interruptible(factory: ExifToolFactory) -> Result<Self> {
+        let interrupt = Arc::new(ProcessInterrupt::default());
+        let mut worker =
+            Self::start_with_backend(Arc::new(factory.interruptible(interrupt.clone())), None)?;
+        worker.interrupt = Some(interrupt);
+        Ok(worker)
+    }
+
+    /// Terminates the read-only low-priority process and prevents that worker from starting
+    /// another one. Call on the background thread that owns the worker.
+    pub fn interrupt_low_priority(&self) -> std::io::Result<()> {
+        if let Some(interrupt) = &self.interrupt {
+            interrupt.interrupt()?;
+        }
+        Ok(())
     }
 
     /// Starts a worker with an [`ExifToolFactory`] for the given program and leading arguments.
@@ -443,6 +461,7 @@ impl MetadataWorker {
             next_id: 0,
             version,
             stopped,
+            interrupt: None,
         })
     }
 
@@ -708,6 +727,7 @@ impl Drop for MetadataWorker {
         // Requests still in the queue are not run (T266); set before the queue is closed.
         self.stopped.store(true, Ordering::Release);
         self.requests.take();
+        let _ = self.interrupt_low_priority();
         // Do not wait for an in-progress ExifTool operation on the UI thread.
         self.thread.take();
     }
@@ -2169,6 +2189,49 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker() {
+        use crate::test_support::{LOG_PREFIX, SLOW_MARKER};
+
+        let folder = TempDir::new("interrupt-read");
+        let log = folder.path().join("requests.txt");
+        let (program, mut args) = fake_exiftool("hang-request");
+        args.push(format!("{LOG_PREFIX}{}", log.display()));
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut worker = MetadataWorker::start_interruptible(
+            ExifToolFactory::new(&program, &args).low_priority(),
+        )
+        .unwrap();
+        let limit = Duration::from_secs(5);
+        assert_eq!(
+            wait_for_version(&worker, limit),
+            Some(Ok(crate::MIN_EXIFTOOL_VERSION))
+        );
+        let image = folder.path().join(format!("{SLOW_MARKER}.jpg"));
+        std::fs::write(&image, b"synthetic image").unwrap();
+        let id = worker.read_catalog_values(vec![image.clone()]).unwrap();
+        let deadline = Instant::now() + limit;
+        while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains(SLOW_MARKER)) {
+            assert!(
+                Instant::now() < deadline,
+                "ExifTool did not receive the request"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(worker.try_recv(), Err(TryRecvError::Empty)));
+        worker.interrupt_low_priority().unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(limit).unwrap(),
+            Event::CatalogValuesRead { id: reply, values: Err(_) } if reply == id
+        ));
+        let id = worker.read_catalog_values(vec![image]).unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(limit).unwrap(),
+            Event::CatalogValuesRead { id: reply, values: Err(error) }
+                if reply == id && error.contains("The ExifTool worker was stopped.")
+        ));
     }
 
     #[test]

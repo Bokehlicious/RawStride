@@ -596,6 +596,20 @@ only if it is seen in use.)
   inside it (`A` by `A\x`) is removed before the new one is added, so the images under `A\x` are
   read again when K3 fills the catalog. Said at K2's hand check.
 
+## The catalog's index (ADR 0030 K3)
+
+(T463's review, 2026-12-06.)
+
+- *Case-sensitive folders not tested:* the index takes a file name's spelling from the disk, so
+  two names that differ only in case in a folder with Windows' per-folder case sensitivity
+  should stay two images. No test shows it: Windows refused to set the flag on the test's
+  folder. A task only if seen in use.
+- *Checks on the UI thread before each write:* before a batch of up to 200 records is handed to
+  the catalog, each file's folder chain, name spelling, size, mtime and sidecar are checked
+  again on the UI thread (T463 point 5, made stricter in its review). The files were read
+  seconds before, so this is cached; K3's hand check point 8 shows whether a folder tab stays
+  quick while it runs.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

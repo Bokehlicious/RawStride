@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use rawstride_catalog::{
     CatalogError, CatalogIdentity, Change, Reader, RootRow, WriteReport, Writer, set_aside,
@@ -177,12 +177,32 @@ pub enum CatalogState {
 }
 
 #[derive(Debug)]
+struct PendingWrite {
+    reply: Receiver<Result<WriteReport, CatalogError>>,
+    committed: Option<Sender<()>>,
+}
+
+impl PendingWrite {
+    fn error(&self, result: Result<WriteReport, CatalogError>) -> Option<CatalogError> {
+        match result {
+            Ok(_) => {
+                if let Some(committed) = &self.committed {
+                    let _ = committed.send(());
+                }
+                None
+            }
+            Err(error) => Some(error),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct CatalogShell {
     path: Option<PathBuf>,
     reader: Option<Reader>,
     writer: Option<Writer>,
     recovery: Option<CatalogIdentity>,
-    pending: Vec<Receiver<Result<WriteReport, CatalogError>>>,
+    pending: Vec<PendingWrite>,
     state: CatalogState,
 }
 
@@ -241,14 +261,12 @@ impl CatalogShell {
             errors.push(error);
         }
         // After the close, each reply is available or its sender has disconnected.
-        errors.extend(
-            self.pending
-                .drain(..)
-                .filter_map(|reply| match reply.try_recv() {
-                    Ok(result) => result.err(),
-                    Err(_) => Some(CatalogError::Closed),
-                }),
-        );
+        errors.extend(self.pending.drain(..).filter_map(
+            |pending| match pending.reply.try_recv() {
+                Ok(result) => pending.error(result),
+                Err(_) => Some(CatalogError::Closed),
+            },
+        ));
         self.recovery = None;
         self.state = CatalogState::Off;
         errors
@@ -307,8 +325,29 @@ impl CatalogShell {
     }
 
     pub fn write(&mut self, changes: Vec<Change>) -> Result<(), CatalogError> {
+        self.submit(changes, None)
+    }
+
+    /// Signals that the writer committed the batch. A failed batch drops the sender.
+    pub(crate) fn write_with_receipt(
+        &mut self,
+        changes: Vec<Change>,
+    ) -> Result<Receiver<()>, CatalogError> {
+        let (committed, receipt) = mpsc::channel();
+        self.submit(changes, Some(committed))?;
+        Ok(receipt)
+    }
+
+    fn submit(
+        &mut self,
+        changes: Vec<Change>,
+        committed: Option<Sender<()>>,
+    ) -> Result<(), CatalogError> {
         let writer = self.writer.as_ref().ok_or(CatalogError::Closed)?;
-        self.pending.push(writer.write(changes)?);
+        self.pending.push(PendingWrite {
+            reply: writer.write(changes)?,
+            committed,
+        });
         Ok(())
     }
 
@@ -317,20 +356,25 @@ impl CatalogShell {
         !self.pending.is_empty()
     }
 
+    pub fn pending_writes(&self) -> usize {
+        self.pending.len()
+    }
+
     pub fn poll(&mut self) -> Vec<CatalogError> {
         let mut errors = Vec::new();
         let mut disconnected = false;
-        self.pending.retain(|reply| match reply.try_recv() {
-            Ok(result) => {
-                errors.extend(result.err());
-                false
-            }
-            Err(TryRecvError::Empty) => true,
-            Err(TryRecvError::Disconnected) => {
-                disconnected = true;
-                false
-            }
-        });
+        self.pending
+            .retain(|pending| match pending.reply.try_recv() {
+                Ok(result) => {
+                    errors.extend(pending.error(result));
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    false
+                }
+            });
         if disconnected {
             self.pending.clear();
             drop(self.reader.take());

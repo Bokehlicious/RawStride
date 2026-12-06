@@ -4,8 +4,10 @@
 //! own one each. ExifTool is today's only backend.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::edit::{Edit, EditError, EditOptions, EditReport};
+use crate::exiftool::ProcessInterrupt;
 use crate::iim::Fallback;
 use crate::journal::Journal;
 use crate::read::MetadataRead;
@@ -106,6 +108,7 @@ pub struct ExifToolFactory {
     program: String,
     pre_args: Vec<String>,
     low_priority: bool,
+    interrupt: Option<Arc<ProcessInterrupt>>,
 }
 
 impl ExifToolFactory {
@@ -115,6 +118,7 @@ impl ExifToolFactory {
             program: program.to_owned(),
             pre_args: pre_args.iter().map(|arg| (*arg).to_owned()).collect(),
             low_priority: false,
+            interrupt: None,
         }
     }
 
@@ -124,6 +128,7 @@ impl ExifToolFactory {
             program: exiftool_program(),
             pre_args: Vec::new(),
             low_priority: false,
+            interrupt: None,
         }
     }
 
@@ -132,16 +137,22 @@ impl ExifToolFactory {
         self.low_priority = true;
         self
     }
+
+    pub(crate) fn interruptible(mut self, interrupt: Arc<ProcessInterrupt>) -> Self {
+        self.interrupt = Some(interrupt);
+        self
+    }
 }
 
 impl BackendFactory for ExifToolFactory {
     fn start(&self) -> Result<Box<dyn MetadataBackend>> {
         let pre_args: Vec<_> = self.pre_args.iter().map(String::as_str).collect();
-        Ok(Box::new(ExifTool::start_with_priority(
-            &self.program,
-            &pre_args,
-            self.low_priority,
-        )?))
+        let tool = if let Some(interrupt) = &self.interrupt {
+            interrupt.start(&self.program, &pre_args, self.low_priority)?
+        } else {
+            ExifTool::start_with_priority(&self.program, &pre_args, self.low_priority)?
+        };
+        Ok(Box::new(tool))
     }
 
     #[cfg(test)]
