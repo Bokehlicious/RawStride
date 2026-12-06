@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T464](T464-catalog-index-in-the-window.md) | Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) | Open | Opus |
-| [T465](T465-catalog-import.md) | Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) | Blocked: waits for T464 | Opus |
+| [T465](T465-catalog-import.md) | Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

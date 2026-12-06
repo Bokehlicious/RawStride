@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, mpsc::TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use camera_data::{CameraAnswer, CameraDataView, copy_text, shown_groups};
@@ -68,12 +68,12 @@ use rawstride::{
     wheel_factor, window_title,
 };
 use rawstride::{
-    AddOutcome, CatalogDraft, CatalogShell, CatalogState, CatalogText, RootState,
-    catalog_conflict_text, catalog_disk_text, catalog_error_text, catalog_file_text,
-    catalog_folder_text, catalog_inside_text, catalog_place, catalog_place_conflict,
-    catalog_place_refusal_text, catalog_replace_text, catalog_start_new_result_text,
-    catalog_state_text, catalog_text, catalog_write_error_text, folder_on_letter, local_date_text,
-    local_offset_seconds, root_state,
+    AddOutcome, CatalogDraft, CatalogIndex, CatalogShell, CatalogState, CatalogText, IndexNotice,
+    IndexProgress, IndexRoot, RootState, WorkerReads, catalog_conflict_text, catalog_disk_text,
+    catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_place,
+    catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
+    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
+    folder_on_letter, local_date_text, local_offset_seconds, root_state,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -186,10 +186,14 @@ use rawstride::{
     not_loaded_lines, refused_text, save_failed_text, template_files, template_name, template_rows,
     template_text, template_window_size, templates_folder, window_template, with_xmp_extension,
 };
+use rawstride::{
+    catalog_counts_text, catalog_index_notice_text, catalog_progress_text, catalog_status_text,
+};
 use rawstride::{current as style_lab_current, image_area_from};
 use rawstride::{reading_metadata_text, unreadable_images_text};
 #[cfg(debug_assertions)]
 use rawstride::{set as set_style_lab, values_text};
+use rawstride_catalog::{CatalogError, Change as CatalogChange, RootCounts, RootRow};
 use rawstride_imagecheck::RawImageCheck;
 use rawstride_metadata::edit::{Edit, EditOptions};
 use rawstride_metadata::iim::Fallback;
@@ -2012,7 +2016,9 @@ impl MoveRun {
 }
 
 struct Loupe {
+    catalog_index: CatalogIndex,
     catalog: CatalogShell,
+    catalog_index_write_error: Option<CatalogError>,
     core: ViewCore<NativeBackend>,
     /// The second view core, for the held image of the compare (ADR 0017 §2.2, U6-Q2, U6-Q3,
     /// T152), with its own backend, budgets, textures and clipping marks. It holds an empty list
@@ -2045,7 +2051,8 @@ struct Loupe {
     /// 0017 U8-Q7, T281): set when it opens, put in use by Save, dropped by Cancel.
     settings_keys: Option<KeyMap>,
     settings_catalog: Option<CatalogDraft>,
-    settings_catalog_stored: Vec<rawstride_catalog::RootRow>,
+    settings_catalog_stored: Vec<RootRow>,
+    settings_catalog_counts: Vec<RootCounts>,
     settings_catalog_drives: Vec<Drive>,
     settings_catalog_root_states: Vec<RootState>,
     settings_catalog_file_text: Option<String>,
@@ -2461,6 +2468,7 @@ impl Loupe {
 
     /// Probe the disk only when the page opens or an action changes the draft.
     fn refresh_catalog_page(&mut self) {
+        self.settings_catalog_counts = self.catalog.root_counts().unwrap_or_default();
         self.settings_catalog_root_states = self
             .settings_catalog
             .iter()
@@ -2485,6 +2493,7 @@ impl Loupe {
         self.settings_keys = None;
         self.settings_catalog = None;
         self.settings_catalog_stored.clear();
+        self.settings_catalog_counts.clear();
         self.settings_catalog_drives.clear();
         self.settings_catalog_root_states.clear();
         self.settings_catalog_file_text = None;
@@ -3214,10 +3223,14 @@ impl Loupe {
 
         ui.add_space(PANEL_ROW_SPACING);
         ui.heading(catalog_text(CatalogText::Folders));
-        let editable = draft.enabled && matches!(state, CatalogState::Off | CatalogState::Open);
+        let roots_error = self.settings_catalog_roots_error.is_some();
+        let editable = catalog_list_editable(draft.enabled, state, roots_error);
         let mut remove = None;
         if draft.roots.is_empty() {
-            ui.label(catalog_text(CatalogText::NoFolders));
+            ui.add_enabled(
+                !roots_error,
+                egui::Label::new(catalog_text(CatalogText::NoFolders)),
+            );
         }
         for (index, (root, state)) in draft
             .roots
@@ -3227,8 +3240,18 @@ impl Loupe {
         {
             let disk = root.label.as_deref().unwrap_or(&root.volume_key);
             ui.horizontal_wrapped(|ui| {
+                if roots_error {
+                    ui.disable();
+                }
                 ui.label(catalog_disk_text(disk, state));
                 ui.label(catalog_folder_text(state, &root.path));
+                if let Some(counts) = self
+                    .settings_catalog_counts
+                    .iter()
+                    .find(|counts| counts.volume_key == root.volume_key && counts.path == root.path)
+                {
+                    ui.label(catalog_counts_text(counts));
+                }
                 if ui
                     .add_enabled(
                         editable,
@@ -3318,13 +3341,9 @@ impl Loupe {
         }
     }
 
-    fn save_catalog_page(
-        &mut self,
-        draft: CatalogDraft,
-        stored: &[rawstride_catalog::RootRow],
-        was_enabled: bool,
-    ) {
-        if draft.enabled && self.catalog.state() != &CatalogState::Open {
+    fn save_catalog_page(&mut self, draft: CatalogDraft, stored: &[RootRow], was_enabled: bool) {
+        let was_open = self.catalog.state() == &CatalogState::Open;
+        if draft.enabled && !was_open {
             self.catalog.turn_on();
             if let Some(text) = catalog_state_text(self.catalog.state()) {
                 self.tasks.add_error(&text, ClockTime::now());
@@ -3336,19 +3355,142 @@ impl Loupe {
         }
         if (draft.enabled || was_enabled) && self.catalog.state() == &CatalogState::Open {
             let changes = draft.changes(stored);
+            for change in &changes {
+                if let CatalogChange::RemoveRoot { volume_key, path } = change {
+                    self.catalog_index.forget_root(volume_key, path);
+                }
+            }
+            let added = if draft.enabled {
+                draft
+                    .roots
+                    .into_iter()
+                    .filter(|root| {
+                        !was_open
+                            || !was_enabled
+                            || !stored.iter().any(|old| {
+                                old.volume_key == root.volume_key && old.path == root.path
+                            })
+                    })
+                    .map(|root| RootRow {
+                        volume_key: root.volume_key,
+                        label: root.label,
+                        last_letter: root.letter,
+                        last_seen: None,
+                        path: root.path,
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             if !changes.is_empty()
                 && let Err(error) = self.catalog.write(changes)
             {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
+            } else if !added.is_empty() {
+                self.start_catalog_index(Some(added), false);
             }
         }
         if was_enabled && !draft.enabled {
+            self.catalog_index.stop();
             for error in self.catalog.turn_off() {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
             }
         }
+    }
+
+    fn start_catalog_index(&mut self, roots: Option<Vec<RootRow>>, full: bool) {
+        if self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        let drives = read_drives();
+        let roots = match roots {
+            Some(roots) => roots,
+            None => match self.catalog.roots() {
+                Ok(roots) => roots,
+                Err(error) => {
+                    self.tasks
+                        .add_error(&catalog_error_text(&error), ClockTime::now());
+                    return;
+                }
+            },
+        };
+        let mut connected = Vec::new();
+        for root in roots {
+            let state = root_state(&root.volume_key, &root.path, &drives, Path::is_dir);
+            let (RootState::Connected(letter) | RootState::NotFound(letter)) = state else {
+                continue;
+            };
+            let root = IndexRoot {
+                volume_key: root.volume_key,
+                label: root.label,
+                letter,
+                path: root.path,
+            };
+            if matches!(state, RootState::Connected(_)) {
+                connected.push(root);
+            } else {
+                self.add_catalog_index_notice(IndexNotice::RootNotFound { root });
+            }
+        }
+        if !self.catalog_index.running() {
+            self.catalog_index.resume();
+            if !self.catalog.has_pending_writes() {
+                self.catalog_index_write_error = None;
+            }
+        }
+        self.catalog_index.start(connected, full);
+    }
+
+    fn add_catalog_index_notice(&mut self, notice: IndexNotice) {
+        if let IndexNotice::WriteFailed(error) = notice {
+            self.add_catalog_write_error(error, true);
+            return;
+        }
+        let now = ClockTime::now();
+        for text in catalog_index_notice_text(notice).into_iter().rev() {
+            self.tasks.add_error(&text, now);
+        }
+    }
+
+    fn add_catalog_write_error(&mut self, error: CatalogError, remember: bool) {
+        if self.catalog_index_write_error.as_ref() == Some(&error) {
+            return;
+        }
+        self.tasks
+            .add_error(&catalog_write_error_text(&error), ClockTime::now());
+        if remember && self.catalog_index_write_error.is_none() {
+            // A queued batch can report the same failure after the index has stopped.
+            self.catalog_index_write_error = Some(error);
+        }
+    }
+
+    fn poll_catalog(&mut self) {
+        let errors = self.catalog.poll();
+        self.poll_catalog_after_writes(errors);
+    }
+
+    fn poll_catalog_after_writes(&mut self, errors: Vec<CatalogError>) {
+        let write_failed = !errors.is_empty();
+        for error in errors {
+            self.add_catalog_write_error(error, self.catalog_index.running());
+        }
+        if write_failed && self.catalog_index.running() {
+            self.catalog_index.stop();
+        }
+        self.catalog_index.stop_if_catalog_failed(&self.catalog);
+        if !self.catalog.has_pending_writes() {
+            self.catalog_index_write_error = None;
+        }
+        for notice in self.catalog_index.poll(&mut self.catalog) {
+            self.add_catalog_index_notice(notice);
+        }
+    }
+
+    fn catalog_needs_poll(&self) -> bool {
+        self.catalog.has_pending_writes()
+            || (self.catalog_index.running() && !self.catalog_index.paused())
     }
 
     fn draw_settings_card(
@@ -5878,6 +6020,9 @@ impl Loupe {
         let marked_width = lab.unwrap_or_default().marked_width;
         painter.rect_filled(full, 0.0, image.background);
         let Some(mut tab) = self.tabs.active().cloned() else {
+            if let Some(progress) = self.catalog_index.progress() {
+                self.next_status.line = catalog_status_text(&progress);
+            }
             return;
         };
         let cell_size = self.thumb_size as f32;
@@ -6296,6 +6441,9 @@ impl Loupe {
                     parts.clear();
                 }
                 parts.push(status);
+            }
+            if let Some(progress) = self.catalog_index.progress() {
+                parts.push(catalog_status_text(&progress));
             }
             let line = status_line_text(&parts);
             // The thumbnail size moved to the command bar (T109).
@@ -10591,6 +10739,9 @@ impl Loupe {
             return false;
         }
         match command {
+            Command::UpdateCatalog | Command::ReadCatalogAgain => {
+                self.catalog.state() == &CatalogState::Open && !self.catalog_index.running()
+            }
             Command::CloseTab
             | Command::NextTab
             | Command::PreviousTab
@@ -10717,6 +10868,15 @@ impl Loupe {
             Command::NextTab => self.tab_action(TabAction::Next),
             Command::PreviousTab => self.tab_action(TabAction::Previous),
             Command::Settings => self.open_settings_window(SettingsPage::General),
+            Command::UpdateCatalog => self.start_catalog_index(None, false),
+            Command::ReadCatalogAgain => {
+                if catalog_question(
+                    catalog_text(CatalogText::ReadAgainQuestion),
+                    CatalogText::ReadAgain,
+                ) {
+                    self.start_catalog_index(None, true);
+                }
+            }
             Command::CheckForUpdates => self.update_checks.open_window(start_check),
             Command::About => self.about_window = true,
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -11730,6 +11890,8 @@ impl Loupe {
                 }
             }
             TaskAction::DismissImport => self.tasks.dismiss_import(),
+            TaskAction::PauseCatalog => self.catalog_index.pause(),
+            TaskAction::ResumeCatalog => self.catalog_index.resume(),
             TaskAction::ClearErrors => self.tasks.clear_errors(),
         }
     }
@@ -11763,6 +11925,7 @@ impl Loupe {
                     .map(folder_key);
                 let library = &self.library;
                 let tasks = &self.tasks;
+                let catalog_progress = self.catalog_index.progress();
                 let refresh_hover =
                     refresh_hover_text(self.key_map.first_key(KeyAction::ReloadFolder));
                 let shown = egui::Panel::left("left-column")
@@ -11790,6 +11953,7 @@ impl Loupe {
                             tasks,
                             &shell,
                             &pending,
+                            catalog_progress.as_ref(),
                             &mut task_actions,
                             &mut self.library_has_focus,
                         );
@@ -12677,6 +12841,9 @@ impl Loupe {
         }
         if let Some(status) = import_status {
             parts.push(status);
+        }
+        if let Some(progress) = self.catalog_index.progress() {
+            parts.push(catalog_status_text(&progress));
         }
         let line = status_line_text(&parts);
         let sharpen_key = self.key_map.first_key(KeyAction::Sharpening);
@@ -16832,6 +16999,8 @@ enum TaskAction {
     Stop,
     /// "×" on a finished import's row.
     DismissImport,
+    PauseCatalog,
+    ResumeCatalog,
     ClearErrors,
 }
 
@@ -16839,13 +17008,13 @@ enum TaskAction {
 const TASKS_ERRORS_MIN_HEIGHT: f32 = 80.0;
 
 /// The Tasks area (ADR 0017 §2.1, U5, T140), a collapsible section under the library as `shell`
-/// says: the import's row, the pending writes and the error list, or "No tasks" with nothing to
-/// show. Every text comes from `tasks_text.rs` and `import_text.rs`; paths and errors are data.
+/// says: the catalog and import rows, the pending writes and the error list.
 fn draw_tasks(
     ui: &mut egui::Ui,
     tasks: &Tasks,
     shell: &ShellSettings,
     pending: &[PendingWrite],
+    catalog: Option<&IndexProgress>,
     actions: &mut Vec<TaskAction>,
     has_focus: &mut bool,
 ) {
@@ -16864,9 +17033,27 @@ fn draw_tasks(
     if shell.library_tasks == ColumnState::Collapsed {
         return;
     }
-    if tasks.is_empty() && pending.is_empty() {
+    if tasks.is_empty() && pending.is_empty() && catalog.is_none() {
         column_note(ui, tasks_text(TasksText::NoTasks));
         return;
+    }
+    if let Some(progress) = catalog {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(catalog_progress_text(progress));
+            let (button, action) = if progress.paused {
+                (CatalogText::Resume, TaskAction::ResumeCatalog)
+            } else {
+                (CatalogText::Pause, TaskAction::PauseCatalog)
+            };
+            if ui.small_button(catalog_text(button)).clicked() {
+                actions.push(action);
+            }
+        });
+        if progress.total > 0 {
+            ui.add(egui::ProgressBar::new(
+                progress.done as f32 / progress.total as f32,
+            ));
+        }
     }
     if let Some(row) = tasks.import() {
         draw_import_row(ui, row, actions);
@@ -17773,10 +17960,7 @@ impl eframe::App for Loupe {
         self.follow_hidden_exports();
         self.check_exiftool(&ctx);
         self.poll_update_check(&ctx);
-        for error in self.catalog.poll() {
-            self.tasks
-                .add_error(&catalog_write_error_text(&error), ClockTime::now());
-        }
+        self.poll_catalog();
         if self.send_pending_options() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
@@ -17905,7 +18089,7 @@ impl eframe::App for Loupe {
         if self.metadata.capture_batch_progress().is_some() || self.capture_rereads_in_flight() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
-        if self.catalog.has_pending_writes() {
+        if self.catalog_needs_poll() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         // A tab opened, closed or cleared this frame is watched or ended at once (T248).
@@ -18042,6 +18226,10 @@ fn template_question(question: TemplateText, yes: TemplateText) -> bool {
         | rfd::MessageDialogResult::No
         | rfd::MessageDialogResult::Cancel => false,
     }
+}
+
+fn catalog_list_editable(enabled: bool, state: &CatalogState, roots_error: bool) -> bool {
+    enabled && !roots_error && matches!(state, CatalogState::Off | CatalogState::Open)
 }
 
 fn catalog_question(question: impl Into<String>, yes: CatalogText) -> bool {
@@ -18447,8 +18635,15 @@ fn prepare_loupe(
             inspector::INSPECTOR_POLL_INTERVAL,
         );
         histograms.set_levels(settings.shell.levels);
+        let catalog = CatalogShell::new(rawstride_catalog::default_path());
+        let catalog_index = CatalogIndex::new(
+            catalog.path().map(Path::to_path_buf),
+            Arc::new(|| Ok(Box::new(WorkerReads::start()?))),
+        );
         let mut loupe = Loupe {
-            catalog: CatalogShell::new(rawstride_catalog::default_path()),
+            catalog,
+            catalog_index,
+            catalog_index_write_error: None,
             core,
             second_core,
             second_textures: Textures::new(),
@@ -18465,6 +18660,7 @@ fn prepare_loupe(
             settings_keys: None,
             settings_catalog: None,
             settings_catalog_stored: Vec::new(),
+            settings_catalog_counts: Vec::new(),
             settings_catalog_drives: Vec::new(),
             settings_catalog_root_states: Vec::new(),
             settings_catalog_file_text: None,
@@ -18607,6 +18803,7 @@ fn prepare_loupe(
             loupe.catalog.turn_on();
             if loupe.catalog.state() == &CatalogState::Open {
                 loupe.catalog.see_volumes(&drives);
+                loupe.start_catalog_index(None, false);
             }
             if let Some(text) = catalog_state_text(loupe.catalog.state()) {
                 loupe.tasks.add_error(&text, ClockTime::now());
@@ -22690,6 +22887,612 @@ mod tests {
                 }
                 _ => None,
             })
+        }
+
+        mod catalog_window {
+            use super::{
+                Command, Loupe, Path, PathBuf, contact_sheet, draw_frame, folder, remove_folder,
+                visible_menu_label,
+            };
+            use crate::{TaskAction, catalog_list_editable, draw_tasks};
+            use rawstride::{
+                CatalogIndex, CatalogReads, CatalogShell, CatalogState, ColumnState, IndexNotice,
+                IndexRoot, ShellSettings, catalog_error_text, catalog_write_error_text,
+            };
+            use rawstride_catalog::{CatalogError, Change};
+            use rawstride_metadata::CatalogValues;
+            use std::sync::{
+                Arc,
+                atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+            };
+            use std::time::{Duration, Instant};
+
+            struct TestFolder(PathBuf);
+
+            impl Drop for TestFolder {
+                fn drop(&mut self) {
+                    remove_folder(&self.0);
+                }
+            }
+
+            #[derive(Default)]
+            struct Reads {
+                calls: AtomicUsize,
+                blocked: AtomicBool,
+            }
+
+            struct FakeReads(Arc<Reads>);
+
+            type ReadAnswers = Vec<(PathBuf, Result<CatalogValues, String>)>;
+
+            impl CatalogReads for FakeReads {
+                fn read(
+                    &mut self,
+                    paths: &[PathBuf],
+                    stop: &AtomicBool,
+                ) -> Result<ReadAnswers, String> {
+                    self.0.calls.fetch_add(1, Relaxed);
+                    while self.0.blocked.load(Relaxed) && !stop.load(Relaxed) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Ok(paths
+                        .iter()
+                        .map(|path| (path.clone(), Ok(CatalogValues::default())))
+                        .collect())
+                }
+            }
+
+            struct Window {
+                loupe: Loupe,
+                ctx: egui::Context,
+                reads: Arc<Reads>,
+                dir: TestFolder,
+            }
+
+            impl Window {
+                fn new(name: &str) -> Self {
+                    let dir = TestFolder(folder(name, &[]));
+                    let ctx = egui::Context::default();
+                    let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+                    let path = dir.0.join("catalog.sqlite");
+                    let reads = Arc::new(Reads::default());
+                    loupe.catalog = CatalogShell::new(Some(path.clone()));
+                    loupe.catalog_index = CatalogIndex::new(Some(path), {
+                        let reads = reads.clone();
+                        Arc::new(move || Ok(Box::new(FakeReads(reads.clone()))))
+                    });
+                    Self {
+                        loupe,
+                        ctx,
+                        reads,
+                        dir,
+                    }
+                }
+
+                fn open(&mut self) {
+                    self.loupe.catalog.turn_on();
+                    assert_eq!(self.loupe.catalog.state(), &CatalogState::Open);
+                }
+
+                fn task_frame(
+                    &self,
+                    events: Vec<egui::Event>,
+                ) -> (Vec<egui::epaint::ClippedShape>, Vec<TaskAction>) {
+                    let shell = ShellSettings {
+                        library_tasks: ColumnState::Open,
+                        ..ShellSettings::default()
+                    };
+                    let mut actions = Vec::new();
+                    let mut has_focus = false;
+                    let mut output = self.ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            draw_tasks(
+                                ui,
+                                &self.loupe.tasks,
+                                &shell,
+                                &[],
+                                self.loupe.catalog_index.progress().as_ref(),
+                                &mut actions,
+                                &mut has_focus,
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    (output.shapes, actions)
+                }
+
+                fn page_frame(
+                    &mut self,
+                    events: Vec<egui::Event>,
+                ) -> Vec<egui::epaint::ClippedShape> {
+                    let mut output = self.ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let (add, new, remove) = self.loupe.draw_catalog_page(ui);
+                            assert_eq!((add, new, remove), (false, false, None));
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output.shapes
+                }
+            }
+
+            fn pointer_event(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            }
+
+            fn until(mut condition: impl FnMut() -> bool) {
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !condition() {
+                    assert!(Instant::now() < limit, "catalog index timed out");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+
+            fn sample_root() -> IndexRoot {
+                IndexRoot {
+                    volume_key: "test-volume".into(),
+                    label: Some("Archive".into()),
+                    letter: 'Z',
+                    path: "Photos".into(),
+                }
+            }
+
+            fn add_root(root: &IndexRoot) -> Change {
+                Change::AddRoot {
+                    volume_key: root.volume_key.clone(),
+                    label: root.label.clone(),
+                    letter: Some(root.letter),
+                    path: root.path.clone(),
+                }
+            }
+
+            #[test]
+            fn catalog_commands_require_an_open_idle_catalog() {
+                let mut window = Window::new("catalog-commands");
+                let commands = [Command::UpdateCatalog, Command::ReadCatalogAgain];
+                assert!(
+                    commands
+                        .iter()
+                        .all(|&command| !window.loupe.command_enabled(command))
+                );
+                window.open();
+                assert!(
+                    commands
+                        .iter()
+                        .all(|&command| window.loupe.command_enabled(command))
+                );
+                window.loupe.catalog_index.start(vec![sample_root()], false);
+                assert!(
+                    commands
+                        .iter()
+                        .all(|&command| !window.loupe.command_enabled(command))
+                );
+            }
+
+            #[test]
+            fn catalog_task_buttons_pause_and_resume_the_index() {
+                let mut window = Window::new("catalog-pause");
+                window.open();
+                window.loupe.catalog_index.start(vec![sample_root()], false);
+                for (label, action, paused) in [
+                    ("Pause", TaskAction::PauseCatalog, true),
+                    ("Resume", TaskAction::ResumeCatalog, false),
+                ] {
+                    let (shapes, _) = window.task_frame(Vec::new());
+                    let pos = visible_menu_label(&shapes, label).unwrap();
+                    assert!(window.task_frame(pointer_event(pos, true)).1.is_empty());
+                    assert_eq!(window.task_frame(pointer_event(pos, false)).1, [action]);
+                    window.loupe.task_action(action);
+                    assert_eq!(
+                        window.loupe.catalog_index.progress().unwrap().paused,
+                        paused
+                    );
+                }
+            }
+
+            #[test]
+            fn catalog_notices_appear_as_tasks_errors_in_reading_order() {
+                let mut window = Window::new("catalog-notices");
+                let root = sample_root();
+                let path = rawstride::folder_on_letter(root.letter, &root.path);
+                let path = path.display();
+                for (notice, expected) in [
+                    (IndexNotice::RootNotFound { root: root.clone() }, format!("The catalog folder {path} was not found and was skipped.")),
+                    (IndexNotice::UnreadableFolders { root: root.clone(), folders: vec!["Summer".into()] }, format!("RawStride could not read 1 folder in {path}; it was skipped: Summer.")),
+                    (IndexNotice::DiskGone { root: root.clone() }, "The disk Archive was removed while the catalog was being updated. Its images are updated the next time it is connected and the catalog is updated.".into()),
+                    (IndexNotice::ListingFailed { root: root.clone(), error: "Access denied.".into() }, format!("The catalog folder {path} could not be read: Access denied.")),
+                    (IndexNotice::ReadsFailed { root, error: "Timed out.".into() }, format!("The images in {path} could not be read for the catalog: Timed out. They are read the next time the catalog is updated.")),
+                    (IndexNotice::WriteFailed(CatalogError::Closed), catalog_write_error_text(&CatalogError::Closed)),
+                ] {
+                    window.loupe.tasks.clear_errors();
+                    window.loupe.add_catalog_index_notice(notice);
+                    assert_eq!(window.loupe.tasks.errors().len(), 1);
+                    assert_eq!(window.loupe.tasks.errors().next().unwrap().text, expected);
+                }
+                window.loupe.tasks.clear_errors();
+                window.loupe.add_catalog_index_notice(IndexNotice::Finished);
+                assert_eq!(window.loupe.tasks.errors().len(), 0);
+                let paths: Vec<_> = (0..105)
+                    .map(|i| Path::new(r"Z:\Photos").join(format!("{i}.jpg")))
+                    .collect();
+                window
+                    .loupe
+                    .add_catalog_index_notice(IndexNotice::Unreadable {
+                        paths: paths.clone(),
+                    });
+                let errors: Vec<_> = window.loupe.tasks.errors().collect();
+                assert_eq!(errors.len(), 102);
+                assert_eq!(
+                    errors[0].text,
+                    "105 images could not be read and are found in the catalog by their file name only."
+                );
+                for (error, path) in errors.iter().skip(1).zip(paths.iter().take(100)) {
+                    assert_eq!(error.text, path.display().to_string());
+                }
+                assert_eq!(errors[101].text, "and 5 more images");
+            }
+
+            #[test]
+            fn catalog_list_editing_requires_readable_roots() {
+                for state in [
+                    CatalogState::Off,
+                    CatalogState::Open,
+                    CatalogState::NoFolder,
+                    CatalogState::InUse,
+                    CatalogState::Failed(CatalogError::Closed),
+                ] {
+                    assert_eq!(
+                        catalog_list_editable(true, &state, false),
+                        matches!(state, CatalogState::Off | CatalogState::Open)
+                    );
+                    assert!(!catalog_list_editable(true, &state, true));
+                    assert!(!catalog_list_editable(false, &state, false));
+                }
+            }
+
+            #[test]
+            fn the_older_catalog_message_leaves_the_checkbox_usable() {
+                let mut window = Window::new("catalog-old");
+                window.open();
+                assert!(window.loupe.catalog.turn_off().is_empty());
+                // SQLite's user-version field, also used to test the newer-schema guard.
+                let path = window.loupe.catalog.path().unwrap();
+                let mut bytes = std::fs::read(path).unwrap();
+                bytes[60..64].copy_from_slice(&1u32.to_be_bytes());
+                std::fs::write(path, bytes).unwrap();
+                let error = window.loupe.catalog.roots().unwrap_err();
+                assert!(matches!(error, CatalogError::OlderSchema { found: 1, .. }));
+                window.loupe.load_catalog_draft(false);
+                window.loupe.refresh_catalog_page();
+                let shapes = window.page_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, &catalog_error_text(&error)).is_some());
+                let checkbox = visible_menu_label(&shapes, "Use the Catalog").unwrap();
+                for pressed in [true, false] {
+                    window.page_frame(pointer_event(checkbox, pressed));
+                }
+                assert!(window.loupe.settings_catalog.as_ref().unwrap().enabled);
+                assert!(!catalog_list_editable(
+                    true,
+                    window.loupe.catalog.state(),
+                    window.loupe.settings_catalog_roots_error.is_some()
+                ));
+                let add = visible_menu_label(&shapes, "Add Folder…").unwrap();
+                for pressed in [true, false] {
+                    window.page_frame(pointer_event(add, pressed));
+                }
+            }
+
+            #[test]
+            fn a_failed_catalog_stops_an_active_index_without_an_extra_error() {
+                let mut window = Window::new("catalog-failed");
+                window.open();
+                window.loupe.catalog_index.start(vec![sample_root()], false);
+                let bad_path = window.dir.0.join("bad.sqlite");
+                std::fs::write(&bad_path, b"not a database").unwrap();
+                window.loupe.catalog = CatalogShell::new(Some(bad_path));
+                window.loupe.catalog.turn_on();
+                assert!(matches!(
+                    window.loupe.catalog.state(),
+                    CatalogState::Failed(_)
+                ));
+                window.loupe.poll_catalog();
+                assert!(!window.loupe.catalog_index.running());
+                assert_eq!(window.loupe.tasks.errors().len(), 0);
+            }
+
+            #[test]
+            fn a_rejected_catalog_batch_reports_one_error_and_stops_the_index() {
+                let mut window = Window::new("catalog-rejected");
+                window.open();
+                let root = sample_root();
+                window.loupe.catalog.write(vec![add_root(&root)]).unwrap();
+                until(|| {
+                    window.loupe.poll_catalog();
+                    !window.loupe.catalog.has_pending_writes()
+                });
+                let child = IndexRoot {
+                    path: r"Photos\Child".into(),
+                    ..root.clone()
+                };
+                window.loupe.catalog_index.pause();
+                window.loupe.catalog_index.start(vec![root], false);
+                for _ in 0..2 {
+                    window.loupe.catalog.write(vec![add_root(&child)]).unwrap();
+                }
+                assert!(window.loupe.catalog_index.running());
+                until(|| {
+                    window.loupe.poll_catalog();
+                    !window.loupe.catalog.has_pending_writes()
+                });
+                assert_eq!(window.loupe.catalog.state(), &CatalogState::Open);
+                assert!(!window.loupe.catalog_index.running());
+                assert_eq!(window.loupe.tasks.errors().len(), 1);
+            }
+
+            #[test]
+            fn restarting_the_catalog_index_keeps_its_reported_error_until_writes_drain() {
+                let mut window = Window::new("catalog-restart-after-error");
+                window.open();
+                window.loupe.catalog.write(Vec::new()).unwrap();
+                window
+                    .loupe
+                    .add_catalog_index_notice(IndexNotice::WriteFailed(CatalogError::Closed));
+
+                window.loupe.start_catalog_index(Some(Vec::new()), false);
+                assert_eq!(
+                    window.loupe.catalog_index_write_error,
+                    Some(CatalogError::Closed)
+                );
+                until(|| {
+                    window.loupe.poll_catalog();
+                    !window.loupe.catalog.has_pending_writes()
+                });
+                assert_eq!(window.loupe.catalog_index_write_error, None);
+            }
+
+            #[test]
+            fn a_paused_catalog_index_only_needs_polling_for_pending_writes() {
+                let mut window = Window::new("catalog-pause-polling");
+                window.open();
+                assert!(!window.loupe.catalog_needs_poll());
+                window.loupe.catalog_index.start(vec![sample_root()], false);
+                assert!(window.loupe.catalog_needs_poll());
+                window.loupe.task_action(TaskAction::PauseCatalog);
+                assert!(!window.loupe.catalog_needs_poll());
+                window.loupe.catalog.write(Vec::new()).unwrap();
+                assert!(window.loupe.catalog_needs_poll());
+                until(|| {
+                    window.loupe.poll_catalog();
+                    !window.loupe.catalog.has_pending_writes()
+                });
+                assert!(!window.loupe.catalog_needs_poll());
+            }
+
+            #[cfg(windows)]
+            mod connected {
+                use super::*;
+                use crate::read_drives;
+                use rawstride::{CatalogDraft, CatalogPlace, catalog_place};
+                use rawstride_catalog::Reader;
+
+                impl Window {
+                    fn photos(&self) -> Option<CatalogPlace> {
+                        let photos = self.dir.0.join("Photos");
+                        std::fs::create_dir(&photos).unwrap();
+                        std::fs::copy(self.dir.0.join("a.jpg"), photos.join("image.jpg")).unwrap();
+                        let Some(letter) = photos.to_str().and_then(|path| path.chars().next())
+                        else {
+                            eprintln!("Skipped: the temporary catalog folder has no drive letter");
+                            return None;
+                        };
+                        let Some(key) = read_drives()
+                            .into_iter()
+                            .find(|drive| drive.letter == letter.to_ascii_uppercase())
+                            .and_then(|drive| drive.volume_key)
+                        else {
+                            eprintln!(
+                                "Skipped: the temporary catalog folder's drive has no volume key"
+                            );
+                            return None;
+                        };
+                        let place = catalog_place(&photos).unwrap();
+                        assert_eq!(place.volume_key, key);
+                        Some(place)
+                    }
+
+                    fn store(&mut self, place: &CatalogPlace) {
+                        self.loupe
+                            .catalog
+                            .write(vec![Change::AddRoot {
+                                volume_key: place.volume_key.clone(),
+                                label: place.label.clone(),
+                                letter: Some(place.letter),
+                                path: place.path.clone(),
+                            }])
+                            .unwrap();
+                        self.finish();
+                    }
+
+                    fn finish(&mut self) {
+                        until(|| {
+                            self.loupe.poll_catalog();
+                            !self.loupe.catalog_index.running()
+                                && !self.loupe.catalog.has_pending_writes()
+                        });
+                        let errors: Vec<_> = self.loupe.tasks.errors().collect();
+                        assert!(errors.is_empty(), "{errors:?}");
+                    }
+
+                    fn block_update(&mut self) {
+                        self.reads.blocked.store(true, Relaxed);
+                        self.loupe.run_command(&self.ctx, Command::UpdateCatalog);
+                        assert!(self.loupe.catalog_index.running());
+                        until(|| self.reads.calls.load(Relaxed) == 1);
+                    }
+                }
+
+                #[test]
+                fn an_index_write_failure_is_reported_once_when_catalog_replies_disconnect() {
+                    let mut window = Window::new("catalog-disconnected-replies");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window.block_update();
+                    // The writer becomes unavailable between the shell poll and the index poll.
+                    assert!(window.loupe.catalog.turn_off().is_empty());
+                    window.reads.blocked.store(false, Relaxed);
+                    let mut notices = Vec::new();
+                    until(|| {
+                        notices.extend(window.loupe.catalog_index.poll(&mut window.loupe.catalog));
+                        !window.loupe.catalog_index.running()
+                    });
+                    assert_eq!(notices, [IndexNotice::WriteFailed(CatalogError::Closed)]);
+                    for notice in notices {
+                        window.loupe.add_catalog_index_notice(notice);
+                    }
+                    // Deliver the next shell poll's error as if a queued reply disconnected.
+                    window
+                        .loupe
+                        .poll_catalog_after_writes(vec![CatalogError::Closed]);
+                    let errors: Vec<_> = window.loupe.tasks.errors().collect();
+                    assert_eq!(errors.len(), 1);
+                    assert_eq!(
+                        errors[0].text,
+                        catalog_write_error_text(&CatalogError::Closed)
+                    );
+                }
+
+                #[test]
+                fn update_catalog_shows_progress_until_the_catalog_counts_are_ready() {
+                    let mut window = Window::new("catalog-update");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window.block_update();
+                    let (shapes, _) = window.task_frame(Vec::new());
+                    let progress = window.loupe.catalog_index.progress().unwrap();
+                    assert_eq!((progress.done, progress.total), (0, 1));
+                    assert!(
+                        visible_menu_label(&shapes, &rawstride::catalog_progress_text(&progress))
+                            .is_some()
+                    );
+                    assert!(visible_menu_label(&shapes, "No tasks in progress.").is_none());
+                    draw_frame(&window.ctx, &mut window.loupe, Vec::new());
+                    assert!(window.loupe.next_status.line.ends_with("Catalog: 0 of 1"));
+                    window.loupe.tabs.close_active();
+                    draw_frame(&window.ctx, &mut window.loupe, Vec::new());
+                    assert!(
+                        window
+                            .loupe
+                            .next_status
+                            .line
+                            .starts_with("No image selected")
+                    );
+                    assert!(window.loupe.next_status.line.ends_with("Catalog: 0 of 1"));
+                    window.reads.blocked.store(false, Relaxed);
+                    window.finish();
+                    draw_frame(&window.ctx, &mut window.loupe, Vec::new());
+                    assert!(!window.loupe.next_status.line.contains("Catalog:"));
+                    let (shapes, _) = window.task_frame(Vec::new());
+                    assert!(visible_menu_label(&shapes, "Pause").is_none());
+                    assert!(visible_menu_label(&shapes, "No tasks in progress.").is_some());
+                    window.loupe.load_catalog_draft(true);
+                    window.loupe.refresh_catalog_page();
+                    assert!(
+                        visible_menu_label(&window.page_frame(Vec::new()), "1 image").is_some()
+                    );
+                }
+
+                #[test]
+                fn turning_off_or_removing_a_catalog_folder_discards_its_in_flight_read() {
+                    for (name, enabled) in [("catalog-off", false), ("catalog-remove", true)] {
+                        let mut window = Window::new(name);
+                        let Some(place) = window.photos() else { return };
+                        window.open();
+                        window.store(&place);
+                        window.block_update();
+                        let stored = window.loupe.catalog.roots().unwrap();
+                        let mut draft = CatalogDraft::new(enabled, &stored);
+                        if enabled {
+                            draft.remove(0);
+                        }
+                        window.loupe.save_catalog_page(draft, &stored, true);
+                        if !enabled {
+                            assert!(!window.loupe.catalog_index.running());
+                            assert_eq!(window.loupe.catalog.state(), &CatalogState::Off);
+                        }
+                        window.reads.blocked.store(false, Relaxed);
+                        window.finish();
+                        let reader = Reader::open(window.loupe.catalog.path().unwrap()).unwrap();
+                        assert_eq!(reader.roots().unwrap().len(), usize::from(!enabled));
+                        assert!(
+                            reader
+                                .image(&place.volume_key, &place.path, "image.jpg")
+                                .unwrap()
+                                .is_none()
+                        );
+                    }
+                }
+
+                #[test]
+                fn a_full_catalog_update_reads_an_unchanged_image_again() {
+                    let mut window = Window::new("catalog-full");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window
+                        .loupe
+                        .run_command(&window.ctx, Command::UpdateCatalog);
+                    window.finish();
+                    assert_eq!(window.reads.calls.load(Relaxed), 1);
+                    window
+                        .loupe
+                        .run_command(&window.ctx, Command::UpdateCatalog);
+                    window.finish();
+                    assert_eq!(window.reads.calls.load(Relaxed), 1);
+                    window.loupe.start_catalog_index(None, true);
+                    window.finish();
+                    assert_eq!(window.reads.calls.load(Relaxed), 2);
+                }
+
+                #[test]
+                fn saving_a_catalog_folder_starts_the_update_from_the_draft() {
+                    for (name, was_enabled) in
+                        [("catalog-save-open", true), ("catalog-save-off", false)]
+                    {
+                        let mut window = Window::new(name);
+                        let Some(place) = window.photos() else { return };
+                        if was_enabled {
+                            window.open();
+                        }
+                        let stored = window.loupe.catalog.roots().unwrap();
+                        let mut draft = CatalogDraft::new(true, &stored);
+                        assert!(matches!(draft.add(place), rawstride::AddOutcome::Added));
+                        window.loupe.save_catalog_page(draft, &stored, was_enabled);
+                        assert!(window.loupe.catalog_index.running());
+                        assert!(window.loupe.catalog.has_pending_writes());
+                        window.finish();
+                        assert_eq!(window.reads.calls.load(Relaxed), 1);
+                        assert_eq!(window.loupe.catalog.root_counts().unwrap()[0].images, 1);
+                    }
+                }
+            }
         }
 
         #[test]

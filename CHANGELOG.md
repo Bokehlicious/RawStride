@@ -13,8 +13,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - The first part of a catalog across folders, off by default: Settings ▸ Catalog turns it on and
   chooses the catalog folders, refuses a folder inside another, offers to replace the folders
-  under a new one, and can set a damaged catalog file aside and start a new, empty catalog. The
-  catalog does not read the folders' images yet.
+  under a new one, and can set a damaged catalog file aside and start a new, empty catalog.
+- The catalog reads its folders' images at each start, after Save adds a folder, and on Catalog ▸
+  Update Catalog; Catalog ▸ Read Every Image Again… reads them all again. The Tasks list shows the
+  progress with Pause and Resume, and Settings ▸ Catalog shows how many images each folder has.
 
 ### Changed
 

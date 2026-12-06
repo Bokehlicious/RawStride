@@ -1,4 +1,4 @@
-# T465. Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) — Blocked: waits for T464
+# T465. Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) — Open
 
 - **Why:** ADR 0030 §3.4 and K-Q38: an import into a place inside a catalog folder hands its
   verified files to the catalog at once, so they are found without waiting for the next change
@@ -68,3 +68,4 @@
 | 2026-12-06 | Blocked | Added (ADR 0030 K3, K-Q29–K-Q42 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: rewritten. `add_files` and its queue moved to T463, so this task is `main.rs` only; the drives, the destination's place and the roots read once per import at `Planned` and cleared at `Done` and on a disconnect; each image's folder built from the destination's disk spelling, not the form's; the code in the event loop, not after `import_placed`'s early return; the visible run said as intended; tests Windows-only, through the event loop's functions |
 | 2026-12-06 | Blocked | Chain review: the destination looked up at the first `Placed`, not at `Planned` (the folder may not exist yet; test 1 makes it late); a paused index and a second window said |
+| 2026-12-06 | Open | T464 is Done. Changed there in its review: the empty tab keeps its status parts with the catalog part last; a write failure from the index or a queued batch is reported once; a paused run asks for no periodic repaint. Three limits went to `known-limits.md`, "The catalog's index", among them that a folder added at Save is read from the draft before its `AddRoot` batch is answered. |

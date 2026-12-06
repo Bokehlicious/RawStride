@@ -1070,6 +1070,8 @@ pub enum Command {
     Sort(SortKey),
     /// Descending ↔ ascending (View ▸ Sort By ▸ Descending and the command bar's ↑/↓ button).
     SortDescending,
+    UpdateCatalog,
+    ReadCatalogAgain,
     /// Opens "Check for Updates…" from Help, without a key (ADR 0031 UC-Q2, T432).
     CheckForUpdates,
     /// The window "About RawStride" opened: the version, the commit and the licence notice (Help ▸
@@ -1156,7 +1158,8 @@ pub enum MenuKind {
     Edit,
     Image,
     View,
-    /// The fifth menu, last, with "Check for Updates…" and "About RawStride…" (ADR 0031).
+    Catalog,
+    /// The last menu, with "Check for Updates…" and "About RawStride…" (ADR 0031).
     Help,
 }
 
@@ -1344,7 +1347,7 @@ const THEME_ITEMS: &[MenuItem] = &[
     },
 ];
 
-/// The menu bar (U1-Q1): Arkiv, Redigera, Bild, Visa, and Help last. Help holds
+/// The menu bar (U1-Q1, K-Q39): File, Edit, Image, View, Catalog, and Help. Help holds
 /// "Check for Updates…" and "About RawStride…" (ADR 0031 UC-Q2 and RL-Q9).
 pub const MENUS: &[Menu] = &[
     Menu {
@@ -1428,6 +1431,13 @@ pub const MENUS: &[Menu] = &[
             item(Command::ExportsAsImages, None),
             MenuEntry::Separator,
             MenuEntry::Submenu(SubmenuKind::Theme, THEME_ITEMS),
+        ],
+    },
+    Menu {
+        kind: MenuKind::Catalog,
+        entries: &[
+            item(Command::UpdateCatalog, None),
+            item(Command::ReadCatalogAgain, None),
         ],
     },
     Menu {
@@ -2165,7 +2175,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menus_are_arkiv_redigera_bild_visa_hjalp_and_every_command_is_listed_once() {
+    fn the_six_menus_are_in_order_and_every_command_is_listed_once() {
         let kinds: Vec<MenuKind> = MENUS.iter().map(|menu| menu.kind).collect();
         assert_eq!(
             kinds,
@@ -2174,7 +2184,15 @@ mod tests {
                 MenuKind::Edit,
                 MenuKind::Image,
                 MenuKind::View,
+                MenuKind::Catalog,
                 MenuKind::Help
+            ]
+        );
+        assert_eq!(
+            MENUS[4].entries,
+            &[
+                item(Command::UpdateCatalog, None),
+                item(Command::ReadCatalogAgain, None),
             ]
         );
         let items = menu_items();

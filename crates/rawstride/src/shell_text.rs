@@ -764,6 +764,7 @@ pub fn menu_text(menu: MenuKind) -> &'static str {
         MenuKind::Edit => "Edit",
         MenuKind::Image => "Image",
         MenuKind::View => "View",
+        MenuKind::Catalog => "Catalog",
         MenuKind::Help => "Help",
     }
 }
@@ -877,6 +878,8 @@ pub fn command_text(command: Command) -> String {
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
+        Command::UpdateCatalog => "Update Catalog".to_owned(),
+        Command::ReadCatalogAgain => "Read Every Image Again…".to_owned(),
         Command::CheckForUpdates => "Check for Updates…".to_owned(),
         Command::About => "About RawStride…".to_owned(),
         // Never shown in the menu, which draws each template file's name.
@@ -1142,6 +1145,8 @@ mod tests {
                 "Show Exports as Own Images",
                 "Dark",
                 "Light",
+                "Update Catalog",
+                "Read Every Image Again…",
                 "Check for Updates…",
                 "About RawStride…",
                 "Fit",
@@ -1235,6 +1240,9 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            // Catalog (T464)
             None,
             None,
             // Check for Updates… (T432)

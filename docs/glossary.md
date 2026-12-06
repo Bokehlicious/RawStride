@@ -127,7 +127,7 @@ Every other property already uses IPTC's English name in both languages.
 |---|---|---|
 | Arkiv, Redigera, Bild, Visa | File, Edit, Image, View | menu titles (Windows convention) |
 | Öppna mapp… / Importera… / Stäng flik / Inställningar… / Avsluta | Open Folder… / Import… / Close Tab / Settings… / Exit | |
-| – | Help; About RawStride… | the fifth menu and its last item, which opens the window "About RawStride" (ADR 0031 RL-Q9); added by T225 |
+| – | Help; About RawStride… | the last menu and its last item, which opens the window "About RawStride" (ADR 0031 RL-Q9); added by T225 |
 | – | Check for Updates…; Check for updates at startup; Release Page | the Help menu's first item and its window, the General page's setting (off), and the link in the window and in the status bar's line "RawStride {version} is available." (ADR 0031 UC-Q2, UC-Q7); added by T432 |
 | Nästa flik / Föregående flik | Next Tab / Previous Tab | |
 | – | Search | the command bar's search box's hint text and the key action Ctrl+F (ADR 0022 S3-Q1, S3-Q2); added by T342. Also the hint of the All Camera Data section's search box (ADR 0023 A2-Q2), added by T370. |
@@ -317,6 +317,12 @@ Every other property already uses IPTC's English name in both languages.
 | – | Add Folder… | the button on the page Catalog that opens the folder dialog Add a Catalog Folder (T458). |
 | – | Start a New Catalog… | the button that offers to keep a damaged catalog under a new name and create an empty catalog immediately upon confirmation (ADR 0030 K-Q27, T458). |
 | – | catalog folder | a folder the owner chose whose images the catalog keeps. Called a root in the code and in ADR 0030. |
+| – | Catalog (menu) | the menu between View and Help, with Update Catalog and Read Every Image Again… (ADR 0030 §5.3, T464). |
+| – | Update Catalog | the command that checks the catalog folders for new, changed and missing images (ADR 0030 §5.3, T464). |
+| – | Read Every Image Again… | the command that asks to read all images in the catalog folders again (ADR 0030 §5.3, T464). |
+| – | Read Again | the button that confirms reading every image in the catalog folders again (ADR 0030 §5.3, T464). |
+| – | Pause, Resume (Catalog task) | the buttons in the Tasks list that pause or resume the catalog update (ADR 0030 §5.3, T464). |
+| – | Missing | a catalog image whose file was not found (ADR 0030 §5.3, T464). |
 | – | Sharpening, Show Sharpening, USM | the unsharp mask applied to the preview at every zoom level while sharpening is turned on, never saved in the images; the section heading on the Settings page Preview (ADR 0027 §3.3, W3-Q7); "Show Sharpening" (U) in the preview's right-click menu ▸ View, ticked when on; "USM" is its mark in the preview's row of adjustment marks (W3-Q6) and the button "USM" in the preview's title line, after the RAW/JPEG control, selected while sharpening is on (W3-Q5); added by T317, the menu item and the mark by T318, the button by T323 |
 | – | Exposure, Brighter, Darker, Reset Exposure | the RAW preview's temporary exposure correction (ADR 0027 §3.4, W5), in manual steps of ⅓ EV and limited to −2 to +3 EV. It is never saved. The preview's right-click menu ▸ View ▸ Exposure contains Brighter (Ctrl+↑), Darker (Ctrl+↓) and Reset Exposure (Shift+Backspace), which clears the manual steps. The "−" and "+" buttons after "USM" in the status bar step the exposure as Darker and Brighter do (ADR 0027 §4.4, W5's hand check, T339). The preview's mark shows the total, for example "+1⅓ EV". The histogram, clipping marks and focus marking use the unexposed RAW data (A-Q6). Added by T335 |
 | – | Auto exposure, Auto Exposure | the correction calculated from the RAW histogram (ADR 0027 A-Q11). It is on when RawStride starts if the setting "Auto exposure at start" (Settings ▸ Preview ▸ Exposure, default on) is on (ADR 0027 §4.4, owner's decision 2026-11-26, T340). The preview's right-click menu ▸ View ▸ Exposure ▸ Auto Exposure (B) toggles it. The "A" button after "USM" in the status bar also toggles auto exposure and is selected while it is on (ADR 0027 §4.4, W5's hand check, T339). The preview's mark shows the total as "… EV auto". The histogram, clipping marks and focus marking use the unexposed RAW data (A-Q6). Added by T335, the button by T339, the setting by T340 |

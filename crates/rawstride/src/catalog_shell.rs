@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use rawstride_catalog::{
-    CatalogError, CatalogIdentity, Change, Reader, RootRow, WriteReport, Writer, set_aside,
+    CatalogError, CatalogIdentity, Change, Reader, RootCounts, RootRow, WriteReport, Writer,
+    set_aside,
 };
 
 use crate::catalog_volumes::{CatalogPlace, Nesting, RootState, lies_under, nesting, root_state};
@@ -314,10 +315,21 @@ impl CatalogShell {
     }
 
     pub fn roots(&self) -> Result<Vec<RootRow>, CatalogError> {
+        self.read_roots(Reader::roots)
+    }
+
+    pub fn root_counts(&self) -> Result<Vec<RootCounts>, CatalogError> {
+        self.read_roots(Reader::root_counts)
+    }
+
+    fn read_roots<T>(
+        &self,
+        read: impl FnOnce(&Reader) -> Result<Vec<T>, CatalogError>,
+    ) -> Result<Vec<T>, CatalogError> {
         match self.state {
-            CatalogState::Open => self.reader.as_ref().ok_or(CatalogError::Closed)?.roots(),
+            CatalogState::Open => read(self.reader.as_ref().ok_or(CatalogError::Closed)?),
             CatalogState::Off | CatalogState::InUse => match self.path() {
-                Some(path) if path.try_exists().unwrap_or(true) => Reader::open(path)?.roots(),
+                Some(path) if path.try_exists().unwrap_or(true) => read(&Reader::open(path)?),
                 _ => Ok(Vec::new()),
             },
             CatalogState::NoFolder | CatalogState::Failed(_) => Err(CatalogError::Closed),
@@ -418,7 +430,6 @@ impl CatalogShell {
 
 #[cfg(test)]
 mod tests {
-    // Testing a disconnected reply here would require panicking the real writer thread.
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
     use std::time::Duration;
@@ -427,11 +438,51 @@ mod tests {
 
     use super::*;
     use crate::library::DriveKind;
-    use crate::{catalog_error_text, catalog_no_folder_text, catalog_write_error_text};
+    use crate::{
+        CatalogIndex, IndexRoot, catalog_error_text, catalog_no_folder_text,
+        catalog_write_error_text,
+    };
 
     const RECOVERY_DATE: &str = "2026-12-06";
     const DAMAGED_BYTES: &[u8] = b"\x00\x9b\x0f\xd3\x42";
     const VOLUME: &str = "photos-volume";
+
+    #[test]
+    fn a_disconnected_catalog_write_reports_one_failure_and_invalidates_the_index() {
+        let dir = TempDir::new();
+        let path = dir.catalog_path();
+        let mut shell = CatalogShell::new(Some(path.clone()));
+        shell.turn_on();
+        assert_eq!(shell.state(), &CatalogState::Open);
+        let mut index = CatalogIndex::new(
+            Some(path),
+            std::sync::Arc::new(|| panic!("a paused index must not read")),
+        );
+        index.pause();
+        index.start(
+            vec![IndexRoot {
+                volume_key: VOLUME.into(),
+                label: None,
+                letter: 'Z',
+                path: "Photos".into(),
+            }],
+            false,
+        );
+        assert!(index.running());
+        // Simulate the writer losing a reply by closing its channel without a result.
+        let (sender, reply) = mpsc::channel();
+        drop(sender);
+        shell.pending.push(PendingWrite {
+            reply,
+            committed: None,
+        });
+        assert_eq!(shell.poll(), [CatalogError::Closed]);
+        assert_eq!(shell.state(), &CatalogState::Failed(CatalogError::Closed));
+        index.stop_if_catalog_failed(&shell);
+        assert!(!index.running());
+        assert!(index.poll(&mut shell).is_empty());
+        assert!(shell.poll().is_empty());
+    }
 
     struct TempDir(PathBuf);
 

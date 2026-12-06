@@ -610,6 +610,21 @@ only if it is seen in use.)
   seconds before, so this is cached; K3's hand check point 8 shows whether a folder tab stays
   quick while it runs.
 
+(T464's review, 2026-12-06.)
+
+- *A version 1 catalog turned on from Settings:* while the catalog is off, a catalog made before
+  T460 shows the roots error `OlderSchema` and the page's list is empty, so Save that turns it on
+  (and migrates it) starts no run; its stored folders are checked at the next start or on Update
+  Catalog. Only catalogs made before T460 have it. A task only if seen in use.
+- *The page Catalog's counts on the UI thread:* `refresh_catalog_page` reads `root_counts` (a
+  count over every image row per catalog folder) on the UI thread when the page opens and after
+  each add, remove or Start a New Catalog. K3's hand check shows whether the page stays quick
+  with a large catalog.
+- *A failed folder add at Save:* the run for a folder added at Save starts from the draft before
+  its `AddRoot` batch is answered (T464 point 2b). If that batch fails (for example a full disk)
+  while the index's own batches succeed, image records can be left under a folder the catalog
+  does not list, and nothing removes them. A task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

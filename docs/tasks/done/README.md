@@ -470,3 +470,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T461](T461-catalog-values-read.md) | Metadata: the catalog's read and a low-priority read worker (ADR 0030 K3b) |
 | [T462](T462-catalog-listing-and-plan.md) | Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) |
 | [T463](T463-catalog-index.md) | Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) |
+| [T464](T464-catalog-index-in-the-window.md) | Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) |

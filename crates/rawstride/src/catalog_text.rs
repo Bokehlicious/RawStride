@@ -1,8 +1,10 @@
 //! Catalog messages for the Tasks list and Settings.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rawstride_catalog::CatalogError;
+use rawstride_catalog::{CatalogError, RootCounts};
+
+use crate::catalog_index::{IndexNotice, IndexProgress, IndexRoot};
 
 use crate::catalog_shell::CatalogState;
 use crate::catalog_volumes::{PlaceRefusal, RootState, folder_on_letter};
@@ -20,6 +22,10 @@ pub enum CatalogText {
     StartNewQuestion,
     StartNewConfirm,
     Cancel,
+    ReadAgainQuestion,
+    ReadAgain,
+    Pause,
+    Resume,
 }
 
 pub fn catalog_text(text: CatalogText) -> &'static str {
@@ -37,6 +43,162 @@ pub fn catalog_text(text: CatalogText) -> &'static str {
         }
         CatalogText::StartNewConfirm => "Start a New Catalog",
         CatalogText::Cancel => "Cancel",
+        CatalogText::ReadAgainQuestion => {
+            "Read every image of the catalog folders again? For a large archive this takes hours. RawStride can be used meanwhile, and the reading can be paused in the Tasks list."
+        }
+        CatalogText::ReadAgain => "Read Again",
+        CatalogText::Pause => "Pause",
+        CatalogText::Resume => "Resume",
+    }
+}
+
+pub fn catalog_progress_text(progress: &IndexProgress) -> String {
+    let IndexProgress {
+        done,
+        total,
+        disks,
+        paused,
+    } = progress;
+    match (paused, total, disks.is_empty()) {
+        (true, 0, _) => "Updating the catalog: paused.".into(),
+        (true, _, _) => format!("Updating the catalog: paused at {done} of {total} images."),
+        (false, 0, _) => "Updating the catalog: listing the catalog folders.".into(),
+        (false, _, true) => format!("Updating the catalog: {done} of {total} images."),
+        (false, _, false) => {
+            let disks = disks.join(" and ");
+            format!("Updating the catalog: {done} of {total} images, reading {disks}.")
+        }
+    }
+}
+
+pub fn catalog_status_text(progress: &IndexProgress) -> String {
+    let IndexProgress {
+        done,
+        total,
+        paused,
+        ..
+    } = progress;
+    match (paused, total) {
+        (true, _) => "Catalog: paused".into(),
+        (false, 0) => "Catalog: listing".into(),
+        (false, _) => format!("Catalog: {done} of {total}"),
+    }
+}
+
+fn index_root_path(root: &IndexRoot) -> PathBuf {
+    folder_on_letter(root.letter, &root.path)
+}
+
+pub fn catalog_root_not_found_text(root: &IndexRoot) -> String {
+    let path = index_root_path(root);
+    let path = path.display();
+    format!("The catalog folder {path} was not found and was skipped.")
+}
+
+pub fn catalog_unreadable_folders_text(root: &IndexRoot, folders: &[String]) -> String {
+    const LIMIT: usize = 20;
+    let n = folders.len();
+    let root = index_root_path(root);
+    let root = root.display();
+    let (listed, rest) = folders.split_at(n.min(LIMIT));
+    let folders = listed.join(", ");
+    let folders = folders.trim_end_matches('.');
+    let more = rest.len();
+    match (n, more) {
+        (1, _) => {
+            format!("RawStride could not read 1 folder in {root}; it was skipped: {folders}.")
+        }
+        (_, 0) => {
+            format!("RawStride could not read {n} folders in {root}; they were skipped: {folders}.")
+        }
+        _ => format!(
+            "RawStride could not read {n} folders in {root}; they were skipped: {folders}, and {more} more."
+        ),
+    }
+}
+
+pub fn catalog_disk_gone_text(root: &IndexRoot) -> String {
+    let disk = root
+        .label
+        .clone()
+        .unwrap_or_else(|| format!("{}:", root.letter));
+    format!(
+        "The disk {disk} was removed while the catalog was being updated. Its images are updated the next time it is connected and the catalog is updated."
+    )
+}
+
+pub fn catalog_listing_failed_text(root: &IndexRoot, error: &str) -> String {
+    let path = index_root_path(root);
+    let path = path.display();
+    let error = error.trim_end_matches('.');
+    format!("The catalog folder {path} could not be read: {error}.")
+}
+
+pub fn catalog_reads_failed_text(root: &IndexRoot, error: &str) -> String {
+    let path = index_root_path(root);
+    let path = path.display();
+    let error = error.trim_end_matches('.');
+    format!(
+        "The images in {path} could not be read for the catalog: {error}. They are read the next time the catalog is updated."
+    )
+}
+
+pub fn catalog_unreadable_text(paths: &[PathBuf]) -> Vec<String> {
+    const LIMIT: usize = 100;
+    let n = paths.len();
+    let summary = match n {
+        1 => "1 image could not be read and is found in the catalog by its file name only.".into(),
+        _ => format!(
+            "{n} images could not be read and are found in the catalog by their file name only."
+        ),
+    };
+    let mut lines = vec![summary];
+    lines.extend(
+        paths
+            .iter()
+            .take(LIMIT)
+            .map(|path| path.display().to_string()),
+    );
+    match n.saturating_sub(LIMIT) {
+        0 => {}
+        1 => lines.push("and 1 more image".into()),
+        more => lines.push(format!("and {more} more images")),
+    }
+    lines
+}
+
+pub fn catalog_index_notice_text(notice: IndexNotice) -> Vec<String> {
+    let text = match notice {
+        IndexNotice::RootNotFound { root } => catalog_root_not_found_text(&root),
+        IndexNotice::UnreadableFolders { root, folders } => {
+            catalog_unreadable_folders_text(&root, &folders)
+        }
+        IndexNotice::DiskGone { root } => catalog_disk_gone_text(&root),
+        IndexNotice::ListingFailed { root, error } => catalog_listing_failed_text(&root, &error),
+        IndexNotice::ReadsFailed { root, error } => catalog_reads_failed_text(&root, &error),
+        IndexNotice::Unreadable { paths } => return catalog_unreadable_text(&paths),
+        IndexNotice::WriteFailed(error) => catalog_write_error_text(&error),
+        IndexNotice::Finished => return Vec::new(),
+    };
+    vec![text]
+}
+
+pub fn catalog_counts_text(counts: &RootCounts) -> String {
+    let RootCounts {
+        images,
+        missing,
+        unreadable,
+        ..
+    } = counts;
+    match (images, missing, unreadable) {
+        (1, 0, 0) => "1 image".into(),
+        (1, _, 0) => format!("1 image, {missing} missing"),
+        (1, 0, _) => format!("1 image, {unreadable} could not be read"),
+        (1, _, _) => format!("1 image, {missing} missing, {unreadable} could not be read"),
+        (_, 0, 0) => format!("{images} images"),
+        (_, _, 0) => format!("{images} images, {missing} missing"),
+        (_, 0, _) => format!("{images} images, {unreadable} could not be read"),
+        (_, _, _) => format!("{images} images, {missing} missing, {unreadable} could not be read"),
     }
 }
 
@@ -193,6 +355,178 @@ pub fn catalog_no_folder_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn root() -> IndexRoot {
+        IndexRoot {
+            volume_key: "volume".into(),
+            label: None,
+            letter: 'E',
+            path: "Photos".into(),
+        }
+    }
+
+    #[test]
+    fn catalog_index_text_describes_listing_reading_and_pausing() {
+        assert_eq!(
+            catalog_text(CatalogText::ReadAgainQuestion),
+            "Read every image of the catalog folders again? For a large archive this takes hours. RawStride can be used meanwhile, and the reading can be paused in the Tasks list."
+        );
+        assert_eq!(catalog_text(CatalogText::ReadAgain), "Read Again");
+        assert_eq!(catalog_text(CatalogText::Cancel), "Cancel");
+        assert_eq!(catalog_text(CatalogText::Pause), "Pause");
+        assert_eq!(catalog_text(CatalogText::Resume), "Resume");
+        let mut progress = IndexProgress {
+            done: 0,
+            total: 0,
+            disks: Vec::new(),
+            paused: false,
+        };
+        assert_eq!(
+            catalog_progress_text(&progress),
+            "Updating the catalog: listing the catalog folders."
+        );
+        assert_eq!(catalog_status_text(&progress), "Catalog: listing");
+        progress.paused = true;
+        assert_eq!(
+            catalog_progress_text(&progress),
+            "Updating the catalog: paused."
+        );
+        assert_eq!(catalog_status_text(&progress), "Catalog: paused");
+        for (done, total) in [(0, 1), (1, 1234), (1234, 1234)] {
+            progress.done = done;
+            progress.total = total;
+            progress.paused = false;
+            progress.disks.clear();
+            assert_eq!(
+                catalog_progress_text(&progress),
+                format!("Updating the catalog: {done} of {total} images.")
+            );
+            assert_eq!(
+                catalog_status_text(&progress),
+                format!("Catalog: {done} of {total}")
+            );
+            progress.disks = vec!["Archive".into(), "F:".into()];
+            assert_eq!(
+                catalog_progress_text(&progress),
+                format!("Updating the catalog: {done} of {total} images, reading Archive and F:.")
+            );
+            progress.paused = true;
+            assert_eq!(
+                catalog_progress_text(&progress),
+                format!("Updating the catalog: paused at {done} of {total} images.")
+            );
+            assert_eq!(catalog_status_text(&progress), "Catalog: paused");
+        }
+    }
+
+    #[test]
+    fn catalog_folder_errors_use_one_final_period_and_limit_the_folder_list() {
+        let root = root();
+        let path = folder_on_letter(root.letter, &root.path);
+        let path = path.display();
+        assert_eq!(
+            catalog_root_not_found_text(&root),
+            format!("The catalog folder {path} was not found and was skipped.")
+        );
+        assert_eq!(
+            catalog_unreadable_folders_text(&root, &[]),
+            format!("RawStride could not read 0 folders in {path}; they were skipped: .")
+        );
+        assert_eq!(
+            catalog_unreadable_folders_text(&root, &["Summer.".into()]),
+            format!("RawStride could not read 1 folder in {path}; it was skipped: Summer.")
+        );
+        let folders: Vec<_> = (1..=1234).map(|i| format!("Folder {i}")).collect();
+        let first = folders[..20].join(", ");
+        assert_eq!(
+            catalog_unreadable_folders_text(&root, &folders),
+            format!(
+                "RawStride could not read 1234 folders in {path}; they were skipped: {first}, and 1214 more."
+            )
+        );
+        assert_eq!(
+            catalog_disk_gone_text(&root),
+            "The disk E: was removed while the catalog was being updated. Its images are updated the next time it is connected and the catalog is updated."
+        );
+        assert_eq!(
+            catalog_listing_failed_text(&root, "Access denied."),
+            format!("The catalog folder {path} could not be read: Access denied.")
+        );
+        assert_eq!(
+            catalog_reads_failed_text(&root, "Timed out."),
+            format!(
+                "The images in {path} could not be read for the catalog: Timed out. They are read the next time the catalog is updated."
+            )
+        );
+        assert!(
+            !catalog_write_error_text(&CatalogError::Damaged("failure.".into())).ends_with("..")
+        );
+    }
+
+    #[test]
+    fn catalog_unreadable_image_text_counts_and_caps_the_paths() {
+        assert_eq!(
+            catalog_unreadable_text(&[]),
+            ["0 images could not be read and are found in the catalog by their file name only."]
+        );
+        let folder = index_root_path(&root());
+        let path = folder.join("image.jpg");
+        assert_eq!(
+            catalog_unreadable_text(std::slice::from_ref(&path)),
+            [
+                "1 image could not be read and is found in the catalog by its file name only."
+                    .into(),
+                path.display().to_string()
+            ]
+        );
+        let paths: Vec<_> = (1..=1234)
+            .map(|i| folder.join(format!("{i}.jpg")))
+            .collect();
+        let lines = catalog_unreadable_text(&paths[..101]);
+        assert_eq!(lines.len(), 102);
+        assert_eq!(lines[100], paths[99].display().to_string());
+        assert_eq!(lines[101], "and 1 more image");
+
+        let lines = catalog_unreadable_text(&paths);
+        assert_eq!(lines.len(), 102);
+        assert_eq!(
+            lines[0],
+            "1234 images could not be read and are found in the catalog by their file name only."
+        );
+        assert_eq!(lines[100], paths[99].display().to_string());
+        assert_eq!(lines[101], "and 1134 more images");
+    }
+
+    #[test]
+    fn catalog_folder_counts_show_only_the_nonzero_details() {
+        for (images, missing, unreadable, expected) in [
+            (0, 0, 0, "0 images"),
+            (1, 0, 0, "1 image"),
+            (1234, 0, 0, "1234 images"),
+            (1, 1, 0, "1 image, 1 missing"),
+            (1234, 1234, 0, "1234 images, 1234 missing"),
+            (1, 0, 1, "1 image, 1 could not be read"),
+            (1234, 0, 1234, "1234 images, 1234 could not be read"),
+            (1, 1, 1, "1 image, 1 missing, 1 could not be read"),
+            (
+                1234,
+                1234,
+                1234,
+                "1234 images, 1234 missing, 1234 could not be read",
+            ),
+        ] {
+            assert_eq!(
+                catalog_counts_text(&RootCounts {
+                    volume_key: "volume".into(),
+                    path: "Photos".into(),
+                    images,
+                    missing,
+                    unreadable
+                }),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn catalog_folder_paths_show_the_drive_or_start_at_the_volume_root() {
