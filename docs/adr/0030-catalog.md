@@ -309,6 +309,8 @@ archive was a catalog folder; the owner finds the measurement enough and counts 
 through a folder on it as quick as usual, and the index went on by itself a few seconds after the
 window was left alone. Point 8 is done in both halves.
 
+2026-12-06 (owner, K3's hand check): points 1–7 of K-Q42 OK. K3 is done.
+
 2026-12-06 (owner, T461 review): the catalog initially reads legacy metadata with the default
 fallback encoding (Windows-1252). Applying the user's fallback encoding to the catalog and
 handling a re-read of existing rows when that setting changes are follow-up work under K-Q29.
