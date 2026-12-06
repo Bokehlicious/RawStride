@@ -247,6 +247,12 @@ K4's. The names (K-Q9) are added to the glossary with the tasks.
 the problem. Check that identity under the catalog lock before renaming. If another window has
 already replaced the file, refuse the stale request and keep the replacement in place.
 
+2026-12-06 (T456 review): Add Folder also checks that the selected path still names a directory
+before accepting its volume and path. A path that disappeared or points to a file is refused.
+K2's folder picker uses ordinary drive-letter paths. Volumes mounted only in folders are refused
+until the drive-letter question is taken up with This Volume Moved in K6. The catalog folder
+helper also refuses verbatim Windows paths, which the picker does not supply.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

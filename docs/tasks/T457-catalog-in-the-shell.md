@@ -1,4 +1,4 @@
-# T457. Catalog: turned on and off in the shell, and its errors (ADR 0030 K2c) — Blocked: waits for T456
+# T457. Catalog: turned on and off in the shell, and its errors (ADR 0030 K2c) — Open
 
 - **Why:** ADR 0030 §3.8 and §5.2: the catalog is off by default and no SQLite file is made until it
   is turned on (K-Q22); turned off, its writer finishes and closes and the file is kept (K-Q25); a
@@ -165,3 +165,4 @@
 | 2026-12-06 | Blocked | Added (ADR 0030 K2, K-Q20–K-Q28 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: doable with the named files. Changed: the setting written `true`/`false` with `parse_bool` as `check_updates_at_startup`; the error texts use the variants' own message, never end in `..`, and `NotACatalog` and `OlderSchema` have their own sentences; `turn_on` also from `NoFolder`; `start_new`'s results said; a gone writer thread moves the state to `Failed(Closed)`; `roots()` also in `InUse`; `main.rs`'s wiring named (`Loupe`'s field, `LoupeStartup.drives`, after the `Loupe` is built, the poll in `fn ui`); test 5 makes a newer schema by setting header bytes 60–63, since `rawstride` has no `rusqlite` |
 | 2026-12-06 | Blocked | T455 review follow-up: retain the file identity returned by `Writer::start_with_recovery` and pass it to `set_aside`. Added test 11 through two shells. |
+| 2026-12-06 | Open | T456 done. |

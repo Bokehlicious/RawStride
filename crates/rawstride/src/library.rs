@@ -52,6 +52,8 @@ pub struct Drive {
     pub kind: DriveKind,
     /// The volume label; `None` without one or when it could not be read.
     pub label: Option<String>,
+    /// The catalog's key for a local disk with a readable file system and serial number.
+    pub volume_key: Option<String>,
     /// `false` for an empty card reader or DVD drive: it cannot be expanded.
     pub has_disk: bool,
 }
@@ -65,6 +67,7 @@ impl Drive {
             letter,
             kind,
             label: volume.filter(|label| !label.is_empty()),
+            volume_key: None,
             has_disk,
         }
     }
@@ -616,19 +619,20 @@ impl Library {
 }
 
 /// The computer's drives (U4-Q1): the letters from `GetLogicalDrives`, each with its kind from
-/// `GetDriveTypeW` and its volume label from `GetVolumeInformationW`. With
+/// `GetDriveTypeW` and its volume label and key from `GetVolumeInformationW`. With
 /// [`suppress_no_disk_dialogs`] called first, an empty card reader or DVD drive gives no Windows
-/// dialog; its volume cannot be read, so it has no disk. A network drive's label is not read: for
+/// dialog; its volume cannot be read, so it has no disk. A network drive's volume is not read: for
 /// a disconnected mapped drive `GetVolumeInformationW` can wait for the network's timeout, and
 /// the drives are read at start (reviewer, T135).
 #[cfg(windows)]
 pub fn read_drives() -> Vec<Drive> {
+    use crate::catalog_volumes::volume_key;
     use windows_sys::Win32::Storage::FileSystem::{
         GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
     };
 
-    /// The label buffer: `MAX_PATH + 1` characters, as the documentation asks.
-    const LABEL_LENGTH: u32 = 261;
+    /// The label and file system buffers: `MAX_PATH + 1` characters each.
+    const VOLUME_TEXT_LENGTH: u32 = 261;
 
     // SAFETY: plain call without arguments.
     let mask = unsafe { GetLogicalDrives() };
@@ -647,26 +651,33 @@ pub fn read_drives() -> Vec<Drive> {
             drives.push(Drive::new(letter, kind, None));
             continue;
         }
-        let mut label = [0u16; LABEL_LENGTH as usize];
-        // SAFETY: `root` is NUL-terminated; `label` holds `LABEL_LENGTH` characters, the size
-        // given; the other out pointers are null, which the function allows.
+        let mut label = [0u16; VOLUME_TEXT_LENGTH as usize];
+        let mut file_system = [0u16; VOLUME_TEXT_LENGTH as usize];
+        let mut serial = 0;
+        // SAFETY: `root` is NUL-terminated, both buffers hold `VOLUME_TEXT_LENGTH` units,
+        // and `serial` is writable. The unused outputs may be null.
         let read = unsafe {
             GetVolumeInformationW(
                 root.as_ptr(),
                 label.as_mut_ptr(),
-                LABEL_LENGTH,
+                VOLUME_TEXT_LENGTH,
+                &mut serial,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
+                file_system.as_mut_ptr(),
+                VOLUME_TEXT_LENGTH,
             )
         };
         let volume = (read != 0).then(|| {
             let text = label.split(|&unit| unit == 0).next().unwrap_or(&[]);
             String::from_utf16_lossy(text)
         });
-        drives.push(Drive::new(letter, kind, volume));
+        let mut drive = Drive::new(letter, kind, volume);
+        if read != 0 {
+            let text = file_system.split(|&unit| unit == 0).next().unwrap_or(&[]);
+            drive.volume_key = volume_key(&String::from_utf16_lossy(text), serial);
+        }
+        drives.push(drive);
     }
     drives
 }

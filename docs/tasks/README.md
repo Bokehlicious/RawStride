@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T456](T456-catalog-disk-keys.md) | Catalog: a disk's key and a catalog folder's place | Open | Opus |
-| [T457](T457-catalog-in-the-shell.md) | Catalog: turned on and off in the shell, and its errors | Blocked: waits for T456 | Opus |
+| [T457](T457-catalog-in-the-shell.md) | Catalog: turned on and off in the shell, and its errors | Open | Opus |
 | [T458](T458-catalog-settings-page.md) | Catalog: the Settings page Catalog | Blocked: waits for T457 | Opus |
 
 ## Writing a task (owner and reviewer)

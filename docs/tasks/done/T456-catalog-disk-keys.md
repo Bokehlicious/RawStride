@@ -1,4 +1,4 @@
-# T456. Catalog: a disk's key and a catalog folder's place (ADR 0030 K2b) — Open
+# T456. Catalog: a disk's key and a catalog folder's place (ADR 0030 K2b) — Done
 
 - **Why:** ADR 0030 §3.5 and §5.2: a disk is recognised by its file system's serial number and type
   (K-Q20); a network drive or a disk without a serial cannot hold a catalog folder, and two
@@ -37,7 +37,9 @@
      `DRIVE_REMOTE`, which needs a `windows-sys` feature `rawstride` lacks); then
      `GetVolumeInformationW` of the root gives the serial, file system and label (its failure, for
      example a disk removed meanwhile: `Unreadable`); point 2's `None` is `NoKey`. The path is
-     point 4's `relative_path` of the root and the folder (its `None`: `Unreadable`). The label is
+     point 4's `relative_path` of the root and the folder (its `None`: `Unreadable`). Check the
+     selected path's metadata before accepting it. A metadata error or a path that does not name
+     a directory is `Unreadable`. The label is
      `None` when empty, as `Drive::new` makes it. A path that is not valid UTF-8, or is relative, is
      `Unreadable`. A verbatim path (`\\?\C:\…`) starts with `\\` and is refused as `Network`; the
      folder dialog never gives one (a known limit, said in a comment). Outside
@@ -86,6 +88,8 @@
      compared with ASCII case ignored); of a missing folder on a drive letter no
      drive has (the first free letter from `read_drives`, skipped if none) gives `Unreadable`.
      Windows only (`#[cfg(windows)]`).
+  6. On Windows, on a mounted local drive, accept an existing temporary directory and refuse a
+     missing subfolder and a regular file inside it with `Unreadable`.
 - **Not in this task:** the catalog in the shell (T457); the Settings page and every text the user
   sees (T458); a notice when a disk is connected (K3); disks without a drive letter (refused,
   `NoLetter`; a known limit, K6's questions take it up with This Volume Moved).
@@ -102,3 +106,7 @@
 | 2026-12-06 | Blocked | Added (ADR 0030 K2, K-Q20–K-Q28 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: doable with the named files. Changed: the network check through `DriveKind::from_drive_type` (`DRIVE_REMOTE` needs a `windows-sys` feature `rawstride` lacks); no `Drive` struct literals exist; an empty label is `None`; the key's file system trimmed and ASCII upper case; non-UTF-8, relative and verbatim (`\\?\`) paths; `.`/`..` per component; test 5 reads the letter from `SystemRoot` instead of assuming `C` |
 | 2026-12-06 | Open | T455 done. |
+| 2026-12-06 | Ready for review | Added catalog volume identity, path and reachability rules and nine tests. Workspace totals: 3584 passed, 135 ignored, 0 failed.<br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD c07d15eb225bcae05ee32982242cf18a3b2e0ea4`<br>`Tested state: files c9b003393b17f5f25eb4c19952316c7af01ffa29bf78d064b37a921685ff3381`<br>`Tested state at end:`<br>`Tested state: HEAD c07d15eb225bcae05ee32982242cf18a3b2e0ea4`<br>`Tested state: files c9b003393b17f5f25eb4c19952316c7af01ffa29bf78d064b37a921685ff3381`<br>`Tested state: unchanged during the run`<br>`Summary:`<br>`cargo fmt --all --check: OK`<br>`personal data: OK`<br>`cargo audit: OK`<br>`cargo test --workspace: OK`<br>`cargo clippy --workspace --all-targets: OK` |
+| 2026-12-06 | Open | Returned after review. The reviewer's ordinary Windows check was all OK (3,584 passed, 135 ignored, 0 failed, no clippy code warnings). During Add Folder…, a selected folder may disappear before it is checked. Windows can still return the drive root from `GetVolumePathNameW` for a missing folder on a mounted drive. Extend point 3 so `catalog_place` verifies that the selected path is a directory before returning `CatalogPlace`. Return `Unreadable` for a missing path, a path that cannot be read, or a path that names a file. Preserve the existing volume and path refusals. Add a Windows regression test with a missing subfolder on a mounted local drive and check that a regular file is also refused. Keep the existing unused-drive-letter test and rerun the ordinary Windows check. |
+| 2026-12-06 | Ready for review | After the existing volume and path checks, catalog_place verifies that the selected path is a directory. Windows regression covers a missing subfolder and a regular file on a mounted drive. Workspace totals: 3585 passed, 135 ignored, 0 failed.<br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD c07d15eb225bcae05ee32982242cf18a3b2e0ea4`<br>`Tested state: files c999e7413026891d8b467b3fcf7fcb6b2325563596dc3904bfab1b9e704383a9`<br>`Tested state at end:`<br>`Tested state: HEAD c07d15eb225bcae05ee32982242cf18a3b2e0ea4`<br>`Tested state: files c999e7413026891d8b467b3fcf7fcb6b2325563596dc3904bfab1b9e704383a9`<br>`Tested state: unchanged during the run`<br>`Summary:`<br>`cargo fmt --all --check: OK`<br>`personal data: OK`<br>`cargo audit: OK`<br>`cargo test --workspace: OK`<br>`cargo clippy --workspace --all-targets: OK` |
+| 2026-12-06 | Done | Reviewed volume keys, path and reachability rules, and the directory check. The new Windows regression passed. The reviewer's ordinary Windows check was all OK with the process locale set to C (`PW_TESTDATA` set, tested files unchanged). Test inventory verified against 3,585 passed, 135 ignored, 0 failed. The directory check and the mounted-folder and verbatim-path limits are recorded in ADR 0030. K2's hand check comes after T458. |
