@@ -87,11 +87,16 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| – | No open tasks | – | – |
+| [T460](T460-catalog-schema-2.md) | Catalog: schema 2 for sidecars, languages, missing and unreadable images (ADR 0030 K3a) | Open | Opus |
+| [T461](T461-catalog-values-read.md) | Metadata: the catalog's read and a low-priority read worker (ADR 0030 K3b) | Blocked: waits for T460 | Opus |
+| [T462](T462-catalog-listing-and-plan.md) | Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) | Blocked: waits for T461 | Sonnet |
+| [T463](T463-catalog-index.md) | Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) | Blocked: waits for T462 | Opus |
+| [T464](T464-catalog-index-in-the-window.md) | Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) | Blocked: waits for T463 | Opus |
+| [T465](T465-catalog-import.md) | Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) | Blocked: waits for T464 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T460 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T466 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

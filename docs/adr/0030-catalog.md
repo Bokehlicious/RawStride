@@ -287,6 +287,11 @@ import is K-Q38; a file without a value is K-Q29; a batch that fails halfway is 
 the user typed reaches the catalog through the file's new mtime (K-Q37) until K4; what the user
 sees is K-Q34–K-Q36 and K-Q41. The names (K-Q39) are added to the glossary with the tasks.
 
+2026-12-06 (writing K3's tasks, T461, T463): K-Q33's background priority is processor and disk for
+RawStride's own index threads (the listing and the fast Exif read). ExifTool, a separate process,
+gets a lower processor priority only: Windows documents no way to give another process a low disk
+priority. Hand check point 8 shows whether a folder tab stays quick while the index runs.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
