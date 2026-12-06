@@ -588,6 +588,13 @@ only if it is seen in use.)
 - *Settings opened again before a batch is answered:* the page's list is read from the catalog,
   so a folder saved a moment ago is missing until its batch is written; adding it again gives a
   write error in the Tasks list. Harmless; a task only if seen in use.
+- *A network drive's folder not hand-checked* (K2's hand check, 2026-12-06: no network drive at
+  hand): a `\\server\share` path is refused by a test; a mapped drive letter is refused through
+  `GetDriveTypeW` in `catalog_place`, which no test reaches. Checked by hand when a network drive
+  is at hand.
+- *A narrowed catalog folder is read again* (T458 point 1): a catalog folder replaced by a folder
+  inside it (`A` by `A\x`) is removed before the new one is added, so the images under `A\x` are
+  read again when K3 fills the catalog. Said at K2's hand check.
 
 ## LibRaw (`pw-libraw`)
 
