@@ -154,7 +154,9 @@ and a catalog tab.
   inspector shows the folder, and "Show in File Explorer" (ADR 0019 §2.8) finds the file.
 - A **Catalog** menu in the menu bar (K-Q9) holds Update Catalog, the full re-read, the drift
   check, Locate Folder… and This Volume Moved to….
-- The status line shows indexing progress and the catalog's size; the Tasks list its errors.
+- The status line shows indexing progress, and only while the catalog is being updated; the
+  catalog's size is on the page Catalog (owner, 2026-12-06, K-Q34). The Tasks list shows the
+  progress with Pause and the errors.
 
 Sketch (an illustration made in the discussion of 2026-11-19, not a screenshot of RawStride; the
 notes are in Swedish; it shows the full picture, including the later collections, smart
@@ -260,6 +262,30 @@ one stored path, and the comparisons of catalog folders (nesting, the writer's c
 A folder renamed on disk only in case after it was added keeps its stored spelling; Windows finds
 it under either spelling. A typed folder name ending in a dot or a space is refused, since the
 disk's spelling is looked up without Windows' trimming of such names (T459).
+
+### 5.3 K3's questions (decided by the owner, 2026-12-06: every proposal approved)
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q29 | What the catalog reads per image | The values a folder tab shows and filters on: camera, lens, aperture, exposure time, ISO and focal length by RawStride's own fast read; rating, label, keywords and the IPTC texts by ExifTool, reconciled as in a folder tab (a RAW's from its `.xmp` sidecar, a DNG's, JPEG's or TIFF's from its embedded XMP). The capture time is the one a folder tab sorts by (a corrected time in XMP wins over the camera's). The **position** from three places (the step plan's note of 2026-11-27): XMP's `exif:GPSLatitude`/`exif:GPSLongitude` first, then the camera's Exif GPS, then Location Created; if L1 decides another order, the images are read again. A DNG with a position only in a sidecar is not covered. A missing value is stored as empty (§5.1) |
+| K-Q30 | Texts in several languages (a folder tab searches every language; `ImageRecord` holds one value per field) | The catalog keeps every language of each text, and the search covers all of them, so it gives a folder tab's hits (K-Q14). Where one value is shown, it is the default language (`x-default`), else the first |
+| K-Q31 | Which files count, and sidecars | The file types a folder tab shows, in every subfolder of a catalog folder. `$RECYCLE.BIN`, `System Volume Information` and folders RawStride may not read are skipped, the last with a line in the Tasks list. For a RAW the sidecar's size and mtime are kept too: a change of either, or a sidecar that appears or disappears, has the image read again. FAT32's 2 s mtime is allowed for (§3.5) |
+| K-Q32 | When the index runs | The first index is the change check on an empty catalog: every file is new. The check runs at each start while the catalog is on, after Save in Settings has added a catalog folder, and on Update Catalog; folder by folder in path order. What is written stays, so after RawStride is closed the next start goes on where it stopped and reads no image twice |
+| K-Q33 | Low priority | The index has read-only metadata processes of its own, apart from the window's, so a folder tab never waits behind it: one ExifTool process per disk, at most two at once (K0: 4–5 hours for two HDDs). ExifTool and the listing run at Windows' background priority (processor and disk), so a folder opened on the same disk is read first. Only the window that holds the catalog (K-Q26) indexes |
+| K-Q34 | Pause, closing and the status line | The Tasks list has a row "Updating the catalog" with the images read of the total, the disk being read, and a **Pause**/**Resume** button; the status line a short form (for example `Catalog: 12,345 of 257,000`, or paused). A pause holds until Resume or the next start. RawStride closes quickly during the index; what was not written is read the next time. Turning the catalog off stops the index; removing a catalog folder drops its waiting reads. The catalog's size is shown only on the page Catalog, not in the status line, which is quiet when nothing runs (§3.7 changed) |
+| K-Q35 | Read errors and batches | Records are written in batches of about 200 images, with at most two batches waiting in the writer's queue (a bounded queue and a quick shutdown, the step plan's note on K1). A value out of range (for example a latitude of 95) is cleared before the record is queued; the image is stored without it, so one bad value never fails a batch. An image ExifTool cannot read is stored with its name, size and mtime only, found by its name, and read again only when it changes or at a full re-read. The Tasks list shows a sum ("12 images could not be read") with the list of files. A batch that fails halfway leaves the catalog as before it, and its images are read the next time |
+| K-Q36 | Files gone, and disks not connected | A file not found while its disk is connected and its folder exists is marked **Missing**, not deleted; found again in the same place, the mark is removed. A file renamed or moved outside RawStride becomes a Missing row and a new row. A whole catalog folder not found is not marked image by image: it is shown as "not found" (K2) and waits for K6's Locate Folder. A disk not connected is skipped and nothing is marked. A disk removed during the read stops that disk's work with a line in the Tasks list, and no image is marked Missing for it. K3 deletes no image rows; only removing a catalog folder does (K-Q24) |
+| K-Q37 | Old values over new ones | Before a record is written, the size and mtime of the file and its sidecar are compared with those of the read; if either changed, the read is dropped and the image is read at the next check. K4 follows the same rule. Until K4, RawStride's own writes are treated as any change: the file gets a new mtime and is read at the next check |
+| K-Q38 | The import and the folder watcher | An import into a place inside a catalog folder hands its verified files to the catalog at once (§3.4); "Last Import" is K6's. The changes the watcher of open folders sees (ADR 0026) go to K4 with RawStride's own writes; until then the next change check finds them |
+| K-Q39 | The commands | A **Catalog** menu in the menu bar (K-Q9) with **Update Catalog** (the change check) and **Read Every Image Again…** (the full re-read, K-Q4), which asks first and says it takes hours. Both are greyed while the catalog is off. The names are checked against the glossary |
+| K-Q40 | The schema change | K-Q30, K-Q31 and K-Q36 need new columns: schema version 2, migrated as K-Q18 says. No catalog holds images yet, so nothing is read again. The same change takes up `known-limits.md` "The catalog's folders": the page Catalog's list is greyed while a roots error is shown |
+| K-Q41 | What the owner sees of the catalog before K5 | The page Catalog shows per catalog folder the number of images, of Missing images, and of images that could not be read |
+| K-Q42 | K3's hand check | (1) A small folder (a copy) added and read: progress in the status line and the Tasks list, the page Catalog's counts right; (2) Pause and Resume; (3) RawStride closed during the read and started again: it goes on where it stopped; (4) a rating changed in another program, only in the sidecar: Update Catalog finds it; (5) a file deleted and one renamed outside RawStride: Missing, and Missing plus a new image; (6) a USB disk removed during the read: a message, no image Missing; (7) an import into a catalog folder; (8) the whole archive read: the time noted, and a folder tab as quick as usual while it runs |
+
+Edge cases (`docs/tasks/reviewing.md` §6): one image and a batch are the same path (K-Q35); the
+import is K-Q38; a file without a value is K-Q29; a batch that fails halfway is K-Q35; a value
+the user typed reaches the catalog through the file's new mtime (K-Q37) until K4; what the user
+sees is K-Q34–K-Q36 and K-Q41. The names (K-Q39) are added to the glossary with the tasks.
 
 ## 6. Steps
 
