@@ -34,7 +34,7 @@ use rawstride::filter_window::{DraftRow, FilterDraft, list_entries};
 use rawstride::focus::FocusCache;
 use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{
-    FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
+    Drive, FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
 };
 use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::meta_filter::{
@@ -104,6 +104,10 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, SavedLibrary};
+use rawstride::{
+    CatalogShell, CatalogState, catalog_error_text, catalog_no_folder_text,
+    catalog_write_error_text,
+};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -2004,6 +2008,7 @@ impl MoveRun {
 }
 
 struct Loupe {
+    catalog: CatalogShell,
     core: ViewCore<NativeBackend>,
     /// The second view core, for the held image of the compare (ADR 0017 §2.2, U6-Q2, U6-Q3,
     /// T152), with its own backend, budgets, textures and clipping marks. It holds an empty list
@@ -11435,7 +11440,11 @@ impl Loupe {
                 self.library.recent.clear();
                 self.save_library();
             }
-            LibraryAction::Refresh => self.library.refresh(&read_drives()),
+            LibraryAction::Refresh => {
+                let drives = read_drives();
+                self.library.refresh(&drives);
+                self.catalog.see_volumes(&drives);
+            }
             LibraryAction::ToggleSection(section) => {
                 let shell = &mut self.settings.shell;
                 let state = match section {
@@ -17512,6 +17521,10 @@ impl eframe::App for Loupe {
         self.follow_hidden_exports();
         self.check_exiftool(&ctx);
         self.poll_update_check(&ctx);
+        for error in self.catalog.poll() {
+            self.tasks
+                .add_error(&catalog_write_error_text(&error), ClockTime::now());
+        }
         if self.send_pending_options() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
@@ -17638,6 +17651,9 @@ impl eframe::App for Loupe {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         if self.metadata.capture_batch_progress().is_some() || self.capture_rereads_in_flight() {
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
+        if self.catalog.has_pending_writes() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         // A tab opened, closed or cleared this frame is watched or ended at once (T248).
@@ -17973,7 +17989,8 @@ fn run(options: Options) -> Result<(), String> {
     let field_values = start_field_values(field_values_path.as_deref());
     let keys_path = keys_path();
     let key_map = start_key_map(keys_path.as_deref());
-    let library = Library::new(&read_drives(), &saved_library);
+    let drives = read_drives();
+    let library = Library::new(&drives, &saved_library);
     let config = Config {
         core_budget: options.core_mb << 20,
         texture_budget: options.texture_mb << 20,
@@ -17993,6 +18010,7 @@ fn run(options: Options) -> Result<(), String> {
             key_map,
             keys_path,
             library,
+            drives,
             journal,
             field_values,
             field_values_path,
@@ -18061,6 +18079,7 @@ struct LoupeStartup {
     key_map: KeyMap,
     keys_path: Option<PathBuf>,
     library: Library,
+    drives: Vec<Drive>,
     journal: Option<Journal>,
     field_values: FieldValues,
     field_values_path: Option<PathBuf>,
@@ -18079,6 +18098,7 @@ fn prepare_loupe(
         key_map,
         keys_path,
         library,
+        drives,
         journal,
         field_values,
         field_values_path,
@@ -18156,7 +18176,8 @@ fn prepare_loupe(
             inspector::INSPECTOR_POLL_INTERVAL,
         );
         histograms.set_levels(settings.shell.levels);
-        Loupe {
+        let mut loupe = Loupe {
+            catalog: CatalogShell::new(rawstride_catalog::default_path()),
             core,
             second_core,
             second_textures: Textures::new(),
@@ -18303,7 +18324,26 @@ fn prepare_loupe(
             ejecting_drive: None,
             import_destination: None,
             import_tabs: None,
+        };
+        if loupe.settings.catalog {
+            loupe.catalog.turn_on();
+            let error = match loupe.catalog.state() {
+                CatalogState::Open => {
+                    loupe.catalog.see_volumes(&drives);
+                    None
+                }
+                CatalogState::InUse => {
+                    Some(catalog_error_text(&rawstride_catalog::CatalogError::InUse))
+                }
+                CatalogState::NoFolder => Some(catalog_no_folder_text()),
+                CatalogState::Failed(error) => Some(catalog_error_text(error)),
+                CatalogState::Off => None,
+            };
+            if let Some(text) = error {
+                loupe.tasks.add_error(&text, ClockTime::now());
+            }
         }
+        loupe
     })
 }
 
@@ -22159,6 +22199,7 @@ mod tests {
                     key_map: Default::default(),
                     keys_path: None,
                     library: Default::default(),
+                    drives: Vec::new(),
                     journal: None,
                     field_values: Default::default(),
                     field_values_path: None,

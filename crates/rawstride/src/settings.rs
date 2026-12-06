@@ -35,6 +35,7 @@ const CREATE_IIM: &str = "create_iim";
 const FALLBACK_ENCODING: &str = "fallback_encoding";
 /// The key of the startup update check (ADR 0031 UC-Q2, T432).
 const CHECK_UPDATES_AT_STARTUP: &str = "check_updates_at_startup";
+const CATALOG: &str = "catalog";
 /// The value of [`FALLBACK_ENCODING`] for Windows-1252.
 const WINDOWS_1252: &str = "windows-1252";
 /// The value of [`FALLBACK_ENCODING`] for ISO 8859-1 (Latin-1).
@@ -166,6 +167,7 @@ pub struct Settings {
     pub fallback: Fallback,
     /// Check for updates at startup when due (ADR 0031 UC-Q2, T432).
     pub check_updates_at_startup: bool,
+    pub catalog: bool,
     /// The main window's remembered state (ADR 0017 §2.5, T109).
     pub shell: ShellSettings,
     /// The external programs in the list's order, the first the default program; at most
@@ -182,6 +184,7 @@ impl Default for Settings {
             create_iim: false,
             fallback: Fallback::Windows1252,
             check_updates_at_startup: false,
+            catalog: false,
             shell: ShellSettings::default(),
             external_programs: Vec::new(),
             editor_layout: EditorLayout::default(),
@@ -530,6 +533,10 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             },
             CHECK_UPDATES_AT_STARTUP => match parse_bool(value) {
                 Some(on) => settings.check_updates_at_startup = on,
+                None => problems.push(bad("true or false")),
+            },
+            CATALOG => match parse_bool(value) {
+                Some(on) => settings.catalog = on,
                 None => problems.push(bad("true or false")),
             },
             THEME => match parse_theme(value) {
@@ -899,6 +906,9 @@ pub fn save_settings_with_library(
     );
     if settings.check_updates_at_startup {
         text.push_str(&format!("{CHECK_UPDATES_AT_STARTUP} = true\n"));
+    }
+    if settings.catalog {
+        text.push_str(&format!("{CATALOG} = true\n"));
     }
     text.push_str(&shell_lines(&settings.shell));
     text.push_str(&editor_layout_lines(&settings.editor_layout));
@@ -1583,6 +1593,36 @@ mod tests {
         assert!(!settings.check_updates_at_startup);
         assert_one_problem_on_line(&problems, 2);
         assert!(problems[0].contains("check_updates_at_startup"));
+    }
+
+    #[test]
+    fn the_catalog_is_off_by_default_and_only_written_when_enabled() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let mut settings = Settings::default();
+        assert!(!settings.catalog);
+        save_settings(&path, &settings).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("catalog"));
+        let (loaded, problems) = load_settings(&path);
+        assert!(!loaded.catalog);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        settings.catalog = true;
+        save_settings(&path, &settings).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|line| line == "catalog = true"));
+        let (loaded, problems) = load_settings(&path);
+        assert!(loaded.catalog);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn an_invalid_catalog_setting_keeps_it_off_and_reports_the_key() {
+        let (_dir, path) = TempDir::with_file("# RawStride\ncatalog = yes\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(!settings.catalog);
+        assert_one_problem_on_line(&problems, 2);
+        assert!(problems[0].contains("catalog"));
     }
 
     #[test]

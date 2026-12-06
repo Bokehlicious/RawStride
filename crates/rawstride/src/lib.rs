@@ -8,6 +8,8 @@ mod browse;
 mod capture_shift;
 mod capture_time_text;
 mod capture_window;
+mod catalog_shell;
+mod catalog_text;
 mod catalog_volumes;
 pub mod clipping;
 mod compare;
@@ -84,6 +86,8 @@ pub use capture_time_text::{
     unsupported_count_text, zone_error_text,
 };
 pub use capture_window::{CaptureApply, CaptureInputs, CaptureLeftOut, CaptureWindow};
+pub use catalog_shell::{CatalogShell, CatalogState};
+pub use catalog_text::{catalog_error_text, catalog_no_folder_text, catalog_write_error_text};
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,
     nesting, relative_path, root_state, volume_key,

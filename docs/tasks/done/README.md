@@ -463,3 +463,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T454](T454-catalog-measurement.md) | Catalog: size and search time with 250,000 made-up images (ADR 0030 K1d) |
 | [T455](T455-catalog-volumes-roots-and-lock.md) | Catalog: volumes, catalog folders and the lock file (ADR 0030 K2a) |
 | [T456](T456-catalog-disk-keys.md) | Catalog: a disk's key and a catalog folder's place (ADR 0030 K2b) |
+| [T457](T457-catalog-in-the-shell.md) | Catalog: turned on and off in the shell, and its errors (ADR 0030 K2c) |
