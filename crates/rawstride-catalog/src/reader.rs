@@ -3,7 +3,7 @@ use std::path::Path;
 use rawstride_core::normalized_text;
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params, params_from_iter};
 
-use crate::{CatalogError, ImageRecord, from_sqlite, schema::open_read};
+use crate::{CatalogError, ImageRecord, RootRow, from_sqlite, schema::open_read};
 
 /// A read-only catalog connection for use on one thread at a time.
 #[derive(Debug)]
@@ -16,6 +16,34 @@ impl Reader {
         Ok(Self {
             connection: open_read(path)?,
         })
+    }
+
+    /// Reads catalog folders in byte order by volume key, then by path.
+    pub fn roots(&self) -> Result<Vec<RootRow>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT v.volume_key, v.label, v.last_letter, v.last_seen, r.path
+                 FROM roots AS r JOIN volumes AS v ON v.id = r.volume_id
+                 ORDER BY v.volume_key COLLATE BINARY, r.path COLLATE BINARY",
+            )
+            .map_err(from_sqlite)?;
+        statement
+            .query_map([], |row| {
+                let last_letter = match row.get_ref("last_letter")?.as_str().map(str::as_bytes) {
+                    Ok([letter]) if letter.is_ascii_alphabetic() => Some(char::from(*letter)),
+                    _ => None,
+                };
+                Ok(RootRow {
+                    volume_key: row.get("volume_key")?,
+                    label: row.get("label")?,
+                    last_letter,
+                    last_seen: row.get("last_seen")?,
+                    path: row.get("path")?,
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(from_sqlite)
     }
 
     /// Counts all catalog images, including rows marked missing.

@@ -1,4 +1,4 @@
-# T456. Catalog: a disk's key and a catalog folder's place (ADR 0030 K2b) — Blocked: waits for T455
+# T456. Catalog: a disk's key and a catalog folder's place (ADR 0030 K2b) — Open
 
 - **Why:** ADR 0030 §3.5 and §5.2: a disk is recognised by its file system's serial number and type
   (K-Q20); a network drive or a disk without a serial cannot hold a catalog folder, and two
@@ -101,3 +101,4 @@
 |---|---|---|
 | 2026-12-06 | Blocked | Added (ADR 0030 K2, K-Q20–K-Q28 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: doable with the named files. Changed: the network check through `DriveKind::from_drive_type` (`DRIVE_REMOTE` needs a `windows-sys` feature `rawstride` lacks); no `Drive` struct literals exist; an empty label is `None`; the key's file system trimmed and ASCII upper case; non-UTF-8, relative and verbatim (`\\?\`) paths; `.`/`..` per component; test 5 reads the letter from `SystemRoot` instead of assuming `C` |
+| 2026-12-06 | Open | T455 done. |

@@ -2,6 +2,13 @@ use std::{
     path::Path,
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[cfg(windows)]
+use std::{
+    fs::{File, OpenOptions},
+    os::windows::fs::OpenOptionsExt,
 };
 
 use rawstride_core::normalized_text;
@@ -9,7 +16,39 @@ use rusqlite::{
     Connection, OptionalExtension, Statement, TransactionBehavior, named_params, params,
 };
 
-use crate::{CatalogError, Change, ImageRecord, WriteReport, from_sqlite, schema::open_write};
+use crate::{
+    CatalogError, CatalogIdentity, Change, ImageRecord, WriteReport, from_sqlite,
+    schema::open_write,
+};
+
+// f is the candidate folder and r is a catalog folder. Use byte lengths for the prefix.
+const UNDER_ROOT: &str = r"(r.volume_id = f.volume_id AND
+    (r.path = '' OR f.path = r.path OR
+     substr(CAST(f.path AS BLOB), 1, length(CAST(r.path || '\' AS BLOB))) =
+         CAST(r.path || '\' AS BLOB)))";
+
+#[cfg(windows)]
+pub(crate) fn open_lock(path: &Path) -> Result<File, CatalogError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| CatalogError::Lock("The catalog path has no file name".into()))?;
+    let mut name = name.to_os_string();
+    name.push(".lock");
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(path.with_file_name(name))
+        .map_err(|error| {
+            if error.raw_os_error() == Some(32) {
+                CatalogError::InUse
+            } else {
+                CatalogError::Lock(error.to_string())
+            }
+        })
+}
 
 struct Batch {
     changes: Vec<Change>,
@@ -21,11 +60,33 @@ struct Batch {
 pub struct Writer {
     sender: Option<Sender<Batch>>,
     thread: Option<JoinHandle<()>>,
+    // Dropped after shutdown has joined the writer thread.
+    #[cfg(windows)]
+    _lock: File,
 }
 
 impl Writer {
     pub fn start(path: &Path) -> Result<Self, CatalogError> {
-        let mut connection = open_write(path)?;
+        Self::start_with_recovery(path).map_err(|(error, _)| error)
+    }
+
+    /// Returns the open error and, for a recoverable diagnosis, the file identity captured
+    /// before releasing the writer lock. Without an identity the file cannot be set aside.
+    pub fn start_with_recovery(
+        path: &Path,
+    ) -> Result<Self, (CatalogError, Option<CatalogIdentity>)> {
+        // Outside Windows there is no share mode, so no lock file is opened.
+        #[cfg(windows)]
+        let lock = open_lock(path).map_err(|error| (error, None))?;
+        let mut connection = open_write(path).map_err(|error| {
+            let identity = match error {
+                CatalogError::Damaged(_)
+                | CatalogError::NotACatalog
+                | CatalogError::MigrationFailed { .. } => CatalogIdentity::read(path).ok(),
+                _ => None,
+            };
+            (error, identity)
+        })?;
         let (sender, receiver) = mpsc::channel::<Batch>();
         let thread = thread::Builder::new()
             .name("catalog-writer".into())
@@ -34,10 +95,12 @@ impl Writer {
                     let _ = reply.send(apply_batch(&mut connection, changes));
                 }
             })
-            .map_err(|error| CatalogError::Thread(error.to_string()))?;
+            .map_err(|error| (CatalogError::Thread(error.to_string()), None))?;
         Ok(Self {
             sender: Some(sender),
             thread: Some(thread),
+            #[cfg(windows)]
+            _lock: lock,
         })
     }
 
@@ -83,11 +146,16 @@ fn apply_batch(
     let mut report = WriteReport {
         upserted: 0,
         removed: 0,
+        roots_removed: 0,
     };
     if changes.is_empty() {
         return Ok(report);
     }
 
+    let last_seen = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_secs()).ok());
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(from_sqlite)?;
@@ -117,11 +185,165 @@ fn apply_batch(
                         report.removed += 1;
                     }
                 }
+                Change::AddRoot {
+                    volume_key,
+                    label,
+                    letter,
+                    path,
+                } => add_root(&transaction, &volume_key, label, letter, last_seen, path)?,
+                Change::RemoveRoot { volume_key, path } => {
+                    remove_root(&transaction, &volume_key, &path, &mut report)?;
+                }
+                Change::SeeVolume {
+                    volume_key,
+                    label,
+                    letter,
+                } => {
+                    validate_volume_key(&volume_key)?;
+                    transaction
+                        .execute(
+                            "UPDATE volumes
+                             SET label = COALESCE(?2, label), last_letter = ?3, last_seen = ?4
+                             WHERE volume_key = ?1",
+                            params![volume_key, label, volume_letter(letter), last_seen],
+                        )
+                        .map_err(from_sqlite)?;
+                }
             }
         }
     }
     transaction.commit().map_err(from_sqlite)?;
     Ok(report)
+}
+
+fn validate_volume_key(volume_key: &str) -> Result<(), CatalogError> {
+    if volume_key.trim().is_empty() {
+        return Err(CatalogError::InvalidRecord("volume_key".into()));
+    }
+    Ok(())
+}
+
+fn volume_letter(letter: Option<char>) -> Option<String> {
+    letter
+        .filter(char::is_ascii_alphabetic)
+        .map(|letter| letter.to_ascii_uppercase().to_string())
+}
+
+fn add_root(
+    connection: &Connection,
+    volume_key: &str,
+    label: Option<String>,
+    letter: Option<char>,
+    last_seen: Option<i64>,
+    path: String,
+) -> Result<(), CatalogError> {
+    validate_volume_key(volume_key)?;
+    if path.starts_with('\\') || path.ends_with('\\') || path.contains(['/', ':']) {
+        return Err(CatalogError::InvalidRecord("path".into()));
+    }
+    let volume_id: i64 = connection
+        .query_row(
+            "INSERT INTO volumes (volume_key, label, last_letter, last_seen)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (volume_key) DO UPDATE SET
+                 label = COALESCE(excluded.label, label),
+                 last_letter = CASE WHEN ?5 THEN excluded.last_letter ELSE last_letter END,
+                 last_seen = excluded.last_seen
+             RETURNING id",
+            params![
+                volume_key,
+                label,
+                volume_letter(letter),
+                last_seen,
+                letter.is_some()
+            ],
+            |row| row.get(0),
+        )
+        .map_err(from_sqlite)?;
+    let inserted = connection
+        .execute(
+            "INSERT INTO roots (volume_id, path) VALUES (?1, ?2)
+             ON CONFLICT (volume_id, path) DO NOTHING",
+            params![volume_id, path],
+        )
+        .map_err(from_sqlite)?;
+    if inserted != 0 {
+        let nested = connection
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM roots AS f JOIN roots AS r
+                     ON r.id <> f.id AND {UNDER_ROOT}
+                     WHERE f.volume_id = ?1 AND f.path = ?2)"
+                ),
+                params![volume_id, path],
+                |row| row.get(0),
+            )
+            .map_err(from_sqlite)?;
+        if nested {
+            return Err(CatalogError::NestedRoot { path });
+        }
+    }
+    Ok(())
+}
+
+fn remove_root(
+    connection: &Connection,
+    volume_key: &str,
+    path: &str,
+    report: &mut WriteReport,
+) -> Result<(), CatalogError> {
+    validate_volume_key(volume_key)?;
+    let volume_id: Option<i64> = connection
+        .query_row(
+            "SELECT id FROM volumes WHERE volume_key = ?1",
+            [volume_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?;
+    let Some(volume_id) = volume_id else {
+        return Ok(());
+    };
+    report.roots_removed += connection
+        .execute(
+            "DELETE FROM roots WHERE volume_id = ?1 AND path = ?2",
+            params![volume_id, path],
+        )
+        .map_err(from_sqlite)?;
+
+    let uncovered_folders = format!(
+        "SELECT f.id FROM folders AS f WHERE f.volume_id = ?1
+         AND NOT EXISTS (SELECT 1 FROM roots AS r WHERE {UNDER_ROOT})"
+    );
+    connection
+        .execute(
+            &format!(
+                "DELETE FROM search WHERE rowid IN
+                 (SELECT id FROM images WHERE folder_id IN ({uncovered_folders}))"
+            ),
+            [volume_id],
+        )
+        .map_err(from_sqlite)?;
+    report.removed += connection
+        .execute(
+            &format!("DELETE FROM images WHERE folder_id IN ({uncovered_folders})"),
+            [volume_id],
+        )
+        .map_err(from_sqlite)?;
+    connection
+        .execute(
+            &format!("DELETE FROM folders WHERE id IN ({uncovered_folders})"),
+            [volume_id],
+        )
+        .map_err(from_sqlite)?;
+    connection
+        .execute(
+            "DELETE FROM volumes WHERE id = ?1
+             AND NOT EXISTS (SELECT 1 FROM roots WHERE volume_id = ?1)",
+            [volume_id],
+        )
+        .map_err(from_sqlite)?;
+    Ok(())
 }
 
 struct BatchStatements<'connection> {

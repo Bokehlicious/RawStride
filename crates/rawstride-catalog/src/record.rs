@@ -40,6 +40,31 @@ pub enum Change {
         folder: String,
         file_name: String,
     },
+    AddRoot {
+        volume_key: String,
+        label: Option<String>,
+        letter: Option<char>,
+        path: String,
+    },
+    RemoveRoot {
+        volume_key: String,
+        path: String,
+    },
+    SeeVolume {
+        volume_key: String,
+        label: Option<String>,
+        letter: Option<char>,
+    },
+}
+
+/// A catalog folder and the last known details of its volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootRow {
+    pub volume_key: String,
+    pub label: Option<String>,
+    pub last_letter: Option<char>,
+    pub last_seen: Option<i64>,
+    pub path: String,
 }
 
 /// Counts from one committed batch.
@@ -49,4 +74,6 @@ pub struct WriteReport {
     pub upserted: usize,
     /// Counts only image rows that were deleted.
     pub removed: usize,
+    /// Counts only catalog folder rows that were deleted.
+    pub roots_removed: usize,
 }

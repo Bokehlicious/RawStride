@@ -461,3 +461,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T452](T452-catalog-writer-and-readers.md) | Catalog: the writer thread and the readers (ADR 0030 K1b) |
 | [T453](T453-catalog-search-table.md) | Catalog: the search table and the shared text normalisation (ADR 0030 K1c) |
 | [T454](T454-catalog-measurement.md) | Catalog: size and search time with 250,000 made-up images (ADR 0030 K1d) |
+| [T455](T455-catalog-volumes-roots-and-lock.md) | Catalog: volumes, catalog folders and the lock file (ADR 0030 K2a) |

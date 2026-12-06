@@ -243,6 +243,10 @@ folder with a message and saves nothing; a catalog folder that no longer exists 
 catalog stays as before; one image or a batch, the import and a value the user typed are K3's and
 K4's. The names (K-Q9) are added to the glossary with the tasks.
 
+2026-12-06 (K-Q27, T455 review): recovery applies to the file identified when RawStride diagnosed
+the problem. Check that identity under the catalog lock before renaming. If another window has
+already replaced the file, refuse the stale request and keep the replacement in place.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

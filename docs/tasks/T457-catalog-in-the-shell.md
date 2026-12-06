@@ -27,28 +27,32 @@
   2. **The catalog's owner** (`catalog_shell.rs`, plain Rust, no egui): `pub struct CatalogShell`
      holding the catalog path (`Option<PathBuf>`, from `rawstride_catalog::default_path()` in
      `main.rs`, a parameter so tests use a temporary folder), an `Option<Writer>`, an
-     `Option<Reader>`, the receivers of batches not yet answered, and its state:
+     `Option<Reader>`, an `Option<CatalogIdentity>` for recovery, the receivers of batches not yet
+     answered, and its state:
      `pub enum CatalogState { Off, Open, InUse, NoFolder, Failed(CatalogError) }` (`Debug, Clone,
      PartialEq`).
      - `pub fn new(path: Option<PathBuf>) -> CatalogShell` (state `Off`; it opens nothing).
      - `pub fn turn_on(&mut self)`: from `Off`, `InUse`, `NoFolder` or `Failed` (in `Open`
        nothing). No path:
-       `NoFolder`. Otherwise `Writer::start` **first** (it makes or migrates the file, T451, T452;
-       the step plan's note for K2), then `Reader::open`; `CatalogError::InUse` from the writer
-       gives state `InUse`, any other error `Failed(error)`; if the reader fails, the writer is
-       closed first (`close`), then `Failed`.
+       `NoFolder`. Otherwise `Writer::start_with_recovery` **first** (it makes or migrates the
+       file, T451, T452; the step plan's note for K2), then `Reader::open`. Clear any previous
+       recovery identity when starting a new attempt. `CatalogError::InUse` from the writer gives
+       state `InUse`. Any other writer error gives `Failed(error)` and stores the identity returned
+       with that error, if any. If the reader fails, close the writer first (`close`), then enter
+       `Failed` with no recovery identity.
      - `pub fn turn_off(&mut self)`: drops the reader, then `Writer::close` (it waits for the queued
        batches, so the lock file of T455 is free when it returns: the catalog cannot be opened
        again before the old writer is closed, K-Q25); then the answers left in the receivers are
        taken (every batch is answered or disconnected once the thread is joined), so the errors
        of a batch queued just before (T458's Save) are not lost; state `Off`. It returns
        `Vec<CatalogError>`: `close`'s error, if any, and those answers' errors, for the Tasks
-       list; the state is `Off` either way.
+       list. The state is `Off` either way. Drop any saved recovery identity.
      - `pub fn can_start_new(&self) -> bool`: true only in `Failed` with `Damaged`, `NotACatalog`
-       or `MigrationFailed` (never `NewerSchema`: K-Q27 never touches a newer catalog).
+       or `MigrationFailed` and with a recovery identity from that failed attempt (K-Q27).
      - `pub fn start_new(&mut self, date: &str) -> Result<PathBuf, CatalogError>`: when
-       `can_start_new`, calls T455's `set_aside(path, date)`; its error is returned and the state
-       is unchanged. After a set-aside that worked, `turn_on`, and the path the old file was given
+       `can_start_new`, passes the saved identity to T455's `set_aside(path, date, identity)`. On
+       error, return it and keep the state and identity. After a successful rename, drop the
+       identity and call `turn_on`. The path the old file was given
        is returned whatever state `turn_on` reaches (the rename happened; the state says the
        rest). When not `can_start_new`, it returns `Err(CatalogError::Closed)` and touches
        nothing.
@@ -140,6 +144,10 @@
      with `contains`), and no text ends in `..`.
   10. `poll` after the writer thread is gone cannot be made without a panic in the writer; this is
       not tested (said in the test module's comment).
+  11. On Windows, two shells fail to open the same damaged catalog and can start a new one. The
+      first does so, adds a catalog folder, and turns off. The second's original recovery attempt
+      fails with `SetAside`. A fresh `turn_on` in the second shell opens the replacement and lists
+      the folder. The first backup still holds the original bytes and there is no second backup.
 - **Not in this task:** the Settings page, its check box, its list of catalog folders and Start a
   New Catalog's button and question (T458); a writer that closes without blocking the frame (K3,
   whose queue can be long); the first index and the change check (K3); a notice when a disk is
@@ -156,3 +164,4 @@
 |---|---|---|
 | 2026-12-06 | Blocked | Added (ADR 0030 K2, K-Q20–K-Q28 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read: doable with the named files. Changed: the setting written `true`/`false` with `parse_bool` as `check_updates_at_startup`; the error texts use the variants' own message, never end in `..`, and `NotACatalog` and `OlderSchema` have their own sentences; `turn_on` also from `NoFolder`; `start_new`'s results said; a gone writer thread moves the state to `Failed(Closed)`; `roots()` also in `InUse`; `main.rs`'s wiring named (`Loupe`'s field, `LoupeStartup.drives`, after the `Loupe` is built, the poll in `fn ui`); test 5 makes a newer schema by setting header bytes 60–63, since `rawstride` has no `rusqlite` |
+| 2026-12-06 | Blocked | T455 review follow-up: retain the file identity returned by `Writer::start_with_recovery` and pass it to `set_aside`. Added test 11 through two shells. |

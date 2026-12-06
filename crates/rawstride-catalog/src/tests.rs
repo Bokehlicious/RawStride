@@ -3,17 +3,19 @@ use std::{
     path::{Path, PathBuf},
     sync::Barrier,
     thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, config::DbConfig, types::Value};
 
 use crate::{
-    CatalogError, Change, ImageRecord, Reader, SCHEMA_VERSION, WriteReport, Writer, check_version,
-    default_path, from_sqlite,
+    CatalogError, CatalogIdentity, Change, ImageRecord, Reader, RootRow, SCHEMA_VERSION,
+    WriteReport, Writer, check_version, default_path, from_sqlite,
     schema::{
         MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
         open_write,
     },
+    set_aside,
 };
 
 struct TestDir(PathBuf);
@@ -982,14 +984,16 @@ fn write_reports_count_each_upsert_and_only_deleted_images() {
         ),
         Ok(WriteReport {
             upserted: 2,
-            removed: 1
+            removed: 1,
+            roots_removed: 0,
         })
     );
     assert_eq!(
         write_batch(&writer, Vec::new()),
         Ok(WriteReport {
             upserted: 0,
-            removed: 0
+            removed: 0,
+            roots_removed: 0,
         })
     );
     writer.close().unwrap();
@@ -1305,4 +1309,618 @@ fn search_tracks_updates_removals_and_batch_rollbacks() {
         assert!(reader.search(query).unwrap().is_empty(), "{query}");
     }
     assert_search_ids_match_images(&path);
+}
+
+const ROOT_VOLUME: &str = "test-volume";
+
+fn add_root(volume_key: &str, path: &str) -> Change {
+    Change::AddRoot {
+        volume_key: volume_key.into(),
+        label: None,
+        letter: None,
+        path: path.into(),
+    }
+}
+
+fn remove_root(volume_key: &str, path: &str) -> Change {
+    Change::RemoveRoot {
+        volume_key: volume_key.into(),
+        path: path.into(),
+    }
+}
+
+fn assert_recent(last_seen: Option<i64>) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    assert!(
+        i64::try_from(now.as_secs())
+            .unwrap()
+            .abs_diff(last_seen.unwrap())
+            <= 60
+    );
+}
+
+#[test]
+fn adding_a_root_creates_and_refreshes_its_volume() {
+    let directory = TestDir::new("root-add");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(
+        &writer,
+        vec![Change::AddRoot {
+            volume_key: ROOT_VOLUME.into(),
+            label: Some("Archive".into()),
+            letter: Some('e'),
+            path: "Foto".into(),
+        }],
+    )
+    .unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let roots = reader.roots().unwrap();
+    assert_recent(roots[0].last_seen);
+    assert_eq!(
+        roots,
+        [RootRow {
+            volume_key: ROOT_VOLUME.into(),
+            label: Some("Archive".into()),
+            last_letter: Some('E'),
+            last_seen: roots[0].last_seen,
+            path: "Foto".into(),
+        }]
+    );
+
+    write_batch(&writer, vec![add_root(ROOT_VOLUME, "Foto")]).unwrap();
+    let refreshed = reader.roots().unwrap();
+    assert_recent(refreshed[0].last_seen);
+    assert_eq!(
+        refreshed,
+        [RootRow {
+            last_seen: refreshed[0].last_seen,
+            ..roots[0].clone()
+        }]
+    );
+    write_batch(
+        &writer,
+        vec![Change::AddRoot {
+            volume_key: ROOT_VOLUME.into(),
+            label: Some("Pictures".into()),
+            letter: Some('7'),
+            path: "Foto".into(),
+        }],
+    )
+    .unwrap();
+    let refreshed = reader.roots().unwrap();
+    assert_eq!(refreshed.len(), 1);
+    assert_eq!(refreshed[0].label.as_deref(), Some("Pictures"));
+    assert_eq!(refreshed[0].last_letter, None);
+    drop(reader);
+    writer.close().unwrap();
+}
+
+#[test]
+fn nested_roots_fail_atomically_but_parents_and_other_volumes_are_allowed() {
+    let directory = TestDir::new("root-nesting");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![add_root(ROOT_VOLUME, "Foto")]).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let original = reader.roots().unwrap();
+    assert_eq!(
+        write_batch(
+            &writer,
+            vec![
+                add_root(ROOT_VOLUME, "new"),
+                Change::AddRoot {
+                    volume_key: ROOT_VOLUME.into(),
+                    label: Some("Rolled back".into()),
+                    letter: Some('z'),
+                    path: r"Foto\2024".into(),
+                },
+            ],
+        ),
+        Err(CatalogError::NestedRoot {
+            path: r"Foto\2024".into(),
+        })
+    );
+    assert_eq!(reader.roots().unwrap(), original);
+
+    write_batch(
+        &writer,
+        vec![
+            add_root("another", "Foto2"),
+            add_root("another", "Foto"),
+            add_root(ROOT_VOLUME, "foto"),
+            add_root(ROOT_VOLUME, "F_%ö"),
+            add_root(ROOT_VOLUME, r"FAxxö\2024"),
+            add_root(ROOT_VOLUME, ""),
+            add_root(ROOT_VOLUME, "Foto"),
+        ],
+    )
+    .unwrap();
+    let roots: Vec<_> = reader
+        .roots()
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.volume_key, row.path))
+        .collect();
+    assert_eq!(
+        roots,
+        [
+            ("another".into(), "Foto".into()),
+            ("another".into(), "Foto2".into()),
+            (ROOT_VOLUME.into(), "".into()),
+            (ROOT_VOLUME.into(), r"FAxxö\2024".into()),
+            (ROOT_VOLUME.into(), "F_%ö".into()),
+            (ROOT_VOLUME.into(), "Foto".into()),
+            (ROOT_VOLUME.into(), "foto".into()),
+        ]
+    );
+    assert!(matches!(
+        write_batch(&writer, vec![add_root(ROOT_VOLUME, "new")]),
+        Err(CatalogError::NestedRoot { .. })
+    ));
+    drop(reader);
+    writer.close().unwrap();
+}
+
+#[test]
+fn root_changes_validate_paths_and_volume_keys() {
+    let directory = TestDir::new("root-validation");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    for path in [r"\Foto", "Foto\\", "Foto/2024", "C:Foto"] {
+        assert_eq!(
+            write_batch(&writer, vec![add_root(ROOT_VOLUME, path)]),
+            Err(CatalogError::InvalidRecord("path".into()))
+        );
+    }
+    for change in [
+        add_root(" ", "Foto"),
+        remove_root(" ", "Foto"),
+        Change::SeeVolume {
+            volume_key: " ".into(),
+            label: None,
+            letter: None,
+        },
+    ] {
+        assert_eq!(
+            write_batch(&writer, vec![change]),
+            Err(CatalogError::InvalidRecord("volume_key".into()))
+        );
+    }
+    writer.close().unwrap();
+    let connection = open_read(&path).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT count(*) FROM volumes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn removing_a_root_sweeps_uncovered_folders_images_and_search_rows() {
+    let directory = TestDir::new("root-sweep");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let mut changes = vec![add_root(ROOT_VOLUME, "A"), add_root(ROOT_VOLUME, "B")];
+    changes.extend(
+        [
+            ("A", "a.jpg"),
+            (r"A\x", "x.jpg"),
+            ("AB", "ab.jpg"),
+            ("B", "b.jpg"),
+        ]
+        .into_iter()
+        .map(|(folder, name)| {
+            Change::Upsert(ImageRecord {
+                folder: folder.into(),
+                keywords: if folder == "A" {
+                    vec!["peregrine".into()]
+                } else {
+                    Vec::new()
+                },
+                creators: vec!["Photographer".into()],
+                ..image_record(name)
+            })
+        }),
+    );
+    write_batch(&writer, changes).unwrap();
+    let connection = open_read(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let id_for_folder = |folder| {
+        connection
+            .query_row(
+                "SELECT i.id FROM images AS i JOIN folders AS f ON f.id = i.folder_id
+                 WHERE f.path = ?1",
+                [folder],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let removed_ids = ["A", r"A\x", "AB"].map(id_for_folder);
+    let kept_id = id_for_folder("B");
+    assert_eq!(reader.search("peregrine").unwrap(), [removed_ids[0]]);
+    assert_eq!(
+        write_batch(&writer, vec![remove_root(ROOT_VOLUME, "A")]),
+        Ok(WriteReport {
+            upserted: 0,
+            removed: 3,
+            roots_removed: 1
+        })
+    );
+    for id in removed_ids {
+        let count: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM search WHERE rowid = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    assert_eq!(reader.search("").unwrap(), [kept_id]);
+    assert!(reader.search("peregrine").unwrap().is_empty());
+    for (table, expected) in [
+        ("folders", 1),
+        ("image_keywords", 0),
+        ("image_texts", 1),
+        ("keywords", 1),
+    ] {
+        let count: i64 = connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, expected, "{table}");
+    }
+    assert_eq!(reader.roots().unwrap()[0].path, "B");
+    drop(reader);
+    drop(connection);
+    writer.close().unwrap();
+}
+
+#[test]
+fn removing_the_last_root_drops_its_volume_and_unknown_roots_still_sweep() {
+    let directory = TestDir::new("root-last");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "A"),
+            add_root(ROOT_VOLUME, "B"),
+            add_root("another", ""),
+            Change::Upsert(image_record("outside.jpg")),
+        ],
+    )
+    .unwrap();
+    let connection = open_read(&path).unwrap();
+    let has_volume = |volume_key| {
+        connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM volumes WHERE volume_key = ?1)",
+                [volume_key],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        write_batch(&writer, vec![remove_root(ROOT_VOLUME, "unknown")]),
+        Ok(WriteReport {
+            upserted: 0,
+            removed: 1,
+            roots_removed: 0
+        })
+    );
+    write_batch(&writer, vec![remove_root(ROOT_VOLUME, "A")]).unwrap();
+    assert!(has_volume(ROOT_VOLUME));
+    write_batch(&writer, vec![remove_root(ROOT_VOLUME, "B")]).unwrap();
+    assert!(!has_volume(ROOT_VOLUME));
+    assert!(has_volume("another"));
+    drop(connection);
+    writer.close().unwrap();
+}
+
+#[test]
+fn replacing_a_root_with_its_parent_keeps_images() {
+    let directory = TestDir::new("root-replace");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = ImageRecord {
+        folder: r"A\x".into(),
+        ..image_record("kept.jpg")
+    };
+    write_batch(
+        &writer,
+        vec![add_root(ROOT_VOLUME, r"A\x"), Change::Upsert(image.clone())],
+    )
+    .unwrap();
+    assert_eq!(
+        write_batch(
+            &writer,
+            vec![add_root(ROOT_VOLUME, "A"), remove_root(ROOT_VOLUME, r"A\x")]
+        ),
+        Ok(WriteReport {
+            upserted: 0,
+            removed: 0,
+            roots_removed: 1
+        })
+    );
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &image), Some(image));
+    let roots = reader.roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].path, "A");
+    drop(reader);
+    writer.close().unwrap();
+}
+
+#[test]
+fn seeing_a_volume_updates_only_known_volumes() {
+    let directory = TestDir::new("volume-seen");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(
+        &writer,
+        vec![add_root(ROOT_VOLUME, "A"), add_root("another", "")],
+    )
+    .unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute("UPDATE volumes SET last_seen = 1", [])
+        .unwrap();
+    let see = |volume_key: &str, label: Option<&str>, letter| Change::SeeVolume {
+        volume_key: volume_key.into(),
+        label: label.map(str::to_owned),
+        letter,
+    };
+    write_batch(
+        &writer,
+        vec![
+            see(ROOT_VOLUME, Some("External"), Some('f')),
+            see("another", None, Some('g')),
+            see("unknown", None, Some('h')),
+        ],
+    )
+    .unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let roots = reader.roots().unwrap();
+    assert_eq!(roots[1].label.as_deref(), Some("External"));
+    assert_eq!(roots[1].last_letter, Some('F'));
+    assert_recent(roots[1].last_seen);
+    assert_eq!(roots[0].last_seen, roots[1].last_seen);
+    write_batch(&writer, vec![see(ROOT_VOLUME, None, None)]).unwrap();
+    let roots = reader.roots().unwrap();
+    assert_eq!(roots[1].label.as_deref(), Some("External"));
+    assert_eq!(roots[1].last_letter, None);
+    let count: i64 = connection
+        .query_row("SELECT count(*) FROM volumes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+    for invalid_letter in ["", "AB", "7", "Å"] {
+        connection
+            .execute(
+                "UPDATE volumes SET last_letter = ?1 WHERE volume_key = ?2",
+                (invalid_letter, ROOT_VOLUME),
+            )
+            .unwrap();
+        assert_eq!(reader.roots().unwrap()[1].last_letter, None);
+    }
+    drop(reader);
+    drop(connection);
+    writer.close().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn writer_lock_excludes_writers_but_allows_readers() {
+    let directory = TestDir::new("writer-lock");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let original = fs::read(&path).unwrap();
+    assert!(matches!(Writer::start(&path), Err(CatalogError::InUse)));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 0);
+    drop(reader);
+    let identity = CatalogIdentity::read(&path).unwrap();
+    assert_eq!(
+        set_aside(&path, "2026-12-06", &identity),
+        Err(CatalogError::InUse)
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(
+        !directory
+            .0
+            .join("catalog-damaged-2026-12-06.sqlite")
+            .exists()
+    );
+    writer.close().unwrap();
+    let lock = directory.0.join("catalog.sqlite.lock");
+    assert!(lock.exists());
+    drop(Writer::start(&path).unwrap());
+    Writer::start(&path).unwrap().close().unwrap();
+    assert!(lock.exists());
+}
+
+#[test]
+fn set_aside_preserves_the_catalog_and_chooses_an_unused_name() {
+    let directory = TestDir::new("set-aside");
+    let path = directory.catalog();
+    let date = "2026-12-06";
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![Change::Upsert(image_record("kept.jpg"))]).unwrap();
+    writer.close().unwrap();
+    let identity = CatalogIdentity::read(&path).unwrap();
+    let moved = set_aside(&path, date, &identity).unwrap();
+    assert_eq!(moved, directory.0.join("catalog-damaged-2026-12-06.sqlite"));
+    assert!(!path.exists());
+    assert_eq!(
+        set_aside(&path, "2026/12/06", &identity),
+        Err(CatalogError::InvalidDate)
+    );
+    assert_eq!(
+        set_aside(&path, "", &identity),
+        Err(CatalogError::InvalidDate)
+    );
+    assert_eq!(set_aside(&path, date, &identity), Err(CatalogError::NoFile));
+    let reader = Reader::open(&moved).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 1);
+    drop(reader);
+
+    Writer::start(&path).unwrap().close().unwrap();
+    let identity = CatalogIdentity::read(&path).unwrap();
+    assert_eq!(
+        set_aside(&path, date, &identity).unwrap(),
+        directory.0.join("catalog-damaged-2026-12-06-2.sqlite")
+    );
+    Writer::start(&path).unwrap().close().unwrap();
+    let taken_wal = directory.0.join("catalog-damaged-2026-12-06-3.sqlite-wal");
+    fs::write(&taken_wal, b"taken").unwrap();
+    let identity = CatalogIdentity::read(&path).unwrap();
+    assert_eq!(
+        set_aside(&path, date, &identity).unwrap(),
+        directory.0.join("catalog-damaged-2026-12-06-4.sqlite")
+    );
+    assert_eq!(fs::read(&taken_wal).unwrap(), b"taken");
+}
+
+#[cfg(windows)]
+#[test]
+fn stale_recovery_request_leaves_the_replacement_catalog_in_place() {
+    let directory = TestDir::new("set-aside-stale");
+    let path = directory.catalog();
+    let date = "2026-12-06";
+    let damaged = b"not a SQLite catalog";
+    fs::write(&path, damaged).unwrap();
+    let diagnose = || {
+        let (error, identity) = Writer::start_with_recovery(&path).unwrap_err();
+        assert!(matches!(
+            error,
+            CatalogError::Damaged(_) | CatalogError::NotACatalog
+        ));
+        identity.unwrap()
+    };
+    let first = diagnose();
+    let stale = diagnose();
+    let backup = set_aside(&path, date, &first).unwrap();
+    assert_eq!(
+        backup,
+        directory.0.join("catalog-damaged-2026-12-06.sqlite")
+    );
+
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![add_root(ROOT_VOLUME, "Photos")]).unwrap();
+    writer.close().unwrap();
+
+    assert!(matches!(
+        set_aside(&path, date, &stale),
+        Err(CatalogError::SetAside(message)) if message.contains("has changed")
+    ));
+    let reader = Reader::open(&path).unwrap();
+    let roots = reader.roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].volume_key, ROOT_VOLUME);
+    assert_eq!(roots[0].path, "Photos");
+    assert_eq!(fs::read(&backup).unwrap(), damaged);
+    let backups = fs::read_dir(&directory.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("-damaged-")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(backups, [backup]);
+    drop(reader);
+}
+
+#[test]
+fn set_aside_moves_sqlite_sidecars_with_the_catalog() {
+    let directory = TestDir::new("set-aside-sidecars");
+    let path = directory.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    let sidecars = [("wal", b"known WAL bytes"), ("shm", b"known SHM bytes")];
+    for (suffix, bytes) in sidecars {
+        fs::write(directory.0.join(format!("catalog.sqlite-{suffix}")), bytes).unwrap();
+    }
+    let identity = CatalogIdentity::read(&path).unwrap();
+    set_aside(&path, "2026-12-06", &identity).unwrap();
+    for (suffix, bytes) in sidecars {
+        assert_eq!(
+            fs::read(
+                directory
+                    .0
+                    .join(format!("catalog-damaged-2026-12-06.sqlite-{suffix}"))
+            )
+            .unwrap(),
+            bytes
+        );
+        assert!(
+            !directory
+                .0
+                .join(format!("catalog.sqlite-{suffix}"))
+                .exists()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn set_aside_fails_with_an_open_reader() {
+    let directory = TestDir::new("set-aside-reader");
+    let path = directory.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let identity = CatalogIdentity::read(&path).unwrap();
+    assert!(matches!(
+        set_aside(&path, "2026-12-06", &identity),
+        Err(CatalogError::SetAside(_))
+    ));
+    assert!(path.exists());
+    assert!(
+        !directory
+            .0
+            .join("catalog-damaged-2026-12-06.sqlite")
+            .exists()
+    );
+    drop(reader);
+}
+
+#[cfg(windows)]
+#[test]
+fn set_aside_rolls_back_earlier_renames_if_a_sidecar_cannot_move() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let directory = TestDir::new("set-aside-rollback");
+    let path = directory.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    let original = fs::read(&path).unwrap();
+    let wal = directory.0.join("catalog.sqlite-wal");
+    let shm = directory.0.join("catalog.sqlite-shm");
+    fs::write(&wal, b"wal").unwrap();
+    fs::write(&shm, b"shm").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&shm)
+        .unwrap();
+    let identity = CatalogIdentity::read(&path).unwrap();
+    assert!(matches!(
+        set_aside(&path, "2026-12-06", &identity),
+        Err(CatalogError::SetAside(_))
+    ));
+    drop(held);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&wal).unwrap(), b"wal");
+    assert_eq!(fs::read(&shm).unwrap(), b"shm");
+    for suffix in ["", "-wal", "-shm"] {
+        assert!(
+            !directory
+                .0
+                .join(format!("catalog-damaged-2026-12-06.sqlite{suffix}"))
+                .exists()
+        );
+    }
 }
