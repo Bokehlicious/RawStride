@@ -132,39 +132,53 @@ pub fn neutralize_orientation(jpeg: &mut [u8]) -> bool {
     if t.len() < 8 {
         return false;
     }
-    let le = match &t[0..2] {
-        b"II" => true,
-        b"MM" => false,
+    let le = match t.get(..2) {
+        Some(b"II") => true,
+        Some(b"MM") => false,
         _ => return false,
     };
-    let rd16 = |b: &[u8], i: usize| {
-        let v = [b[i], b[i + 1]];
-        if le {
-            u16::from_le_bytes(v)
+    let rd16 = |b: &[u8], i: usize| -> Option<u16> {
+        let bytes: [u8; 2] = i
+            .checked_add(2)
+            .and_then(|end| b.get(i..end))?
+            .try_into()
+            .ok()?;
+        Some(if le {
+            u16::from_le_bytes(bytes)
         } else {
-            u16::from_be_bytes(v)
-        }
+            u16::from_be_bytes(bytes)
+        })
     };
-    let rd32 = |b: &[u8], i: usize| {
-        let v = [b[i], b[i + 1], b[i + 2], b[i + 3]];
-        if le {
-            u32::from_le_bytes(v)
+    let rd32 = |b: &[u8], i: usize| -> Option<u32> {
+        let bytes: [u8; 4] = i
+            .checked_add(4)
+            .and_then(|end| b.get(i..end))?
+            .try_into()
+            .ok()?;
+        Some(if le {
+            u32::from_le_bytes(bytes)
         } else {
-            u32::from_be_bytes(v)
-        }
+            u32::from_be_bytes(bytes)
+        })
     };
-    let ifd0 = rd32(t, 4) as usize;
-    if ifd0 + 2 > t.len() {
+    let Some(ifd0) = rd32(t, 4).map(|v| v as usize) else {
         return false;
-    }
-    let n = usize::from(rd16(t, ifd0));
+    };
+    let Some(n) = rd16(t, ifd0).map(usize::from) else {
+        return false;
+    };
     for k in 0..n {
-        let e = ifd0 + 2 + 12 * k;
-        if e + 12 > t.len() {
+        let Some(e) = k
+            .checked_mul(12)
+            .and_then(|o| ifd0.checked_add(2)?.checked_add(o))
+        else {
             return false;
-        }
-        if rd16(t, e) == 0x0112 && rd16(t, e + 2) == 3 {
-            if rd16(t, e + 8) == 1 {
+        };
+        let Some(entry) = e.checked_add(12).and_then(|end| t.get(e..end)) else {
+            return false;
+        };
+        if rd16(entry, 0) == Some(0x0112) && rd16(entry, 2) == Some(3) {
+            if rd16(entry, 8) == Some(1) {
                 return false;
             }
             let one = if le {
@@ -172,7 +186,10 @@ pub fn neutralize_orientation(jpeg: &mut [u8]) -> bool {
             } else {
                 1u16.to_be_bytes()
             };
-            t[e + 8..e + 10].copy_from_slice(&one);
+            let Some(dst) = t.get_mut(e + 8..e + 10) else {
+                return false;
+            };
+            dst.copy_from_slice(&one);
             return true;
         }
     }

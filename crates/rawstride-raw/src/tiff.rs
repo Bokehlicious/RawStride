@@ -135,10 +135,14 @@ impl<'a, S: Source> Parser<'a, S> {
         if n == 0 || n > MAX_ENTRIES {
             return Err(Error::Format(format!("implausible IFD entry count {n}")));
         }
-        let mut raw = vec![0u8; usize::from(n) * 12 + 4];
+        let entries_len = usize::from(n) * 12;
+        let mut raw = vec![0u8; entries_len + 4];
         self.src.read_at(start + 2, &mut raw)?;
+        let (entry_bytes, next_bytes) = raw
+            .split_at_checked(entries_len)
+            .ok_or_else(|| Error::Format("IFD outside file".into()))?;
         let mut entries = Vec::with_capacity(usize::from(n));
-        for e in raw[..usize::from(n) * 12].as_chunks::<12>().0 {
+        for e in entry_bytes.as_chunks::<12>().0 {
             let tag = self.u16_of([e[0], e[1]]);
             let typ = self.u16_of([e[2], e[3]]);
             let count = self.u32_of([e[4], e[5], e[6], e[7]]);
@@ -156,8 +160,10 @@ impl<'a, S: Source> Parser<'a, S> {
                 pos,
             });
         }
-        let t = &raw[usize::from(n) * 12..];
-        let next = self.u32_of([t[0], t[1], t[2], t[3]]);
+        let next = next_bytes
+            .first_chunk::<4>()
+            .map(|&b| self.u32_of(b))
+            .ok_or_else(|| Error::Format("IFD outside file".into()))?;
         Ok((entries, next))
     }
 
@@ -202,8 +208,8 @@ impl<'a, S: Source> Parser<'a, S> {
         }
         let mut b = vec![0u8; e.count.min(256) as usize];
         self.src.read_at(e.pos, &mut b).ok()?;
-        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-        let s = String::from_utf8_lossy(&b[..end]).trim().to_string();
+        let bytes = b.split(|&c| c == 0).next().unwrap_or(&b);
+        let s = String::from_utf8_lossy(bytes).trim().to_string();
         (!s.is_empty()).then_some(s)
     }
 }
@@ -475,7 +481,9 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
                     }
                 }
                 PANA_SENSOR_WIDTH..=PANA_RIGHT if is_ifd0 && format == Format::Panasonic => {
-                    pana[usize::from(e.tag)] = p.uint(e, 0);
+                    if let Some(slot) = pana.get_mut(usize::from(e.tag)) {
+                        *slot = p.uint(e, 0);
+                    }
                 }
                 PANA_ISO if is_ifd0 && format == Format::Panasonic => {
                     info.iso = p.uint(e, 0).filter(|&v| v > 0);
@@ -539,7 +547,7 @@ pub(crate) fn inspect_tiff<S: Source>(src: &mut S) -> Result<ImageInfo> {
     prefer_capture_time(&mut info.date_time_original, ifd0_time);
 
     if format == Format::Panasonic {
-        let g = |t: u16| pana[usize::from(t)];
+        let g = |t: u16| pana.get(usize::from(t)).copied().flatten();
         raw_dims = match (g(PANA_TOP), g(PANA_LEFT), g(PANA_BOTTOM), g(PANA_RIGHT)) {
             (Some(t), Some(l), Some(b), Some(r)) if r > l && b > t => Some((r - l, b - t)),
             _ => g(PANA_SENSOR_WIDTH).zip(g(PANA_SENSOR_HEIGHT)),
