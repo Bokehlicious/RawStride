@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T462](T462-catalog-listing-and-plan.md) | Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) | Open | Sonnet |
-| [T463](T463-catalog-index.md) | Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) | Blocked: waits for T462 | Opus |
+| [T463](T463-catalog-index.md) | Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) | Open | Opus |
 | [T464](T464-catalog-index-in-the-window.md) | Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) | Blocked: waits for T463 | Opus |
 | [T465](T465-catalog-import.md) | Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) | Blocked: waits for T464 | Opus |
 

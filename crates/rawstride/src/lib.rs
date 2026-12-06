@@ -8,6 +8,7 @@ mod browse;
 mod capture_shift;
 mod capture_time_text;
 mod capture_window;
+mod catalog_scan;
 mod catalog_shell;
 mod catalog_text;
 mod catalog_volumes;
@@ -86,6 +87,7 @@ pub use capture_time_text::{
     unsupported_count_text, zone_error_text,
 };
 pub use capture_window::{CaptureApply, CaptureInputs, CaptureLeftOut, CaptureWindow};
+pub use catalog_scan::{ListedImage, Listing, Plan, is_fat, list_root, plan, stamp_file};
 pub use catalog_shell::{
     AddOutcome, CatalogDraft, CatalogShell, CatalogState, DraftRoot, catalog_place_conflict,
     local_date_text,

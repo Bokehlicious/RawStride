@@ -282,6 +282,10 @@ disk's spelling is looked up without Windows' trimming of such names (T459).
 | K-Q41 | What the owner sees of the catalog before K5 | The page Catalog shows per catalog folder the number of images, of Missing images, and of images that could not be read |
 | K-Q42 | K3's hand check | (1) A small folder (a copy) added and read: progress in the status line and the Tasks list, the page Catalog's counts right; (2) Pause and Resume; (3) RawStride closed during the read and started again: it goes on where it stopped; (4) a rating changed in another program, only in the sidecar: Update Catalog finds it; (5) a file deleted and one renamed outside RawStride: Missing, and Missing plus a new image; (6) a USB disk removed during the read: a message, no image Missing; (7) an import into a catalog folder; (8) the whole archive read: the time noted, and a folder tab as quick as usual while it runs |
 
+2026-12-06 (owner, T462): a full re-read queues every listed image, including an unchanged image
+previously marked Missing. Its catalog upsert clears Missing. The check for absent images is the
+same as in an incremental run.
+
 Edge cases (`docs/tasks/reviewing.md` §6): one image and a batch are the same path (K-Q35); the
 import is K-Q38; a file without a value is K-Q29; a batch that fails halfway is K-Q35; a value
 the user typed reaches the catalog through the file's new mtime (K-Q37) until K4; what the user

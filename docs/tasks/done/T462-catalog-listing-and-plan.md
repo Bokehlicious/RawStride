@@ -1,4 +1,4 @@
-# T462. Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) — Open
+# T462. Catalog: listing a catalog folder and the change plan (ADR 0030 K3c) — Done
 
 - **Why:** ADR 0030 §3.4 and §5.3: the change check lists each catalog folder with every image's
   size and mtime, and its sidecar's (K-Q31); a file that is new or changed is read, a file gone is
@@ -27,7 +27,7 @@
        `FileType::is_symlink`, as `library.rs` relies on) is skipped, a link to a file too, so no
        loop is followed;
      - an entry whose name is not valid UTF-8 is skipped (a stored name is a `String`); a skipped
-       folder's name goes, lossily converted, into `unreadable_folders` (only for the message);
+       folder's name goes, lossily converted, into `invalid_name_folders` for the Tasks message;
      - a subfolder that cannot be read is skipped and its path (as stored, below) put in
        `Listing::unreadable_folders`; `root_dir` itself not readable is the function's error;
      - an error **in the middle of** a folder (an `Err` entry from the `read_dir` iterator, or
@@ -42,7 +42,8 @@
      - `stop` is checked before each folder; when set, the function returns
        `Err(io::ErrorKind::Interrupted)`.
      It returns `pub struct Listing { pub images: Vec<ListedImage>, pub unreadable_folders:
-     Vec<String>, pub unreadable_files: Vec<(String, String)> }` with `pub struct ListedImage {
+     Vec<String>, pub invalid_name_folders: Vec<String>, pub unreadable_files: Vec<(String,
+     String)> }` with `pub struct ListedImage {
      pub folder: String, pub file_name: String, pub size: i64, pub mtime_ns: i64, pub sidecar:
      Option<(i64, i64)> }` (`Debug, Clone, PartialEq, Eq`); `folder` is the stored form: `root`, and below it the subfolder names joined
      with `\` (`root\2024\05`, or `2024\05` when `root` is empty), with the names as `read_dir`
@@ -102,7 +103,7 @@
      sidecar changed, sidecar gone → read; stored and not listed → missing; stored Missing and
      still absent → nothing; Missing and listed unchanged → found; Missing and listed changed →
      read only; unreadable unchanged → nothing; unreadable changed → read; `full` → every listed
-     image read and the missing and found lists as without `full`.
+     image read, the same missing list as without `full`, and an empty found list.
   5. With `fat`, an mtime 2 s off is unchanged and 3 s off changed, for the image and the
      sidecar; without `fat`, 1 ns off is changed.
   5a. (unit test of the walk's error rule, through a small inner function that takes the
@@ -126,3 +127,8 @@
 | 2026-12-06 | Blocked | Cold read: doable with the named files. Changed: files kept by `is_listed` (RawStride's own temporary files left out); hidden or system folders skipped as the library's tree does; links to files skipped too; names not valid UTF-8 skipped; `stamp_file` for one file (used by T465), with the sidecar's lookup and errors said; a file that cannot be stamped leaves only that image unmarked (`unreadable_files`), not its subtree; `stored`'s scope, the sidecar comparison, `full` with Missing images and the sort order said; the junction made with `mklink /J` as `recycle.rs` does; the temporary folder as `catalog_volumes.rs`'s tests. Sonnet kept: the open choices are now settled in the text |
 | 2026-12-06 | Open | T461 is Done. |
 | 2026-12-06 | Blocked | Chain review: an error in the middle of a folder makes it unreadable (no image under it marked Missing), with test 5a |
+| 2026-12-06 | Ready for review | Added catalog listing, file stamps, and incremental and full change plans with nine tests. Owner confirmed that full sends every listed image to read and leaves found empty (point 2). `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state: HEAD 70968f3ec071bd46a560c633ebc63801ce7b27ea`<br>`Tested state: files ba3049b075663fd5b29a80631e7de49c6de16a37ec11cae7e5eada2a2be812f9`<br>`cargo fmt --all --check: OK`<br>`personal data: OK`<br>`cargo audit: OK`<br>`cargo test --workspace: OK`<br>`cargo clippy --workspace --all-targets: OK` |
+| 2026-12-06 | Open | Review: a lossy folder name is for display only. An invalid UTF-8 folder name rendered as Bad� collides with a real folder named Bad�. The planner then suppresses Missing for an absent image in the real folder. Keep the display-only names out of the path comparison while retaining them for the Tasks message, and add a regression test with both folders. Test 4 now states the confirmed full re-read behaviour, also recorded in ADR 0030. The reviewer's ordinary `check.ps1` passed with `PW_TESTDATA` set, outside the sandbox with `LC_ALL`, `LC_CTYPE` and `LANG` set to `C`. The tested state matched the row above and stayed unchanged during the run. |
+| 2026-12-06 | Ready for review | Kept lossy folder names for reporting without treating them as stored paths. Added a regression test with both folders and verified that the absent image in the valid folder is marked Missing. `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state: HEAD 70968f3ec071bd46a560c633ebc63801ce7b27ea`<br>`Tested state: files 94d6600fa04e4ffa27cbcd54b9e1d4fa2768a923aaf484c7568f9f30ad9e3b14`<br>`cargo fmt --all --check: OK`<br>`personal data: OK`<br>`cargo audit: OK`<br>`cargo test --workspace: OK`<br>`cargo clippy --workspace --all-targets: OK` |
+| 2026-12-06 | Ready for review | The reviewer approved the correction. The Windows collision regression passed, and T463 now specifies how to report both kinds of folders. The ordinary check passed outside the sandbox with the process locale set to C and PW_TESTDATA set. The tested state matched the row above and stayed unchanged. Test inventory verified: 3,636 passed, 135 ignored, 0 failed and no clippy code warnings. The local Done commit awaits owner authorization to stage after the approval review blocked the index changes. |
+| 2026-12-06 | Done | The owner authorized staging and the local commit. The tested state still matches the approved run. ADR 0030 records the full re-read decision, and T463 is Open with the follow-up for the folder notice. |

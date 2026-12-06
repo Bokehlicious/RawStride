@@ -1,4 +1,4 @@
-# T463. Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) — Blocked: waits for T462
+# T463. Catalog: the index that reads and writes, with pause and stop (ADR 0030 K3d) — Open
 
 - **Why:** ADR 0030 §3.4 and §5.3: the first index and the change check read every new or changed
   image of the catalog folders and write it to the catalog (K-Q29, K-Q32), at low priority with
@@ -104,7 +104,9 @@
      1. `root_dir = folder_on_letter(letter, path)`; not a directory: `RootNotFound`, and nothing
         of the root is marked (K-Q36; Locate Folder is K6's).
      2. `catalog_scan::list_root` (T462); an error other than `Interrupted`: `ListingFailed`;
-        `unreadable_folders` not empty: `UnreadableFolders`.
+        combine `unreadable_folders` and `invalid_name_folders` for the `UnreadableFolders`
+        notice when either is nonempty. Only `unreadable_folders` contains stored paths used
+        by the plan to protect catalog entries from being marked Missing.
      3. A `Reader::open(catalog_path)` (readers need no lock, T455) and `stamps(volume_key, path)`
         (T460); `catalog_scan::plan(…, is_fat(volume_key), full)`; the reader is dropped. (A batch
         still in the writer's queue is not seen; its images may be read again. Harmless.)
@@ -233,3 +235,4 @@
 | 2026-12-06 | Blocked | Added (ADR 0030 K3, K-Q29–K-Q42 decided by the owner 2026-12-06) |
 | 2026-12-06 | Blocked | Cold read (with T465's): rewritten. A failure of the whole read (ExifTool, the worker, a 120 s timeout, stop) is told from one image's and marks nothing unreadable; a work queue per disk takes catalog folders and, for T465, an import's files (`add_files`, moved here from T465); a live-thread count keeps two disks after a `stop`; the pause flag lives as long as the index; notices on their own channel; `disks` a list; `headline`, `city`, `country`, `location` and the order of other languages mapped; the camera stored as the folder tab's filter value, with the serial number; the stat check uses T462's `stamp_file` and stays on the UI thread (why said); the caller polls the catalog first; a refused write stops the run; tests Windows-only with a drive letter, batch sizes kept under `cfg(test)`, tests 5, 16, 17, 18 added |
 | 2026-12-06 | Blocked | Chain review: after an outer read error with the disk present the chunk is read one image at a time, so one bad file is marked unreadable instead of stopping the disk at every run (two outer errors in a row: the tool failed); a root forgotten and started again is read (item ids); the pause wait checks the stop flag; an import's files wait for Resume; `WorkerReads::start` and `new` named and tested (11b); a third ExifTool for at most one chunk after a stop accepted, for `known-limits.md` at Done; test 18 made exact |
+| 2026-12-06 | Open | T462 is Done. The folder notice takes both the unreadable folder paths and the display names of folders with invalid UTF-8. |
