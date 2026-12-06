@@ -281,6 +281,7 @@ disk's spelling is looked up without Windows' trimming of such names (T459).
 | K-Q40 | The schema change | K-Q30, K-Q31 and K-Q36 need new columns: schema version 2, migrated as K-Q18 says. No catalog holds images yet, so nothing is read again. The same change takes up `known-limits.md` "The catalog's folders": the page Catalog's list is greyed while a roots error is shown |
 | K-Q41 | What the owner sees of the catalog before K5 | The page Catalog shows per catalog folder the number of images, of Missing images, and of images that could not be read |
 | K-Q42 | K3's hand check | (1) A small folder (a copy) added and read: progress in the status line and the Tasks list, the page Catalog's counts right; (2) Pause and Resume; (3) RawStride closed during the read and started again: it goes on where it stopped; (4) a rating changed in another program, only in the sidecar: Update Catalog finds it; (5) a file deleted and one renamed outside RawStride: Missing, and Missing plus a new image; (6) a USB disk removed during the read: a message, no image Missing; (7) an import into a catalog folder; (8) the whole archive read: the time noted, and a folder tab as quick as usual while it runs |
+| K-Q43 | A folder tab slowed by the index on the same disk (owner's hand check point 8, 2026-12-06: with the index reading G:, the loupe in a folder on G: showed "Preparing RAW …" for long; with the index paused, or in a folder on E: while G: was read, as quick as usual. ExifTool's process has no low disk priority, K-Q33) | **The index gives way on the window's disk** (owner, 2026-12-06): while the shown folder tab's folder is on a disk the index reads, and the window is working there (the loupe or the preview is preparing an image, a visible thumbnail is waiting, or a key, click or scroll in the window), the index starts no new read on that disk. It goes on by itself when none of these has held for 5 s. A read already sent (at most one chunk of 20 images) is finished first. Other disks are read on; Pause, Resume, the counts and the status line are unchanged, and no text is added. Only the window that holds the catalog (K-Q26) counts |
 
 2026-12-06 (owner, T462): a full re-read queues every listed image, including an unchanged image
 previously marked Missing. Its catalog upsert clears Missing. The check for absent images is the
@@ -295,6 +296,9 @@ sees is K-Q34–K-Q36 and K-Q41. The names (K-Q39) are added to the glossary wit
 RawStride's own index threads (the listing and the fast Exif read). ExifTool, a separate process,
 gets a lower processor priority only: Windows documents no way to give another process a low disk
 priority. Hand check point 8 shows whether a folder tab stays quick while the index runs.
+
+2026-12-06 (owner, hand check point 8): it did not on the same HDD; K-Q43 decides that the index
+gives way on the window's disk (T466).
 
 2026-12-06 (owner, T461 review): the catalog initially reads legacy metadata with the default
 fallback encoding (Windows-1252). Applying the user's fallback encoding to the catalog and
