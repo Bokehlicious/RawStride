@@ -190,8 +190,8 @@ Skeleton (leave out the fields that do not apply):
   review of the diff (`/code-review` or a fresh review agent) before the owner is asked to approve.
   Its findings and what was done with them go in the log's review row.
 - **Leftovers:** before a task is set Done, everything its log calls left, not covered, noted or not
-  changed gets a home: a new task; a step's row or notes in `plans/` (something a planned step must
-  take up); `known-limits.md`, under its area (accepted, a task only if seen in use); `backlog.md`
+  changed gets a home: a new task; the section "Taken up when a step is written" in `plans/`
+  (something a planned step must take up; owner, 2026-12-07); `known-limits.md`, under its area (accepted, a task only if seen in use); `backlog.md`
   (needs the owner's decision, an ADR or a dependency); or a line in `docs/test-inventory.md`. The
   Done row says where. A done task's log is not read again, so nothing may live only there.
 - **When it is Done and committed:** `git mv` the file to `done/`, move its row to `done/README.md`.
@@ -211,6 +211,12 @@ Skeleton (leave out the fields that do not apply):
 - **Hand check:** a step's row in `plans/` says "done" only after the owner's hand check (ADR 0017
   §7); until then "awaiting the owner's hand check". A fix found in the hand check is a log row in
   the task it belongs to.
+- **A step's row stays short** (owner, 2026-12-07): it holds the order, the ADR, the step, the task
+  chain, one short status and short "Content" and "Can start" cells. While the step runs, the
+  status is written over, not added to. When the step is done, the status becomes for example
+  `done, hand-checked by the owner 2026-12-08 (K-Q52–K-Q68, ADR 0030 §5.5)`. Cold reads, hand-check
+  points, backlog sorts and measurements go in the task logs, owner decisions in the ADR (`AGENTS.md` §6),
+  leftovers where "Leftovers" above says; none of them in the row.
 - **The backlog is sorted after each hand check** (owner, 2026-11-17, changed 2026-11-21): go through
   with the owner the items that step's tasks added to `known-limits.md` and `backlog.md`, and
   anything the hand check found: each becomes a task, stays, or is removed. A removed or finished
