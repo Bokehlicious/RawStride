@@ -342,6 +342,14 @@ sees is K-Q49 and K-Q51.
 file deleted outside RawStride in an open folder inside a catalog folder raises the number of
 Missing images without Update Catalog.
 
+2026-12-07 (owner, after the chain review of T467–T469), two additions to K-Q49: (1) the reads
+after a write, and a folder's change check, go before the change-check work waiting on the same
+disk, and a change check being read takes them between its chunks of at most 20 images, so a
+write is not kept waiting behind a first index that takes hours; (2) an image that cannot be read
+in such a quiet read is reported in the Tasks list's sum only while a change check is counted
+there; otherwise it is only counted on the page Catalog (K-Q41), so each rating of such an image
+does not add a line.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
