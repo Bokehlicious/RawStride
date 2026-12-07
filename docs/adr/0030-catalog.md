@@ -350,6 +350,14 @@ in such a quiet read is reported in the Tasks list's sum only while a change che
 there; otherwise it is only counted on the page Catalog (K-Q41), so each rating of such an image
 does not add a line.
 
+2026-12-07 (owner, K4's hand check): K-Q51's points (2) and (3) cannot be done as written, since
+RawStride's own moves (Move to Picked, the reject move, Undo Move) go to subfolders of the same
+catalog folder; a move made in File Explorer is seen as a Missing image and a new one, as K-Q48
+says. They were checked instead as: an image moved with Move to Picked and then with Undo Move
+keeps the page Catalog's counts and adds no Missing image. Moves into, out of and between catalog
+folders are covered by T468's tests. Points (1) and the note above (a file deleted in File
+Explorer raises the number of Missing images) OK. K4 is done.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
