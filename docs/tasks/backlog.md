@@ -102,7 +102,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   with K5's questions: where the columns are shown (a panel above the contact sheet or the
   "Filter…" window); which fields get a column, and whether the user picks them; whether the
   columns and the window's rows are one filter; how picks change the other columns' counts; the
-  date tree.
+  date tree. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q61): taken up after the owner has used the
+  catalog for a while, as K6 and K7, and these questions are settled then.
 - **Rotate items in the right-click menu** (cold reads of T235–T237, 2026-11-20): ADR 0024 names
   only the Image menu, and the right-click menu's items and order are ADR 0019's (E-Q17). Needs an
   ADR addition if the owner wants them.
@@ -129,8 +130,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   the owner the same day: knowing that an image is cropped does not help.
 - **Search for images with an export, yes or no** (owner, 2026-12-04): once the catalog (ADR 0030)
   is in place, a search condition that lists only the images that already have an export, or only
-  those that have none. To take up with the questions on the catalog's search and smart
-  collections.
+  those that have none. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q62): the catalog does not know
+  whether an image has an export; taken up with smart collections.
 
 ## Technical work
 
