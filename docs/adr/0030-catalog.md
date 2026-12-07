@@ -319,6 +319,29 @@ handling a re-read of existing rows when that setting changes are follow-up work
 120 s, its ExifTool process is ended at once, so no third process outlives a stopped disk
 (K-Q33, K-Q34). `rawstride-metadata`'s low-priority worker gives the index a way to end it.
 
+### 5.4 K4's questions (decided by the owner, 2026-12-07: every proposal approved)
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q44 | How the catalog follows RawStride's own write | When the write has answered with success, the written file is handed to the index, which reads it again, as an import's files are (T465). The catalog takes only values read from the file, never the value the user typed, so it never runs ahead of the file (§3.4). K-Q37's comparison of size and mtime still holds before each record is written |
+| K-Q45 | Which writes | Every metadata write that answers through the metadata cache's written list: a rating, a label, a turn, a capture time, a save in the metadata window, a template and Apply to All Marked; and a move, a move back and a delete. A failed write hands nothing over. An import has its own way (K-Q38, T465). ADR 0021's rename and copy call the same hook when they are built (§8) |
+| K-Q46 | A move and a move back | The image's row at its old place is removed, and its new place is read if it lies in a catalog folder. A move out of every catalog folder only removes the row. (Moving the row without reading the image again is not done: it would need a change of its own in the catalog.) |
+| K-Q47 | A delete (to the Recycle Bin) | The image's row is removed, not marked Missing. A file restored from the Recycle Bin outside RawStride is found as new at the next change check |
+| K-Q48 | The watcher of open folders (K-Q38) | When an open folder inside a catalog folder changes from outside, the change check runs for that folder alone, without its subfolders: new and changed files are read, files gone are marked Missing, and a file found again loses the mark. RawStride's own writes are not read twice: a file whose stamp already matches, or which waits to be read or is being read after its write, is left out |
+| K-Q49 | Priority, Pause and what the user sees | The reads after a write and a folder's change check follow the index's rules: low priority, they give way on the window's disk (K-Q43), and they wait while the index is paused. They are not counted in the status line or the Tasks list, so a rating does not make the catalog's progress flash by. A file that cannot be read is counted in K-Q35's sum |
+| K-Q50 | The catalog off, a second window, a file outside the catalog folders, closing | Nothing is done. The file's new mtime makes the next change check (at start or on Update Catalog) find it. Reads after a write still waiting when RawStride closes are lost the same way and taken up at the next start |
+| K-Q51 | K4's hand check | Before K5 there is no search, so most of it cannot be seen. (1) An image in a catalog folder deleted: the page Catalog's number of images falls; (2) an image moved between two catalog folders: the counts follow; (3) an image moved out of every catalog folder: the count falls. Ratings and texts are checked with K5's hand check, as K1's came with K2 (K-Q19) |
+
+Edge cases (`docs/tasks/reviewing.md` §6): one image and a batch take the same way (each answer
+hands its file over); the import is K-Q38's (T465); a file without a value is K-Q29's; a write
+that fails, for one image or within a batch, hands over only the images whose write succeeded
+(K-Q45); a value the user typed reaches the catalog only through the file (K-Q44); what the user
+sees is K-Q49 and K-Q51.
+
+2026-12-07 (writing K4's tasks): K-Q48 is seen at the hand check through the page Catalog too: a
+file deleted outside RawStride in an open folder inside a catalog folder raises the number of
+Missing images without Update Catalog.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
