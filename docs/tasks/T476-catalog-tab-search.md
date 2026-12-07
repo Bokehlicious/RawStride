@@ -30,7 +30,10 @@
      a `Reader` on the path (a failed open is the answer's error), calls `run_query`, drops the
      `Reader`, sends the answer and calls `wake`. No `Reader` is kept between requests: an open
      one makes `set_aside` fail (`set_aside_fails_with_an_open_reader`), so Start a New Catalog
-     would fail after a search, and the file would stay held while the catalog is off. A request sent while
+     would fail after a search, and the file would stay held while the catalog is off. Dropping it
+     also frees its page cache (each `Reader` has its own, up to 32 MiB), and its read transaction
+     lasts only one query, so it holds the WAL's checkpoint back only while that query runs and the
+     WAL does not keep growing between searches. A request sent while
      another runs replaces any request still waiting, so typing sends one query per pause, not per
      letter (T480 debounces the search box as a folder tab's). The thread ends when
      `CatalogQueries` is dropped (the sender closed). For the tests, a `#[cfg(test)]` constructor
@@ -70,3 +73,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T475 |
 | 2026-12-07 | Blocked | Cold read: the task was too big (ten files, a thread, the key map, the menu and the window) and is split: this task is the thread and the texts in the library; the command, key, menu and window are T480. Changed here: a wake-up as `FolderWatcher`'s; the run as a plain function over given drives (the thread tests do not depend on the machine's drives); a test gate so the replacement of waiting requests can be tested without a race; the answer names the tab by `CatalogSearch::id` (T475); the Tasks text given |
+| 2026-12-07 | Blocked | From the step plan's leftovers of K1 (chain review of T451–T454): point 3 states why no `Reader` is kept also for its 32 MiB page cache and the WAL, which a long-held read transaction would keep growing |

@@ -87,7 +87,9 @@
      - **the values:** each hit's `values` as point 2 gives them, not read per hit: the hit rows
        with their columns, then their texts from `image_values` over the same `hits`, merged by
        image id in Rust. A text's `text` (as written), not `normalized`, goes
-       into the values.
+       into the values. No image id leaves `Reader::query` (`Hit` has none): ids are not stable (no
+       `AUTOINCREMENT`; a rename or move is a remove and a new row), so they are used only inside
+       the one read transaction, which ends before `query` returns.
      - A query with no condition at all (no search word, no row, the star and label filter all
        and all) gives every image that is not left out; the shell does not ask for it (K-Q53).
   4. **`Reader::search`** keeps its behaviour and its tests, using the shared function.
@@ -135,3 +137,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T473 |
 | 2026-12-07 | Blocked | Cold read: every text, number, search and star/label translation found equal to the model. Changed: the test file fixed (`query_tests.rs`); non-finite numbers left out of the values; an unreadable image matching `IsNot`/`HasNo` stated as intended; the shared search condition with plain `?`; `NoLabel` alone without an empty `IN ()`; no blank label in the test data, the Rust side on records read back; ties within a folder by the normalised name as a folder tab; the `Type` extension expression given; a `WITH hits` CTE (the connection is read only) and a separate count statement; a test of `Hit.values`; a known limit (no file type for an unreadable image) |
+| 2026-12-07 | Blocked | From the step plan's leftovers of K1 (chain review of T451–T454): point 3 states that no image id leaves `Reader::query`, since ids are not stable; `Reader::search`'s condition as a shared SQL part was already point 3 |
