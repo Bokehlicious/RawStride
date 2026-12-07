@@ -87,12 +87,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T467](T467-catalog-after-write.md) | Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4a) | Blocked: waits for the chain review | Opus |
-| [T468](T468-catalog-folder-check.md) | Catalog: an open folder changed from outside is checked at once (ADR 0030 K4b) | Blocked: waits for T467 | Opus |
+| [T467](T467-catalog-quiet-work.md) | Catalog: the index's quiet work, for reads after a write (ADR 0030 K4a) | Blocked: waits for the owner's answer on the chain review | Opus |
+| [T468](T468-catalog-after-write.md) | Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4b) | Blocked: waits for T467 | Opus |
+| [T469](T469-catalog-folder-check.md) | Catalog: an open folder changed from outside is checked at once (ADR 0030 K4c) | Blocked: waits for T468 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T469 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T470 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
