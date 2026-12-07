@@ -39,7 +39,7 @@ contributor follows `CONTRIBUTING.md` and `AGENTS.md` §2's first point instead 
 - A document over about 20 kB is not read whole. Find the part needed first (`grep -n '^## '` for
   the headings, or a search for the term) and read only that range with offset and limit.
 - `docs/adr/0007-metadata-iptc.md` (~80 kB) is read one section at a time.
-- `docs/tasks/known-limits.md`, `docs/tasks/plans/adr-0018-0025-steps.md` (~57 kB) and
+- `docs/tasks/known-limits.md`, `docs/tasks/plans/adr-0018-0025-steps.md` (~33 kB) and
   `docs/tasks/backlog.md` are read by area or row: find the heading or the step first.
 - `docs/test-inventory.md` (~145 kB, lines over 1,000 characters) is never read whole: only the
   matching lines are searched, read with `cut -c` or an awk `substr` range, and changed by

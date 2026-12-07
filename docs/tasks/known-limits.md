@@ -171,8 +171,8 @@ menu by the owner's choice, ADR 0019 §2.9.)
 
 ## Rotating images
 
-(Chain review of T235–T237, 2026-11-20. The outside change of a written orientation is taken up
-with ADR 0026 F3, in `plans/adr-0018-0025-steps.md`.)
+(Chain review of T235–T237, 2026-11-20. The outside change of a written orientation was taken up
+with ADR 0026 F3, done 2026-11-21.)
 
 - *A group move does not wait for the partner's turn:* a move by X with "Move Rejected and Picked
   Images to Subfolders" waits only for the image's own pending writes (`main.rs`, `send_moves`),
@@ -186,8 +186,8 @@ with ADR 0026 F3, in `plans/adr-0018-0025-steps.md`.)
 
 ## Reload Folder (ADR 0026 F1)
 
-(T240–T242, 2026-11-21. The F1 leftovers that ADR 0026 F3 must take up are in
-`plans/adr-0018-0025-steps.md`.)
+(T240–T242, 2026-11-21. The F1 leftovers for ADR 0026 F3 were taken up with F3, done
+2026-11-21.)
 
 - *A read in flight at a reload is still taken* (review of T241): the inspector's, the Exif
   summary's and the histogram's read in flight stays in flight at "Reload Folder", and its answer
@@ -572,7 +572,8 @@ only if it is seen in use.)
 
 ## The catalog's folders (ADR 0030 K2)
 
-(T458's independent review, 2026-12-06.)
+(T458's independent review, 2026-12-06; every item kept at the backlog sort after K2, owner,
+2026-12-06.)
 
 - *A roots read error in `Off` leaves an editable, empty list:* when the catalog is off and its
   file cannot be read (only an older schema, and none exists yet), the page Catalog shows the
@@ -636,7 +637,7 @@ only if it is seen in use.)
 
 ## The catalog following RawStride's writes (ADR 0030 K4)
 
-(T468's review, 2026-12-07.)
+(T468's review, 2026-12-07; every item kept at the backlog sort after K4, owner, 2026-12-07.)
 
 - *A move that failed halfway:* files left at the new place are not known (the answer's error is a
   text), so the catalog keeps the old rows and lacks the new ones until the next change check

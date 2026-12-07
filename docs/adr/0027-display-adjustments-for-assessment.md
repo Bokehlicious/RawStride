@@ -1137,6 +1137,12 @@ before ADR 0030 K1.
   when the other worker is busy, or when the statistics are already made (the mode switched on).
   What it adds is measured with `latency.ps1` at the hand check (W11-Q7).
 
+**W11's hand check (owner, 2026-12-05):** points 1, 3, 5 and 6 passed. Point 2 (a RAW without a
+usable embedded JPEG) was not checked, since the owner has no such file, and is **counted as done
+by the owner**. Point 4's DNG write error is older than W11 (seen with the mode off too; T450).
+Point 7 (`latency.ps1`): the clipping marks come after the image with the mode on, as in every
+mode; accepted by the owner as decided (T449, ADR 0017 U7b-Q8). W11 is done (T446, T447).
+
 ## 5. Steps
 
 Each step ends with tests (GR11), the owner's hand check and, where an image is shown,
