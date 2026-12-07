@@ -54,7 +54,7 @@
      `Reader` is open and the uncounted run's results are dropped (so the reader's page cache is
      not counted); the second value with the last run's `Hits` dropped and its `Tabs` still held.
      The difference printed in bytes and MB.
-  5. **The limits** (`docs/tasks/reviewing.md` §7, item 1), printed last, each ending `over the
+  5. **The limits** (`docs/tasks/reviewing.md` §6, "Limits and interface tests"), printed last, each ending `over the
      limit` or `within the limit`: the median sum of point 3 compared with `> 1.000` s; the memory
      difference of point 4 with `> 300 * 1024 * 1024` bytes; and, for the owner's information
      only, the migration time of point 2, printed as how long the window is held at the first

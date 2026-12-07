@@ -98,7 +98,7 @@
 - **Tests to add** (`main.rs`, `#[cfg(windows)]`, a `Loupe` with a catalog as the K3 and K4 tests
   build one, skipped with a message when the test's drive has no volume key; three made-up images
   stored through the writer in a catalog folder of real files; each test through the command, the
-  key or the search box, not the inner function, `docs/tasks/reviewing.md` §7 item 4; the search
+  key or the search box, not the inner function, `docs/tasks/reviewing.md` §6, "Limits and interface tests"; the search
   text typed into the box through `draw_frame` and the delay, the sort through `Command::Sort`
   by `run_command`): (1) the command is greyed while the catalog is off; (2) Search the Catalog
   from a folder tab whose search text is a word of one image opens an active catalog tab that,

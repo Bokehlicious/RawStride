@@ -60,7 +60,7 @@
      where plain equality is used today.
 - **Tests to add** (`main.rs`, `#[cfg(windows)]`, the catalog `Loupe` of T480's tests; the images
   real files in two catalog folders, as the K4 tests make them; each through the key, the menu or
-  the click, `docs/tasks/reviewing.md` §7 item 4):
+  the click, `docs/tasks/reviewing.md` §6, "Limits and interface tests"):
   - a rating key under the star filter "3 or more" on a 3-star image drops it from the list; after
     the write's answer (waited for before the tab is left), the tab, left and made active again,
     shows the new rating (its `known` value); a second catalog tab listing the same image shows
@@ -97,4 +97,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Split from T477 at its cold read (2026-12-07): the moves, deletes, writes and batches. From that cold read: `delete_images`, `delete_tab_active` and `delete_prepared` named (enabling the command alone did nothing); the follow-up in `deletes_done` (not `follow_deletes`), whose `result.files` already holds a part-way delete's files; `moved.to` for a move back; `active_reordered()` when the active tab lost files; the capture-time window and Compare find their tab by `CatalogSearch::id` too; `note_written` only for the active tab. Waits for T477 |
 | 2026-12-07 | Blocked | Cold read: `WriteAnswer` has no write kind, so every succeeded write; `note_written` for every catalog tab listing the path when the write's path is in the active tab (folder or catalog), not only the active catalog tab; a query answered after a move or delete made a known limit; the delete tab's id field beside `delete_folder`, cleared in `delete_idle`; `follow_compare` named; `capture_read_arrived` set; `ratings_ready` / `rating_of` passed as `replace_tab_files` does; tests added for `moved.to`, a second catalog tab's rating, the capture window and Compare after a close, the grid's cells; Delete Rejected tested through the menu; Model reason names its rule |
-| 2026-12-07 | Blocked | Before Open, the reviewer answers the write chain's check question (`reviewing.md` §7, prolonged to K5 by the owner 2026-12-07) here: what reads the file again after a move, delete or write; images of a tab not shown; the batch's cost in the worker's queue and its limit |
+| 2026-12-07 | Blocked | Before Open, the reviewer answers the write chain's check question (`reviewing.md` §12 "On Trial", prolonged to K5 by the owner 2026-12-07) here: what reads the file again after a move, delete or write; images of a tab not shown; the batch's cost in the worker's queue and its limit |

@@ -41,7 +41,7 @@
      hold the window and the cache would grow without limit), and `update_hidden_exports` stays
      as it is (it returns early without a folder), so exports show beside their originals.
 - **Tests to add** (`main.rs`, `#[cfg(windows)]`, the catalog `Loupe` of T480's tests; each through
-  the click or the menu, `docs/tasks/reviewing.md` §7 item 4):
+  the click or the menu, `docs/tasks/reviewing.md` §6, "Limits and interface tests"):
   - a catalog tab over two folders with the same name in different parents: the cells' folder
     labels differ (from `CatalogSearch::labels`) and a folder tab's cell has one label row;
   - the inspector's `Folder` row is the whole path, in the grid and in the preview, also before
