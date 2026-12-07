@@ -252,14 +252,9 @@ code leaves them alone.
 - [#4](https://github.com/Bokehlicious/RawStride/issues/4): a new program icon; changing it is
   replacing `crates/rawstride/assets/rawstride.ico` and `rawstride-128.png`, no code change (T226
   brought back the old Tauri app's icon from M1).
-- [#12](https://github.com/Bokehlicious/RawStride/issues/12): unchecked indexing in
-  `rawstride-raw`'s `jpeg.rs` (`neutralize_orientation`) and `tiff.rs` (`read_ifd`, `ascii`, the
-  Panasonic values); each guarded by an earlier check, none known to panic (2026-12-05).
 - [#13](https://github.com/Bokehlicious/RawStride/issues/13): the same in `rawstride-ingest`
   (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata` (`lib.rs`); `editor.rs`'s
   `const` block is left as it is (2026-12-05).
-- **Next issue when a slot opens:** `rawstride-metadata`: keep folder values for every image that
-  shares an XMP sidecar (T461 review, 2026-12-06). `IMG_1.NEF` and `IMG_1.ARW` both read
-  `IMG_1.xmp`. A batch maps the sidecar to only one image, so the other loses its rating and
-  corrected capture time. Give both paths the sidecar values from one read. Cover both input
-  orders with synthetic RAW stand-ins and a sidecar holding a rating and capture time.
+- [#15](https://github.com/Bokehlicious/RawStride/issues/15): `rawstride-metadata`'s
+  `read_folder_values` gives a sidecar's values to only one of the images that share it
+  (`IMG_1.NEF` and `IMG_1.ARW` with `IMG_1.xmp`); found at T461's review, published 2026-12-07.

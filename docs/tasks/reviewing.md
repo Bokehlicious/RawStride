@@ -129,6 +129,10 @@ the next step in `plans/`, mainly `adr-0018-0025-steps.md`, and what was done in
     read or a chain review rather than an implementation.
   - A Sonnet task that needs files outside its list, or where `check.ps1` fails twice on the same
     thing, is moved to Opus and the log says so.
+- **Limits and interface tests** (owner, 2026-12-07, after T435, T436 and T445): a task that
+  compares numbers with a limit says how exact the comparison is, for example a tolerance and its
+  value. A test of behaviour in the interface goes through the key, the menu or the drawing, not
+  by calling the inner function.
 - **Chains:** a split step is written as a chain at once, the later tasks "Blocked: waits for T<nnn>"
   until the one before is Done. The step's row in `plans/` names the whole chain. Writing the last
   task's file first finds gaps before code is written.
@@ -159,7 +163,8 @@ Skeleton (leave out the fields that do not apply):
 - **A cold read before Open** (owner, 2026-11-15): a fresh agent, with none of the reviewer's
   history, reads only `AGENTS.md`, `README.md` and the task's file and answers: can the task be done
   with only the named files and points; what is missing, unclear or contradicts the code; which other
-  files would have to change. It changes nothing. The reviewer fixes the task's text (or asks the
+  files would have to change; and how the user reaches each new command and text in every view
+  where it should work, checked against the code (owner, 2026-12-07). It changes nothing. The reviewer fixes the task's text (or asks the
   owner) and notes it in the log ("Cold read: …", what was changed).
 - **A review of the whole chain** (owner, 2026-11-17): a chain whose tasks work together across
   layers or in time (the metadata worker and the shell, moving or deleting files, the safe write,
@@ -237,22 +242,11 @@ New ways of working are tried on one task or chain before they become a rule in 
   writes to the user's files, the reviewer answers in the chain's first task, at its chain review:
   (1) after the write, which views, caches and kept values must read the file again, and which do;
   (2) what happens to images of a tab that is not shown; (3) how much the write adds to a worker's
-  queue, and where its limit is. Tried on the next chain that writes to the user's files. Judged when
-  that chain is done: if the question found something that would otherwise have come up only at the
-  review, it moves to §6 as a rule; otherwise it is struck from here.
-
-- **Returns after review** (owner, 2026-12-05, after T435 and T436). Tried on the next chain that
-  has a numeric limit or a new command; T437 tries items 1 and 2. Judged when that chain is done:
-  an item that prevented a return, or would have, moves to §2 or §6 as a rule; otherwise it is
-  struck from here.
-  1. A task that compares numbers with a limit says how exact the comparison is, for example a
-     tolerance and its value.
-  2. A review finding keeps the independent review's example word for word. Before the task is sent
-     back, the reviewer looks for the same fault in sibling places and lists them all at once.
-  3. The cold read answers how the user reaches each new command and text in every view where it
-     should work, checked against the code.
-  4. A test of behaviour in the interface goes through the key, the menu or the drawing, not by
-     calling the inner function.
+  queue, and where its limit is. Tried on ADR 0032 H1 (T425–T430), where all three answers were
+  "unchanged", but H1 changed no behaviour; prolonged to ADR 0030 K5 (owner, 2026-12-07): the
+  reviewer answers it in T481's log before T481 is set Open. Judged when K5 is done: if the
+  question found something that would otherwise have come up only at the review, it moves to §6
+  as a rule; otherwise it is struck from here.
 
 - **Issues for outside contributors** (owner, 2026-12-05, after pull requests #7, #8 and #11).
   Tried on the reviews from now on. Judged when ten more issues have been opened this way, or on
