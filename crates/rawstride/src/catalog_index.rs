@@ -227,23 +227,64 @@ type ItemId = Arc<ItemState>;
 struct ItemState {
     forgotten: AtomicBool,
     remaining: Mutex<u64>,
+    quiet: bool,
+    counted: Mutex<Weak<CountedWork>>,
 }
 
 #[derive(Default)]
 struct Counts {
     done: u64,
     total: u64,
+    active: HashMap<String, Vec<(ItemId, IndexRoot)>>,
+}
+
+// The item, its deferred marks and all of its outstanding batches share this
+// lifetime. Notices and unreadable results only keep the item identity.
+struct CountedWork {
+    counts: Arc<Mutex<Counts>>,
+    paused: Arc<AtomicBool>,
+    volume: String,
+    id: ItemId,
+}
+
+impl CountedWork {
+    fn finish(&self) {
+        let mut counts = lock(&self.counts);
+        if let Some(items) = counts.active.get_mut(&self.volume) {
+            items.retain(|(id, _)| !Arc::ptr_eq(id, &self.id));
+            if items.is_empty() {
+                counts.active.remove(&self.volume);
+            }
+        }
+        if counts.active.is_empty() {
+            self.paused.store(false, Relaxed);
+        }
+    }
+}
+
+impl Drop for CountedWork {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 struct Item {
     id: ItemId,
     root: IndexRoot,
     work: Work,
+    counted: Option<Arc<CountedWork>>,
 }
 
 enum Work {
     Root { full: bool },
-    Files(Vec<(String, PathBuf)>),
+    Files(FileInputs),
+}
+
+type FileInput = (String, PathBuf);
+
+enum FileInputs {
+    Imported(Vec<FileInput>),
+    Written(HashSet<FileInput>),
 }
 
 fn import_path(root: &IndexRoot, folder: &str, source: &Path) -> Option<PathBuf> {
@@ -272,6 +313,15 @@ struct Queue {
     active_root: Option<String>,
     active_files: HashSet<PathBuf>,
     chunk: HashSet<PathBuf>,
+}
+
+impl Queue {
+    fn clear_active(&mut self) {
+        self.active_path = None;
+        self.active_root = None;
+        self.active_files.clear();
+        self.chunk.clear();
+    }
 }
 
 struct Disk {
@@ -333,6 +383,7 @@ struct DeferredMarks {
     id: ItemId,
     root: IndexRoot,
     marks: Vec<Mark>,
+    _counted: Option<Arc<CountedWork>>,
 }
 
 struct PendingBatch {
@@ -340,25 +391,65 @@ struct PendingBatch {
     root: IndexRoot,
     gone: Arc<AtomicBool>,
     batch: Batch,
+    flights: Vec<InFlight>,
+    counted: Option<Arc<CountedWork>>,
+}
+
+type FlightKey = (String, PathBuf);
+type FlightTable = Mutex<HashMap<FlightKey, Vec<(ListedImage, ItemId)>>>;
+
+struct InFlight {
+    table: Arc<FlightTable>,
+    key: FlightKey,
+    id: ItemId,
+}
+
+impl InFlight {
+    fn new(table: &Arc<FlightTable>, key: FlightKey, stamp: ListedImage, id: &ItemId) -> Self {
+        lock(table)
+            .entry(key.clone())
+            .or_default()
+            .push((stamp, id.clone()));
+        Self {
+            table: table.clone(),
+            key,
+            id: id.clone(),
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        let mut table = lock(&self.table);
+        if let Some(entries) = table.get_mut(&self.key) {
+            entries.retain(|(_, id)| !Arc::ptr_eq(id, &self.id));
+            if entries.is_empty() {
+                table.remove(&self.key);
+            }
+        }
+    }
 }
 
 fn can_write(
+    id: &ItemId,
     root: &IndexRoot,
-    volume_check: &VolumeCheck,
+    shared: &Shared,
     gone: &AtomicBool,
     notices: &mut Vec<IndexNotice>,
 ) -> bool {
     if gone.load(Relaxed) {
         return false;
     }
-    if !volume_check(root) {
-        if !gone.swap(true, Relaxed) {
-            notices.push(IndexNotice::DiskGone { root: root.clone() });
+    if !(shared.volume_check)(root) {
+        if let Some((_, notice)) = shared.disk_loss(gone, id, root) {
+            notices.push(notice);
         }
         return false;
     }
     if local_dir(&folder_on_letter(root.letter, &root.path)).is_err() {
-        notices.push(IndexNotice::RootNotFound { root: root.clone() });
+        if !id.quiet {
+            notices.push(IndexNotice::RootNotFound { root: root.clone() });
+        }
         return false;
     }
     true
@@ -373,14 +464,78 @@ struct Shared {
     stop: AtomicBool,
     paused: Arc<AtomicBool>,
     yielding: Arc<Mutex<HashMap<char, Instant>>>,
-    counts: Mutex<Counts>,
+    counts: Arc<Mutex<Counts>>,
+    flights: Arc<FlightTable>,
     volume_check: Arc<VolumeCheck>,
     notices: Sender<Message>,
     batches: SyncSender<PendingBatch>,
 }
 
 impl Shared {
+    fn counting(&self) -> bool {
+        !lock(&self.counts).active.is_empty()
+    }
+
+    fn count(&self, id: &ItemId, root: &IndexRoot) -> Option<Arc<CountedWork>> {
+        if id.quiet {
+            return None;
+        }
+        let mut counts = lock(&self.counts);
+        if counts.active.is_empty() {
+            counts.done = 0;
+            counts.total = 0;
+        }
+        counts
+            .active
+            .entry(root.volume_key.clone())
+            .or_default()
+            .push((id.clone(), root.clone()));
+        let counted = Arc::new(CountedWork {
+            counts: self.counts.clone(),
+            paused: self.paused.clone(),
+            volume: root.volume_key.clone(),
+            id: id.clone(),
+        });
+        *lock(&id.counted) = Arc::downgrade(&counted);
+        Some(counted)
+    }
+
+    fn disk_loss(
+        &self,
+        gone: &AtomicBool,
+        id: &ItemId,
+        root: &IndexRoot,
+    ) -> Option<(ItemId, IndexNotice)> {
+        if gone.swap(true, Relaxed) {
+            return None;
+        }
+        let (id, root) = if id.quiet {
+            lock(&self.counts)
+                .active
+                .get(&root.volume_key)?
+                .iter()
+                .find(|(id, _)| !id.forgotten.load(Relaxed))?
+                .clone()
+        } else {
+            (id.clone(), root.clone())
+        };
+        Some((id, IndexNotice::DiskGone { root }))
+    }
+
+    fn in_flight(&self, root: &IndexRoot, path: &Path, stamp: &ListedImage) -> bool {
+        lock(&self.flights)
+            .get(&(root.volume_key.clone(), path.to_owned()))
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|(old, id)| old == stamp && !id.forgotten.load(Relaxed))
+            })
+    }
+
     fn add(&self, id: &ItemState, amount: u64) {
+        if id.quiet {
+            return;
+        }
         let mut remaining = lock(&id.remaining);
         if !id.forgotten.load(Relaxed) {
             *remaining += amount;
@@ -389,6 +544,9 @@ impl Shared {
     }
 
     fn read(&self, id: &ItemState, amount: u64) {
+        if id.quiet {
+            return;
+        }
         let mut remaining = lock(&id.remaining);
         let amount = amount.min(*remaining);
         *remaining -= amount;
@@ -400,10 +558,21 @@ impl Shared {
         if forget {
             id.forgotten.store(true, Relaxed);
         }
-        lock(&self.counts).total -= std::mem::take(&mut *remaining);
+        if !id.quiet {
+            lock(&self.counts).total -= std::mem::take(&mut *remaining);
+        }
+        if forget {
+            let counted = lock(&id.counted).upgrade();
+            if let Some(counted) = counted {
+                counted.finish();
+            }
+        }
     }
 
     fn subtract(&self, id: &ItemState, amount: u64) {
+        if id.quiet {
+            return;
+        }
         let mut remaining = lock(&id.remaining);
         let amount = amount.min(*remaining);
         *remaining -= amount;
@@ -411,7 +580,11 @@ impl Shared {
     }
 
     fn discard_queue(&self, queue: &Mutex<Queue>) {
-        let waiting = std::mem::take(&mut lock(queue).waiting);
+        let waiting = {
+            let mut queue = lock(queue);
+            queue.clear_active();
+            std::mem::take(&mut queue.waiting)
+        };
         for item in waiting {
             self.discard(&item.id, false);
         }
@@ -421,7 +594,8 @@ impl Shared {
 struct IndexWrite {
     id: ItemId,
     receipt: Receiver<()>,
-    images: Vec<(PathBuf, bool)>,
+    images: Vec<(InFlight, bool)>,
+    _counted: Option<Arc<CountedWork>>,
 }
 
 struct Run {
@@ -448,7 +622,8 @@ impl Run {
                 stop: AtomicBool::new(false),
                 paused,
                 yielding,
-                counts: Mutex::default(),
+                counts: Arc::default(),
+                flights: Arc::default(),
                 volume_check,
                 notices: notice_tx,
                 batches: batch_tx,
@@ -472,11 +647,14 @@ impl Run {
             if let Some(write) = self.writes.pop_front()
                 && result.is_ok()
             {
-                for (path, unreadable) in write.images {
+                for (flight, unreadable) in write.images {
+                    let path = &flight.key.1;
                     if unreadable {
-                        self.unreadable.insert(path, write.id.clone());
+                        if !write.id.quiet || self.shared.counting() {
+                            self.unreadable.insert(path.clone(), write.id.clone());
+                        }
                     } else {
-                        self.unreadable.remove(&path);
+                        self.unreadable.remove(path);
                     }
                 }
             }
@@ -484,6 +662,7 @@ impl Run {
     }
 
     fn enqueue(&mut self, root: IndexRoot, mut work: Work) {
+        let quiet = matches!(work, Work::Files(FileInputs::Written(_)));
         let disk = match self
             .disks
             .iter_mut()
@@ -513,10 +692,10 @@ impl Run {
                     return;
                 }
             }
-            Work::Files(files) => {
+            Work::Files(FileInputs::Imported(files)) => {
                 let mut inputs = HashSet::new();
                 for item in &queue.waiting {
-                    if let Work::Files(files) = &item.work {
+                    if let Work::Files(FileInputs::Imported(files)) = &item.work {
                         inputs.extend(
                             files
                                 .iter()
@@ -544,9 +723,28 @@ impl Run {
                     return;
                 }
             }
+            Work::Files(FileInputs::Written(files)) => {
+                files.retain(|(folder, _)| lies_under(folder, &root.path));
+                if files.is_empty() {
+                    return;
+                }
+                for item in queue.waiting.iter_mut().take_while(|item| item.id.quiet) {
+                    if item.root.path == root.path
+                        && item.root.letter == root.letter
+                        && let Work::Files(FileInputs::Written(waiting)) = &mut item.work
+                    {
+                        waiting.extend(std::mem::take(files));
+                        return;
+                    }
+                }
+            }
         }
-        let id = Arc::new(ItemState::default());
-        if let Work::Files(files) = &work {
+        let id = Arc::new(ItemState {
+            quiet,
+            ..ItemState::default()
+        });
+        let counted = self.shared.count(&id, &root);
+        if let Work::Files(FileInputs::Imported(files)) = &work {
             self.shared.add(&id, files.len() as u64);
         }
         let items = self
@@ -555,7 +753,22 @@ impl Run {
             .or_default();
         items.retain(|id| id.strong_count() != 0);
         items.push(Arc::downgrade(&id));
-        queue.waiting.push_back(Item { id, root, work });
+        let item = Item {
+            id,
+            root,
+            work,
+            counted,
+        };
+        if quiet {
+            let position = queue
+                .waiting
+                .iter()
+                .take_while(|item| item.id.quiet)
+                .count();
+            queue.waiting.insert(position, item);
+        } else {
+            queue.waiting.push_back(item);
+        }
     }
 }
 
@@ -567,6 +780,7 @@ pub struct CatalogIndex {
     paused: Arc<AtomicBool>,
     yielding: Arc<Mutex<HashMap<char, Instant>>>,
     live: Arc<Mutex<HashSet<String>>>,
+    forgotten: HashSet<(String, String)>,
     run: Option<Run>,
     #[cfg(test)]
     upsert_batches: Vec<usize>,
@@ -592,6 +806,7 @@ impl CatalogIndex {
             paused: Arc::default(),
             yielding: Arc::default(),
             live: Arc::default(),
+            forgotten: HashSet::new(),
             run: None,
             #[cfg(test)]
             upsert_batches: Vec::new(),
@@ -613,6 +828,8 @@ impl CatalogIndex {
             )
         });
         for root in roots {
+            self.forgotten
+                .remove(&(root.volume_key.clone(), root.path.clone()));
             run.enqueue(root, Work::Root { full });
         }
         start_disks(run, path, &self.reads, &self.live);
@@ -620,8 +837,26 @@ impl CatalogIndex {
 
     pub fn add_files(&mut self, root: IndexRoot, files: Vec<(String, PathBuf)>) {
         if !files.is_empty() {
-            self.enqueue(root, Work::Files(files));
+            self.enqueue(root, Work::Files(FileInputs::Imported(files)));
         }
+    }
+
+    /// Read files after RawStride has written them, without adding progress.
+    pub fn add_written(&mut self, root: IndexRoot, files: Vec<(String, PathBuf)>) {
+        if files.is_empty()
+            || self
+                .forgotten
+                .contains(&(root.volume_key.clone(), root.path.clone()))
+        {
+            return;
+        }
+        if !self.counting() {
+            self.resume();
+        }
+        self.enqueue(
+            root,
+            Work::Files(FileInputs::Written(files.into_iter().collect())),
+        );
     }
 
     fn enqueue(&mut self, root: IndexRoot, work: Work) {
@@ -643,9 +878,16 @@ impl CatalogIndex {
         self.run.is_some()
     }
 
+    pub fn counting(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.shared.counting())
+    }
+
     pub fn progress(&self) -> Option<IndexProgress> {
         let run = self.run.as_ref()?;
         let counts = lock(&run.shared.counts);
+        if counts.active.is_empty() {
+            return None;
+        }
         let live = lock(&self.live);
         Some(IndexProgress {
             done: counts.done,
@@ -653,7 +895,7 @@ impl CatalogIndex {
             disks: run
                 .started
                 .iter()
-                .filter(|(key, _)| live.contains(key))
+                .filter(|(key, _)| live.contains(key) && counts.active.contains_key(key))
                 .map(|(_, label)| label.clone())
                 .collect(),
             paused: self.paused(),
@@ -661,7 +903,12 @@ impl CatalogIndex {
     }
 
     pub fn pause(&mut self) {
-        self.paused.store(true, Relaxed);
+        if let Some(run) = &self.run {
+            let counts = lock(&run.shared.counts);
+            self.paused.store(!counts.active.is_empty(), Relaxed);
+        } else {
+            self.paused.store(true, Relaxed);
+        }
     }
 
     pub fn resume(&mut self) {
@@ -685,6 +932,8 @@ impl CatalogIndex {
     }
 
     pub fn stop(&mut self) {
+        // A stopped disk thread can still be unwinding while a new run starts.
+        self.paused = Arc::default();
         if let Some(run) = self.run.take() {
             run.shared.stop.store(true, Relaxed);
             for disk in run.disks {
@@ -694,8 +943,13 @@ impl CatalogIndex {
     }
 
     pub fn forget_root(&mut self, volume_key: &str, path: &str) {
+        let key = (volume_key.to_owned(), path.to_owned());
+        self.forgotten.insert(key.clone());
+        if !self.counting() {
+            self.resume();
+        }
         let Some(run) = &mut self.run else { return };
-        if let Some(ids) = run.items.remove(&(volume_key.to_owned(), path.to_owned())) {
+        if let Some(ids) = run.items.remove(&key) {
             for id in ids.into_iter().filter_map(|id| id.upgrade()) {
                 run.shared.discard(&id, true);
             }
@@ -747,6 +1001,8 @@ impl CatalogIndex {
                 root,
                 gone,
                 batch,
+                flights,
+                counted,
             }) = run.batches.try_recv()
             else {
                 if disks_finished && run.writes.is_empty() {
@@ -762,8 +1018,9 @@ impl CatalogIndex {
                 }
                 break;
             };
-            let volume_check = run.shared.volume_check.as_ref();
-            if id.forgotten.load(Relaxed) || !can_write(&root, volume_check, &gone, &mut notices) {
+            if id.forgotten.load(Relaxed)
+                || !can_write(&id, &root, &run.shared, &gone, &mut notices)
+            {
                 continue;
             }
             #[cfg(test)]
@@ -776,31 +1033,29 @@ impl CatalogIndex {
                     .collect::<Vec<_>>(),
                 Batch::Records(records) => records
                     .into_iter()
-                    .filter_map(|(path, stamp, record)| {
+                    .zip(flights)
+                    .filter_map(|((path, stamp, record), flight)| {
                         if local_stamp(&path, &stamp.folder).as_ref() != Some(&stamp) {
                             return None;
                         }
-                        images.push((path, record.unreadable));
+                        images.push((flight, record.unreadable));
                         Some(Change::Upsert(record))
                     })
                     .collect(),
             };
-            if changes.is_empty() || !can_write(&root, volume_check, &gone, &mut notices) {
+            if changes.is_empty() || !can_write(&id, &root, &run.shared, &gone, &mut notices) {
                 continue;
             }
             #[cfg(test)]
             let size = changes.len();
-            let result = if images.is_empty() {
-                catalog.write(changes)
-            } else {
-                catalog.write_with_receipt(changes).map(|receipt| {
-                    run.writes.push_back(IndexWrite {
-                        id,
-                        receipt,
-                        images,
-                    });
-                })
-            };
+            let result = catalog.write_with_receipt(changes).map(|receipt| {
+                run.writes.push_back(IndexWrite {
+                    id,
+                    receipt,
+                    images,
+                    _counted: counted,
+                });
+            });
             if let Err(error) = result {
                 notices.push(IndexNotice::WriteFailed(error));
                 self.stop();
@@ -861,11 +1116,16 @@ fn start_disks(
         if disk.active {
             continue;
         }
-        let Some((id, root)) = lock(&disk.queue)
-            .waiting
-            .front()
-            .map(|item| (item.id.clone(), item.root.clone()))
-        else {
+        let next = {
+            let queue = lock(&disk.queue);
+            queue
+                .waiting
+                .iter()
+                .find(|item| !item.id.quiet)
+                .or_else(|| queue.waiting.front())
+                .map(|item| (item.id.clone(), item.root.clone()))
+        };
+        let Some((id, root)) = next else {
             continue;
         };
         let Some(slot) = Slot::reserve(live, &disk.key) else {
@@ -889,11 +1149,13 @@ fn start_disks(
             });
         if let Err(error) = result {
             run.shared.discard_queue(&disk.queue);
-            let notice = IndexNotice::ReadsFailed {
-                root,
-                error: error.to_string(),
-            };
-            let _ = run.shared.notices.send(Message::Notice(id, notice));
+            if !id.quiet {
+                let notice = IndexNotice::ReadsFailed {
+                    root,
+                    error: error.to_string(),
+                };
+                let _ = run.shared.notices.send(Message::Notice(id, notice));
+            }
             let _ = run.shared.notices.send(Message::Ended(disk.key.clone()));
             disk.active = true;
         } else {
@@ -941,35 +1203,26 @@ impl DiskThread {
     fn run(&self) {
         let mut reader = None;
         // A later root can discover that the disk went away. Keep all mark observations
-        // until the disk's queue has drained successfully.
+        // until the disk's counted queue has drained successfully.
         let mut deferred = Vec::new();
-        let mut success = true;
-        while let Some(item) = self.next_item() {
-            if self.gone.load(Relaxed) {
-                success = false;
-            } else if self.ready(&item) {
-                success = self.process(&item, &mut reader, &mut deferred);
-            }
+        while let Some(item) = self.next_item(&mut deferred) {
+            let success = !self.gone.load(Relaxed)
+                && (!self.ready(&item) || self.process(&item, &mut reader, &mut deferred));
             self.shared.discard(&item.id, false);
-            if !success {
+            if !success || self.gone.load(Relaxed) {
                 self.shared.discard_queue(&self.queue);
                 break;
             }
         }
-        if success {
-            for marks in deferred {
-                self.flush_marks(marks);
-            }
-        }
-        let mut queue = lock(&self.queue);
-        queue.active_path = None;
-        queue.active_root = None;
-        queue.active_files.clear();
-        queue.chunk.clear();
     }
 
     fn flush_marks(&self, marks: DeferredMarks) {
-        let DeferredMarks { id, root, marks } = marks;
+        let DeferredMarks {
+            id,
+            root,
+            marks,
+            _counted,
+        } = marks;
         let mut marks = marks.into_iter();
         loop {
             let batch: Vec<_> = marks.by_ref().take(WRITE_BATCH).collect();
@@ -979,18 +1232,47 @@ impl DiskThread {
         }
     }
 
-    fn next_item(&self) -> Option<Item> {
+    fn next_item(&self, deferred: &mut Vec<DeferredMarks>) -> Option<Item> {
         let mut queue = lock(&self.queue);
-        queue.active_path = None;
-        queue.active_root = None;
-        queue.active_files.clear();
-        queue.chunk.clear();
+        queue.clear_active();
+        if !deferred.is_empty() && queue.waiting.iter().all(|item| item.id.quiet) {
+            drop(queue);
+            for marks in deferred.drain(..) {
+                self.flush_marks(marks);
+            }
+            queue = lock(&self.queue);
+        }
         let item = queue.waiting.pop_front()?;
         queue.active_path = Some(item.root.path.clone());
         if matches!(item.work, Work::Root { .. }) {
             queue.active_root = Some(item.root.path.clone());
         }
         Some(item)
+    }
+
+    fn waiting_quiet(&self) -> usize {
+        lock(&self.queue)
+            .waiting
+            .iter()
+            .take_while(|item| item.id.quiet)
+            .count()
+    }
+
+    fn read_waiting_quiet(&self, count: usize, reader: &mut Option<Box<dyn CatalogReads>>) {
+        // Limit this turn to the amount of work already waiting at the chunk boundary.
+        for _ in 0..count {
+            let item = {
+                let mut queue = lock(&self.queue);
+                queue.waiting.pop_front_if(|item| item.id.quiet)
+            };
+            let Some(item) = item else { break };
+            if self.ready(&item) {
+                self.process(&item, reader, &mut Vec::new());
+            }
+            if self.gone.load(Relaxed) || self.shared.stop.load(Relaxed) {
+                break;
+            }
+        }
     }
 
     fn publish_import_paths(&self, item: &Item, paths: HashSet<PathBuf>) {
@@ -1018,8 +1300,8 @@ impl DiskThread {
                 .waiting
                 .iter()
                 .filter_map(|waiting| match &waiting.work {
-                    Work::Files(files) => Some((waiting, files)),
-                    Work::Root { .. } => None,
+                    Work::Files(FileInputs::Imported(files)) => Some((waiting, files)),
+                    _ => None,
                 })
                 .flat_map(|(waiting, files)| {
                     files.iter().filter_map(|(folder, source)| {
@@ -1056,7 +1338,7 @@ impl DiskThread {
             return;
         }
         queue.waiting.retain_mut(|waiting| {
-            let (Work::Files(files), Some(duplicates)) =
+            let (Work::Files(FileInputs::Imported(files)), Some(duplicates)) =
                 (&mut waiting.work, duplicates.get(&Arc::as_ptr(&waiting.id)))
             else {
                 return true;
@@ -1091,6 +1373,9 @@ impl DiskThread {
     }
 
     fn notice(&self, item: &Item, notice: IndexNotice) {
+        if item.id.quiet {
+            return;
+        }
         let _ = self
             .shared
             .notices
@@ -1098,11 +1383,27 @@ impl DiskThread {
     }
 
     fn send(&self, id: &ItemId, root: &IndexRoot, batch: Batch) -> bool {
+        let flights = match &batch {
+            Batch::Marks(_) => Vec::new(),
+            Batch::Records(records) => records
+                .iter()
+                .map(|(path, stamp, _)| {
+                    InFlight::new(
+                        &self.shared.flights,
+                        (root.volume_key.clone(), path.clone()),
+                        stamp.clone(),
+                        id,
+                    )
+                })
+                .collect(),
+        };
         let mut message = PendingBatch {
             id: id.clone(),
             root: root.clone(),
             gone: self.gone.clone(),
             batch,
+            flights,
+            counted: lock(&id.counted).upgrade(),
         };
         while !self.shared.stop.load(Relaxed)
             && !id.forgotten.load(Relaxed)
@@ -1121,11 +1422,8 @@ impl DiskThread {
     }
 
     fn disk_gone(&self, id: &ItemId, root: &IndexRoot) {
-        if !self.gone.swap(true, Relaxed) {
-            let _ = self.shared.notices.send(Message::Notice(
-                id.clone(),
-                IndexNotice::DiskGone { root: root.clone() },
-            ));
+        if let Some((id, notice)) = self.shared.disk_loss(&self.gone, id, root) {
+            let _ = self.shared.notices.send(Message::Notice(id, notice));
         }
     }
 
@@ -1135,11 +1433,17 @@ impl DiskThread {
         reader: &mut Option<Box<dyn CatalogReads>>,
         deferred: &mut Vec<DeferredMarks>,
     ) -> bool {
+        if !item.id.quiet {
+            self.read_waiting_quiet(self.waiting_quiet(), reader);
+        }
+        if self.cancelled(item) {
+            return true;
+        }
         if self.gone.load(Relaxed) || !(self.shared.volume_check)(&item.root) {
             self.disk_gone(&item.id, &item.root);
             return false;
         }
-        if reader.is_none() {
+        if !item.id.quiet && reader.is_none() {
             match (self.reads)() {
                 Ok(reads) => *reader = Some(reads),
                 Err(error) => {
@@ -1189,7 +1493,11 @@ impl DiskThread {
             Work::Files(files) => {
                 marks = Vec::new();
                 let mut verified = HashSet::new();
-                for (folder, source) in files {
+                let inputs: Box<dyn Iterator<Item = &FileInput>> = match files {
+                    FileInputs::Imported(files) => Box::new(files.iter()),
+                    FileInputs::Written(files) => Box::new(files.iter()),
+                };
+                for (folder, source) in inputs {
                     if self.cancelled(item) {
                         return true;
                     }
@@ -1207,17 +1515,34 @@ impl DiskThread {
                             .push((path, stamp));
                     }
                 }
-                self.shared
-                    .subtract(&item.id, (files.len() - verified.len()) as u64);
-                self.publish_import_paths(item, verified);
+                if let FileInputs::Imported(files) = files {
+                    self.shared
+                        .subtract(&item.id, (files.len() - verified.len()) as u64);
+                    self.publish_import_paths(item, verified);
+                }
             }
         }
 
         let mut records = Vec::with_capacity(WRITE_BATCH);
         let mut keep_disk = true;
-        'folders: for images in folders.values() {
+        'folders: for (folder, images) in &folders {
             for chunk in images.chunks(READ_CHUNK) {
-                {
+                if !item.id.quiet {
+                    let quiet = self.waiting_quiet();
+                    if quiet != 0 {
+                        // Publish the reads from the preceding chunks before a quiet
+                        // read checks whether its current stamp is already in flight.
+                        if !records.is_empty()
+                            && !self.send(
+                                &item.id,
+                                &item.root,
+                                Batch::Records(std::mem::take(&mut records)),
+                            )
+                        {
+                            return !self.gone.load(Relaxed);
+                        }
+                        self.read_waiting_quiet(quiet, reader);
+                    }
                     let mut queue = lock(&self.queue);
                     if self.cancelled(item) {
                         return true;
@@ -1240,6 +1565,23 @@ impl DiskThread {
                     self.root_not_found(item);
                     return true;
                 }
+                let refreshed;
+                let chunk = if item.id.quiet {
+                    if !catalog_scan::enters_folder(&root_dir, folder) {
+                        continue;
+                    }
+                    refreshed = chunk
+                        .iter()
+                        .filter_map(|(path, previous)| {
+                            let stamp = local_stamp(path, &previous.folder)?;
+                            (!self.shared.in_flight(&item.root, path, &stamp))
+                                .then(|| (path.clone(), stamp))
+                        })
+                        .collect::<Vec<_>>();
+                    &refreshed
+                } else {
+                    chunk
+                };
                 let paths: Vec<_> = chunk
                     .iter()
                     .filter(|(path, _)| exact_local_file(path))
@@ -1250,11 +1592,15 @@ impl DiskThread {
                     .map(|path| rawstride_raw::inspect(path).ok().as_ref().map(exif_summary))
                     .collect();
                 let (results, failure) = self.read_chunk(item, &root_dir, reader, &paths);
-                self.prune_imports(
-                    item,
-                    &results.iter().map(|(path, _)| path.clone()).collect(),
-                    true,
-                );
+                if item.id.quiet {
+                    lock(&self.queue).chunk.clear();
+                } else {
+                    self.prune_imports(
+                        item,
+                        &results.iter().map(|(path, _)| path.clone()).collect(),
+                        true,
+                    );
+                }
                 if self.cancelled(item) {
                     return true;
                 }
@@ -1308,9 +1654,10 @@ impl DiskThread {
                 id: item.id.clone(),
                 root: item.root.clone(),
                 marks,
+                _counted: item.counted.clone(),
             });
         }
-        keep_disk && !self.gone.load(Relaxed)
+        (keep_disk || item.id.quiet) && !self.gone.load(Relaxed)
     }
 
     fn root_not_found(&self, item: &Item) {
@@ -1633,6 +1980,7 @@ mod tests {
 
     struct Fake {
         calls: Mutex<Vec<Vec<PathBuf>>>,
+        starts: AtomicUsize,
         blocked: AtomicBool,
         active: AtomicUsize,
         peak: AtomicUsize,
@@ -1697,6 +2045,7 @@ mod tests {
             assert_eq!(catalog.state(), &CatalogState::Open);
             let fake = Arc::new(Fake {
                 calls: Mutex::default(),
+                starts: AtomicUsize::new(0),
                 blocked: AtomicBool::new(false),
                 active: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
@@ -1705,7 +2054,10 @@ mod tests {
             let reader = fake.clone();
             let mut index = CatalogIndex::new(
                 Some(path),
-                Arc::new(move || Ok(Box::new(FakeReads(reader.clone())))),
+                Arc::new(move || {
+                    reader.starts.fetch_add(1, Relaxed);
+                    Ok(Box::new(FakeReads(reader.clone())))
+                }),
             );
             index.volume_check = Arc::new(|_| true);
             Self {
@@ -1737,6 +2089,11 @@ mod tests {
             let path = Self::path(root, name);
             fs::write(&path, b"synthetic image").unwrap();
             path
+        }
+
+        fn written(&mut self, root: &IndexRoot, path: &Path) {
+            self.index
+                .add_written(root.clone(), vec![(root.path.clone(), path.to_owned())]);
         }
 
         fn reader(&self) -> Reader {
@@ -2293,6 +2650,373 @@ mod tests {
     }
 
     #[test]
+    fn quiet_writes_store_images_without_progress() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "written.jpg");
+        fixture.written(&root, &path);
+        assert!(fixture.index.running());
+        until(|| {
+            assert!(!fixture.index.counting());
+            assert!(fixture.index.progress().is_none());
+            fixture.poll();
+            !fixture.index.running()
+        });
+        assert_eq!(fixture.fake.calls(), [vec![path]]);
+        assert!(fixture.image(&root, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn quiet_items_merge_and_go_before_waiting_counted_work() {
+        let mut fixture = Fixture::new();
+        let active = fixture.root("active", "one");
+        let waiting = fixture.root("waiting", "one");
+        let quiet = fixture.root("quiet", "one");
+        let active_path = Fixture::put(&active, "active.jpg");
+        let waiting_path = Fixture::put(&waiting, "waiting.jpg");
+        let first = Fixture::put(&quiet, "first.jpg");
+        let second = Fixture::put(&quiet, "second.jpg");
+        fixture.block();
+        fixture.index.start(vec![active, waiting.clone()], false);
+        fixture.wait_for_reads(1);
+        let total = fixture.index.progress().unwrap().total;
+        fixture.written(&quiet, &first);
+        fixture.index.add_written(
+            quiet.clone(),
+            vec![
+                (quiet.path.clone(), first.clone()),
+                (quiet.path.clone(), second.clone()),
+            ],
+        );
+        assert_eq!(fixture.index.progress().unwrap().total, total);
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        {
+            let queue = lock(&queue);
+            assert_eq!(queue.waiting.len(), 2);
+            let item = queue.waiting.front().unwrap();
+            assert!(item.id.quiet);
+            assert!(
+                matches!(&item.work, Work::Files(FileInputs::Written(files)) if files.len() == 2)
+            );
+            assert_eq!(queue.waiting.back().unwrap().root, waiting);
+        }
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        let mut calls = fixture.fake.calls();
+        calls[1].sort();
+        assert_eq!(
+            calls,
+            [vec![active_path], vec![first, second], vec![waiting_path]]
+        );
+    }
+
+    #[test]
+    fn a_counted_read_takes_quiet_work_between_chunks() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let quiet = fixture.root("quiet", "one");
+        let last = Fixture::put(&root, "last.jpg");
+        for i in 0..READ_CHUNK {
+            Fixture::put(&root, &format!("{i:02}.jpg"));
+        }
+        let photo = Fixture::put(&quiet, "written.jpg");
+        fixture.block();
+        fixture.index.start(vec![root], false);
+        fixture.wait_for_reads(1);
+        fixture.written(&quiet, &photo);
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        let calls = fixture.fake.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].len(), READ_CHUNK);
+        assert_eq!(calls[1], [photo]);
+        assert_eq!(calls[2], [last]);
+    }
+
+    #[test]
+    fn quiet_work_waits_for_resume_while_counted_work_is_paused() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let quiet = fixture.root("quiet", "one");
+        let counted = Fixture::put(&root, "counted.jpg");
+        let photo = Fixture::put(&quiet, "written.jpg");
+        fixture.index.pause();
+        fixture.index.start(vec![root], false);
+        fixture.written(&quiet, &photo);
+        for _ in 0..5 {
+            fixture.poll();
+            thread::sleep(WAIT);
+        }
+        assert!(fixture.index.paused());
+        assert!(fixture.fake.calls().is_empty());
+        fixture.index.resume();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo], vec![counted]]);
+    }
+
+    #[test]
+    fn adding_quiet_work_clears_a_pause_without_counted_work() {
+        let mut fixture = Fixture::new();
+        let quiet = fixture.root("quiet", "one");
+        let photo = Fixture::put(&quiet, "written.jpg");
+        fixture.index.pause();
+        assert!(fixture.index.paused());
+        fixture.written(&quiet, &photo);
+        assert!(!fixture.index.paused());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.image(&quiet, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn forgetting_the_last_counted_root_unpauses_waiting_quiet_work() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let quiet = fixture.root("quiet", "one");
+        Fixture::put(&root, "counted.jpg");
+        let photo = Fixture::put(&quiet, "written.jpg");
+        fixture.index.pause();
+        fixture.index.start(vec![root.clone()], false);
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        until(|| lock(&queue).active_path.as_ref() == Some(&root.path));
+        fixture.written(&quiet, &photo);
+        fixture.index.forget_root(&root.volume_key, &root.path);
+        assert!(!fixture.index.paused());
+        assert!(!fixture.index.counting());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo]]);
+        assert!(fixture.image(&quiet, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn quiet_reads_give_way_until_the_drives_deadline() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        fixture
+            .index
+            .give_way(HashMap::from([(root.letter, deadline)]));
+        fixture.written(&root, &photo);
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        until(|| lock(&queue).active_path.as_ref() == Some(&root.path));
+        assert!(fixture.fake.calls().is_empty());
+        assert_eq!(fixture.fake.starts.load(Relaxed), 0);
+
+        let deadline = Instant::now() + Duration::from_millis(75);
+        fixture.fake.set(move |paths| {
+            assert!(Instant::now() >= deadline);
+            Ok(answers(paths))
+        });
+        fixture
+            .index
+            .give_way(HashMap::from([(root.letter, deadline)]));
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo]]);
+    }
+
+    #[test]
+    fn quiet_work_reads_a_new_stamp_even_when_the_file_is_in_the_active_chunk() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        fixture.block();
+        fixture.index.start(vec![root.clone()], false);
+        fixture.wait_for_reads(1);
+        fs::write(&photo, b"new contents after the first read started").unwrap();
+        let expected = catalog_scan::stamp_file(&photo, &root.path).unwrap();
+        fixture.written(&root, &photo);
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo.clone()], vec![photo]]);
+        let record = fixture.image(&root, "written.jpg").unwrap();
+        assert_eq!(
+            (record.size, record.mtime_ns),
+            (expected.size, expected.mtime_ns)
+        );
+    }
+
+    #[test]
+    fn quiet_work_skips_an_equal_stamp_only_while_its_record_is_in_flight() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        fixture.written(&root, &photo);
+        until(|| lock(&fixture.index.live).is_empty());
+        fixture.written(&root, &photo);
+        assert_eq!(fixture.index.poll(&mut fixture.catalog), []);
+        assert_eq!(fixture.catalog.pending_writes(), 1);
+        until(|| lock(&fixture.index.live).is_empty());
+        assert_eq!(fixture.fake.calls(), [vec![photo.clone()]]);
+        assert_eq!(fixture.fake.starts.load(Relaxed), 1);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.image(&root, "written.jpg").is_some());
+
+        fixture
+            .catalog
+            .write(vec![Change::Remove {
+                volume_key: root.volume_key.clone(),
+                folder: root.path.clone(),
+                file_name: "written.jpg".into(),
+            }])
+            .unwrap();
+        until(|| {
+            fixture.poll();
+            !fixture.catalog.has_pending_writes()
+        });
+        assert!(fixture.image(&root, "written.jpg").is_none());
+        fixture.written(&root, &photo);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo]]);
+        assert!(fixture.image(&root, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn a_quiet_reader_start_failure_leaves_the_counted_item_queued() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let quiet = fixture.root("quiet", "one");
+        let old = Fixture::put(&root, "old.jpg");
+        fixture.scan(&root, false);
+        fixture.fake.calls();
+        fixture.fake.starts.store(0, Relaxed);
+        fs::remove_file(old).unwrap();
+        let new = Fixture::put(&root, "new.jpg");
+        let photo = Fixture::put(&quiet, "written.jpg");
+        let fake = fixture.fake.clone();
+        let let_start = Arc::new(AtomicBool::new(false));
+        let start = let_start.clone();
+        fixture.index.reads = Arc::new(move || {
+            if fake.starts.fetch_add(1, Relaxed) == 0 {
+                until(|| start.load(Relaxed));
+                Err("quiet reader did not start".into())
+            } else {
+                Ok(Box::new(FakeReads(fake.clone())))
+            }
+        });
+        fixture.written(&quiet, &photo);
+        until(|| fixture.fake.starts.load(Relaxed) == 1);
+        fixture.index.start(vec![root.clone()], false);
+        let_start.store(true, Relaxed);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.starts.load(Relaxed), 2);
+        assert_eq!(fixture.fake.calls(), [vec![new]]);
+        assert!(fixture.missing(&root, "old.jpg"));
+        assert!(fixture.image(&quiet, "written.jpg").is_none());
+    }
+
+    #[test]
+    fn counted_batches_and_deferred_marks_finish_while_quiet_items_wait() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let quiet = fixture.root("quiet", "one");
+        let quiet_next = fixture.root("quiet-next", "one");
+        let old = Fixture::put(&root, "old.jpg");
+        fixture.scan(&root, false);
+        fixture.fake.calls();
+        fs::remove_file(old).unwrap();
+        let new = Fixture::put(&root, "new.jpg");
+        let photo = Fixture::put(&quiet, "written.jpg");
+        let next = Fixture::put(&quiet_next, "next.jpg");
+        fixture.block();
+        let quiet_calls = Arc::new(AtomicBool::new(false));
+        let release_quiet = Arc::new(AtomicBool::new(false));
+        let started = quiet_calls.clone();
+        let release = release_quiet.clone();
+        let quiet_path = photo.clone();
+        fixture.fake.set(move |paths| {
+            if paths.contains(&quiet_path) {
+                started.store(true, Relaxed);
+                until(|| release.load(Relaxed));
+            }
+            Ok(answers(paths))
+        });
+        fixture.index.start(vec![root.clone()], false);
+        fixture.wait_for_reads(1);
+        fixture.written(&quiet, &photo);
+        fixture.release();
+
+        until(|| {
+            assert!(fixture.index.counting());
+            assert_eq!(fixture.index.poll(&mut fixture.catalog), []);
+            fixture.catalog.pending_writes() == 2 && quiet_calls.load(Relaxed)
+        });
+        assert!(fixture.index.counting());
+        until(|| {
+            fixture.written(&quiet_next, &next);
+            fixture.poll();
+            !fixture.index.counting()
+        });
+        assert!(fixture.missing(&root, "old.jpg"));
+        assert!(fixture.image(&root, "new.jpg").is_some());
+        assert!(fixture.index.running());
+        assert!(fixture.index.progress().is_none());
+        release_quiet.store(true, Relaxed);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![new], vec![photo], vec![next]]);
+    }
+
+    #[test]
+    fn quiet_unreadable_images_are_stored_without_a_notice() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        fixture.fake.set(|paths| {
+            Ok(paths
+                .iter()
+                .map(|path| (path.clone(), Err("unreadable".into())))
+                .collect())
+        });
+        fixture.written(&root, &photo);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.image(&root, "written.jpg").unwrap().unreadable);
+    }
+
+    #[test]
+    fn quiet_work_for_a_forgotten_root_waits_for_the_next_start_of_that_root() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        fixture.index.forget_root(&root.volume_key, &root.path);
+        fixture.written(&root, &photo);
+        assert!(!fixture.index.running());
+
+        fixture.index.pause();
+        fixture.index.start(vec![root.clone()], false);
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        until(|| lock(&queue).active_path.as_ref() == Some(&root.path));
+        fixture.written(&root, &photo);
+        assert!(lock(&queue).waiting.iter().any(|item| item.id.quiet));
+        fixture.index.resume();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.image(&root, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn quiet_work_skips_images_below_a_hidden_folder() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let hidden = Fixture::path(&root, "hidden");
+        fs::create_dir_all(hidden.join("child")).unwrap();
+        assert!(
+            std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(&hidden)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let photo = hidden.join("child").join("written.jpg");
+        fs::write(&photo, b"synthetic image").unwrap();
+        fixture.index.add_written(
+            root.clone(),
+            vec![(format!(r"{}\hidden\child", root.path), photo)],
+        );
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.reader().image_count().unwrap(), 0);
+        assert!(fixture.fake.calls().is_empty());
+    }
+
+    #[test]
     fn pause_before_start_holds_reads_until_resume() {
         let mut fixture = Fixture::new();
         let root = fixture.root("photos", "one");
@@ -2461,7 +3185,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_releases_paused_workers_without_resuming() {
+    fn stop_releases_paused_workers_and_clears_the_pause() {
         let mut fixture = Fixture::new();
         let one = fixture.root("one", "one");
         let two = fixture.root("two", "two");
@@ -2473,15 +3197,13 @@ mod tests {
         fixture.index.start(vec![one, two], false);
         assert_eq!(fixture.index.progress().unwrap().disks, ["one", "two"]);
         fixture.index.stop();
-        fixture.index.start(vec![three], false);
-        until(|| {
-            fixture.poll();
-            fixture.index.progress().unwrap().disks == ["three"]
-        });
-        assert!(fixture.index.paused());
+        assert!(!fixture.index.paused());
+        assert!(!fixture.index.counting());
         assert!(fixture.fake.calls().is_empty());
-        fixture.index.resume();
+        let path = Fixture::path(&three, "photo.jpg");
+        fixture.index.start(vec![three], false);
         assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![path]]);
     }
 
     #[test]
@@ -2819,6 +3541,43 @@ mod tests {
         );
         assert_eq!(fixture.finish(), [IndexNotice::Finished]);
         assert!(fixture.image(&next, "pending.jpg").is_none());
+    }
+
+    #[test]
+    fn retries_the_same_root_after_its_disk_thread_fails() {
+        let mut fixture = Fixture::new();
+        let retry = fixture.root("retry", "one");
+        let active = fixture.root("active", "two");
+        let photo = Fixture::put(&retry, "retry.jpg");
+        Fixture::put(&active, "active.jpg");
+        fixture.block();
+        fixture.index.start(vec![active], false);
+        fixture.wait_for_reads(1);
+
+        fixture.index.reads = Arc::new(|| Err("reader did not start".into()));
+        fixture.index.start(vec![retry.clone()], false);
+        let mut notices = Vec::new();
+        until(|| {
+            notices.extend(fixture.poll());
+            !notices.is_empty() && fixture.index.progress().unwrap().disks == ["two"]
+        });
+        assert_eq!(
+            notices,
+            [IndexNotice::ReadsFailed {
+                root: retry.clone(),
+                error: "reader did not start".into(),
+            }]
+        );
+        assert!(fixture.index.running());
+
+        let fake = fixture.fake.clone();
+        fixture.index.reads = Arc::new(move || Ok(Box::new(FakeReads(fake.clone()))));
+        fixture.index.start(vec![retry.clone()], false);
+        fixture.wait_for_reads(2);
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.fake.calls().contains(&vec![photo]));
+        assert!(fixture.image(&retry, "retry.jpg").is_some());
     }
 
     #[test]

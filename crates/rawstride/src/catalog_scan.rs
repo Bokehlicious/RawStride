@@ -1,9 +1,10 @@
 //! Catalog folder listing and change planning (ADR 0030 K3c).
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, DirEntry, Metadata};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -89,8 +90,14 @@ fn list_entries(
             };
             if name.to_str().is_none() {
                 listing.invalid_name_folders.push(child);
-            } else if !hidden_or_system(&entry) {
-                pending.push((entry.path(), child));
+            } else {
+                match entry.metadata() {
+                    Ok(metadata) if enters_directory(&name, &metadata) => {
+                        pending.push((entry.path(), child));
+                    }
+                    Ok(_) => {}
+                    Err(_) => listing.unreadable_folders.push(child),
+                }
             }
         } else if file_type.is_file()
             && let Some(name) = name.to_str()
@@ -111,19 +118,46 @@ fn list_entries(
     }
 }
 
-#[cfg(windows)]
-fn hidden_or_system(entry: &DirEntry) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+fn enters_directory(name: &OsStr, metadata: &Metadata) -> bool {
+    metadata.is_dir()
+        && !metadata.file_type().is_symlink()
+        && name.to_str().is_some_and(|name| {
+            !name.eq_ignore_ascii_case("$RECYCLE.BIN")
+                && !name.eq_ignore_ascii_case("System Volume Information")
+                && !excluded_directory(name, metadata)
+        })
+}
 
-    entry.metadata().is_ok_and(|metadata| {
-        metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
-    })
+#[cfg(windows)]
+fn excluded_directory(_: &str, metadata: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    };
+
+    metadata.file_attributes()
+        & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM)
+        != 0
 }
 
 #[cfg(not(windows))]
-fn hidden_or_system(entry: &DirEntry) -> bool {
-    entry.file_name().to_string_lossy().starts_with('.')
+fn excluded_directory(name: &str, _: &Metadata) -> bool {
+    name.starts_with('.')
+}
+
+/// Check each descendant from the catalog folder down, without following a skipped folder.
+pub fn enters_folder(root_dir: &Path, folder: &Path) -> bool {
+    let Ok(relative) = folder.strip_prefix(root_dir) else {
+        return false;
+    };
+    let mut path = root_dir.to_owned();
+    relative.components().all(|component| {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        path.push(name);
+        fs::symlink_metadata(&path).is_ok_and(|metadata| enters_directory(name, &metadata))
+    })
 }
 
 fn stamp(metadata: &Metadata) -> io::Result<(i64, i64)> {
@@ -348,6 +382,41 @@ mod tests {
         let listing = list_root(&dir.0, "", &AtomicBool::new(false)).unwrap();
         assert_eq!(listing.images, [stamp_file(&image, "").unwrap()]);
         assert!(listing.unreadable_folders.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn enters_only_folders_the_listing_can_descend_into() {
+        let dir = TempDir::new();
+        let plain = dir.0.join("plain");
+        let hidden = dir.0.join("hidden");
+        let nested = hidden.join("child");
+        let junction = plain.join("junction");
+        fs::create_dir(&plain).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        assert!(
+            std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(&hidden)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&hidden)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(enters_folder(&dir.0, &plain));
+        assert!(!enters_folder(&dir.0, &hidden));
+        assert!(!enters_folder(&dir.0, &nested));
+        assert!(!enters_folder(&dir.0, &junction));
+        assert!(!enters_folder(&plain, &hidden));
     }
 
     #[test]

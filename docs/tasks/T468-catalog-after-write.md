@@ -1,4 +1,4 @@
-# T468. Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4b) — Blocked: waits for T467
+# T468. Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4b) — Open
 
 - **Why:** ADR 0030 §3.4 and K-Q44–K-Q47, K-Q50 (decided by the owner 2026-12-07, §5.4): after
   RawStride's own write has answered, the written file is handed to the index's quiet work (T467),
@@ -119,3 +119,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added at the chain review of T467–T469, split from T467 (its cold read is in T467's log): the hook in the shell, with the chain review's changes: a cache of the connected roots and the folders' places instead of a lookup per frame on the UI thread, cleared where the roots or drives change; a delete removes every file sent to the Recycle Bin (a RAW+JPEG pair left the JPEG's row); the Catalog menu and the resume moved here from T467; the limits for `known-limits.md` listed |
 | 2026-12-07 | Blocked | Cold read: the cache's clearing places named (`save_catalog_page`, Start a New Catalog…, every `see_volumes`, `start_catalog_index`, `import_catalog_place`) and a 60 s age limit added, since a disk can be plugged in or change letter without a window action; a refused place kept as `None`, built lazily; a delete that failed part-way removes the rows of its `deleted` files; the hook's write error handled as `poll_catalog_after_writes`; the command names and the `catalog_index_write_error` reset follow `counting()`; test (6) through a test-only build count, test (7) added, a helper for the second catalog folder; the case limit extended to written files and the cache's 60 s to the known limits |
+| 2026-12-07 | Open | T467 done; the chain review is in T467's log. Set Open |

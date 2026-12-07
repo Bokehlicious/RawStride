@@ -473,3 +473,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T464](T464-catalog-index-in-the-window.md) | Catalog: the index in the window, the Catalog menu, the Tasks row and the counts (ADR 0030 K3e) |
 | [T465](T465-catalog-import.md) | Catalog: an import into a catalog folder adds its images (ADR 0030 K3f) |
 | [T466](T466-catalog-index-gives-way.md) | Catalog: the index gives way on the window's disk (ADR 0030 K3, K-Q43) |
+| [T467](T467-catalog-quiet-work.md) | Catalog: the index's quiet work, for reads after a write (ADR 0030 K4a) |

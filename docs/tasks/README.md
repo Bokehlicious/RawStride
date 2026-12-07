@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T467](T467-catalog-quiet-work.md) | Catalog: the index's quiet work, for reads after a write (ADR 0030 K4a) | Open | Opus |
-| [T468](T468-catalog-after-write.md) | Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4b) | Blocked: waits for T467 | Opus |
+| [T468](T468-catalog-after-write.md) | Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4b) | Open | Opus |
 | [T469](T469-catalog-folder-check.md) | Catalog: an open folder changed from outside is checked at once (ADR 0030 K4c) | Blocked: waits for T468 | Opus |
 
 ## Writing a task (owner and reviewer)
