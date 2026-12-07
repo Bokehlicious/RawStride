@@ -3622,19 +3622,14 @@ impl Loupe {
         self.catalog_index.start(connected, full);
     }
 
-    fn catalog_after_write(&mut self, mut writes: Vec<OwnWrite>) {
-        if writes.is_empty() || self.catalog.state() != &CatalogState::Open {
-            return;
-        }
+    fn catalog_places(&mut self) -> Option<&mut CatalogPlaces> {
         if self
             .catalog_places
             .as_ref()
             .is_none_or(|places| places.built.elapsed() > Duration::from_secs(60))
         {
             self.catalog_places = None;
-            let Ok(rows) = self.catalog.roots() else {
-                return;
-            };
+            let rows = self.catalog.roots().ok()?;
             let drives = read_drives();
             self.catalog_places = Some(CatalogPlaces {
                 built: Instant::now(),
@@ -3649,7 +3644,14 @@ impl Loupe {
                 self.catalog_place_builds += 1;
             }
         }
-        let Some(places) = self.catalog_places.as_mut() else {
+        self.catalog_places.as_mut()
+    }
+
+    fn catalog_after_write(&mut self, mut writes: Vec<OwnWrite>) {
+        if writes.is_empty() || self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        let Some(places) = self.catalog_places() else {
             return;
         };
         let cwd = std::env::current_dir().ok();
@@ -3666,11 +3668,11 @@ impl Loupe {
                 }
                 if path.is_absolute()
                     && let Some(parent) = path.parent()
-                    && !places.parents.contains_key(parent)
                 {
                     places
                         .parents
-                        .insert(parent.to_path_buf(), catalog_place(parent).ok());
+                        .entry(parent.to_path_buf())
+                        .or_insert_with(|| catalog_place(parent).ok());
                 }
             }
         }
@@ -3684,6 +3686,38 @@ impl Loupe {
         }
         for (root, files) in reads {
             self.catalog_index.add_written(root, files);
+        }
+    }
+
+    fn catalog_folders_changed(&mut self, folders: Vec<PathBuf>) {
+        if folders.is_empty() || self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        let Some(places) = self.catalog_places() else {
+            return;
+        };
+        let cwd = std::env::current_dir().ok();
+        let mut seen = HashSet::new();
+        let checks: Vec<_> = folders
+            .into_iter()
+            .filter_map(|folder| {
+                let folder = if folder.is_absolute() {
+                    folder
+                } else {
+                    cwd.as_ref()?.join(folder)
+                };
+                let place = places
+                    .parents
+                    .entry(folder.clone())
+                    .or_insert_with(|| catalog_place(&folder).ok())
+                    .as_ref()?;
+                let root = place.connected_root(&places.roots)?;
+                seen.insert((place.volume_key.clone(), place.path.clone()))
+                    .then(|| (root.clone(), place.path.clone()))
+            })
+            .collect();
+        for (root, folder) in checks {
+            self.catalog_index.check_folder(root, folder);
         }
     }
 
@@ -4917,6 +4951,7 @@ impl Loupe {
     /// `follow_disk_changes`, another tab when it becomes active (`load_activated_tab`, ADR 0026
     /// F3, T251).
     fn poll_folder_watcher(&mut self) {
+        let mut changed = Vec::new();
         while let Some(event) = self.folder_watcher.try_recv() {
             match event {
                 // The watch started after the tab's listing: a file may have come in between
@@ -4924,7 +4959,8 @@ impl Loupe {
                 WatchEvent::Started(folder) | WatchEvent::Changed(folder) => {
                     // A watch event can change the edit marks (T415).
                     self.forget_editor_files(&folder);
-                    self.tabs.note_changed_on_disk(&folder)
+                    self.tabs.note_changed_on_disk(&folder);
+                    changed.push(folder);
                 }
                 WatchEvent::Ended { folder, reason } => {
                     self.tabs.note_unwatched(&folder);
@@ -4935,6 +4971,7 @@ impl Loupe {
                 }
             }
         }
+        self.catalog_folders_changed(changed);
     }
 
     /// `disk_listing_held` with the program's state (T251).
@@ -23924,6 +23961,61 @@ mod tests {
                     assert!(!window.loupe.catalog_index.counting());
                     window.finish();
                     assert_eq!(window.reads.calls.load(Relaxed), 2);
+                }
+
+                #[test]
+                fn changed_folders_are_checked_only_inside_an_open_catalog() {
+                    let mut window = Window::new("catalog-watched-folder");
+                    let Some(place) = window.photos() else { return };
+                    let folder = window.dir.0.join(r"Photos\Open");
+                    std::fs::create_dir(&folder).unwrap();
+                    let image = folder.join("image.jpg");
+                    std::fs::rename(window.dir.0.join(r"Photos\image.jpg"), &image).unwrap();
+                    let outside = window.dir.0.join("Outside");
+                    std::fs::create_dir(&outside).unwrap();
+                    window.place_image(&outside.join("image.jpg"));
+
+                    window.open();
+                    window.store(&place);
+                    window.loupe.catalog_folders_changed(Vec::new());
+                    assert_eq!(window.loupe.catalog_place_builds, 0);
+                    window.loupe.catalog_folders_changed(vec![outside]);
+                    assert!(!window.loupe.catalog_index.running());
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Written(image.clone())]);
+                    window.finish();
+                    assert_eq!(window.loupe.catalog_place_builds, 1);
+                    let folder_place = catalog_place(&folder).unwrap();
+                    let reader = Reader::open(window.loupe.catalog.path().unwrap()).unwrap();
+                    let missing = || {
+                        let stamps = reader
+                            .folder_stamps(&place.volume_key, &folder_place.path)
+                            .unwrap();
+                        assert_eq!(stamps.len(), 1);
+                        stamps[0].missing
+                    };
+                    assert!(!missing());
+
+                    std::fs::remove_file(image).unwrap();
+                    window
+                        .loupe
+                        .catalog_folders_changed(vec![folder.clone(), folder.clone()]);
+                    assert!(window.loupe.catalog_index.running());
+                    window.finish();
+                    assert!(missing());
+                    assert_eq!(window.reads.calls.load(Relaxed), 1);
+                    assert_eq!(window.loupe.catalog_place_builds, 1);
+                    drop(reader);
+
+                    let roots = window.loupe.catalog.roots().unwrap();
+                    window
+                        .loupe
+                        .save_catalog_page(CatalogDraft::new(false, &roots), &roots, true);
+                    assert_eq!(window.loupe.catalog.state(), &CatalogState::Off);
+                    window.loupe.catalog_folders_changed(vec![folder]);
+                    assert!(!window.loupe.catalog_index.running());
+                    assert_eq!(window.loupe.catalog_place_builds, 1);
                 }
 
                 #[test]

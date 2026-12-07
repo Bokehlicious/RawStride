@@ -17,6 +17,15 @@ pub enum OwnWrite {
 /// Files to read, grouped by catalog root, each with its stored parent folder and disk path.
 pub type CatalogReadGroups = Vec<(IndexRoot, Vec<(String, PathBuf)>)>;
 
+impl CatalogPlace {
+    /// Find the connected catalog root covering this folder.
+    pub fn connected_root<'a>(&self, roots: &'a [IndexRoot]) -> Option<&'a IndexRoot> {
+        roots
+            .iter()
+            .find(|root| root.volume_key == self.volume_key && lies_under(&self.path, &root.path))
+    }
+}
+
 /// Plan removals and reads using places already looked up on disk. A move's two paths
 /// are matched independently, so it can also enter or leave the catalog.
 pub fn plan_own_writes(
@@ -29,9 +38,7 @@ pub fn plan_own_writes(
             return None;
         }
         let place = places.get(path.parent()?)?.as_ref()?;
-        let root = roots.iter().find(|root| {
-            root.volume_key == place.volume_key && lies_under(&place.path, &root.path)
-        })?;
+        let root = place.connected_root(roots)?;
         Some((place, root))
     };
 

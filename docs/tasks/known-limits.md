@@ -651,6 +651,21 @@ only if it is seen in use.)
 - *A move or delete while the catalog is off, in another window or just before closing:* leaves a
   Missing row that nothing removes (K7's drift check may). A task only if seen in use.
 
+(T469's review, 2026-12-07.)
+
+- *A folder opened during a long Update Catalog:* its folder check reads the folder's new images
+  between the change check's chunks, and the change check reads them again later (it listed
+  before, and its own reads are not filtered). Costs time only. A task only if seen in use.
+- *A folder check beside a change check that fails* (the metadata reader fails or the disk goes):
+  the folder check's Missing and found marks are dropped with the change check's (T467's deferred
+  marks); the next check of that folder records them. A task only if seen in use.
+- *A folder whose catalog place could not be looked up* (for example briefly unreadable): the
+  refusal is kept in the cache of places for up to 60 s, and changes in that folder start no
+  folder check meanwhile. A task only if seen in use.
+- *A folder with an entry that cannot be read:* `list_folder` fails for the whole folder, so the
+  folder check does nothing there (no marks, no notice) until the next change check, which reports
+  the folder as unreadable. Not covered by a test. A task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

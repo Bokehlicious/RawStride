@@ -277,6 +277,7 @@ struct Item {
 
 enum Work {
     Root { full: bool },
+    Folder { folder: String },
     Files(FileInputs),
 }
 
@@ -331,7 +332,10 @@ struct Disk {
 }
 
 enum Batch {
-    Marks(Vec<Mark>),
+    Marks {
+        folder: Option<String>,
+        marks: Vec<Mark>,
+    },
     Records(Vec<(PathBuf, ListedImage, ImageRecord)>),
 }
 
@@ -382,6 +386,7 @@ impl Mark {
 struct DeferredMarks {
     id: ItemId,
     root: IndexRoot,
+    folder: Option<String>,
     marks: Vec<Mark>,
     _counted: Option<Arc<CountedWork>>,
 }
@@ -532,6 +537,16 @@ impl Shared {
             })
     }
 
+    fn folder_flights(&self, root: &IndexRoot, folder: &str) -> HashSet<ListedImage> {
+        lock(&self.flights)
+            .iter()
+            .filter(|((volume, _), _)| *volume == root.volume_key)
+            .flat_map(|(_, entries)| entries)
+            .filter(|(stamp, id)| stamp.folder == folder && !id.forgotten.load(Relaxed))
+            .map(|(stamp, _)| stamp.clone())
+            .collect()
+    }
+
     fn add(&self, id: &ItemState, amount: u64) {
         if id.quiet {
             return;
@@ -662,7 +677,10 @@ impl Run {
     }
 
     fn enqueue(&mut self, root: IndexRoot, mut work: Work) {
-        let quiet = matches!(work, Work::Files(FileInputs::Written(_)));
+        let quiet = matches!(
+            work,
+            Work::Folder { .. } | Work::Files(FileInputs::Written(_))
+        );
         let disk = match self
             .disks
             .iter_mut()
@@ -689,6 +707,21 @@ impl Run {
                         item.root.path == root.path && matches!(item.work, Work::Root { .. })
                     })
                 {
+                    return;
+                }
+                queue.waiting.retain(|item| {
+                    item.root.path != root.path || !matches!(item.work, Work::Folder { .. })
+                });
+            }
+            Work::Folder { folder } => {
+                if queue.waiting.iter().any(|item| {
+                    item.root.path == root.path
+                        && match &item.work {
+                            Work::Root { .. } => true,
+                            Work::Folder { folder: waiting } => waiting == folder,
+                            Work::Files(_) => false,
+                        }
+                }) {
                     return;
                 }
             }
@@ -859,6 +892,25 @@ impl CatalogIndex {
         );
     }
 
+    /// Check just an open folder for changes, without adding progress.
+    pub fn check_folder(&mut self, root: IndexRoot, folder: String) {
+        if !lies_under(&folder, &root.path)
+            || self
+                .forgotten
+                .contains(&(root.volume_key.clone(), root.path.clone()))
+            || !catalog_scan::enters_folder(
+                &folder_on_letter(root.letter, &root.path),
+                &folder_on_letter(root.letter, &folder),
+            )
+        {
+            return;
+        }
+        if !self.counting() {
+            self.resume();
+        }
+        self.enqueue(root, Work::Folder { folder });
+    }
+
     fn enqueue(&mut self, root: IndexRoot, work: Work) {
         let Some(path) = &self.catalog_path else {
             return;
@@ -1027,10 +1079,17 @@ impl CatalogIndex {
             let is_upsert = matches!(batch, Batch::Records(_));
             let mut images = Vec::new();
             let changes = match batch {
-                Batch::Marks(marks) => marks
-                    .into_iter()
-                    .filter_map(|mark| mark.revalidate(&root))
-                    .collect::<Vec<_>>(),
+                Batch::Marks { folder, marks } => {
+                    if folder.as_ref().is_some_and(|folder| {
+                        local_dir(&folder_on_letter(root.letter, folder)).is_err()
+                    }) {
+                        continue;
+                    }
+                    marks
+                        .into_iter()
+                        .filter_map(|mark| mark.revalidate(&root))
+                        .collect::<Vec<_>>()
+                }
                 Batch::Records(records) => records
                     .into_iter()
                     .zip(flights)
@@ -1220,13 +1279,29 @@ impl DiskThread {
         let DeferredMarks {
             id,
             root,
+            folder,
             marks,
             _counted,
         } = marks;
+        let directory = folder
+            .as_ref()
+            .map(|folder| folder_on_letter(root.letter, folder));
         let mut marks = marks.into_iter();
         loop {
-            let batch: Vec<_> = marks.by_ref().take(WRITE_BATCH).collect();
-            if batch.is_empty() || !self.send(&id, &root, Batch::Marks(batch)) {
+            let marks: Vec<_> = marks.by_ref().take(WRITE_BATCH).collect();
+            if marks.is_empty()
+                || directory
+                    .as_deref()
+                    .is_some_and(|dir| local_dir(dir).is_err())
+                || !self.send(
+                    &id,
+                    &root,
+                    Batch::Marks {
+                        folder: folder.clone(),
+                        marks,
+                    },
+                )
+            {
                 return;
             }
         }
@@ -1258,7 +1333,12 @@ impl DiskThread {
             .count()
     }
 
-    fn read_waiting_quiet(&self, count: usize, reader: &mut Option<Box<dyn CatalogReads>>) {
+    fn read_waiting_quiet(
+        &self,
+        count: usize,
+        reader: &mut Option<Box<dyn CatalogReads>>,
+        deferred: &mut Vec<DeferredMarks>,
+    ) {
         // Limit this turn to the amount of work already waiting at the chunk boundary.
         for _ in 0..count {
             let item = {
@@ -1267,7 +1347,7 @@ impl DiskThread {
             };
             let Some(item) = item else { break };
             if self.ready(&item) {
-                self.process(&item, reader, &mut Vec::new());
+                self.process(&item, reader, deferred);
             }
             if self.gone.load(Relaxed) || self.shared.stop.load(Relaxed) {
                 break;
@@ -1384,7 +1464,7 @@ impl DiskThread {
 
     fn send(&self, id: &ItemId, root: &IndexRoot, batch: Batch) -> bool {
         let flights = match &batch {
-            Batch::Marks(_) => Vec::new(),
+            Batch::Marks { .. } => Vec::new(),
             Batch::Records(records) => records
                 .iter()
                 .map(|(path, stamp, _)| {
@@ -1434,7 +1514,7 @@ impl DiskThread {
         deferred: &mut Vec<DeferredMarks>,
     ) -> bool {
         if !item.id.quiet {
-            self.read_waiting_quiet(self.waiting_quiet(), reader);
+            self.read_waiting_quiet(self.waiting_quiet(), reader, deferred);
         }
         if self.cancelled(item) {
             return true;
@@ -1466,8 +1546,8 @@ impl DiskThread {
         let mut folders = BTreeMap::<_, Vec<_>>::new();
         let marks;
         match &item.work {
-            Work::Root { full } => {
-                let plan = self.plan(item, &root_dir, *full);
+            Work::Root { .. } | Work::Folder { .. } => {
+                let plan = self.plan(item, &root_dir);
                 if self.cancelled(item) {
                     return true;
                 }
@@ -1541,7 +1621,7 @@ impl DiskThread {
                         {
                             return !self.gone.load(Relaxed);
                         }
-                        self.read_waiting_quiet(quiet, reader);
+                        self.read_waiting_quiet(quiet, reader, deferred);
                     }
                     let mut queue = lock(&self.queue);
                     if self.cancelled(item) {
@@ -1653,6 +1733,10 @@ impl DiskThread {
             deferred.push(DeferredMarks {
                 id: item.id.clone(),
                 root: item.root.clone(),
+                folder: match &item.work {
+                    Work::Folder { folder } => Some(folder.clone()),
+                    _ => None,
+                },
                 marks,
                 _counted: item.counted.clone(),
             });
@@ -1669,14 +1753,28 @@ impl DiskThread {
         );
     }
 
-    fn plan(
-        &self,
-        item: &Item,
-        root_dir: &Path,
-        full: bool,
-    ) -> Option<(Vec<ListedImage>, Vec<Mark>)> {
+    fn plan(&self, item: &Item, root_dir: &Path) -> Option<(Vec<ListedImage>, Vec<Mark>)> {
         let root = &item.root;
-        let listing = match catalog_scan::list_root(root_dir, &root.path, &self.shared.stop) {
+        let (listed, folder, full) = match &item.work {
+            Work::Root { full } => (
+                catalog_scan::list_root(root_dir, &root.path, &self.shared.stop),
+                None,
+                *full,
+            ),
+            Work::Folder { folder } => {
+                let dir = folder_on_letter(root.letter, folder);
+                if !catalog_scan::enters_folder(root_dir, &dir) {
+                    return None;
+                }
+                (
+                    catalog_scan::list_folder(&dir, folder, &self.shared.stop),
+                    Some(folder.as_str()),
+                    false,
+                )
+            }
+            Work::Files(_) => return None,
+        };
+        let listing = match listed {
             Ok(listing) => listing,
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::Interrupted {
@@ -1706,16 +1804,24 @@ impl DiskThread {
                 },
             );
         }
-        let stamps =
-            Reader::open(&self.path).and_then(|reader| reader.stamps(&root.volume_key, &root.path));
+        // Take the in-flight stamps before the query. A write acknowledged during
+        // the query can still be absent from the query's view of the catalog.
+        let flights = folder.map(|folder| self.shared.folder_flights(root, folder));
+        let stamps = Reader::open(&self.path).and_then(|reader| match folder {
+            Some(folder) => reader.folder_stamps(&root.volume_key, folder),
+            None => reader.stamps(&root.volume_key, &root.path),
+        });
         match stamps {
             Ok(stamps) => {
-                let plan = catalog_scan::plan(
+                let mut plan = catalog_scan::plan(
                     &listing,
                     &stamps,
                     catalog_scan::is_fat(&root.volume_key),
                     full,
                 );
+                if let Some(flights) = flights {
+                    plan.read.retain(|stamp| !flights.contains(stamp));
+                }
                 let mut marks: Vec<_> = plan
                     .missing
                     .into_iter()
@@ -2868,6 +2974,316 @@ mod tests {
         assert_eq!(fixture.finish(), [IndexNotice::Finished]);
         assert_eq!(fixture.fake.calls(), [vec![photo]]);
         assert!(fixture.image(&root, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn folder_check_reads_and_marks_only_the_requested_folder() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let folder = fixture.root(r"photos\open", "one");
+        let child = fixture.root(r"photos\open\child", "one");
+        let changed = Fixture::put(&folder, "changed.jpg");
+        let gone = Fixture::put(&folder, "gone.jpg");
+        let returned = Fixture::put(&folder, "returned.jpg");
+        let child_file = Fixture::put(&child, "child.jpg");
+        fixture.scan(&root, false);
+
+        let backup = fixture.dir.join("backup.jpg");
+        fs::rename(&returned, &backup).unwrap();
+        fixture.scan(&root, false);
+        assert!(fixture.missing(&folder, "returned.jpg"));
+        fixture.fake.calls();
+
+        fs::rename(backup, &returned).unwrap();
+        fs::write(&changed, b"changed size").unwrap();
+        fs::remove_file(gone).unwrap();
+        fs::remove_file(child_file).unwrap();
+        let new = Fixture::put(&folder, "new.jpg");
+        fixture.index.check_folder(root, folder.path.clone());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![changed, new]]);
+        assert!(fixture.image(&folder, "new.jpg").is_some());
+        assert!(fixture.missing(&folder, "gone.jpg"));
+        assert!(!fixture.missing(&folder, "returned.jpg"));
+        assert!(!fixture.missing(&child, "child.jpg"));
+    }
+
+    #[test]
+    fn folder_check_with_only_marks_does_not_start_a_reader() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "unchanged.jpg");
+        let gone = Fixture::put(&root, "gone.jpg");
+        fixture.scan(&root, false);
+        fixture.fake.calls();
+        let starts = fixture.fake.starts.load(Relaxed);
+        fs::remove_file(gone).unwrap();
+
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.fake.calls().is_empty());
+        assert_eq!(fixture.fake.starts.load(Relaxed), starts);
+        assert!(fixture.missing(&root, "gone.jpg"));
+    }
+
+    #[test]
+    fn folder_check_skips_a_written_file_with_the_same_stamp_in_flight() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        fixture.block();
+        fixture.written(&root, &photo);
+        fixture.wait_for_reads(1);
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        fixture.release();
+        // Let both items run while the record is still awaiting the catalog writer.
+        until(|| lock(&fixture.index.live).is_empty());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo]]);
+        assert!(fixture.image(&root, "written.jpg").is_some());
+    }
+
+    #[test]
+    fn folder_check_skips_a_written_file_committed_after_planning() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "written.jpg");
+        let mut watched_root = root.clone();
+        watched_root.label = Some("Watched".into());
+        let checks = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicBool::new(false));
+        let worker_checks = checks.clone();
+        let worker_release = release.clone();
+        fixture.index.volume_check = Arc::new(move |root| {
+            // Only the watched item uses this label. Its second volume check
+            // runs after planning and before any calls to the metadata reader.
+            if root.label.as_deref() == Some("Watched") && worker_checks.fetch_add(1, Relaxed) == 1
+            {
+                until(|| worker_release.load(Relaxed));
+            }
+            true
+        });
+
+        fixture.block();
+        fixture.written(&root, &photo);
+        fixture.wait_for_reads(1);
+        fixture.index.check_folder(watched_root, root.path.clone());
+        fixture.release();
+        // Keep the written record in flight until the folder has planned.
+        until(|| checks.load(Relaxed) == 2);
+        assert!(fixture.image(&root, "written.jpg").is_none());
+        until(|| {
+            assert!(fixture.poll().is_empty());
+            let run = fixture.index.run.as_ref().unwrap();
+            lock(&run.shared.flights).is_empty()
+        });
+        assert!(fixture.image(&root, "written.jpg").is_some());
+
+        release.store(true, Relaxed);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo]]);
+    }
+
+    #[test]
+    fn folder_checks_queue_once_and_yield_to_waiting_root_checks() {
+        let mut fixture = Fixture::new();
+        let active = fixture.root("active", "one");
+        let waiting = fixture.root("waiting", "one");
+        let replaced = fixture.root("replaced", "one");
+        let gone = Fixture::put(&active, "gone.jpg");
+        fixture.scan(&active, false);
+        let child = fixture.root(r"active\child", "one");
+        for i in 0..=READ_CHUNK {
+            Fixture::put(&child, &format!("{i:02}.jpg"));
+        }
+        fixture.block();
+        fixture
+            .index
+            .start(vec![active.clone(), waiting.clone()], false);
+        fixture.wait_for_reads(1);
+        // The root has already listed. The quiet check between chunks must
+        // record the disappearance and keep its mark until the disk queue drains.
+        fs::remove_file(gone).unwrap();
+        fixture
+            .index
+            .check_folder(waiting.clone(), waiting.path.clone());
+        fixture
+            .index
+            .check_folder(active.clone(), active.path.clone());
+        fixture
+            .index
+            .check_folder(active.clone(), active.path.clone());
+        fixture
+            .index
+            .check_folder(replaced.clone(), replaced.path.clone());
+        let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+        {
+            let queue = lock(&queue);
+            assert_eq!(queue.active_root.as_ref(), Some(&active.path));
+            assert_eq!(queue.waiting.len(), 3);
+            for (item, folder) in queue.waiting.iter().zip([&active, &replaced]) {
+                assert!(item.id.quiet);
+                assert_eq!(&item.root, folder);
+                assert!(
+                    matches!(&item.work, Work::Folder { folder: path } if path == &folder.path)
+                );
+            }
+            assert_eq!(queue.waiting.back().unwrap().root, waiting);
+        }
+        fixture.index.start(vec![replaced.clone()], false);
+        {
+            let queue = lock(&queue);
+            assert_eq!(queue.waiting.len(), 3);
+            assert_eq!(queue.waiting.back().unwrap().root, replaced);
+            assert!(matches!(
+                queue.waiting.back().unwrap().work,
+                Work::Root { .. }
+            ));
+            assert_eq!(queue.waiting.iter().filter(|item| item.id.quiet).count(), 1);
+        }
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.missing(&active, "gone.jpg"));
+    }
+
+    #[test]
+    fn folder_check_clears_an_idle_pause_and_has_no_progress() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "new.jpg");
+        fixture.index.pause();
+        fixture.block();
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        fixture.wait_for_reads(1);
+        assert!(!fixture.index.paused());
+        assert_eq!(fixture.index.progress(), None);
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.index.progress(), None);
+    }
+
+    #[test]
+    fn a_folder_check_cannot_mark_an_absent_folder() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let folder = fixture.root(r"photos\open", "one");
+        Fixture::put(&folder, "old.jpg");
+        fixture.scan(&root, false);
+        fixture.fake.calls();
+
+        let other = fixture.root("other", "one");
+        let other_file = Fixture::put(&other, "other.jpg");
+        fixture.block();
+        fixture.written(&other, &other_file);
+        fixture.wait_for_reads(1);
+        fixture
+            .index
+            .check_folder(root.clone(), folder.path.clone());
+        {
+            let run = fixture.index.run.as_ref().unwrap();
+            let queue = lock(&run.disks[0].queue);
+            assert!(matches!(
+                &queue.waiting.front().unwrap().work,
+                Work::Folder { folder: waiting } if waiting == &folder.path
+            ));
+        }
+        fs::remove_dir_all(Fixture::path(&folder, "")).unwrap();
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![other_file]]);
+        assert!(!fixture.missing(&folder, "old.jpg"));
+
+        // A whole-root check still marks files under a deleted subfolder.
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        assert!(fixture.missing(&folder, "old.jpg"));
+    }
+
+    #[test]
+    fn folder_marks_are_dropped_if_the_folder_disappears_after_listing() {
+        for before_send in [true, false] {
+            let mut fixture = Fixture::new();
+            let root = fixture.root("photos", "one");
+            let folder = fixture.root(r"photos\open", "one");
+            let dir = Fixture::path(&folder, "");
+            let old = Fixture::put(&folder, "old.jpg");
+            fixture.scan(&root, false);
+            fixture.fake.calls();
+            fs::remove_file(old).unwrap();
+            let expected_reads = if before_send {
+                let new = Fixture::put(&folder, "new.jpg");
+                fixture.block();
+                fixture.index.check_folder(root, folder.path.clone());
+                fixture.wait_for_reads(1);
+                fs::remove_dir_all(&dir).unwrap();
+                fixture.release();
+                vec![vec![new]]
+            } else {
+                fixture.index.check_folder(root, folder.path.clone());
+                // This check sends only a mark batch, which fits without polling.
+                until(|| lock(&fixture.index.live).is_empty());
+                fs::remove_dir_all(dir).unwrap();
+                Vec::new()
+            };
+            assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+            assert_eq!(fixture.fake.calls(), expected_reads);
+            assert!(!fixture.missing(&folder, "old.jpg"));
+        }
+    }
+
+    #[test]
+    fn folder_checks_skip_outside_hidden_and_forgotten_folders() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let outside = fixture.root("photos-other", "one");
+        let hidden = fixture.root(r"photos\hidden", "one");
+        let hidden_dir = Fixture::path(&root, "hidden");
+        assert!(
+            std::process::Command::new("attrib")
+                .arg("+H")
+                .arg(hidden_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        fixture.index.check_folder(root.clone(), outside.path);
+        fixture.index.check_folder(root.clone(), hidden.path);
+        assert!(!fixture.index.running());
+        fixture.index.forget_root(&root.volume_key, &root.path);
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        assert!(!fixture.index.running());
+        assert_eq!(fixture.fake.starts.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn folder_check_reads_a_file_restored_with_its_old_stamp_after_a_move() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let photo = Fixture::put(&root, "moved.jpg");
+        fixture.written(&root, &photo);
+        fixture.finish();
+        let stamp = local_stamp(&photo, &root.path).unwrap();
+        fixture.fake.calls();
+
+        let moved = fixture.dir.join("moved.jpg");
+        fs::rename(&photo, &moved).unwrap();
+        fixture
+            .catalog
+            .write(vec![Change::Remove {
+                volume_key: root.volume_key.clone(),
+                folder: root.path.clone(),
+                file_name: "moved.jpg".into(),
+            }])
+            .unwrap();
+        fixture.finish();
+        assert!(fixture.image(&root, "moved.jpg").is_none());
+        fs::rename(moved, &photo).unwrap();
+        assert_eq!(local_stamp(&photo, &root.path), Some(stamp));
+
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![photo]]);
+        assert!(fixture.image(&root, "moved.jpg").is_some());
     }
 
     #[test]

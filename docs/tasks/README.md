@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T469](T469-catalog-folder-check.md) | Catalog: an open folder changed from outside is checked at once (ADR 0030 K4c) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

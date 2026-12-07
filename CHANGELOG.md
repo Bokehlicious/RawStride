@@ -22,6 +22,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   stays quick; it goes on by itself a few seconds after you stop.
 - The catalog follows RawStride's own changes to images in its folders: metadata written, images
   moved to another folder (and moved back by Undo) and images deleted to the Recycle Bin.
+- When another program adds, changes or removes images in a folder you have open inside a catalog
+  folder, the catalog follows at once, without Update Catalog.
 
 ### Changed
 

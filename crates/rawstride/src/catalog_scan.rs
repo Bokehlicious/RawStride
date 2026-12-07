@@ -23,7 +23,7 @@ pub struct Listing {
     pub unreadable_files: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ListedImage {
     pub folder: String,
     pub file_name: String,
@@ -41,20 +41,34 @@ pub struct Plan {
 
 /// List the catalog folder and its descendants without following links.
 pub fn list_root(root_dir: &Path, root: &str, stop: &AtomicBool) -> io::Result<Listing> {
+    list(root_dir, root, stop, true)
+}
+
+/// List just the given folder with the same image and sidecar rules as a catalog root.
+pub fn list_folder(dir: &Path, folder: &str, stop: &AtomicBool) -> io::Result<Listing> {
+    list(dir, folder, stop, false)
+}
+
+fn list(dir: &Path, folder: &str, stop: &AtomicBool, recursive: bool) -> io::Result<Listing> {
     let mut listing = Listing {
         images: Vec::new(),
         unreadable_folders: Vec::new(),
         invalid_name_folders: Vec::new(),
         unreadable_files: Vec::new(),
     };
-    let mut pending = vec![(root_dir.to_path_buf(), root.to_owned())];
+    let mut pending = vec![(dir.to_path_buf(), folder.to_owned())];
     let mut at_root = true;
     while let Some((path, folder)) = pending.pop() {
         if stop.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         match fs::read_dir(path) {
-            Ok(entries) => list_entries(entries, &folder, &mut listing, &mut pending),
+            Ok(entries) => list_entries(
+                entries,
+                &folder,
+                &mut listing,
+                recursive.then_some(&mut pending),
+            )?,
             Err(error) if at_root => return Err(error),
             Err(_) => listing.unreadable_folders.push(folder),
         }
@@ -70,19 +84,25 @@ fn list_entries(
     entries: impl IntoIterator<Item = io::Result<DirEntry>>,
     folder: &str,
     listing: &mut Listing,
-    pending: &mut Vec<(PathBuf, String)>,
-) {
-    let mut incomplete = false;
+    mut pending: Option<&mut Vec<(PathBuf, String)>>,
+) -> io::Result<()> {
+    let mut incomplete = None;
     for entry in entries {
-        let Ok((file_type, entry)) = entry.and_then(|entry| Ok((entry.file_type()?, entry))) else {
-            incomplete = true;
-            continue;
+        let (file_type, entry) = match entry.and_then(|entry| Ok((entry.file_type()?, entry))) {
+            Ok(entry) => entry,
+            Err(error) => {
+                incomplete = Some(error);
+                continue;
+            }
         };
         if file_type.is_symlink() {
             continue;
         }
         let name = entry.file_name();
         if file_type.is_dir() {
+            let Some(pending) = pending.as_deref_mut() else {
+                continue;
+            };
             let child = if folder.is_empty() {
                 name.to_string_lossy().into_owned()
             } else {
@@ -113,9 +133,13 @@ fn list_entries(
             }
         }
     }
-    if incomplete {
+    if let Some(error) = incomplete {
+        if pending.is_none() {
+            return Err(error);
+        }
         listing.unreadable_folders.push(folder.to_owned());
     }
+    Ok(())
 }
 
 fn enters_directory(name: &OsStr, metadata: &Metadata) -> bool {
@@ -458,6 +482,35 @@ mod tests {
     }
 
     #[test]
+    fn lists_one_folder_with_sidecars_and_without_descendants() {
+        let dir = TempDir::new();
+        dir.write("a.arw", b"raw");
+        dir.write("a.xmp", b"sidecar");
+        dir.write("notes.txt", b"notes");
+        let child = dir.0.join("Child");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("b.jpg"), b"image").unwrap();
+
+        let stop = AtomicBool::new(false);
+        let folder = list_folder(&dir.0, "Photos", &stop).unwrap();
+        assert_eq!(folder.images.len(), 1);
+        assert_eq!(folder.images[0].file_name, "a.arw");
+        assert_eq!(
+            folder.images[0].sidecar,
+            Some(stamp(&fs::metadata(dir.0.join("a.xmp")).unwrap()).unwrap())
+        );
+        assert!(folder.unreadable_folders.is_empty());
+        assert!(folder.invalid_name_folders.is_empty());
+        assert!(folder.unreadable_files.is_empty());
+
+        let root = list_root(&dir.0, "Photos", &stop).unwrap();
+        assert_eq!(root.images.len(), 2);
+        assert_eq!(folder.images, root.images[..1]);
+        assert_eq!(root.images[1].folder, r"Photos\Child");
+        assert_eq!(root.images[1].file_name, "b.jpg");
+    }
+
+    #[test]
     fn stops_before_listing_the_root() {
         let dir = TempDir::new();
         let result = list_root(&dir.0, "", &AtomicBool::new(true));
@@ -613,7 +666,7 @@ mod tests {
             .into_iter()
             .chain(entries);
         let mut listing = listing(Vec::new());
-        list_entries(entries, "Photos", &mut listing, &mut Vec::new());
+        list_entries(entries, "Photos", &mut listing, Some(&mut Vec::new())).unwrap();
         assert!(listing.images.contains(&expected));
         assert_eq!(listing.unreadable_folders, ["Photos"]);
     }

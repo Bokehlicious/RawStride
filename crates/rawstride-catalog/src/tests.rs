@@ -859,6 +859,39 @@ fn stamps_match_volume_exact_path_and_descendants_in_byte_order() {
 }
 
 #[test]
+fn folder_stamps_match_only_the_exact_folder_and_volume_in_byte_order() {
+    let directory = TestDir::new("one-folder-stamps");
+    let reader = write_search_images(
+        &directory.catalog(),
+        [
+            ("test-volume", "Photos\\Child", "child.raw"),
+            ("test-volume", "Photos", "a.raw"),
+            ("test-volume", "Photos", "Z.raw"),
+            ("test-volume", "photos", "case.raw"),
+            ("other-volume", "Photos", "other.raw"),
+            ("test-volume", "", "root.raw"),
+        ]
+        .map(|(volume_key, folder, file_name)| ImageRecord {
+            volume_key: volume_key.into(),
+            folder: folder.into(),
+            ..image_record(file_name)
+        }),
+    );
+    let stamps = reader.folder_stamps("test-volume", "Photos").unwrap();
+    assert_eq!(
+        stamps
+            .iter()
+            .map(|stamp| stamp.file_name.as_str())
+            .collect::<Vec<_>>(),
+        ["Z.raw", "a.raw"]
+    );
+    assert_eq!(stamps, reader.stamps("test-volume", "Photos").unwrap()[..2]);
+    let volume_root = reader.folder_stamps("test-volume", "").unwrap();
+    assert_eq!(volume_root.len(), 1);
+    assert_eq!(volume_root[0].file_name, "root.raw");
+}
+
+#[test]
 fn root_counts_include_missing_and_unreadable_images_and_empty_roots() {
     let directory = TestDir::new("root-counts");
     let path = directory.catalog();

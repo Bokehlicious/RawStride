@@ -52,7 +52,24 @@ impl Reader {
     /// Reads file stamps under a path in byte order by folder and file name.
     /// An empty root covers the whole volume.
     pub fn stamps(&self, volume_key: &str, root: &str) -> Result<Vec<StoredStamp>, CatalogError> {
-        let under_root = path_under_root(":root");
+        self.read_stamps(volume_key, root, &path_under_root(":path"))
+    }
+
+    /// Reads file stamps for exactly one folder in byte order by file name.
+    pub fn folder_stamps(
+        &self,
+        volume_key: &str,
+        folder: &str,
+    ) -> Result<Vec<StoredStamp>, CatalogError> {
+        self.read_stamps(volume_key, folder, "f.path = :path")
+    }
+
+    fn read_stamps(
+        &self,
+        volume_key: &str,
+        path: &str,
+        path_filter: &str,
+    ) -> Result<Vec<StoredStamp>, CatalogError> {
         let mut statement = self
             .connection
             .prepare(&format!(
@@ -61,13 +78,13 @@ impl Reader {
                  FROM volumes AS v
                  JOIN folders AS f ON f.volume_id = v.id
                  JOIN images AS i ON i.folder_id = f.id
-                 WHERE v.volume_key = :volume_key AND {under_root}
+                 WHERE v.volume_key = :volume_key AND {path_filter}
                  ORDER BY f.path COLLATE BINARY, i.file_name COLLATE BINARY"
             ))
             .map_err(from_sqlite)?;
         statement
             .query_map(
-                named_params! { ":volume_key": volume_key, ":root": root },
+                named_params! { ":volume_key": volume_key, ":path": path },
                 |row| {
                     Ok(StoredStamp {
                         folder: row.get("path")?,
