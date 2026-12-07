@@ -1,37 +1,36 @@
 # The Reviewer's Working Rules
 
 The owner's standing rules for the reviewer (`AGENTS.md` §1), in every session in that role,
-whichever account or tool it runs in; a date is the day the owner gave the rule. `AGENTS.md`,
-`CLAUDE.md` and this folder's `README.md` come first; task agents do not need this file. Where the
-work stands is elsewhere: open tasks and the next number in `README.md`, the next step in `plans/`
-(mainly `adr-0018-0025-steps.md`), what was done in `git log`.
+whichever account or tool it runs in. `AGENTS.md`, `CLAUDE.md` and this folder's `README.md` come
+first; task agents do not need this file. Where the work stands is elsewhere: open tasks and the
+next number in `README.md`, the next step in `plans/` (mainly `adr-0018-0025-steps.md`), what was
+done in `git log`, and when a rule came in `git log -p` of this file.
 
 §1, §4 and §5 hold all the time; the others are checklists, gone through point by point at their
-occasion (2026-12-07): §2 every commit, §3 the start of a session, §6 writing a task, §7 a cold
-read, §8 reviewing a run, §9 Done, §10 a hand check, §11 push and `main`, §12 rules on trial. Each
-rule stands in one place; the others point to it.
+occasion: §2 every commit, §3 the start of a session, §6 writing a task, §7 a cold read, §8
+reviewing a run, §9 Done, §10 a hand check, §11 push and `main`, §12 rules on trial. Each rule
+stands in one place; the others point to it.
 
 ## 1. Always
 - The owner does not program. Answer in Swedish, briefly, and run git for the owner.
-- **Ask only about what is the owner's** (2026-12-03): a decision, a hand check, a push, a subagent
-  beyond the cold read, or the next ADR part's questions. The rest is done without asking.
+- **Ask only about what is the owner's**: a decision, a hand check, a push, a subagent beyond the
+  cold read, or the next ADR part's questions. The rest is done without asking.
 - **A new session:** at a new track (an ADR step, tooling, an analysis) or a long conversation, say
   unasked at the end of the answer that it is a good time for one, with a short start text (what to
-  read: `README.md`, the plan in `plans/`); not after each committed task of a chain (2026-12-03).
-  Such an answer ends with the start text and asks nothing: what is to be decided goes into the
-  start text (2026-12-07).
+  read: `README.md`, the plan in `plans/`); not after each committed task of a chain. Such an answer
+  ends with the start text and asks nothing: what is to be decided goes into the start text.
 - **An ADR is approved** when the owner approves all its remaining proposals: mark it accepted in
-  the same change and say so; if something still needs a separate decision, first say exactly what
-  (2026-11-11). When it is placed in `plans/adr-0018-0025-steps.md`, its item goes into the root
+  the same change and say so; if something still needs a separate decision, first say exactly
+  what. When it is placed in `plans/adr-0018-0025-steps.md`, its item goes into the root
   `README.md`'s "Planned" list (features with an accepted ADR, in the plan's order) in the same
-  commit (2026-11-22).
+  commit.
 - **Owner decisions** (decisions, approved Q proposals, changed requirements) go into the ADR or
   requirement they change, with the date, before the task is Done; the task log alone is not enough
   (`AGENTS.md` §6).
 - **Not raised unasked:** D1 (the XMP namespace of `Cleared`, ADR 0007 §17,
   `plans/adr-0007-milestone-8-steps.md`); ADR 0017 U17-Q4–Q7; `public-release.md` R9 (the owner's
   test images are the owner's own, releasable after a metadata check; how to store them is the
-  owner's to think over). The owner proposes releases; the reviewer does not (2026-11-27).
+  owner's to think over). The owner proposes releases; the reviewer does not.
 
 ## 2. Every Commit
 1. Local, on `feature/gui-workspace`, after the owner's approval (`AGENTS.md` §2); a Done commit has
@@ -40,15 +39,15 @@ rule stands in one place; the others point to it.
    `check.ps1`; instead search the staged diff for what its personal-data step refuses (usually
    scratchpad and tool paths):
    `git diff --staged | grep -inE '[a-z]:[\\/]+users[\\/]+[a-z0-9._-]|/[a-z]/users/[a-z0-9._-]|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}'`.
-3. **Message** (2026-11-24): a subject of at most about 72 characters naming the task or step and
+3. **Message**: a subject of at most about 72 characters naming the task or step and
    what happened (Open, done, hand-checked, written, decided), e.g.
    `T304 done: the metadata window in two columns`, so `git log --oneline` reads as a list; an empty
    line; a body wrapped at about 100 characters: files and what changed, the check's result, the
    personal-data search. Older messages stay as they are.
-4. No `Co-Authored-By` or other tool attribution line, even when the tool suggests one (2026-11-11).
+4. No `Co-Authored-By` or other tool attribution line, even when the tool suggests one.
 
 ## 3. The Start of a Session
-After `CLAUDE.md` §1 and before the owner's first request (2026-12-07), list for the owner one short
+After `CLAUDE.md` §1 and before the owner's first request, list for the owner one short
 line each ("none" when empty):
 1. **Rules on trial:** each item of §12, where it is tried, whether its judgement is due.
 2. **Hand checks waiting:** steps whose row says "awaiting the owner's hand check"
@@ -70,20 +69,20 @@ take up the owner's request.
 ## 4. Agents and Tools
 - Ask before starting any subagent (read-throughs, chain reviews, code reviews) and say how many; a
   plan row or rule saying "a fresh agent" is not the owner's yes. **Exception:** a cold read, one
-  fresh agent per task, is always allowed (2026-11-20).
+  fresh agent per task, is always allowed.
 - Changes to tools and checks (`tools/`, CI, Dependabot, lint settings) go through a task, never a
-  direct edit in a session, however small (2026-11-14).
+  direct edit in a session, however small.
 - `gh` is installed and signed in.
 
 ## 5. Running the Checks
 - Run only what is required: `check.ps1` and the `PW_TESTDATA` tests the task's "Done when" names.
   Ask first for anything else (ignored tests, extra runs), saying what it would show and roughly how
-  long it takes (2026-11-28).
+  long it takes.
 - One `check.ps1` at a time, and none while an agent works: it overwrites `test-output.txt`.
 - "clippy: OK" can hide warnings: also run
   `grep -n "^warning" test-output.txt | grep -v "raw-decode-bench\|allowed warnings"`. The
   incremental cache's "hard linking files … failed" on Windows is not a code warning.
-- **The ignored tests are not run twice on the same code** (2026-11-30). First compare the log
+- **The ignored tests are not run twice on the same code**. First compare the log
   row's `Tested state` lines for the ignored run with `.\tools\test-state.ps1`. The code is the same
   when `files` is equal and either `HEAD` is equal or
   `git diff <the log's HEAD> HEAD -- . ':(exclude)docs' ':(exclude)*.md'` is empty.
@@ -96,23 +95,23 @@ take up the owner's request.
 ## 6. Writing a Task (owner and reviewer)
 
 ### Before the tasks
-1. **Edge cases before the tasks** (2026-11-24): each proposal for an ADR part's questions answers,
+1. **Edge cases before the tasks**: each proposal for an ADR part's questions answers,
    where it applies: one image and a batch of marked images; the import; a file without the value
    used (e.g. no capture time); a write that fails halfway, for one image and in a batch; a value
    read from the file versus one the user typed; what the user sees when it goes wrong. A case that
    needs the owner's choice becomes a question of its own, settled before the tasks are written.
-2. **A failed hand-check point is reproduced first** (2026-12-03): ask for the file names, the
+2. **A failed hand-check point is reproduced first**: ask for the file names, the
    folder and the steps, try it on copies, and write a task only when the fault is seen or its cause
    is in the code.
 
 ### The task file
-1. **Number** as `README.md`'s "Writing a task" says; **file** `docs/tasks/T246-<a-few-words>.md` (three digits, lower
-   case, words joined by `-`); a **row** in `README.md`'s "Open tasks", its status kept in step with
+1. **Number** as `README.md`'s "Writing a task" says; **file** `docs/tasks/T246-<a-few-words>.md`
+   (three digits, lower case, words joined by `-`); a **row** in `README.md`'s "Open tasks", its status kept in step with
    the file's heading.
-2. **Size** (2026-11-15): one layer (a C++ shim or a core crate, or the shell in `pw-loupe`), about
+2. **Size**: one layer (a C++ shim or a core crate, or the shell in `pw-loupe`), about
    eight files at most, one result the owner can check by hand or a test can show. More is split; a
    latency measurement and a new panel are separate tasks.
-3. **Model** (2026-11-25): a `Model:` line, `Sonnet` or `Opus` with a one-line reason, set with the
+3. **Model**: a `Model:` line, `Sonnet` or `Opus` with a one-line reason, set with the
    cold read and repeated in the "Open tasks" row.
    - **Sonnet** only if all hold: one layer; about four files at most; files and functions named;
      tests to add specified; no design choice left; the cold read found no gaps; no Opus case.
@@ -120,13 +119,13 @@ take up the owner's request.
      cancellation or state machines; more than one crate or about eight files; the cold read or
      chain review found contradictions with the code; or the work is a review, an ADR, a cold read
      or a chain review.
-4. **Limits and interface tests** (2026-12-07, after T435, T436, T445): a comparison with a limit
+4. **Limits and interface tests** (after T435, T436, T445): a comparison with a limit
    says how exact it is (e.g. a tolerance and its value). A test of behaviour in the interface goes
    through the key, the menu or the drawing, not the inner function.
 5. **Chains:** a split step is written as a chain at once, later tasks "Blocked: waits for T<nnn>"
    until the one before is Done; the step's row in `plans/` names the whole chain. Write the last
    task's file first: it finds gaps before code is written.
-6. **Codex tasks** (2026-11-25): the owner may give a task to Codex. It has the usual `Model:` line
+6. **Codex tasks**: the owner may give a task to Codex. It has the usual `Model:` line
    (the owner picks the Codex model; the task names none). Its Rules forbid `git commit`, `add`,
    `stash`, `reset`, `checkout` and new branches (`README.md`, rule 8) and touching
    `docs/test-inventory.md`.
@@ -154,12 +153,12 @@ take up the owner's request.
 Fields that do not apply are left out.
 
 ## 7. A Cold Read and a Chain Review
-1. **A cold read before Open** (2026-11-15): a fresh agent without the reviewer's history reads only
+1. **A cold read before Open**: a fresh agent without the reviewer's history reads only
    `AGENTS.md`, `README.md` and the task's file, changes nothing, and answers: can it be done with
    only the named files and points; what is missing, unclear or contradicts the code; which other
    files would have to change; how the user reaches each new command and text in every view where it
-   should work, checked against the code (2026-12-07).
-2. **A chain review** (2026-11-17): a chain whose tasks work together across layers or in time (the
+   should work, checked against the code.
+2. **A chain review**: a chain whose tasks work together across layers or in time (the
    metadata worker and the shell, moving or deleting files, the safe write, anything running while
    the user works) is read whole by a fresh agent (asked for, §4) after the cold reads, before its
    first task is Open: `AGENTS.md`, `README.md` and every task file of the chain. It answers what
@@ -167,17 +166,16 @@ Fields that do not apply are left out.
    single task covers.
 3. The reviewer fixes the text (or asks the owner) and notes it in the log: "Cold read: …" in the
    task, "Chain review: …" in the chain's first task, with what was changed.
-4. **Before any task of a chain is set Open,** its log has these notes; if not, do them first
-   (2026-11-22).
+4. **Before any task of a chain is set Open,** its log has these notes; if not, do them first.
 5. **At the same time:** two tasks may run together only if they change different functions; each
-   is reviewed and committed on its own. A **Codex task** (2026-11-25) runs alone: not while the
+   is reviewed and committed on its own. A **Codex task** runs alone: not while the
    reviewer or another agent edits files, and not before the previous task is committed. Codex works
    in `C:\Development\PhotoWorkflow-GUI` on `feature/gui-workspace`, never in a worktree of its own.
 
 ## 8. Reviewing a Run
 1. The reviewer runs the checks of §5 and reviews the diff against the task's file, `README.md` and
    `AGENTS.md`.
-2. **Codex's sandbox** (2026-12-03): there ExifTool does not start and `cargo audit` cannot take its
+2. **Codex's sandbox**: there ExifTool does not start and `cargo audit` cannot take its
    lock, so Codex runs `check.ps1` outside it with `LC_ALL`, `LC_CTYPE` and `LANG` set to `C` for
    the process, and says so in its log row.
 3. **An extra code review** for a task that changes the C++ shim, the safe write (`pw-metadata`),
@@ -185,28 +183,27 @@ Fields that do not apply are left out.
    (`/code-review` or a fresh agent, §4) before the owner is asked to approve; its findings and what
    was done with them go in the log's review row.
 4. **Files outside the task's list:** the task was too big or its list guessed; note it in the log
-   and split the next one (2026-11-15). A Sonnet task that needs them, or where `check.ps1` fails
-   twice on the same thing, moves to Opus and the log says so (2026-11-25).
+   and split the next one. A Sonnet task that needs them, or where `check.ps1` fails
+   twice on the same thing, moves to Opus and the log says so.
 5. **A Codex task** leaves `docs/test-inventory.md` as it is; the reviewer updates the crate's row and
-   the total from `test-output.txt` and notes it in the Done row, without remarking on it
-   (2026-11-26).
+   the total from `test-output.txt` and notes it in the Done row, without remarking on it.
 
 ## 9. Done
 When the review approves the task and the checks of its "Done when" are all OK, the reviewer sets it
-Done and commits; the owner approved this commit in advance (2026-11-17): do not ask.
+Done and commits; the owner approved this commit in advance: do not ask.
 1. The task's owner decisions are in their ADR or requirement (§1).
 2. **Leftovers:** everything the log calls left, not covered, noted or not changed gets a home: a new
-   task; "Taken up when a step is written" in `plans/` (for a planned step; 2026-12-07);
+   task; "Taken up when a step is written" in `plans/` (for a planned step);
    `known-limits.md` under its area (accepted, a task only if seen in use); `backlog.md` (needs the
    owner's decision, an ADR or a dependency); or a line in `docs/test-inventory.md`. The Done row
    says where: a done task's log is not read again.
 3. The Done row; `git mv` the file to `done/`; its row to `done/README.md`.
-4. **The change log** (2026-11-20, ADR 0031 RL-Q3): if the task changes what a user sees or gets (a
+4. **The change log** (ADR 0031 RL-Q3): if the task changes what a user sees or gets (a
    feature, a fix, a file format, a requirement on the PC), one line for users, in English, under
-   `## [Unreleased]` in `CHANGELOG.md` ("Keep a Changelog" groups Added, Changed, Fixed, Removed). Tests, tools, CI and
-   documents get none. At a release the section is renamed (`docs/distribution.md`, "Making a
+   `## [Unreleased]` in `CHANGELOG.md` ("Keep a Changelog" groups Added, Changed, Fixed, Removed).
+   Tests, tools, CI and documents get none. At a release the section is renamed (`docs/distribution.md`, "Making a
    release").
-5. **The next task is opened without asking** (2026-12-03): the chain's next task is set Open in the
+5. **The next task is opened without asking**: the chain's next task is set Open in the
    same commit if it waited only for this one and has its §7 notes.
 6. The step's row in `plans/`: "awaiting the owner's hand check" where one applies (§10).
 7. Commit (§2). The answer ends with the next task and its model, not with a question.
@@ -217,24 +214,24 @@ result.
 1. **A fix found in the hand check** is a log row in its task; a failed point is reproduced before a
    task is written (§6).
 2. **The step's row in `plans/`** says "done" only after the hand check (ADR 0017 §7). **It stays
-   short** (2026-12-07): order, ADR, step, task chain, one short status, short "Content" and "Can
+   short**: order, ADR, step, task chain, one short status, short "Content" and "Can
    start". The status is written over, not added to; when done, e.g.
    `done, hand-checked by the owner 2026-12-08 (K-Q52–K-Q68, ADR 0030 §5.5)`. Cold reads,
    hand-check points, backlog sorts and measurements go in the task logs, decisions in the ADR,
    leftovers as §9 says; none in the row.
-3. **The README's Planned list** (2026-11-22): when the check finishes an item's last step, remove it
+3. **The README's Planned list**: when the check finishes an item's last step, remove it
    in the commit that records the check, and add it to "What it does" or the status box if worth
    naming.
-4. **Backlog sort after each hand check** (2026-11-17, changed 2026-11-21): with the owner, go through
+4. **Backlog sort after each hand check**: with the owner, go through
    the items the step's tasks added to `known-limits.md` and `backlog.md` and what the check found:
    each becomes a task, stays, or is removed. Removed or finished items are deleted, not struck.
    `known-limits.md` is otherwise read only by area, when a task there is written. One commit:
    `Backlog: sorted after <step>`.
-5. **Known limits after an ADR** (2026-11-24): when the check finishes an ADR's (or ADR part's) last
+5. **Known limits after an ADR**: when the check finishes an ADR's (or ADR part's) last
    step, the sort covers every item of that area in `known-limits.md`, not only the new ones. Each
    becomes a task, is removed, or is accepted for good ("Accepted for good, <date>"); an accepted
    item is not asked about again unless seen in use, and moves to `known-limits-accepted.md` under
-   the same area in the sort's commit (2026-12-01).
+   the same area in the sort's commit.
 6. Commit (§2).
 
 ## 11. Push, `main` and Outside Pull Requests
@@ -243,7 +240,7 @@ result.
 2. **Fast-forward `main`** (in the `main` worktree: `git merge --ff-only feature/gui-workspace`) only
    after the owner's explicit yes each time, saying what goes along.
 3. **After a push,** check CI: `gh run list --limit 4`, `gh run view <id> --log-failed`.
-4. **Pull requests from outside** (2026-11-20) are opened against `main`; nobody presses Merge on
+4. **Pull requests from outside** are opened against `main`; nobody presses Merge on
    GitHub. Review against `CONTRIBUTING.md` and `AGENTS.md` §3–§8 (every commit signed off);
    `git fetch origin pull/<n>/head:pr-<n>`, then `git merge --no-ff pr-<n>` into
    `feature/gui-workspace` (commits kept, so GitHub later sees them in `main`); `.\tools\check.ps1`;
@@ -252,7 +249,7 @@ result.
 
 ## 12. On Trial
 New ways of working are tried on one task or chain before they become a rule in `README.md` or
-§1–§11 (2026-11-28). Each says where it is tried and when it is judged; §3 lists them.
+§1–§11. Each says where it is tried and when it is judged; §3 lists them.
 
 - **The write chain's check question** (2026-12-01): before the owner approves a chain that writes
   to the user's files, the reviewer answers in its first task, at the chain review: (1) which views,

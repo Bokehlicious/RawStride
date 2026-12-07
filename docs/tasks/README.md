@@ -14,7 +14,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [`known-limits.md`](known-limits.md) | Accepted limits and leftovers, by area; a task only if seen in use |
 | [`known-limits-accepted.md`](known-limits-accepted.md) | Known limits accepted for good: not asked about again, read only when an item is seen in use |
 | [`reviewing.md`](reviewing.md) | The reviewer's own working rules; not for task agents |
-| [`plans/`](plans/) | Step lists for ADRs that have none of their own (ADR 0007 milestone 8, ADR 0017, ADR 0018–0031 in one order, in `adr-0018-0025-steps.md`), and making the repository public (`public-release.md`, accepted 2026-11-19) |
+| [`plans/`](plans/) | Step lists for ADRs that have none of their own (ADR 0007 milestone 8, ADR 0017, ADR 0018–0031 in one order, in `adr-0018-0025-steps.md`), and making the repository public (`public-release.md`, accepted) |
 | [`done/`](done/README.md) | Finished tasks T1–T203, and the log they were kept in until 2026-11-13 |
 
 
@@ -58,7 +58,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
     the task names one.
 13. **Texts the user sees** (so another language can be added later in one place). This rule applies
     to every task that adds or changes a text shown to the user, whichever rules the task lists:
-    - **the language is English** (owner, 2026-11-13; `docs/GUI_REQUIREMENTS.md` GR14), with the
+    - **the language is English** (`docs/GUI_REQUIREMENTS.md` GR14), with the
       terms of `docs/glossary.md`; a term the glossary lacks is added to it in the same task and
       named in the report;
     - each such text is made by a function in its area's text module (for example `info_panel.rs`

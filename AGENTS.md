@@ -18,9 +18,9 @@
 - The work happens on `feature/gui-workspace` in its own worktree. Never commit to `main`; the owner moves `main` forward after review.
 - Never push to a remote repository or merge into `main`.
 - **Task agents never commit.** They leave their changes uncommitted for review (`docs/tasks/README.md`, rule 8).
-- **The reviewer** may create a local commit on `feature/gui-workspace` only after the owner has approved the change and `.\tools\check.ps1` (§5) is all OK. Exception (owner, 2026-12-04): a commit that changes only documents needs no `check.ps1`; `docs/tasks/reviewing.md` §2 says what is searched before it.
+- **The reviewer** may create a local commit on `feature/gui-workspace` only after the owner has approved the change and `.\tools\check.ps1` (§5) is all OK. Exception: a commit that changes only documents needs no `check.ps1`; `docs/tasks/reviewing.md` §2 says what is searched before it.
 - Staged changes (`git diff --staged`) are touched only when the owner says so for the task at hand. Otherwise they are the owner's work, like any other uncommitted or untracked change outside the task: leave them as they are.
-- **No personal data in files** (owner, 2026-11-19): never write a real user folder (write `%USERPROFILE%`, `%LOCALAPPDATA%` or `C:\Users\…`, never a session's own scratchpad path) or a real e-mail address (test data uses `example.com`) into a file in the repository.
+- **No personal data in files:** never write a real user folder (write `%USERPROFILE%`, `%LOCALAPPDATA%` or `C:\Users\…`, never a session's own scratchpad path) or a real e-mail address (test data uses `example.com`) into a file in the repository.
 
 ## 3. Rust Code Quality
 - **Never crash:** non-test code returns errors instead of panicking.
@@ -33,7 +33,7 @@
 - Follow `docs/clean-room.md`. RawStride is inspired by other culling tools, including Photo Mechanic, and must contain nothing derived from their code.
 - **Level E is always forbidden:** no decompiling, disassembling, debugger attachment or other analysis of another program's executables and libraries, with any tool (REA, Ghidra or similar).
 - Clean-room material and session outputs about other products stay outside the repository (`.gitignore`: `/pm-clean-room/`, `/Claude outputs/`).
-- **Naming other products** (`docs/clean-room.md`, owner 2026-11-17): only for interoperability with their files, public documentation as a reference (also for their documented technical design), and where a test file came from. Never write "as X does" or describe another program's interface, keys or workflow as the reason for a RawStride feature; write the requirement in RawStride's own words.
+- **Naming other products** (`docs/clean-room.md`): only for interoperability with their files, public documentation as a reference (also for their documented technical design), and where a test file came from. Never write "as X does" or describe another program's interface, keys or workflow as the reason for a RawStride feature; write the requirement in RawStride's own words.
 
 ## 5. Building, Testing and Verification
 - Read `docs/TESTING.md` before changing production code or tests.
@@ -50,7 +50,7 @@
 
 ## 7. Language
 - The documentation, code, comments, commit messages and task texts are in English.
-- **Every text the user sees is English** (owner, 2026-11-13; `docs/GUI_REQUIREMENTS.md` GR14), with
+- **Every text the user sees is English** (`docs/GUI_REQUIREMENTS.md` GR14), with
   the terms of `docs/glossary.md`, and is made as `docs/tasks/README.md` rule 13 says.
 
 ## 8. Licence
