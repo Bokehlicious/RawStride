@@ -25,6 +25,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - Turning on the catalog upgrades its database to schema 2 and preserves existing folders and images.
 
+### Fixed
+
+- Updated serde_json to 1.0.157, which fixes a crash on deeply nested JSON (RUSTSEC-2026-0650).
+
 ## [0.10.0] - 2026-12-05
 
 ### Added
