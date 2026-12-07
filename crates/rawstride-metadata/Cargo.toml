@@ -14,7 +14,7 @@ workspace = true
 
 [dependencies]
 rawstride-core.workspace = true
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = [

@@ -224,7 +224,8 @@ network at all" has a note pointing here.
 **Checked 2026-12-04:** `Cargo.lock` has no HTTP or TLS crate. `serde_json` and `windows-sys` are
 already in the workspace. **Decided by the owner 2026-12-04** (at the writing of UC1, T431):
 `serde_json` (`=1.0.154`, as `pw-metadata` has it) is added to `pw-loupe`'s `[dependencies]` to
-read the answer; no new package (`AGENTS.md` §3).
+read the answer; no new package (`AGENTS.md` §3). **Raised to `=1.0.157` by the owner 2026-12-07**
+in both crates (RUSTSEC-2026-0649 and RUSTSEC-2026-0650; ADR 0007 §17 D2).
 
 | # | Question | Answer (as proposed) |
 |---|---|---|
