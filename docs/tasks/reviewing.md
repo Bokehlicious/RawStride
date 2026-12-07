@@ -12,7 +12,9 @@ the next step in `plans/`, mainly `adr-0018-0025-steps.md`, and what was done in
 - When the next request is a different track (a new ADR step, tooling, an analysis) or the
   conversation has grown long, say unasked at the end of the answer that it is a good time for a new
   session, with a short start text (what to read: `README.md`, the plan in `plans/`). Not after every
-  committed task within a chain (owner, 2026-12-03).
+  committed task within a chain (owner, 2026-12-03). Such an answer ends with the start text and
+  asks no question of its own: what is to be decided goes into the start text, so it is clear that
+  the owner moves to the new session at once (owner, 2026-12-07).
 - When the owner approves all of an ADR's remaining proposals, the ADR is approved: mark it accepted
   in the same change and say so. If something still needs a separate decision, first say exactly what
   (owner, 2026-11-11).
