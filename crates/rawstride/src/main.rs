@@ -21,7 +21,7 @@ use inspector::{ExifInspector, ExifReader, ExifShown, exif_state_text};
 use inspector_text::{InspectorText, exif_label, file_time_text, inspector_text};
 use metadata::{
     BatchSummary, CaptureAnswer, CaptureBatchDone, DeleteAnswer, EditorEvent, InspectorState,
-    MetadataCache, MetadataSubmit, MoveAnswer, StatusLine,
+    MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer,
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
 use rawstride::file_stamp;
@@ -68,12 +68,13 @@ use rawstride::{
     wheel_factor, window_title,
 };
 use rawstride::{
-    AddOutcome, CatalogDraft, CatalogIndex, CatalogShell, CatalogState, CatalogText, IndexNotice,
-    IndexProgress, IndexRoot, RootState, WorkerReads, catalog_conflict_text, catalog_disk_text,
-    catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_place,
-    catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
-    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
-    folder_on_letter, lies_under, local_date_text, local_offset_seconds, root_state,
+    AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
+    CatalogState, CatalogText, IndexNotice, IndexProgress, IndexRoot, OwnWrite, RootState,
+    WorkerReads, catalog_conflict_text, catalog_disk_text, catalog_error_text, catalog_file_text,
+    catalog_folder_text, catalog_inside_text, catalog_place, catalog_place_conflict,
+    catalog_place_refusal_text, catalog_replace_text, catalog_start_new_result_text,
+    catalog_state_text, catalog_text, catalog_write_error_text, folder_on_letter, is_listed,
+    lies_under, local_date_text, local_offset_seconds, plan_own_writes, root_state,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -2042,6 +2043,11 @@ struct Loupe {
     disk_use: DiskUse,
     catalog: CatalogShell,
     catalog_index_write_error: Option<CatalogError>,
+    catalog_places: Option<CatalogPlaces>,
+    catalog_root_write_pending: bool,
+    #[cfg(test)]
+    catalog_place_builds: usize,
+    own_writes: Vec<OwnWrite>,
     core: ViewCore<NativeBackend>,
     /// The second view core, for the held image of the compare (ADR 0017 §2.2, U6-Q2, U6-Q3,
     /// T152), with its own backend, budgets, textures and clipping marks. It holds an empty list
@@ -2400,6 +2406,79 @@ struct Loupe {
     import_catalog_looked: bool,
 }
 
+/// Connected roots and the parent folders looked up for completed writes (ADR 0030 K4b).
+struct CatalogPlaces {
+    built: Instant,
+    roots: Vec<IndexRoot>,
+    parents: HashMap<PathBuf, Option<CatalogPlace>>,
+}
+
+fn connected_catalog_root(row: RootRow, drives: &[Drive]) -> Option<IndexRoot> {
+    let RootState::Connected(letter) = root_state(&row.volume_key, &row.path, drives, Path::is_dir)
+    else {
+        return None;
+    };
+    Some(IndexRoot {
+        volume_key: row.volume_key,
+        label: row.label,
+        letter,
+        path: row.path,
+    })
+}
+
+fn own_metadata_writes(answers: &[WriteAnswer]) -> Vec<OwnWrite> {
+    answers
+        .iter()
+        .filter(|answer| answer.succeeded)
+        .map(|answer| OwnWrite::Written(answer.path.clone()))
+        .collect()
+}
+
+fn own_moves(answers: &[MoveAnswer]) -> Vec<OwnWrite> {
+    let mut writes = Vec::new();
+    for answer in answers {
+        match answer {
+            MoveAnswer::Moved {
+                result: Ok(moved), ..
+            } => {
+                writes.extend(moved.iter().map(|entry| OwnWrite::Moved {
+                    from: entry.from.clone(),
+                    to: entry.to.clone(),
+                }));
+            }
+            MoveAnswer::MovedBack {
+                moved,
+                result: Ok(()),
+                ..
+            } => {
+                writes.extend(moved.iter().map(|entry| OwnWrite::Moved {
+                    from: entry.to.clone(),
+                    to: entry.from.clone(),
+                }));
+            }
+            _ => {}
+        }
+    }
+    writes
+}
+
+fn own_deletes(answers: &[DeleteAnswer]) -> Vec<OwnWrite> {
+    answers
+        .iter()
+        .flat_map(|answer| match answer {
+            DeleteAnswer::Deleted {
+                result: Ok(paths), ..
+            } => paths.as_slice(),
+            DeleteAnswer::Deleted {
+                result: Err(error), ..
+            } => error.deleted.as_slice(),
+            DeleteAnswer::Prepared { .. } => &[],
+        })
+        .cloned()
+        .map(OwnWrite::Removed)
+        .collect()
+}
+
 /// An import's destination as a catalog sees it (ADR 0030 §3.4, K3f, T465): its volume, its
 /// stored path (the disk's spelling, from the volume's root), its directory as the import writes
 /// to it, and the connected catalog folders on that volume.
@@ -2416,11 +2495,8 @@ struct ImportCatalog {
 /// to the image's parent below the destination directory (the import named those subfolders, so
 /// their spelling is the disk's). An image whose parent is not under the destination directory,
 /// whose path below it is not plain names, or that lies under no catalog folder is left out.
-fn import_catalog_files(
-    import: &ImportCatalog,
-    images: &[PathBuf],
-) -> Vec<(IndexRoot, Vec<(String, PathBuf)>)> {
-    let mut groups: Vec<(IndexRoot, Vec<(String, PathBuf)>)> = Vec::new();
+fn import_catalog_files(import: &ImportCatalog, images: &[PathBuf]) -> CatalogReadGroups {
+    let mut groups = CatalogReadGroups::new();
     for image in images {
         let Some(below) = image
             .parent()
@@ -2532,6 +2608,7 @@ impl Loupe {
             self.settings_keys = Some(self.key_map.clone());
             self.load_catalog_draft(self.settings.catalog);
             self.settings_catalog_drives = read_drives();
+            self.catalog_places = None;
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog.see_volumes(&self.settings_catalog_drives);
             }
@@ -3428,6 +3505,7 @@ impl Loupe {
                 .and_then(|seconds| i64::try_from(seconds).ok())
                 .unwrap_or(0);
             let date = local_date_text(seconds, local_offset_seconds(seconds));
+            self.catalog_places = None;
             let result = self.catalog.start_new(&date);
             self.load_catalog_draft(enabled);
             self.refresh_catalog_page();
@@ -3436,6 +3514,7 @@ impl Loupe {
     }
 
     fn save_catalog_page(&mut self, draft: CatalogDraft, stored: &[RootRow], was_enabled: bool) {
+        self.catalog_places = None;
         let was_open = self.catalog.state() == &CatalogState::Open;
         if draft.enabled && !was_open {
             self.catalog.turn_on();
@@ -3476,9 +3555,14 @@ impl Loupe {
             } else {
                 Vec::new()
             };
-            if !changes.is_empty()
-                && let Err(error) = self.catalog.write(changes)
-            {
+            let result = if changes.is_empty() {
+                Ok(())
+            } else {
+                self.catalog.write(changes).inspect(|()| {
+                    self.catalog_root_write_pending = true;
+                })
+            };
+            if let Err(error) = result {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
             } else if !added.is_empty() {
@@ -3495,6 +3579,7 @@ impl Loupe {
     }
 
     fn start_catalog_index(&mut self, roots: Option<Vec<RootRow>>, full: bool) {
+        self.catalog_places = None;
         if self.catalog.state() != &CatalogState::Open {
             return;
         }
@@ -3528,13 +3613,78 @@ impl Loupe {
                 self.add_catalog_index_notice(IndexNotice::RootNotFound { root });
             }
         }
-        if !self.catalog_index.running() {
+        if !self.catalog_index.counting() {
             self.catalog_index.resume();
             if !self.catalog.has_pending_writes() {
                 self.catalog_index_write_error = None;
             }
         }
         self.catalog_index.start(connected, full);
+    }
+
+    fn catalog_after_write(&mut self, mut writes: Vec<OwnWrite>) {
+        if writes.is_empty() || self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        if self
+            .catalog_places
+            .as_ref()
+            .is_none_or(|places| places.built.elapsed() > Duration::from_secs(60))
+        {
+            self.catalog_places = None;
+            let Ok(rows) = self.catalog.roots() else {
+                return;
+            };
+            let drives = read_drives();
+            self.catalog_places = Some(CatalogPlaces {
+                built: Instant::now(),
+                roots: rows
+                    .into_iter()
+                    .filter_map(|row| connected_catalog_root(row, &drives))
+                    .collect(),
+                parents: HashMap::new(),
+            });
+            #[cfg(test)]
+            {
+                self.catalog_place_builds += 1;
+            }
+        }
+        let Some(places) = self.catalog_places.as_mut() else {
+            return;
+        };
+        let cwd = std::env::current_dir().ok();
+        for write in &mut writes {
+            let paths = match write {
+                OwnWrite::Written(path) | OwnWrite::Removed(path) => [Some(path), None],
+                OwnWrite::Moved { from, to } => [Some(from), Some(to)],
+            };
+            for path in paths.into_iter().flatten().filter(|path| is_listed(path)) {
+                if !path.is_absolute()
+                    && let Some(cwd) = &cwd
+                {
+                    *path = cwd.join(&*path);
+                }
+                if path.is_absolute()
+                    && let Some(parent) = path.parent()
+                    && !places.parents.contains_key(parent)
+                {
+                    places
+                        .parents
+                        .insert(parent.to_path_buf(), catalog_place(parent).ok());
+                }
+            }
+        }
+        let (removes, reads) = plan_own_writes(&writes, &places.roots, &places.parents);
+        if !removes.is_empty()
+            && let Err(error) = self.catalog.write(removes)
+        {
+            self.add_catalog_write_error(error, self.catalog_index.running());
+            self.catalog_index.stop();
+            return;
+        }
+        for (root, files) in reads {
+            self.catalog_index.add_written(root, files);
+        }
     }
 
     fn add_catalog_index_notice(&mut self, notice: IndexNotice) {
@@ -3575,6 +3725,10 @@ impl Loupe {
         }
         self.catalog_index.stop_if_catalog_failed(&self.catalog);
         if !self.catalog.has_pending_writes() {
+            // A hook may have read the previous roots while Save was still in the writer queue.
+            if std::mem::take(&mut self.catalog_root_write_pending) {
+                self.catalog_places = None;
+            }
             self.catalog_index_write_error = None;
         }
         for notice in self.catalog_index.poll(&mut self.catalog) {
@@ -5165,6 +5319,7 @@ impl Loupe {
             return;
         }
         self.import_catalog_looked = true;
+        self.catalog_places = None;
         let Some(directory) = self.import_destination.clone() else {
             return;
         };
@@ -5178,17 +5333,7 @@ impl Loupe {
         let roots = rows
             .into_iter()
             .filter(|row| row.volume_key == place.volume_key)
-            .filter_map(
-                |row| match root_state(&row.volume_key, &row.path, &drives, Path::is_dir) {
-                    RootState::Connected(letter) => Some(IndexRoot {
-                        volume_key: row.volume_key,
-                        label: row.label,
-                        letter,
-                        path: row.path,
-                    }),
-                    _ => None,
-                },
-            )
+            .filter_map(|row| connected_catalog_root(row, &drives))
             .collect();
         self.import_catalog = Some(ImportCatalog {
             volume_key: place.volume_key,
@@ -9705,7 +9850,9 @@ impl Loupe {
     /// finished one is acted on and the next waiting batch starts; the images not yet sent are
     /// sent. A frame is asked for while one runs.
     fn follow_moves(&mut self, ctx: &egui::Context) {
-        for answer in self.metadata.take_moves() {
+        let answers = self.metadata.take_moves();
+        self.own_writes.extend(own_moves(&answers));
+        for answer in answers {
             match (answer, &mut self.moves.running) {
                 (MoveAnswer::Moved { id, image, result }, Some(MoveRun::Batch { batch, ids }))
                     if ids.contains(&id) =>
@@ -10215,7 +10362,9 @@ impl Loupe {
     /// the running batch's images with no rating write waiting are sent, and a finished batch is
     /// acted on. A frame is asked for while the step is `Preparing` or `Running`.
     fn follow_deletes(&mut self, ctx: &egui::Context) {
-        for answer in self.metadata.take_deletes() {
+        let answers = self.metadata.take_deletes();
+        self.own_writes.extend(own_deletes(&answers));
+        for answer in answers {
             match answer {
                 DeleteAnswer::Prepared { id, images } => {
                     if matches!(
@@ -10906,7 +11055,7 @@ impl Loupe {
         }
         match command {
             Command::UpdateCatalog | Command::ReadCatalogAgain => {
-                self.catalog.state() == &CatalogState::Open && !self.catalog_index.running()
+                self.catalog.state() == &CatalogState::Open && !self.catalog_index.counting()
             }
             Command::CloseTab
             | Command::NextTab
@@ -12021,6 +12170,7 @@ impl Loupe {
             LibraryAction::Refresh => {
                 let drives = read_drives();
                 self.library.refresh(&drives);
+                self.catalog_places = None;
                 self.catalog.see_volumes(&drives);
             }
             LibraryAction::ToggleSection(section) => {
@@ -12275,7 +12425,9 @@ impl Loupe {
         // does not make its thumbnail anew; a cell read while the safe write had renamed the
         // file away is made anew (T255). A failed write left the file as it was.
         let cwd = std::env::current_dir().ok();
-        for written in self.metadata.take_written() {
+        let written = self.metadata.take_written();
+        self.own_writes.extend(own_metadata_writes(&written));
+        for written in written {
             self.tabs.forget_iptc(cwd.as_deref(), &written.path);
             self.histograms.written(
                 &written.path,
@@ -12321,6 +12473,8 @@ impl Loupe {
         self.follow_moves(&ctx);
         // The delete to the Recycle Bin follows its answers and is sent (ADR 0018 B4, T189).
         self.follow_deletes(&ctx);
+        let writes = std::mem::take(&mut self.own_writes);
+        self.catalog_after_write(writes);
         // "Open in {name}" starts its program once the images' writes are done (ADR 0019 §2.4,
         // T202).
         self.follow_open(&ctx);
@@ -18854,6 +19008,11 @@ fn prepare_loupe(
             catalog_index,
             disk_use: DiskUse::default(),
             catalog_index_write_error: None,
+            catalog_places: None,
+            catalog_root_write_pending: false,
+            #[cfg(test)]
+            catalog_place_builds: 0,
+            own_writes: Vec::new(),
             core,
             second_core,
             second_textures: Textures::new(),
@@ -19015,6 +19174,7 @@ fn prepare_loupe(
         if loupe.settings.catalog {
             loupe.catalog.turn_on();
             if loupe.catalog.state() == &CatalogState::Open {
+                loupe.catalog_places = None;
                 loupe.catalog.see_volumes(&drives);
                 loupe.start_catalog_index(None, false);
             }
@@ -19051,6 +19211,119 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    mod own_write_answers {
+        use super::super::{
+            DeleteAnswer, MoveAnswer, OwnWrite, WriteAnswer, own_deletes, own_metadata_writes,
+            own_moves,
+        };
+        use rawstride_metadata::{DeleteError, DeleteRefusal, Moved};
+
+        #[test]
+        fn metadata_answers_hand_over_only_successful_writes() {
+            let answers = [
+                WriteAnswer {
+                    path: "written.jpg".into(),
+                    succeeded: true,
+                },
+                WriteAnswer {
+                    path: "failed.jpg".into(),
+                    succeeded: false,
+                },
+            ];
+            assert_eq!(
+                own_metadata_writes(&answers),
+                vec![OwnWrite::Written("written.jpg".into())]
+            );
+        }
+
+        #[test]
+        fn move_answers_include_all_moved_files_and_reverse_undo_paths() {
+            let image = Moved {
+                from: "from/shot.arw".into(),
+                to: "to/shot.arw".into(),
+            };
+            let sidecar = Moved {
+                from: "from/shot.xmp".into(),
+                to: "to/shot.xmp".into(),
+            };
+            let answers = [
+                MoveAnswer::Moved {
+                    id: 1,
+                    image: image.from.clone(),
+                    result: Ok(vec![image.clone(), sidecar.clone()]),
+                },
+                MoveAnswer::Moved {
+                    id: 2,
+                    image: "failed.jpg".into(),
+                    result: Err("move failed".into()),
+                },
+                MoveAnswer::MovedBack {
+                    id: 3,
+                    moved: vec![image.clone(), sidecar.clone()],
+                    result: Ok(()),
+                },
+                MoveAnswer::MovedBack {
+                    id: 4,
+                    moved: vec![image.clone()],
+                    result: Err("undo failed".into()),
+                },
+            ];
+            assert_eq!(
+                own_moves(&answers),
+                vec![
+                    OwnWrite::Moved {
+                        from: image.from.clone(),
+                        to: image.to.clone()
+                    },
+                    OwnWrite::Moved {
+                        from: sidecar.from.clone(),
+                        to: sidecar.to.clone()
+                    },
+                    OwnWrite::Moved {
+                        from: image.to,
+                        to: image.from
+                    },
+                    OwnWrite::Moved {
+                        from: sidecar.to,
+                        to: sidecar.from
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn delete_answers_include_every_recycled_file() {
+            let answers = [
+                DeleteAnswer::Prepared {
+                    id: 1,
+                    images: vec![],
+                },
+                DeleteAnswer::Deleted {
+                    id: 2,
+                    image: "shot.arw".into(),
+                    result: Ok(vec!["shot.arw".into(), "shot.jpg".into()]),
+                },
+                DeleteAnswer::Deleted {
+                    id: 3,
+                    image: "failed.jpg".into(),
+                    result: Err(DeleteError {
+                        file: "failed.jpg".into(),
+                        reason: DeleteRefusal::OpenElsewhere,
+                        left: vec!["failed.jpg".into()],
+                        deleted: vec![],
+                    }),
+                },
+            ];
+            assert_eq!(
+                own_deletes(&answers),
+                vec![
+                    OwnWrite::Removed("shot.arw".into()),
+                    OwnWrite::Removed("shot.jpg".into())
+                ]
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn window_disk_uses_the_working_folders_drive() {
@@ -23323,50 +23596,6 @@ mod tests {
             }
 
             #[test]
-            fn catalog_commands_require_an_open_idle_catalog() {
-                let mut window = Window::new("catalog-commands");
-                let commands = [Command::UpdateCatalog, Command::ReadCatalogAgain];
-                assert!(
-                    commands
-                        .iter()
-                        .all(|&command| !window.loupe.command_enabled(command))
-                );
-                window.open();
-                assert!(
-                    commands
-                        .iter()
-                        .all(|&command| window.loupe.command_enabled(command))
-                );
-                window.loupe.catalog_index.start(vec![sample_root()], false);
-                assert!(
-                    commands
-                        .iter()
-                        .all(|&command| !window.loupe.command_enabled(command))
-                );
-            }
-
-            #[test]
-            fn catalog_task_buttons_pause_and_resume_the_index() {
-                let mut window = Window::new("catalog-pause");
-                window.open();
-                window.loupe.catalog_index.start(vec![sample_root()], false);
-                for (label, action, paused) in [
-                    ("Pause", TaskAction::PauseCatalog, true),
-                    ("Resume", TaskAction::ResumeCatalog, false),
-                ] {
-                    let (shapes, _) = window.task_frame(Vec::new());
-                    let pos = visible_menu_label(&shapes, label).unwrap();
-                    assert!(window.task_frame(pointer_event(pos, true)).1.is_empty());
-                    assert_eq!(window.task_frame(pointer_event(pos, false)).1, [action]);
-                    window.loupe.task_action(action);
-                    assert_eq!(
-                        window.loupe.catalog_index.progress().unwrap().paused,
-                        paused
-                    );
-                }
-            }
-
-            #[test]
             fn catalog_notices_appear_as_tasks_errors_in_reading_order() {
                 let mut window = Window::new("catalog-notices");
                 let root = sample_root();
@@ -23526,30 +23755,13 @@ mod tests {
                 assert_eq!(window.loupe.catalog_index_write_error, None);
             }
 
-            #[test]
-            fn a_paused_catalog_index_only_needs_polling_for_pending_writes() {
-                let mut window = Window::new("catalog-pause-polling");
-                window.open();
-                assert!(!window.loupe.catalog_needs_poll());
-                window.loupe.catalog_index.start(vec![sample_root()], false);
-                assert!(window.loupe.catalog_needs_poll());
-                window.loupe.task_action(TaskAction::PauseCatalog);
-                assert!(!window.loupe.catalog_needs_poll());
-                window.loupe.catalog.write(Vec::new()).unwrap();
-                assert!(window.loupe.catalog_needs_poll());
-                until(|| {
-                    window.loupe.poll_catalog();
-                    !window.loupe.catalog.has_pending_writes()
-                });
-                assert!(!window.loupe.catalog_needs_poll());
-            }
-
             #[cfg(windows)]
             mod connected {
                 use super::*;
-                use crate::read_drives;
-                use rawstride::{CatalogDraft, CatalogPlace, catalog_place};
+                use crate::{DeleteAnswer, own_deletes, read_drives};
+                use rawstride::{CatalogDraft, CatalogPlace, OwnWrite, catalog_place};
                 use rawstride_catalog::Reader;
+                use rawstride_metadata::{DeleteError, DeleteRefusal};
 
                 impl Window {
                     fn photos(&self) -> Option<CatalogPlace> {
@@ -23589,6 +23801,12 @@ mod tests {
                         self.finish();
                     }
 
+                    fn archive(&self) -> CatalogPlace {
+                        let archive = self.dir.0.join("Archive");
+                        std::fs::create_dir(&archive).unwrap();
+                        catalog_place(&archive).unwrap()
+                    }
+
                     fn finish(&mut self) {
                         until(|| {
                             self.loupe.poll_catalog();
@@ -23605,6 +23823,271 @@ mod tests {
                         assert!(self.loupe.catalog_index.running());
                         until(|| self.reads.calls.load(Relaxed) == 1);
                     }
+                }
+
+                #[test]
+                fn catalog_commands_require_an_open_idle_catalog() {
+                    let mut window = Window::new("catalog-commands");
+                    let Some(place) = window.photos() else { return };
+                    let commands = [Command::UpdateCatalog, Command::ReadCatalogAgain];
+                    assert!(
+                        commands
+                            .iter()
+                            .all(|&command| !window.loupe.command_enabled(command))
+                    );
+                    window.open();
+                    window.store(&place);
+                    assert!(
+                        commands
+                            .iter()
+                            .all(|&command| window.loupe.command_enabled(command))
+                    );
+                    window.block_update();
+                    assert!(
+                        commands
+                            .iter()
+                            .all(|&command| !window.loupe.command_enabled(command))
+                    );
+                    window.reads.blocked.store(false, Relaxed);
+                    window.finish();
+                    assert!(
+                        commands
+                            .iter()
+                            .all(|&command| window.loupe.command_enabled(command))
+                    );
+                }
+
+                #[test]
+                fn catalog_task_buttons_pause_and_resume_the_index() {
+                    let mut window = Window::new("catalog-pause");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window.block_update();
+                    for (label, action, paused) in [
+                        ("Pause", TaskAction::PauseCatalog, true),
+                        ("Resume", TaskAction::ResumeCatalog, false),
+                    ] {
+                        let (shapes, _) = window.task_frame(Vec::new());
+                        let pos = visible_menu_label(&shapes, label).unwrap();
+                        assert!(window.task_frame(pointer_event(pos, true)).1.is_empty());
+                        assert_eq!(window.task_frame(pointer_event(pos, false)).1, [action]);
+                        window.loupe.task_action(action);
+                        assert_eq!(
+                            window.loupe.catalog_index.progress().unwrap().paused,
+                            paused
+                        );
+                    }
+                    window.reads.blocked.store(false, Relaxed);
+                    window.finish();
+                }
+
+                #[test]
+                fn a_paused_catalog_index_only_needs_polling_for_pending_writes() {
+                    let mut window = Window::new("catalog-pause-polling");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    assert!(!window.loupe.catalog_needs_poll());
+                    window.block_update();
+                    assert!(window.loupe.catalog_needs_poll());
+                    window.loupe.task_action(TaskAction::PauseCatalog);
+                    assert!(!window.loupe.catalog_needs_poll());
+                    window.loupe.catalog.write(Vec::new()).unwrap();
+                    assert!(window.loupe.catalog_needs_poll());
+                    until(|| {
+                        window.loupe.poll_catalog();
+                        !window.loupe.catalog.has_pending_writes()
+                    });
+                    assert!(!window.loupe.catalog_needs_poll());
+                    window.reads.blocked.store(false, Relaxed);
+                    window.finish();
+                }
+
+                #[test]
+                fn a_metadata_write_is_read_again_without_catalog_progress() {
+                    let mut window = Window::new("catalog-own-write");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let image = window.dir.0.join(r"Photos\image.jpg");
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Written(image.clone())]);
+                    window.finish();
+                    assert!(window.stored(&place.volume_key, &place.path, "image.jpg"));
+                    std::fs::write(&image, b"changed").unwrap();
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Written(image)]);
+                    assert!(window.loupe.catalog_index.running());
+                    assert!(!window.loupe.catalog_index.counting());
+                    window.finish();
+                    assert_eq!(window.reads.calls.load(Relaxed), 2);
+                }
+
+                #[test]
+                fn a_move_between_catalog_folders_removes_the_old_row_and_reads_the_new_file() {
+                    let mut window = Window::new("catalog-own-move");
+                    let Some(photos) = window.photos() else {
+                        return;
+                    };
+                    let archive = window.archive();
+                    window.open();
+                    window.store(&photos);
+                    window.store(&archive);
+                    let from = window.dir.0.join(r"Photos\image.jpg");
+                    let to = window.dir.0.join(r"Archive\image.jpg");
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Written(from.clone())]);
+                    window.finish();
+                    assert!(window.stored(&photos.volume_key, &photos.path, "image.jpg"));
+                    std::fs::rename(&from, &to).unwrap();
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Moved { from, to }]);
+                    window.finish();
+                    assert!(!window.stored(&photos.volume_key, &photos.path, "image.jpg"));
+                    assert!(window.stored(&archive.volume_key, &archive.path, "image.jpg"));
+                }
+
+                #[test]
+                fn a_delete_removes_the_rows_of_both_partners() {
+                    let mut window = Window::new("catalog-own-delete");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let jpeg = window.dir.0.join(r"Photos\image.jpg");
+                    let raw = jpeg.with_extension("arw");
+                    window.place_image(&raw);
+                    window.loupe.catalog_after_write(vec![
+                        OwnWrite::Written(jpeg.clone()),
+                        OwnWrite::Written(raw.clone()),
+                    ]);
+                    window.finish();
+                    assert!(window.stored(&place.volume_key, &place.path, "image.jpg"));
+                    assert!(window.stored(&place.volume_key, &place.path, "image.arw"));
+                    std::fs::remove_file(&jpeg).unwrap();
+                    std::fs::remove_file(&raw).unwrap();
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Removed(jpeg), OwnWrite::Removed(raw)]);
+                    window.finish();
+                    assert!(!window.stored(&place.volume_key, &place.path, "image.jpg"));
+                    assert!(!window.stored(&place.volume_key, &place.path, "image.arw"));
+                }
+
+                #[test]
+                fn a_write_with_the_catalog_off_creates_no_row_or_run() {
+                    let mut window = Window::new("catalog-own-off");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let stored = window.loupe.catalog.roots().unwrap();
+                    window.loupe.save_catalog_page(
+                        CatalogDraft::new(false, &stored),
+                        &stored,
+                        true,
+                    );
+                    assert_eq!(window.loupe.catalog.state(), &CatalogState::Off);
+                    let image = window.dir.0.join(r"Photos\image.jpg");
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Written(image)]);
+                    assert!(!window.loupe.catalog_index.running());
+                    assert_eq!(window.loupe.catalog_place_builds, 0);
+                    assert!(!window.stored(&place.volume_key, &place.path, "image.jpg"));
+                }
+
+                #[test]
+                fn catalog_commands_stay_enabled_while_only_quiet_work_runs() {
+                    let mut window = Window::new("catalog-own-menu");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let image = window.dir.0.join(r"Photos\image.jpg");
+                    window
+                        .loupe
+                        .catalog_after_write(vec![OwnWrite::Written(image)]);
+                    assert!(window.loupe.catalog_index.running());
+                    assert!(!window.loupe.catalog_index.counting());
+                    assert!(window.loupe.command_enabled(Command::UpdateCatalog));
+                    assert!(window.loupe.command_enabled(Command::ReadCatalogAgain));
+                    window.finish();
+                }
+
+                #[test]
+                fn catalog_places_are_reused_until_save_or_expiry() {
+                    let mut window = Window::new("catalog-own-cache");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let image = window.dir.0.join(r"Photos\image.jpg");
+                    let writes = || vec![OwnWrite::Written(image.clone())];
+                    for expected in [1, 1] {
+                        window.loupe.catalog_after_write(writes());
+                        window.finish();
+                        assert_eq!(window.loupe.catalog_place_builds, expected);
+                    }
+                    let stored = window.loupe.catalog.roots().unwrap();
+                    window
+                        .loupe
+                        .save_catalog_page(CatalogDraft::new(true, &stored), &stored, true);
+                    window.loupe.catalog_after_write(writes());
+                    window.finish();
+                    assert_eq!(window.loupe.catalog_place_builds, 2);
+                    window.loupe.catalog_places.as_mut().unwrap().built -= Duration::from_secs(61);
+                    window.loupe.catalog_after_write(writes());
+                    window.finish();
+                    assert_eq!(window.loupe.catalog_place_builds, 3);
+
+                    let mut draft = CatalogDraft::new(true, &stored);
+                    draft.remove(0);
+                    window.loupe.save_catalog_page(draft, &stored, true);
+                    let calls = window.reads.calls.load(Relaxed);
+                    window.loupe.catalog_after_write(writes());
+                    assert!(!window.loupe.catalog_index.running());
+                    window.finish();
+                    assert!(window.loupe.catalog_places.is_none());
+                    window.loupe.catalog_after_write(writes());
+                    assert!(!window.loupe.catalog_index.running());
+                    assert_eq!(window.reads.calls.load(Relaxed), calls);
+                    assert_eq!(window.loupe.catalog_place_builds, 5);
+                    assert!(!window.stored(&place.volume_key, &place.path, "image.jpg"));
+                }
+
+                #[test]
+                fn a_partial_delete_removes_only_the_rows_of_recycled_files() {
+                    let mut window = Window::new("catalog-own-partial-delete");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let jpeg = window.dir.0.join(r"Photos\image.jpg");
+                    let raw = jpeg.with_extension("arw");
+                    window.place_image(&raw);
+                    window.loupe.catalog_after_write(vec![
+                        OwnWrite::Written(jpeg.clone()),
+                        OwnWrite::Written(raw.clone()),
+                    ]);
+                    window.finish();
+                    assert!(window.stored(&place.volume_key, &place.path, "image.jpg"));
+                    assert!(window.stored(&place.volume_key, &place.path, "image.arw"));
+                    std::fs::remove_file(&jpeg).unwrap();
+                    let writes = own_deletes(&[DeleteAnswer::Deleted {
+                        id: 1,
+                        image: raw.clone(),
+                        result: Err(DeleteError {
+                            file: raw.clone(),
+                            reason: DeleteRefusal::OpenElsewhere,
+                            left: vec![raw],
+                            deleted: vec![jpeg],
+                        }),
+                    }]);
+                    window.loupe.catalog_after_write(writes);
+                    window.finish();
+                    assert!(!window.stored(&place.volume_key, &place.path, "image.jpg"));
+                    assert!(window.stored(&place.volume_key, &place.path, "image.arw"));
                 }
 
                 #[test]

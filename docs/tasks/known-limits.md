@@ -634,6 +634,23 @@ only if it is seen in use.)
   on the disk make the index give way only through the key, click or scroll that started them and
   the 5 s after (K-Q43). A task only if seen in use.
 
+## The catalog following RawStride's writes (ADR 0030 K4)
+
+(T468's review, 2026-12-07.)
+
+- *A move that failed halfway:* files left at the new place are not known (the answer's error is a
+  text), so the catalog keeps the old rows and lacks the new ones until the next change check
+  marks them Missing and reads the new ones. A task only if seen in use.
+- *A path in another case than the disk's* (for example an image opened from the command line):
+  a written file is not read (the index's `exact_local_file` refuses it), and a removed or moved
+  file's row stays, until the next change check reads it or marks it Missing. A task only if seen
+  in use.
+- *Up to 60 s after a disk is plugged in or moved to another letter:* writes on it are not handed
+  to the catalog (the cache of connected catalog folders); the next change check reads them. A
+  task only if seen in use.
+- *A move or delete while the catalog is off, in another window or just before closing:* leaves a
+  Missing row that nothing removes (K7's drift check may). A task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

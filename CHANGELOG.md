@@ -20,6 +20,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - An import into a catalog folder adds its images to the catalog as they are copied.
 - While you work in a folder on a disk the catalog is reading, the catalog waits, so the folder
   stays quick; it goes on by itself a few seconds after you stop.
+- The catalog follows RawStride's own changes to images in its folders: metadata written, images
+  moved to another folder (and moved back by Undo) and images deleted to the Recycle Bin.
 
 ### Changed
 

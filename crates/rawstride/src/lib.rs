@@ -8,6 +8,7 @@ mod browse;
 mod capture_shift;
 mod capture_time_text;
 mod capture_window;
+mod catalog_follow;
 mod catalog_index;
 mod catalog_scan;
 mod catalog_shell;
@@ -88,6 +89,7 @@ pub use capture_time_text::{
     unsupported_count_text, zone_error_text,
 };
 pub use capture_window::{CaptureApply, CaptureInputs, CaptureLeftOut, CaptureWindow};
+pub use catalog_follow::{CatalogReadGroups, OwnWrite, plan_own_writes};
 pub use catalog_index::{
     CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads,
 };
