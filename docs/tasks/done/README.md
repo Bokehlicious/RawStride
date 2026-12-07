@@ -477,3 +477,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T468](T468-catalog-after-write.md) | Catalog: RawStride's own writes, moves and deletes reach the catalog (ADR 0030 K4b) |
 | [T469](T469-catalog-folder-check.md) | Catalog: an open folder changed from outside is checked at once (ADR 0030 K4c) |
 | [T470](T470-catalog-window-tests-hold-the-run.md) | Catalog window tests: a counted run that cannot end during the test |
+| [T471](T471-filter-model-in-core.md) | Catalog search: the filter model moves to `rawstride-core` (ADR 0030 K5a) |

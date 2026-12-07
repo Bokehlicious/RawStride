@@ -1,4 +1,4 @@
-# T472. Catalog: schema 3, the filter's texts kept normalised and the turn kept (ADR 0030 K5b) — Blocked
+# T472. Catalog: schema 3, the filter's texts kept normalised and the turn kept (ADR 0030 K5b) — Open
 
 - **Why:** ADR 0030 K-Q54, K-Q60 and K-Q63 (decided by the owner 2026-12-07, §5.5): a catalog
   tab's filter runs in one SQL query and gives a folder tab's hits. A folder tab compares each
@@ -119,3 +119,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T471 |
 | 2026-12-07 | Blocked | Cold read: `migrate_with` takes only SQL, so point 4 names an `after` closure (the fill for version 3, a do-nothing closure in the tests, an erring one as the failure hook); the fill rebuilds an `ImageRecord` per image with keywords in byte order, and point 2 drops repeated keywords, so an upsert and the fill agree; the version-2 catalog of the test made with raw SQL; the two tests that name version 2 named; a known limit added (one value of Headline, City, Country, Location in the catalog, all in a folder tab) |
+| 2026-12-07 | Open | T471 done: the filter model is in `rawstride-core` (`rawstride_core::filter`, `SEARCH_FIELDS` public) |

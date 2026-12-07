@@ -1,11 +1,20 @@
 //! Shared types, error handling and configuration used by every RawStride crate.
 //!
-//! Responsibilities (planned):
+//! Responsibilities:
+//! - The text and metadata filter model (`filter`)
+//! - The star and label filter of a tab (`rating_filter`)
+//! - Day arithmetic from 1970-01-01 (`dates`)
+//!
+//! Planned:
 //! - Common identifiers (asset id, volume id, session id)
 //! - The workspace-wide error type
 //! - Application configuration and well-known paths
 //!
 //! This crate must stay dependency-light: no I/O, no FFI, no async runtime.
+
+pub mod dates;
+pub mod filter;
+pub mod rating_filter;
 
 /// Formats a byte count as a human-readable string using binary units (1 KB = 1024 B).
 ///

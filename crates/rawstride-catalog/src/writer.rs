@@ -582,7 +582,7 @@ fn store_record(
 }
 
 fn search_text(record: &ImageRecord) -> String {
-    // Keep these fields in sync with SEARCH_FIELDS in crates/rawstride/src/meta_filter.rs.
+    // Keep these fields in sync with SEARCH_FIELDS in crates/rawstride-core/src/filter.rs.
     std::iter::once(record.file_name.as_str())
         .chain(record.title.as_deref())
         .chain(record.language_texts(LanguageField::Title))
