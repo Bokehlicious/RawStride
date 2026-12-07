@@ -1,0 +1,99 @@
+# T481. Catalog search: moves, deletes and writes in a catalog tab (ADR 0030 K5i) — Blocked
+
+- **Why:** ADR 0030 K-Q55 and K-Q64 (decided by the owner 2026-12-07, §5.5): everything a folder
+  tab does works in a catalog tab. Ratings and writes refilter as in a folder tab; Move to Picked,
+  the reject move and Delete take the image out of the list; batches may span folders. The
+  window's move, delete, capture-time and compare flows were written for one folder per tab and
+  find their tab again by its folder, which a catalog tab does not have. Ninth task of the chain:
+  T471 → … → T477 → **T481** → T478 → T479.
+- **Crates:** `rawstride` (binary). **Files:**
+  - `crates/rawstride/src/main.rs`;
+  - `docs/test-inventory.md`.
+- **Model:** Opus — concurrency and state machines (the move and delete answers, the delete
+  steps), and its cold read found contradictions with the code.
+- **What:**
+  1. **A tab found again** (`main.rs`): where a flow keeps a tab's folder to find its tab again,
+     it also keeps the tab's `CatalogSearch::id` (T475) and compares both, so another catalog tab
+     (both `folder: None`) is never taken for it: `delete_tab_active` (and the confirmation and
+     `delete_prepared`, which use it), with a new field beside `delete_folder` set where it is set
+     (`delete_images` and its sibling) and cleared in `delete_idle`; the capture-time window's
+     `CaptureDialog` and `tab_matches`; and `CompareOpen`, checked in `follow_compare`.
+     `delete_images` no longer returns early for a catalog tab. (`anchor_from_note` compares
+     folders too but runs only from a folder's relist; it stays.)
+  2. **Moves** (K-Q64): in `batch_done`, every catalog tab drops the moved images' source paths
+     (`moved.from`, partners and sidecars included; T475's `drop_from_catalog_tabs`); in
+     `undo_done`, the paths the files left (`moved.to`). A file moved back is not added to a
+     catalog tab: it shows after F5 (K-Q64, a known limit). `drop_from_catalog_tabs` gets
+     `ratings_ready` and `rating_of` as `replace_tab_files` passes them. When the active tab lost a
+     file, `active_reordered()` runs and `capture_read_arrived` is set, as `replace_tab_files` does
+     for a folder tab, so the thumbnails, the view cores and an open capture-time window follow.
+     A query answered after a move or delete (sent before it, or before the writer thread has
+     updated the catalog) may list a moved or deleted file again; it is left as a known limit
+     (it goes at F5; such a file shows as unreadable meanwhile).
+  3. **Deletes** (K-Q64): in `deletes_done`, every catalog tab drops `result.files` (it already
+     holds the files of a delete that failed part-way), with `active_reordered()` as above.
+     `command_enabled` enables `Command::DeleteToRecycleBin` in a catalog tab with a current
+     image. `Command::DeleteRejected` stays greyed in a catalog tab (owner, 2026-12-07): it
+     deletes every rejected image of the tab's whole list, which in a catalog tab would be hits
+     across many folders and disks; K-Q64 names Delete, not Delete Rejected; the same is reached
+     by the star filter Rejected, all marked, and Delete.
+  4. **Ratings, labels and turns** (K-Q55): a rating key works as in a folder tab (`rated` drops an
+     image that stops matching the star and label filter at once). In the `take_written` loop,
+     every succeeded answer (`WriteAnswer` holds only `path` and `succeeded`, so no write kind is
+     told apart and `metadata.rs` is not changed) whose path is a file of the **active** tab,
+     folder or catalog, updates the `known` value of that path in **every** catalog tab that lists
+     it (`CatalogSearch::note_written` with the tab's own path, found by T475 point 8's match
+     rule; the values are the metadata cache's shown rating and turn, valid only for the active
+     tab's files). An answer that comes after the user left that tab changes nothing; catalog
+     tabs listing the file show the catalog's value until F5 (a known limit).
+  5. **Checked by tests (changed only for the path case below):** RawStride's written list
+     reaches a catalog tab (`forget_iptc` for every tab listing the path, the IPTC read of the
+     active tab, a refilter
+     that drops an image whose new text no longer matches); Move to Picked, the reject move, Apply
+     to All Marked and a template take absolute paths and work over several folders. A batch
+     from a catalog tab is held by the same limits as one from a folder tab (the worker's queue
+     of 8 requests and the batch's in-flight limit, `metadata.rs`); each written file reaches
+     K4's follow as from a folder tab, one per answer, so a batch over many folders adds no more
+     to K4's queue per image than a folder tab's. Where a path is matched (the written list,
+     `forget_iptc`, `note_written`), a catalog path built from the stored folder may differ in
+     case from the form the write gives; T475 point 8's match rule is used, not plain equality,
+     where plain equality is used today.
+- **Tests to add** (`main.rs`, `#[cfg(windows)]`, the catalog `Loupe` of T480's tests; the images
+  real files in two catalog folders, as the K4 tests make them; each through the key, the menu or
+  the click, `docs/tasks/reviewing.md` §7 item 4):
+  - a rating key under the star filter "3 or more" on a 3-star image drops it from the list; after
+    the write's answer (waited for before the tab is left), the tab, left and made active again,
+    shows the new rating (its `known` value); a second catalog tab listing the same image shows
+    it too;
+  - a title written in the metadata window so it no longer matches the search: after the write's
+    answer and the IPTC read, the image leaves the list;
+  - Move to Picked on a marked image of each folder: both leave the list, both moves are done and
+    the grid draws one cell fewer per image; Undo Move: the files are back on disk and not in the
+    list;
+  - a catalog tab whose search finds a file in `_picked`: Undo Move of that move drops it from
+    the list (`moved.to`);
+  - Delete on the current image of a RAW+JPEG pair: it leaves the list and both files are in the
+    Recycle Bin; Delete Rejected chosen from the menu in a catalog tab opens no confirmation;
+  - two catalog tabs: a delete confirmed in one does not act on the other; the capture-time
+    window and Compare, opened in one, close when it is closed and another catalog tab takes its
+    index;
+  - Apply to All Marked over images of two folders writes both;
+  - a catalog folder stored in other case than the folder tab opens it (`D:\Foto` and
+    `D:\foto`): a title and a rating written from the folder tab reach the catalog tab's IPTC
+    values and its `known` rating.
+- **Not in this task:** the value lists (T478); the offline mark and Locate Folder (K6). Limits for
+  `known-limits.md` at Done: a file moved back by Undo Move shows in a catalog tab only after F5;
+  Delete Rejected is not offered in a catalog tab; a rating or turn answer that comes after the
+  user left the tab it was written from shows in catalog tabs only after F5; a search answered
+  just after a move or delete may list the moved or deleted file until F5.
+- **Rules:** `AGENTS.md` §3: no `unwrap`, `expect`, `panic!` or unchecked indexing outside tests.
+  No new dependency. No new user-visible text. `docs/tasks/README.md` rules 1–13. A test that
+  seems wrong: stop and ask.
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-07 | Blocked | Split from T477 at its cold read (2026-12-07): the moves, deletes, writes and batches. From that cold read: `delete_images`, `delete_tab_active` and `delete_prepared` named (enabling the command alone did nothing); the follow-up in `deletes_done` (not `follow_deletes`), whose `result.files` already holds a part-way delete's files; `moved.to` for a move back; `active_reordered()` when the active tab lost files; the capture-time window and Compare find their tab by `CatalogSearch::id` too; `note_written` only for the active tab. Waits for T477 |
+| 2026-12-07 | Blocked | Cold read: `WriteAnswer` has no write kind, so every succeeded write; `note_written` for every catalog tab listing the path when the write's path is in the active tab (folder or catalog), not only the active catalog tab; a query answered after a move or delete made a known limit; the delete tab's id field beside `delete_folder`, cleared in `delete_idle`; `follow_compare` named; `capture_read_arrived` set; `ratings_ready` / `rating_of` passed as `replace_tab_files` does; tests added for `moved.to`, a second catalog tab's rating, the capture window and Compare after a close, the grid's cells; Delete Rejected tested through the menu; Model reason names its rule |

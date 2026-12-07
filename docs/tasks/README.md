@@ -87,10 +87,21 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T471](T471-filter-model-in-core.md) | Catalog search: the filter model moves to `rawstride-core` (ADR 0030 K5a) | Open | Opus |
+| [T472](T472-catalog-schema-3.md) | Catalog: schema 3, the filter's texts kept normalised and the turn kept (ADR 0030 K5b) | Blocked | Opus |
+| [T473](T473-catalog-reads-the-turn.md) | Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) | Blocked | Opus |
+| [T474](T474-catalog-query.md) | Catalog: a tab's filter and sort as one query, with the common test cases (ADR 0030 K5d) | Blocked | Opus |
+| [T475](T475-catalog-tab-model.md) | Catalog search: the catalog tab's model (ADR 0030 K5e) | Blocked | Opus |
+| [T476](T476-catalog-tab-search.md) | Catalog search: the query thread and the catalog tab's texts (ADR 0030 K5f) | Blocked | Opus |
+| [T477](T477-catalog-tab-at-work.md) | Catalog search: each image's folder in a catalog tab, and Go to Folder (ADR 0030 K5h) | Blocked | Opus |
+| [T478](T478-catalog-value-lists.md) | Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) | Blocked | Opus |
+| [T479](T479-catalog-tab-measurement.md) | Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) | Blocked | Opus |
+| [T480](T480-catalog-tab-in-the-window.md) | Catalog search: Search the Catalog opens a catalog tab that searches as you type (ADR 0030 K5g) | Blocked | Opus |
+| [T481](T481-catalog-tab-moves-and-writes.md) | Catalog search: moves, deletes and writes in a catalog tab (ADR 0030 K5i) | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T471 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T482 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

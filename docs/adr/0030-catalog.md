@@ -380,6 +380,33 @@ Explorer raises the number of Missing images) OK. K4 is done.
 | K-Q67 | K5's hand check (also K4's ratings and texts, K-Q51) | (1) A keyword searched over two disks: the hits right, the folder names shown; (2) "Filter…" with rating ≥ 3 and a country, and a value list with counts; (3) a rating and a title changed in a catalog tab: the image leaves the list when it stops matching, and F5 shows the catalog's new value; (4) a USB disk removed, then F5: the status line's text; (5) Open Folder; (6) a search while Update Catalog runs; (7) `latency.ps1` in a folder tab, nothing slower |
 | K-Q68 | Split and who | A chain, all Opus except possibly K5d: **K5a** the model moved to `rawstride-core`, the SQL translation and the common tests; **K5b** the catalog tab's model (paths, values from the catalog, refilter); **K5c** the shell (the command, the tab, the cells, the status line); **K5d** the value lists over the catalog and the narrowing box; **K5e** K-Q59's measurement. Cold reads and a chain review; the exact split is settled when the tasks are written |
 
+2026-12-07 (owner, writing K5's tasks), two changes:
+
+- **K-Q63 narrowed:** only the filter model moves to `rawstride-core` (the fields, the conditions,
+  the quick search, the star and label filter and the day arithmetic). The conversion of Exif and
+  IPTC values stays in `rawstride`: it is built on types of `rawstride-metadata` and
+  `rawstride-raw`, which depend on `rawstride-core`, so it cannot move there. The catalog's index
+  already stores what the same function gives a folder tab, so both tabs get the same values; the
+  common test cases stay.
+- **The turn in a catalog tab:** the catalog keeps each image's XMP turn (schema 3), so a catalog
+  tab shows a turned image turned without reading the file (K-Q54). Images read from now on get
+  it (the change check, Read Every Image Again…, the read after RawStride's own turn, K4); images
+  stored before show unturned in a catalog tab until they are read again, when the owner chooses.
+  For the same reason the catalog keeps the XMP capture time as read.
+
+Writing the tasks also settled, as consequences of the decisions: schema 3 keeps every text a
+filter row compares normalised in Rust beside the text as written (SQLite folds only ASCII, and
+the bundled `rusqlite` has no Rust functions), filled from the stored rows when an older catalog
+is opened, without reading any file; a catalog tab's F5 runs its search again; Delete Rejected
+stays a folder command, greyed in a catalog tab; the right-click command of K-Q64 is named
+**Go to Folder**, since File ▸ Open Folder… already opens the folder dialog (the owner may rename
+it before T477 is set Open). At the chain review the owner decided (2026-12-07): Go to Folder
+reuses a folder tab already open on the folder, as opening a folder does everywhere else, rather
+than K-Q64's "a new folder tab"; a catalog tab draws no edit marks and does not hide exports (the
+editor files would be read per folder on the window thread); a rating or turn that shows its old
+value when the search changes within the seconds before the catalog has stored the write is a
+known limit. Tasks T471–T481.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
