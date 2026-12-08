@@ -742,6 +742,15 @@ only if it is seen in use.)
   §5.5): over the 1 s limit; the count and hits statements read every hit, and the hits statement
   looks up each hit's normalized name also when it sorts by another field. A task only if seen in
   use.
+- *A second RawStride during the migration* (T486): a second process started while the first
+  migrates the catalog to schema 3 gets `InUse` at once, and its Settings catalog page shows an
+  older-schema error until the migration commits. A task only if seen in use.
+- *A folder moved while the catalog opens* (T486): a folder moved or deleted while `Opening` is
+  found by the change check as missing and new files, not as a move (as with the catalog off). A
+  task only if seen in use.
+- *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
+  frame, and the test then skips its status-line and greyed-command checks (it says so); the
+  shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
 
 ## LibRaw (`pw-libraw`)
 

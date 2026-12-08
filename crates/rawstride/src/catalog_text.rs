@@ -71,6 +71,10 @@ pub fn catalog_progress_text(progress: &IndexProgress) -> String {
     }
 }
 
+pub fn catalog_opening_text() -> &'static str {
+    "Opening the catalog…"
+}
+
 pub fn catalog_status_text(progress: &IndexProgress) -> String {
     let IndexProgress {
         done,
@@ -204,7 +208,7 @@ pub fn catalog_counts_text(counts: &RootCounts) -> String {
 
 pub fn catalog_state_text(state: &CatalogState) -> Option<String> {
     match state {
-        CatalogState::Off | CatalogState::Open => None,
+        CatalogState::Off | CatalogState::Opening | CatalogState::Open => None,
         CatalogState::InUse => Some(catalog_error_text(&CatalogError::InUse)),
         CatalogState::NoFolder => Some(catalog_no_folder_text()),
         CatalogState::Failed(error) => Some(catalog_error_text(error)),
@@ -648,6 +652,12 @@ mod tests {
             r"\Photos\2024"
         );
         assert_eq!(catalog_folder_text(&RootState::NotConnected, ""), r"\");
+    }
+
+    #[test]
+    fn catalog_opening_is_a_status_and_not_an_error() {
+        assert_eq!(catalog_opening_text(), "Opening the catalog…");
+        assert_eq!(catalog_state_text(&CatalogState::Opening), None);
     }
 
     #[test]

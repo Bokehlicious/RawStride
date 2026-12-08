@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

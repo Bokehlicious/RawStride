@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
 
 use rawstride_catalog::{
     CatalogError, CatalogIdentity, Change, Reader, RootCounts, RootRow, WriteReport, Writer,
@@ -171,10 +172,19 @@ pub fn local_date_text(unix_seconds: i64, offset_seconds: i64) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CatalogState {
     Off,
+    Opening,
     Open,
     InUse,
     NoFolder,
     Failed(CatalogError),
+}
+
+type CatalogOpenResult = Result<(Reader, Writer), (CatalogError, Option<CatalogIdentity>)>;
+
+#[derive(Debug)]
+struct PendingOpen {
+    reply: Receiver<CatalogOpenResult>,
+    thread: JoinHandle<()>,
 }
 
 #[derive(Debug)]
@@ -200,6 +210,7 @@ impl PendingWrite {
 #[derive(Debug)]
 pub struct CatalogShell {
     path: Option<PathBuf>,
+    opening: Option<PendingOpen>,
     reader: Option<Reader>,
     writer: Option<Writer>,
     recovery: Option<CatalogIdentity>,
@@ -211,6 +222,7 @@ impl CatalogShell {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
             path,
+            opening: None,
             reader: None,
             writer: None,
             recovery: None,
@@ -220,40 +232,99 @@ impl CatalogShell {
     }
 
     pub fn turn_on(&mut self) {
-        if self.state == CatalogState::Open {
+        let Some(path) = self.path_to_open() else {
             return;
+        };
+        let result = Self::open(path);
+        self.apply_open_result(result);
+    }
+
+    pub fn begin_turn_on(&mut self) {
+        let Some(path) = self.path_to_open().map(Path::to_path_buf) else {
+            return;
+        };
+        let (sender, reply) = mpsc::channel();
+        match thread::Builder::new()
+            .name("catalog-open".into())
+            .spawn(move || {
+                let _ = sender.send(Self::open(&path));
+            }) {
+            Ok(thread) => {
+                self.opening = Some(PendingOpen { reply, thread });
+                self.state = CatalogState::Opening;
+            }
+            Err(error) => {
+                self.state = CatalogState::Failed(CatalogError::Thread(error.to_string()));
+            }
+        }
+    }
+
+    pub fn poll_opening(&mut self) -> bool {
+        let Some(opening) = &self.opening else {
+            return false;
+        };
+        let result = match opening.reply.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        // Drop the handle without joining on the window thread.
+        self.opening = None;
+        self.finish_opening(result);
+        true
+    }
+
+    fn path_to_open(&mut self) -> Option<&Path> {
+        if matches!(self.state, CatalogState::Open | CatalogState::Opening) {
+            return None;
         }
         self.recovery = None;
-        let Some(path) = &self.path else {
+        if self.path.is_none() {
             self.state = CatalogState::NoFolder;
-            return;
-        };
-        let writer = match Writer::start_with_recovery(path) {
-            Ok(writer) => writer,
-            Err((CatalogError::InUse, _)) => {
-                self.state = CatalogState::InUse;
-                return;
-            }
-            Err((error, identity)) => {
-                self.recovery = identity;
-                self.state = CatalogState::Failed(error);
-                return;
-            }
-        };
+        }
+        self.path.as_deref()
+    }
+
+    fn open(path: &Path) -> CatalogOpenResult {
+        let writer = Writer::start_with_recovery(path)?;
         match Reader::open(path) {
-            Ok(reader) => {
+            Ok(reader) => Ok((reader, writer)),
+            Err(error) => {
+                let _ = writer.close();
+                Err((error, None))
+            }
+        }
+    }
+
+    fn finish_opening(&mut self, result: Option<CatalogOpenResult>) {
+        self.apply_open_result(result.unwrap_or_else(|| {
+            Err((
+                CatalogError::Thread("catalog-open ended without a result".into()),
+                None,
+            ))
+        }));
+    }
+
+    fn apply_open_result(&mut self, result: CatalogOpenResult) {
+        match result {
+            Ok((reader, writer)) => {
                 self.reader = Some(reader);
                 self.writer = Some(writer);
                 self.state = CatalogState::Open;
             }
-            Err(error) => {
-                let _ = writer.close();
+            Err((CatalogError::InUse, _)) => self.state = CatalogState::InUse,
+            Err((error, identity)) => {
+                self.recovery = identity;
                 self.state = CatalogState::Failed(error);
             }
         }
     }
 
     pub fn turn_off(&mut self) -> Vec<CatalogError> {
+        if let Some(opening) = self.opening.take() {
+            let _ = opening.thread.join();
+            self.finish_opening(opening.reply.recv().ok());
+        }
         drop(self.reader.take());
         let mut errors = Vec::new();
         if let Some(writer) = self.writer.take()
@@ -332,7 +403,9 @@ impl CatalogShell {
                 Some(path) if path.try_exists().unwrap_or(true) => read(&Reader::open(path)?),
                 _ => Ok(Vec::new()),
             },
-            CatalogState::NoFolder | CatalogState::Failed(_) => Err(CatalogError::Closed),
+            CatalogState::Opening | CatalogState::NoFolder | CatalogState::Failed(_) => {
+                Err(CatalogError::Closed)
+            }
         }
     }
 
@@ -527,6 +600,92 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("The catalog writer did not answer");
+    }
+
+    fn wait_for_opening(shell: &mut CatalogShell) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !shell.poll_opening() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "catalog opening timed out"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!shell.poll_opening());
+    }
+
+    #[test]
+    fn background_opening_makes_a_new_catalog_available_once() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.begin_turn_on();
+        assert_eq!(shell.state(), &CatalogState::Opening);
+        assert_eq!(shell.roots().unwrap_err(), CatalogError::Closed);
+        assert_eq!(shell.root_counts().unwrap_err(), CatalogError::Closed);
+        wait_for_opening(&mut shell);
+        assert_eq!(shell.state(), &CatalogState::Open);
+        assert!(shell.roots().unwrap().is_empty());
+        shell.write(vec![add_root(VOLUME, "Photos", 'E')]).unwrap();
+        poll_all(&mut shell);
+        assert_eq!(shell.roots().unwrap().len(), 1);
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn background_opening_preserves_the_recovery_identity() {
+        let dir = TempDir::new();
+        let path = dir.catalog_path();
+        fs::write(&path, DAMAGED_BYTES).unwrap();
+        let mut synchronous = CatalogShell::new(Some(path.clone()));
+        synchronous.turn_on();
+        assert!(synchronous.can_start_new());
+        let mut background = CatalogShell::new(Some(path));
+        background.begin_turn_on();
+        wait_for_opening(&mut background);
+        assert_eq!(background.state(), synchronous.state());
+        assert!(background.can_start_new());
+    }
+
+    #[test]
+    fn turning_on_again_while_opening_keeps_the_same_thread() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.begin_turn_on();
+        let worker = shell.opening.as_ref().unwrap().thread.thread().id();
+        shell.begin_turn_on();
+        shell.turn_on();
+        assert_eq!(shell.state(), &CatalogState::Opening);
+        assert_eq!(shell.opening.as_ref().unwrap().thread.thread().id(), worker);
+        wait_for_opening(&mut shell);
+        assert_eq!(shell.state(), &CatalogState::Open);
+    }
+
+    #[test]
+    fn turning_off_while_opening_releases_the_catalog_before_returning() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.begin_turn_on();
+        assert_eq!(shell.state(), &CatalogState::Opening);
+        assert!(shell.turn_off().is_empty());
+        assert_eq!(shell.state(), &CatalogState::Off);
+        assert!(!shell.poll_opening());
+        assert!(dir.catalog_path().is_file());
+        shell.turn_on();
+        assert_eq!(shell.state(), &CatalogState::Open);
+    }
+
+    #[test]
+    fn a_disconnected_opening_reports_a_thread_failure_once() {
+        let mut shell = CatalogShell::new(None);
+        let (sender, reply) = mpsc::channel();
+        let thread = thread::spawn(move || drop(sender));
+        shell.opening = Some(PendingOpen { reply, thread });
+        shell.state = CatalogState::Opening;
+        wait_for_opening(&mut shell);
+        assert!(matches!(
+            shell.state(),
+            CatalogState::Failed(CatalogError::Thread(_))
+        ));
     }
 
     fn place(key: &str, path: &str) -> CatalogPlace {

@@ -71,10 +71,11 @@ use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
     CatalogState, CatalogText, IndexNotice, IndexProgress, IndexRoot, OwnWrite, RootState,
     WorkerReads, catalog_conflict_text, catalog_disk_text, catalog_error_text, catalog_file_text,
-    catalog_folder_text, catalog_inside_text, catalog_place, catalog_place_conflict,
-    catalog_place_refusal_text, catalog_replace_text, catalog_start_new_result_text,
-    catalog_state_text, catalog_text, catalog_write_error_text, folder_on_letter, is_listed,
-    lies_under, local_date_text, local_offset_seconds, plan_own_writes, root_state,
+    catalog_folder_text, catalog_inside_text, catalog_opening_text, catalog_place,
+    catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
+    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
+    folder_on_letter, is_listed, lies_under, local_date_text, local_offset_seconds,
+    plan_own_writes, root_state,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -3068,7 +3069,12 @@ impl Loupe {
                             }
                             SettingsPage::Catalog => {
                                 restore_catalog = ui
-                                    .button(settings_text(SettingsText::RestoreDefaults))
+                                    .add_enabled(
+                                        self.catalog.state() != &CatalogState::Opening,
+                                        egui::Button::new(settings_text(
+                                            SettingsText::RestoreDefaults,
+                                        )),
+                                    )
                                     .clicked();
                                 ui.add_space(PANEL_ROW_SPACING);
                             }
@@ -3438,8 +3444,16 @@ impl Loupe {
         let Some(draft) = self.settings_catalog.as_mut() else {
             return (false, false, None);
         };
-        ui.checkbox(&mut draft.enabled, catalog_text(CatalogText::UseCatalog));
         let state = self.catalog.state();
+        let opening = state == &CatalogState::Opening;
+        ui.add_enabled(
+            !opening,
+            egui::Checkbox::new(&mut draft.enabled, catalog_text(CatalogText::UseCatalog)),
+        );
+        if opening {
+            ui.label(catalog_opening_text());
+            return (false, false, None);
+        }
         if let Some(line) =
             catalog_state_text(state).or_else(|| self.settings_catalog_roots_error.clone())
         {
@@ -3574,6 +3588,9 @@ impl Loupe {
     }
 
     fn save_catalog_page(&mut self, draft: CatalogDraft, stored: &[RootRow], was_enabled: bool) {
+        if self.catalog.state() == &CatalogState::Opening {
+            return;
+        }
         self.catalog_places = None;
         let was_open = self.catalog.state() == &CatalogState::Open;
         if draft.enabled && !was_open {
@@ -3809,6 +3826,21 @@ impl Loupe {
     fn poll_catalog(&mut self) {
         let errors = self.catalog.poll();
         self.poll_catalog_after_writes(errors);
+        if self.catalog.poll_opening() {
+            if self.catalog.state() == &CatalogState::Open {
+                self.catalog_places = None;
+                self.catalog.see_volumes(&read_drives());
+                self.start_catalog_index(None, false);
+            }
+            if let Some(text) = catalog_state_text(self.catalog.state()) {
+                self.tasks.add_error(&text, ClockTime::now());
+            }
+            // The draft is loaded when Settings opens, even if a different page is shown.
+            if self.settings_window.is_some() {
+                self.load_catalog_draft(self.settings.catalog);
+                self.refresh_catalog_page();
+            }
+        }
     }
 
     fn open_catalog_search(&mut self, ctx: &egui::Context) {
@@ -4886,6 +4918,16 @@ impl Loupe {
             tab.capture.read_count(&tab.files),
             tab.files.len(),
         ))
+    }
+
+    fn catalog_status(&self) -> Option<String> {
+        if self.catalog.state() == &CatalogState::Opening {
+            return Some(catalog_opening_text().to_owned());
+        }
+        self.catalog_index
+            .progress()
+            .as_ref()
+            .map(catalog_status_text)
     }
 
     fn add_catalog_search_status(&self, parts: &mut Vec<String>) {
@@ -6837,8 +6879,8 @@ impl Loupe {
         let marked_width = lab.unwrap_or_default().marked_width;
         painter.rect_filled(full, 0.0, image.background);
         let Some(mut tab) = self.tabs.active().cloned() else {
-            if let Some(progress) = self.catalog_index.progress() {
-                self.next_status.line = catalog_status_text(&progress);
+            if let Some(status) = self.catalog_status() {
+                self.next_status.line = status;
             }
             return;
         };
@@ -7281,8 +7323,8 @@ impl Loupe {
                 }
                 parts.push(status);
             }
-            if let Some(progress) = self.catalog_index.progress() {
-                parts.push(catalog_status_text(&progress));
+            if let Some(status) = self.catalog_status() {
+                parts.push(status);
             }
             let line = status_line_text(&parts);
             // The thumbnail size moved to the command bar (T109).
@@ -13812,8 +13854,8 @@ impl Loupe {
         if let Some(status) = import_status {
             parts.push(status);
         }
-        if let Some(progress) = self.catalog_index.progress() {
-            parts.push(catalog_status_text(&progress));
+        if let Some(status) = self.catalog_status() {
+            parts.push(status);
         }
         let line = status_line_text(&parts);
         let sharpen_key = self.key_map.first_key(KeyAction::Sharpening);
@@ -19170,6 +19212,9 @@ impl eframe::App for Loupe {
         if self.catalog_needs_poll() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
+        if self.catalog.state() == &CatalogState::Opening {
+            ctx.request_repaint_after(CATALOG_VALUES_POLL_INTERVAL);
+        }
         // A tab opened, closed or cleared this frame is watched or ended at once (T248).
         self.follow_tab_folders();
         self.follow_inspector(&ctx);
@@ -19547,11 +19592,11 @@ fn run(options: Options) -> Result<(), String> {
             key_map,
             keys_path,
             library,
-            drives,
             journal,
             field_values,
             field_values_path,
             template_folder: raw_stride_folder(),
+            catalog_path: rawstride_catalog::default_path(),
         },
     )?;
     // The window as it was left (ADR 0017 §2.5, T109): maximized unless a normal size on a
@@ -19616,11 +19661,11 @@ struct LoupeStartup {
     key_map: KeyMap,
     keys_path: Option<PathBuf>,
     library: Library,
-    drives: Vec<Drive>,
     journal: Option<Journal>,
     field_values: FieldValues,
     field_values_path: Option<PathBuf>,
     template_folder: Option<PathBuf>,
+    catalog_path: Option<PathBuf>,
 }
 
 /// Starts the workers and returns the UI state once its egui context is available.
@@ -19635,11 +19680,11 @@ fn prepare_loupe(
         key_map,
         keys_path,
         library,
-        drives,
         journal,
         field_values,
         field_values_path,
         template_folder,
+        catalog_path,
     } = startup;
     let indicator_after = config.indicator_after;
     // One backend for the view core and the inspector's histogram reader (U7c-Q2, T144).
@@ -19716,7 +19761,7 @@ fn prepare_loupe(
             inspector::INSPECTOR_POLL_INTERVAL,
         );
         histograms.set_levels(settings.shell.levels);
-        let catalog = CatalogShell::new(rawstride_catalog::default_path());
+        let catalog = CatalogShell::new(catalog_path);
         let catalog_queries = CatalogQueries::start(Box::new({
             let ctx = ctx.clone();
             move || ctx.request_repaint()
@@ -19905,12 +19950,7 @@ fn prepare_loupe(
             import_catalog_looked: false,
         };
         if loupe.settings.catalog {
-            loupe.catalog.turn_on();
-            if loupe.catalog.state() == &CatalogState::Open {
-                loupe.catalog_places = None;
-                loupe.catalog.see_volumes(&drives);
-                loupe.start_catalog_index(None, false);
-            }
+            loupe.catalog.begin_turn_on();
             if let Some(text) = catalog_state_text(loupe.catalog.state()) {
                 loupe.tasks.add_error(&text, ClockTime::now());
             }
@@ -23941,11 +23981,11 @@ mod tests {
                     key_map: Default::default(),
                     keys_path: None,
                     library: Default::default(),
-                    drives: Vec::new(),
                     journal,
                     field_values: Default::default(),
                     field_values_path: None,
                     template_folder: None,
+                    catalog_path: None,
                 },
             )
             .unwrap();
@@ -24402,6 +24442,7 @@ mod tests {
             fn catalog_list_editing_requires_readable_roots() {
                 for state in [
                     CatalogState::Off,
+                    CatalogState::Opening,
                     CatalogState::Open,
                     CatalogState::NoFolder,
                     CatalogState::InUse,
@@ -24523,6 +24564,70 @@ mod tests {
                 use rawstride::{CatalogDraft, CatalogPlace, OwnWrite, catalog_place};
                 use rawstride_catalog::Reader;
                 use rawstride_metadata::{DeleteError, DeleteRefusal};
+
+                #[test]
+                fn startup_shows_catalog_opening_with_no_tab_and_then_starts_the_index() {
+                    use super::super::{Config, LoupeStartup, load_monitor_profile, prepare_loupe};
+
+                    let dir = TestFolder(folder("catalog-startup", &[]));
+                    let place = catalog_place(&dir.0).unwrap();
+                    let catalog_path = dir.0.parent().unwrap().join("catalog.sqlite");
+                    // A stored root gives the startup change check work even with no tab.
+                    let mut catalog = CatalogShell::new(Some(catalog_path.clone()));
+                    catalog.turn_on();
+                    catalog
+                        .write(vec![Change::AddRoot {
+                            volume_key: place.volume_key,
+                            label: place.label,
+                            letter: Some(place.letter),
+                            path: place.path,
+                        }])
+                        .unwrap();
+                    assert!(catalog.turn_off().is_empty());
+
+                    let ctx = egui::Context::default();
+                    let start = prepare_loupe(
+                        Config::default(),
+                        LoupeStartup {
+                            monitor_profile: load_monitor_profile(Ok(None)),
+                            settings: crate::Settings {
+                                catalog: true,
+                                ..Default::default()
+                            },
+                            settings_path: None,
+                            key_map: Default::default(),
+                            keys_path: None,
+                            library: Default::default(),
+                            journal: None,
+                            field_values: Default::default(),
+                            field_values_path: None,
+                            template_folder: None,
+                            catalog_path: Some(catalog_path),
+                        },
+                    )
+                    .unwrap();
+                    let mut loupe = start(&ctx);
+                    let tab = loupe.tabs.active().unwrap();
+                    assert!(tab.folder.is_none() && tab.catalog.is_none());
+                    let opening = rawstride::catalog_opening_text();
+                    draw_frame(&ctx, &mut loupe, Vec::new());
+                    if loupe.catalog.state() == &CatalogState::Opening {
+                        assert!(loupe.next_status.line.contains(opening));
+                        assert!(!loupe.command_enabled(Command::SearchCatalog));
+                    } else {
+                        eprintln!(
+                            "Skipped the opening-state checks: the catalog opened before the first frame."
+                        );
+                    }
+                    until(|| {
+                        loupe.poll_catalog();
+                        draw_frame(&ctx, &mut loupe, Vec::new());
+                        loupe.catalog.state() != &CatalogState::Opening
+                    });
+                    assert_eq!(loupe.catalog.state(), &CatalogState::Open);
+                    assert!(loupe.catalog_index.running());
+                    assert!(!loupe.next_status.line.contains(opening));
+                }
 
                 impl Window {
                     fn photos(&self) -> Option<CatalogPlace> {

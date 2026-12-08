@@ -400,7 +400,7 @@ fn catalog_schema_3_migration_with_250000_images() {
     );
 
     println!(
-        "Schema 3 migration: the window is held {seconds:.3} s at the first start after the \
+        "Schema 3 migration: the catalog is unavailable for {seconds:.3} s at the first start after the \
          update (no limit set; for the owner to judge)"
     );
 }
