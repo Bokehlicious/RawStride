@@ -24231,7 +24231,19 @@ mod tests {
                 }
 
                 fn with_journal(name: &str, writes: bool) -> Self {
-                    let dir = TestFolder(folder(name, &[]));
+                    // The temp folder may be spelled with 8.3 short names (RUNNER~1 on CI);
+                    // the catalog answers with the long spelling.
+                    let created = folder(name, &[]);
+                    let long = std::fs::canonicalize(&created)
+                        .ok()
+                        .and_then(|path| {
+                            path.to_str()
+                                .and_then(|text| text.strip_prefix(r"\\?\"))
+                                .filter(|text| !text.starts_with("UNC\\"))
+                                .map(PathBuf::from)
+                        })
+                        .unwrap_or(created);
+                    let dir = TestFolder(long);
                     let ctx = egui::Context::default();
                     let journal =
                         writes.then(|| crate::Journal::open(&dir.0.join("journal")).unwrap());
