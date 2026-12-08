@@ -47,8 +47,8 @@
      the catalog's state, greyed only while `busy` as for a folder tab; `run_command` branches to
      the search before `reload_active_tab`, which returns early for a tab without a folder; in a
      catalog tab F5 runs the search again, K-Q56). The triggers only mark the active catalog tab
-     as wanting a query; it is sent once per frame, so Show All changing the rows, the filter and
-     the text at once sends one query. The sort is global (`set_sort`, U14-Q3): the active
+     as wanting a query; it is sent once per frame, so several triggers in one frame send one
+     query. Show All leaves no condition, so it sends none (below). The sort is global (`set_sort`, U14-Q3): the active
      catalog tab sends a query at once; another catalog tab sends one when it is next made active
      (its `sorted` differs from the order). The triggers keep calling `refilter_active` as today,
      which filters the shown list in Rust until the answer replaces it. When the tab then has no
@@ -111,7 +111,8 @@
   catalog turned off, then F5: the list stays and the status line has the text; (9) a sort change
   sends a request, the list comes in the new order, and no capture time is read from the files;
   (10) switching to another tab and back loads the catalog tab with `ratings_ready` at once;
-  (11) View ▸ Filter ▸ Show All with a row and a search text sends one request; (12) a word
+  (11) View ▸ Filter ▸ Show All with a row and a search text, while a request is out, empties
+  the list at once, sends no request, and that request's answer is dropped; (12) a word
   typed, then the box cleared before the answer: the answer is dropped and the list stays empty;
   (13) an answer that comes while the delete confirmation is open is taken only after it closes;
   (14) Search the Catalog, the catalog turned off and on again, then Start a New Catalog
@@ -137,3 +138,4 @@
 | 2026-12-07 | Blocked | Split from T476 at its cold read (2026-12-07): the command, key, menu and window part. From that cold read: `shell_text.rs` added (`command_text`); the key group, place, views and `keys.txt` name fixed; the existing triggers named (`set_search` after its delay, `set_rows`, `set_filter`, `set_sort`, F5); the shown list refiltered in Rust until the answer; F5 enabled in a catalog tab whatever the state, so its text can show; the wake and the polling place; the Tasks line and its deduplication; the empty text in the grid and the waiting text in the status line (both places it is built); the capture-time reads and the sort status skipped for a catalog tab; the filter window's tab match by `id`. Waits for T476 |
 | 2026-12-07 | Blocked | Cold read: `today()` gets a Ctrl+Shift+K case (else `the_default_map_is_todays_keys` fails); the key acts in the grid only, the menu in both views; the menu item carries its key; View ▸ Filter ▸ Show All named, and one query per frame; the global sort: the active catalog tab at once, others when made active; `sort_status` skipped; F5 branches in `run_command` and stays greyed while `busy`; `sync_search_edit`'s `SearchTab` gets an `id`; the empty `CatalogFiles` named; the error deduplication's own field; the turned-off text through `self.message`; tests observe `ratings_ready`, not a `read_ratings` call; test (11) added; `KeyAction::ALL` 62 → 63 |
 | 2026-12-08 | Open | T476 done: `CatalogQueries` (`start(wake)`, `send`, `try_recv`), `QueryRequest`, `QueryAnswer` and `run_query` in `catalog_query.rs`; the texts in `catalog_text.rs` are `catalog_search_hint_text`, `catalog_search_no_hits_text`, `catalog_searching_text`, `catalog_search_not_connected_text`, `catalog_missing_hits_text`, `catalog_search_updating_text`, `catalog_search_off_text`, `catalog_search_error_text` (the tab) and `catalog_search_failed_text` (the Tasks list) |
+| 2026-12-08 | Open | The task agent's question: point 3 and test (11) said Show All sends a query, but Show All empties the search, the rows and the star and label filter (`FilterMenuChoice::ShowAll`), so the tab has no condition and K-Q53 and point 3 say no query is sent. Fixed: point 3's sentence on one query per frame no longer names Show All; test (11) checks that Show All empties the list at once, sends no request and drops the answer of a request still out |
