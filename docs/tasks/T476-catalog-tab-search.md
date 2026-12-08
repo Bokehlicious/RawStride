@@ -1,4 +1,4 @@
-# T476. Catalog search: the query thread and the catalog tab's texts (ADR 0030 K5f) — Blocked
+# T476. Catalog search: the query thread and the catalog tab's texts (ADR 0030 K5f) — Open
 
 - **Why:** ADR 0030 §3.6, K-Q53, K-Q56, K-Q57 and K-Q65 (decided by the owner 2026-12-07, §5.5):
   a catalog tab's query (T474) runs off the window's thread, so a sleeping disk or 250,000 hits
@@ -74,3 +74,4 @@
 | 2026-12-07 | Blocked | Added; waits for T475 |
 | 2026-12-07 | Blocked | Cold read: the task was too big (ten files, a thread, the key map, the menu and the window) and is split: this task is the thread and the texts in the library; the command, key, menu and window are T480. Changed here: a wake-up as `FolderWatcher`'s; the run as a plain function over given drives (the thread tests do not depend on the machine's drives); a test gate so the replacement of waiting requests can be tested without a race; the answer names the tab by `CatalogSearch::id` (T475); the Tasks text given |
 | 2026-12-07 | Blocked | From the step plan's leftovers of K1 (chain review of T451–T454): point 3 states why no `Reader` is kept also for its 32 MiB page cache and the WAL, which a long-held read transaction would keep growing |
+| 2026-12-08 | Open | T475 done: `CatalogSearch` (with `id`, `request`, `answered`, `error`, the counts, `labels`, `known`), `catalog_files`, `folder_labels`, `sort_by`, `Tabs::open_catalog`/`set_catalog_files`/`drop_from_catalog_tabs`, `TabValues::record_known`, `MetadataCache::begin_known` and `catalog_tab_title_text` are in place |

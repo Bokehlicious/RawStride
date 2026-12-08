@@ -687,6 +687,12 @@ only if it is seen in use.)
 - *No file type for an unreadable image* (T474): the catalog stores no file type for an image it
   could not read, where a folder tab takes the type from the path, so a File Type row does not
   find such an image in a catalog tab. A task only if seen in use.
+- *A catalog tab's Capture Date after a capture-time write* (T475): a catalog tab keeps the
+  catalog's Exif filter values (a known entry's Exif is not rebuilt from the file), so after a
+  capture-time write its Capture Date filter value stays the catalog's until F5. A task only if
+  seen in use.
+- *No XMP turn or XMP capture time before schema 3* (T475): images stored before schema 3 have
+  neither in a catalog tab until the catalog reads them again. A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 

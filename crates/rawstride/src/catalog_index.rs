@@ -2037,6 +2037,135 @@ fn image_record(
     record
 }
 
+#[cfg(test)]
+mod filter_round_trip {
+    use super::*;
+    use crate::filter_values::{ExifSummary, iptc_values};
+    use crate::meta_filter::{Condition, Filter, ImageValues, Row};
+    use rawstride_metadata::{FilterValues, LanguageTexts};
+
+    #[test]
+    fn catalog_records_and_folder_values_match_the_same_filters() {
+        let exif = ExifSummary {
+            make: Some("Test".into()),
+            model: Some("Camera".into()),
+            serial_number: Some("42".into()),
+            lens: Some("Telephoto".into()),
+            date_time_original: Some("2023:01:02 03:04:05".into()),
+            exposure_time: Some((1, 125)),
+            f_number: Some(5.6),
+            focal_length: Some(300.0),
+            iso: Some(400),
+        };
+        let texts = FilterValues {
+            title: vec!["Osprey".into(), "Fiskgjuse".into()],
+            headline: vec!["At the lake".into()],
+            description: vec!["A bird in flight".into()],
+            keywords: vec!["bird".into(), "flight".into()],
+            person_shown: vec!["Photographer".into()],
+            creator: vec!["Author".into()],
+            copyright_notice: vec!["All rights reserved".into()],
+            city: vec!["Uppsala".into()],
+            country: vec!["Sweden".into()],
+            location: vec!["Lakeshore".into()],
+        };
+        let xmp = "2024:02:03 04:05:06";
+        let values = CatalogValues {
+            xmp_capture_time: Some(xmp.into()),
+            title: LanguageTexts {
+                shown: texts.title.first().cloned(),
+                others: texts.title[1..].to_vec(),
+            },
+            description: LanguageTexts {
+                shown: texts.description.first().cloned(),
+                ..LanguageTexts::default()
+            },
+            copyright_notice: LanguageTexts {
+                shown: texts.copyright_notice.first().cloned(),
+                ..LanguageTexts::default()
+            },
+            headline: texts.headline.first().cloned(),
+            city: texts.city.first().cloned(),
+            country: texts.country.first().cloned(),
+            location: texts.location.first().cloned(),
+            keywords: texts.keywords.clone(),
+            person_shown: texts.person_shown.clone(),
+            creators: texts.creator.clone(),
+            ..CatalogValues::default()
+        };
+        let item = Item {
+            id: Arc::default(),
+            root: IndexRoot {
+                volume_key: "disk".into(),
+                label: None,
+                letter: 'E',
+                path: "birds".into(),
+            },
+            work: Work::Root { full: false },
+            counted: None,
+        };
+        let stamp = ListedImage {
+            folder: "birds".into(),
+            file_name: "osprey.arw".into(),
+            size: 100,
+            mtime_ns: 0,
+            sidecar: None,
+        };
+        let path = Path::new(&stamp.file_name);
+        let mut folder = ImageValues::new(&stamp.file_name);
+        folder.set_exif(exif_values_with_capture(
+            path,
+            Some(&exif),
+            CaptureTime::parse(xmp).as_ref(),
+        ));
+        folder.set_iptc(iptc_values(&texts));
+        let catalog = rawstride_catalog::image_values(&image_record(
+            &item,
+            path,
+            &stamp,
+            Some(&exif),
+            Some(values),
+        ));
+
+        let file_name = Value::Text(stamp.file_name.clone());
+        for field in Field::ALL {
+            let value = if field == Field::FileName {
+                &file_name
+            } else {
+                folder.value(field).unwrap()
+            };
+            let mut cases = match value {
+                Value::Text(value) if field == Field::FileType => vec![
+                    (Condition::OneOf(vec![value.clone()]), true),
+                    (Condition::OneOf(vec!["JPEG".into()]), false),
+                ],
+                Value::Text(value) => vec![(Condition::Is(value.clone()), true)],
+                Value::List(values) => values
+                    .iter()
+                    .map(|value| (Condition::Is(value.clone()), true))
+                    .collect(),
+                Value::Number(value) => vec![
+                    (Condition::Between(*value, *value), true),
+                    (Condition::AtMost(*value / 2.0), false),
+                ],
+                Value::Date(value) => vec![
+                    (Condition::Between(*value as f64, *value as f64), true),
+                    (Condition::AtMost((*value - 1) as f64), false),
+                ],
+            };
+            if matches!(value, Value::Text(_) | Value::List(_)) && field != Field::FileType {
+                cases.push((Condition::Is("unmatched".into()), false));
+            }
+            for (condition, expected) in cases {
+                let mut filter = Filter::default();
+                filter.push(Row::new(field, condition).unwrap());
+                assert_eq!(filter.matches(&folder), expected, "folder: {field:?}");
+                assert_eq!(filter.matches(&catalog), expected, "catalog: {field:?}");
+            }
+        }
+    }
+}
+
 // Keep the real catalog and filesystem in these tests. Only the metadata reads are faked.
 #[cfg(all(test, windows))]
 mod tests {

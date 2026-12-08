@@ -615,19 +615,60 @@ impl MetadataCache {
         reload: bool,
         cwd: std::io::Result<PathBuf>,
     ) -> Result<Vec<PathBuf>, String> {
-        let files = self.absolute_files(files, cwd)?;
+        let (files, _) = self.absolute_files(files, cwd)?;
+        let supported = self.prepare_load(&files, reload);
+        if !supported.is_empty() {
+            match worker.read_ratings(supported.clone()) {
+                Ok(id) => self.load_request = Some(id),
+                Err(SubmitError::QueueFull) => self.pending_read = Some(supported),
+                Err(error) => self.fail_read(&submit_error(error)),
+            }
+        }
+        Ok(files)
+    }
+
+    /// Loads a catalog tab's metadata without asking the worker to read it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn begin_known(
+        &mut self,
+        files: Vec<PathBuf>,
+        known: Vec<(PathBuf, Rating, Option<u16>, Option<String>)>,
+    ) -> Result<Vec<PathBuf>, String> {
+        let (files, cwd) = self.absolute_files(files, std::env::current_dir())?;
+        let paths = self.prepare_load(&files, false);
+        let mut ratings = HashMap::with_capacity(known.len());
+        let mut orientations = HashMap::new();
+        let mut capture_times = HashMap::new();
+        for (path, rating, turn, time) in known {
+            let path = Self::absolute_file(path, &cwd);
+            if let Some(turn) = turn {
+                orientations.insert(path.clone(), turn);
+            }
+            if let Some(time) = time {
+                capture_times.insert(path.clone(), time);
+            }
+            ratings.insert(path, rating);
+        }
+        // Worker request IDs start at 1, so a pending write keeps its optimistic value.
+        self.ratings.read(0, &ratings, &paths);
+        self.orientations.read(0, &orientations, &paths);
+        self.mark_ready(&paths, capture_times, HashMap::new());
+        Ok(files)
+    }
+
+    fn prepare_load(&mut self, files: &[PathBuf], reload: bool) -> Vec<PathBuf> {
         // A late answer of an earlier `add_files` read changes nothing (T250).
         self.added_reads.clear();
         self.pending_added.clear();
         if reload {
-            self.orientations.forget_embedded(&files);
-            for path in &files {
+            self.orientations.forget_embedded(files);
+            for path in files {
                 self.capture_times.remove(path);
             }
         }
         self.images.clear();
         let mut supported = Vec::new();
-        for path in &files {
+        for path in files {
             if self.images.contains_key(path) {
                 continue;
             }
@@ -650,15 +691,8 @@ impl MetadataCache {
         if reload || !files.iter().any(|path| self.inspector.is_image(path)) {
             self.inspector.clear();
         }
-        self.camera_data.folder_loaded(&files, reload);
-        if !supported.is_empty() {
-            match worker.read_ratings(supported.clone()) {
-                Ok(id) => self.load_request = Some(id),
-                Err(SubmitError::QueueFull) => self.pending_read = Some(supported),
-                Err(error) => self.fail_read(&submit_error(error)),
-            }
-        }
-        Ok(files)
+        self.camera_data.folder_loaded(files, reload);
+        supported
     }
 
     /// Reads the ratings of only the files a listing found new (ADR 0026 §2 points 3 and 4, §3.3;
@@ -675,7 +709,7 @@ impl MetadataCache {
         files: Vec<PathBuf>,
         worker: &mut impl MetadataSubmit,
     ) -> Result<Vec<PathBuf>, String> {
-        let files = self.absolute_files(files, std::env::current_dir())?;
+        let (files, _) = self.absolute_files(files, std::env::current_dir())?;
         let mut added = Vec::new();
         let mut to_read = Vec::new();
         let mut seen = HashSet::new();
@@ -1005,7 +1039,7 @@ impl MetadataCache {
         &mut self,
         files: Vec<PathBuf>,
         cwd: std::io::Result<PathBuf>,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<(Vec<PathBuf>, PathBuf), String> {
         let cwd = cwd.map_err(|error| {
             self.capture_unread(&files);
             for path in &files {
@@ -1013,16 +1047,19 @@ impl MetadataCache {
             }
             path_resolution_error_text(&error.to_string())
         })?;
-        Ok(files
+        let files = files
             .into_iter()
-            .map(|path| {
-                if path.is_absolute() {
-                    path
-                } else {
-                    cwd.join(path)
-                }
-            })
-            .collect())
+            .map(|path| Self::absolute_file(path, &cwd))
+            .collect();
+        Ok((files, cwd))
+    }
+
+    fn absolute_file(path: PathBuf, cwd: &Path) -> PathBuf {
+        if path.is_absolute() {
+            path
+        } else {
+            cwd.join(path)
+        }
     }
 
     /// Rotate Left (`clockwise` false) or Rotate Right on `paths` (ADR 0024 §2.1, §2.5; T237):
@@ -4251,6 +4288,55 @@ pub(crate) mod tests {
             cache.set_ratings(&paths[1..2], RatingKey::Stars(1)),
             Err(RatingRefused::Unsupported)
         );
+    }
+
+    #[test]
+    fn begin_known_loads_catalog_metadata_without_reads_and_keeps_a_sent_rating() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let first = PathBuf::from("first.arw");
+        let second = PathBuf::from("other").join("second.arw");
+        let unsupported = PathBuf::from("notes.txt");
+        let cwd = std::env::current_dir().unwrap();
+        let rating = Rating {
+            stars: Some(3),
+            label: Some("Green".into()),
+        };
+        let time = "2024:02:03 04:05:06";
+        let files = vec![first.clone(), cwd.join(&second), unsupported.clone()];
+        let known = vec![
+            (first.clone(), rating.clone(), Some(6), Some(time.into())),
+            (second.clone(), Rating::default(), None, None),
+        ];
+        let paths = cache.begin_known(files.clone(), known.clone()).unwrap();
+        assert_eq!(
+            paths,
+            [cwd.join(first), cwd.join(second), cwd.join(unsupported)]
+        );
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(worker.operations.is_empty());
+        assert!(cache.ratings_ready());
+        let image = &paths[0];
+        assert_eq!(cache.shown_rating(image), Some(&rating));
+        assert_eq!(cache.orientation(image), Some(6));
+        assert_eq!(cache.xmp_capture_time(image), Some(time));
+        assert_eq!(cache.preserved(image), Preserved::Absent);
+        assert_eq!(cache.shown_rating(&paths[1]), Some(&Rating::default()));
+        assert_eq!(cache.shown_rating(&paths[2]), None);
+        assert!(matches!(
+            cache.images[&paths[2]].state,
+            LoadState::Unsupported
+        ));
+
+        cache.set_rating(image, RatingKey::Stars(5)).unwrap();
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.operations, ["write"]);
+        assert_eq!(cache.pending_rating_writes(), 1);
+        cache.begin_known(files, known).unwrap();
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.operations, ["write"]);
+        assert_eq!(cache.shown_rating(image).unwrap().stars, Some(5));
+        assert!(cache.ratings_ready());
     }
 
     #[test]

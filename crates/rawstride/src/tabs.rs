@@ -4,9 +4,11 @@ use std::time::SystemTime;
 
 use rawstride_metadata::Rating;
 
+use crate::catalog_tab::{CatalogFiles, CatalogSearch, folder_labels};
+use crate::catalog_text::catalog_tab_title_text;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, TabValues};
-use crate::meta_filter::Group;
+use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
 use crate::sort::{CaptureTime, CaptureTimes, SortOrder, SortPlan, plan};
@@ -19,17 +21,18 @@ pub enum ViewMode {
     Loupe,
 }
 
-/// One open folder and the image it should return to.
+/// One tab, with a folder listing or a catalog search and its current image.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tab {
     pub folder: Option<PathBuf>,
+    pub catalog: Option<CatalogSearch>,
     pub files: Vec<PathBuf>,
     pub current: usize,
     pub mode: ViewMode,
     /// The filter of this tab (ADR 0014 Q1: per tab, reset when the folder is opened again).
     pub filter: Filter,
     /// Text and metadata conditions for this folder (ADR 0022).
-    pub meta_filter: crate::meta_filter::Filter,
+    pub meta_filter: MetaFilter,
     /// Filter values and outstanding IPTC reads, keyed by the tab's own paths.
     pub filter_values: TabValues,
     /// The marked images of this tab (ADR 0014 §2.5); cleared when the folder is opened again.
@@ -86,6 +89,7 @@ impl Tab {
         // The whole tab's ratings are read anew (T250).
         self.unread.clear();
         self.folder = Some(folder);
+        self.catalog = None;
         self.files = files;
         self.current = self
             .files
@@ -100,6 +104,43 @@ impl Tab {
 
     fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.folder.is_none() && self.catalog.is_none()
+    }
+
+    fn load_catalog_files(&mut self, order: SortOrder, files: CatalogFiles, counts: (u64, u64)) {
+        let Some(catalog) = &mut self.catalog else {
+            return;
+        };
+        self.current = self
+            .files
+            .get(self.current)
+            .and_then(|current| files.paths.iter().position(|path| path == current))
+            .unwrap_or_default();
+        self.files = files.paths;
+        self.sorted = Some(order);
+        self.selection = Selection::default();
+        self.capture.clear();
+        self.unplaced.clear();
+        self.unread.clear();
+        self.exports_hidden.clear();
+        self.filter_values.clear();
+        for (path, values) in files.values {
+            self.filter_values.record_known(&path, values);
+        }
+        catalog.error = None;
+        (catalog.not_connected, catalog.missing) = counts;
+        catalog.labels = folder_labels(&self.files);
+        self.refilter(
+            true,
+            &|path| files.known.get(path).map(|file| file.rating.clone()),
+            None,
+        );
+        if let Some(catalog) = &mut self.catalog {
+            catalog.known = files.known;
+        }
     }
 
     /// The number of files available to show before filtering.
@@ -172,11 +213,12 @@ pub enum SortFollow {
     WaitingForRatings,
 }
 
-/// A collection of folder tabs sharing one view core.
+/// A collection of tabs sharing one view core.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tabs {
     tabs: Vec<Tab>,
     active: usize,
+    last_catalog_id: u64,
 }
 
 impl Default for Tabs {
@@ -184,6 +226,7 @@ impl Default for Tabs {
         Self {
             tabs: vec![Tab::default()],
             active: 0,
+            last_catalog_id: 0,
         }
     }
 }
@@ -207,18 +250,127 @@ impl Tabs {
             }
             return;
         }
-        if self
-            .tabs
-            .get(self.active)
-            .is_some_and(|tab| tab.folder.is_none())
-        {
-            self.open_in_active(folder, files, pos);
+        self.activate_empty_tab();
+        self.open_in_active(folder, files, pos);
+    }
+
+    fn activate_empty_tab(&mut self) {
+        if !self.active().is_some_and(Tab::is_empty) {
+            self.tabs.push(Tab::default());
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+    }
+
+    /// Opens the query's hits in the active empty tab or in a new tab.
+    pub fn open_catalog(
+        &mut self,
+        filter: Filter,
+        meta_filter: MetaFilter,
+        order: SortOrder,
+        files: CatalogFiles,
+        counts: (u64, u64),
+    ) {
+        let Some(id) = self.last_catalog_id.checked_add(1) else {
             return;
+        };
+        self.last_catalog_id = id;
+        let mut tab = Tab {
+            filter,
+            meta_filter,
+            catalog: Some(CatalogSearch {
+                id,
+                ..CatalogSearch::default()
+            }),
+            ..Tab::default()
+        };
+        tab.load_catalog_files(order, files, counts);
+        self.activate_empty_tab();
+        if let Some(active) = self.active_mut() {
+            *active = tab;
+        }
+    }
+
+    /// Replaces the hits of an existing catalog tab while keeping its query and view mode.
+    pub fn set_catalog_files(
+        &mut self,
+        index: usize,
+        order: SortOrder,
+        files: CatalogFiles,
+        counts: (u64, u64),
+    ) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.load_catalog_files(order, files, counts);
+        }
+    }
+
+    /// Removes moved or deleted images from every catalog tab. Returns whether the active tab
+    /// lost an image.
+    pub fn drop_from_catalog_tabs(
+        &mut self,
+        paths: &[PathBuf],
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> bool {
+        if paths.is_empty() || !self.tabs.iter().any(|tab| tab.catalog.is_some()) {
+            return false;
         }
 
-        self.tabs.push(Tab::default());
-        self.active = self.tabs.len().saturating_sub(1);
-        self.open_in_active(folder, files, pos);
+        let exact: HashSet<_> = paths.iter().map(PathBuf::as_path).collect();
+        let name_key = |name: &std::ffi::OsStr| {
+            if cfg!(windows) {
+                name.to_str()
+                    .map(|name| name.to_lowercase().into())
+                    .unwrap_or_else(|| name.to_ascii_lowercase())
+            } else {
+                name.to_os_string()
+            }
+        };
+        let mut parents = HashMap::new();
+        let mut removed_by_name = HashMap::<_, HashSet<_>>::new();
+        for path in paths {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                let resolved = parents
+                    .entry(parent.to_owned())
+                    .or_insert_with(|| resolved_folder(parent));
+                removed_by_name
+                    .entry(name_key(name))
+                    .or_default()
+                    .insert(resolved.clone());
+            }
+        }
+
+        let mut active_changed = false;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let Some(catalog) = &mut tab.catalog else {
+                continue;
+            };
+            let mut kept = Vec::new();
+            for file in &tab.files {
+                let removed = exact.contains(file.as_path())
+                    || file
+                        .file_name()
+                        .zip(file.parent())
+                        .is_some_and(|(name, parent)| {
+                            removed_by_name.get(&name_key(name)).is_some_and(|folders| {
+                                let resolved = parents
+                                    .entry(parent.to_owned())
+                                    .or_insert_with(|| resolved_folder(parent));
+                                folders.contains(resolved)
+                            })
+                        });
+                if removed {
+                    catalog.known.remove(file);
+                } else {
+                    kept.push(file);
+                }
+            }
+            if kept.len() != tab.files.len() {
+                let files = kept.into_iter().cloned().collect();
+                tab.replace_files(files, None, ratings_ready, rating_of);
+                active_changed |= index == self.active;
+            }
+        }
+        active_changed
     }
 
     /// The index of the first tab whose folder is `folder`, compared by `same_folder` (GR12).
@@ -343,6 +495,9 @@ impl Tabs {
     ) -> SortFollow {
         let mut active = SortFollow::Sorted;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.catalog.is_some() {
+                continue;
+            }
             let ready = index == self.active && active_ratings_ready;
             let follow = tab.follow_sort(order, ready, rating_of, modified_of);
             if index == self.active {
@@ -356,7 +511,7 @@ impl Tabs {
     /// choosing the sort the tabs are in already (U14-Q5). The capture times are kept; no file
     /// waits any more, since the whole order is applied next.
     pub fn forget_sort(&mut self) {
-        for tab in &mut self.tabs {
+        for tab in self.tabs.iter_mut().filter(|tab| tab.catalog.is_none()) {
             tab.sorted = None;
             tab.unplaced.clear();
         }
@@ -522,6 +677,9 @@ impl Tabs {
         self.tabs
             .iter()
             .map(|tab| {
+                if tab.catalog.is_some() {
+                    return catalog_tab_title_text(tab.meta_filter.search());
+                }
                 tab.folder
                     .as_deref()
                     .and_then(|folder| folder.file_name())
@@ -646,6 +804,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::catalog_tab::CatalogFileMetadata;
+    use crate::meta_filter::{Field, ImageValues, Value};
     use crate::shell_text::sorting_text;
     use crate::sort::SortKey;
 
@@ -653,6 +813,249 @@ mod tests {
         (0..count)
             .map(|index| PathBuf::from(format!("{prefix}-{index}.arw")))
             .collect()
+    }
+
+    fn catalog_hits(paths: &[PathBuf]) -> CatalogFiles {
+        let mut files = CatalogFiles {
+            paths: paths.to_vec(),
+            not_connected: 1,
+            ..CatalogFiles::default()
+        };
+        for path in paths {
+            let mut values = ImageValues::new(&path.file_name().unwrap().to_string_lossy());
+            values.set_exif(vec![(Field::Camera, Value::Text("Catalog camera".into()))]);
+            values.set_iptc(vec![(Field::Title, Value::Text("fiskgjuse".into()))]);
+            files.values.insert(path.clone(), values);
+            files.known.insert(
+                path.clone(),
+                CatalogFileMetadata {
+                    rating: Rating {
+                        stars: Some(4),
+                        label: Some("Green".into()),
+                    },
+                    ..CatalogFileMetadata::default()
+                },
+            );
+        }
+        files
+    }
+
+    #[test]
+    fn catalog_tab_shows_hits_and_replaces_them_while_keeping_its_view() {
+        let mut tabs = Tabs::default();
+        let paths = files("shoot", 3);
+        let mut meta = MetaFilter::default();
+        meta.set_search("  fiskgjuse   ");
+        let filter = Filter {
+            stars: crate::StarFilter::Stars(4),
+            ..Filter::default()
+        };
+        let order = SortOrder {
+            key: SortKey::Modified,
+            descending: true,
+        };
+
+        tabs.open_catalog(filter, meta.clone(), order, catalog_hits(&paths), (2, 3));
+        assert_eq!(tabs.tabs().len(), 1);
+        assert_eq!(tabs.active_index(), 0);
+        let tab = tabs.active_mut().unwrap();
+        assert!(tab.folder.is_none());
+        assert_eq!(tab.visible, [0, 1, 2]);
+        assert_eq!(tab.current, 0);
+        assert_eq!(tab.mode, ViewMode::Grid);
+        let catalog = tab.catalog.as_mut().unwrap();
+        assert_eq!((catalog.not_connected, catalog.missing), (2, 3));
+        catalog.request = 9;
+        catalog.answered = 8;
+        catalog.error = Some("query failed".into());
+        tab.current = 1;
+        tab.mode = ViewMode::Loupe;
+        tab.selection.all(&[1, 2]);
+        tab.unplaced.push(paths[1].clone());
+        tab.unread.push(paths[1].clone());
+        tab.exports_hidden.insert(paths[1].clone());
+        assert_eq!(tabs.titles(), ["Catalog: fiskgjuse"]);
+
+        let replacement = [paths[2].clone(), paths[0].clone(), paths[1].clone()];
+        tabs.set_catalog_files(0, order, catalog_hits(&replacement), (4, 5));
+        let tab = tabs.active_mut().unwrap();
+        assert_eq!(tab.current, 2);
+        assert_eq!(tab.mode, ViewMode::Loupe);
+        assert_eq!(tab.filter, filter);
+        assert_eq!(tab.meta_filter, meta);
+        assert_eq!(tab.selection, Selection::default());
+        assert_eq!(tab.visible, [0, 1, 2]);
+        assert!(tab.unplaced.is_empty() && tab.unread.is_empty() && tab.exports_hidden.is_empty());
+        let catalog = tab.catalog.as_ref().unwrap();
+        assert_eq!((catalog.request, catalog.answered), (9, 8));
+        assert_eq!((catalog.not_connected, catalog.missing), (4, 5));
+        assert_eq!(catalog.error, None);
+        tab.meta_filter.set_search(" \t ");
+        assert_eq!(tabs.titles(), ["Catalog"]);
+
+        tabs.set_catalog_files(0, order, catalog_hits(&replacement[..2]), (0, 0));
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.current, 0);
+        assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
+        assert!(tab.filter_values.values(&paths[1]).is_none());
+    }
+
+    #[test]
+    fn folder_opening_and_catalog_ids_distinguish_catalog_tabs_from_empty_tabs() {
+        let mut tabs = Tabs::default();
+        let order = SortOrder::default();
+        let paths = files("shoot", 1);
+        let open = |tabs: &mut Tabs| {
+            tabs.open_catalog(
+                Filter::default(),
+                MetaFilter::default(),
+                order,
+                catalog_hits(&paths),
+                (0, 0),
+            )
+        };
+        open(&mut tabs);
+        let first = tabs.active().unwrap().catalog.as_ref().unwrap().id;
+        tabs.open_new(PathBuf::from("shoot"), paths.clone(), 0);
+        assert_eq!(tabs.active_index(), 1);
+        assert_eq!(tabs.tabs().len(), 2);
+        open(&mut tabs);
+        assert_eq!(tabs.active_index(), 2);
+        let second = tabs.active().unwrap().catalog.as_ref().unwrap().id;
+        assert_ne!(first, second);
+        tabs.set_catalog_files(2, order, catalog_hits(&paths), (0, 0));
+        assert_eq!(tabs.active().unwrap().catalog.as_ref().unwrap().id, second);
+        tabs.open_in_active(PathBuf::from("replacement"), paths.clone(), 0);
+        assert!(tabs.active().unwrap().catalog.is_none());
+
+        let mut tabs = Tabs::default();
+        open(&mut tabs);
+        tabs.close_active();
+        assert_eq!(tabs.active(), Some(&Tab::default()));
+        tabs.open_new(PathBuf::from("shoot"), paths, 0);
+        assert_eq!(tabs.tabs().len(), 1);
+    }
+
+    #[test]
+    fn folder_sort_and_forget_leave_catalog_query_order_alone() {
+        let mut tabs = Tabs::default();
+        let mut paths = files("shoot", 2);
+        paths.reverse();
+        let order = SortOrder {
+            key: SortKey::Rating,
+            descending: true,
+        };
+        tabs.open_catalog(
+            Filter::default(),
+            MetaFilter::default(),
+            order,
+            catalog_hits(&paths),
+            (0, 0),
+        );
+        assert_eq!(
+            tabs.follow_sort(SortOrder::default(), true, &|_| None, &|_| None),
+            SortFollow::Sorted
+        );
+        tabs.forget_sort();
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.sorted, Some(order));
+        assert_eq!(tab.files, paths);
+    }
+
+    #[test]
+    fn known_exif_survives_file_reads_and_written_iptc_can_change_filtering() {
+        let mut tabs = Tabs::default();
+        let paths = files("shoot", 2);
+        let path = &paths[0];
+        let mut meta = MetaFilter::default();
+        meta.set_search("fiskgjuse");
+        tabs.open_catalog(
+            Filter::default(),
+            meta,
+            SortOrder::default(),
+            catalog_hits(&paths),
+            (0, 0),
+        );
+        let tab = tabs.active_mut().unwrap();
+        assert!(tab.filter_values.exif_wanted(&paths).is_empty());
+        assert!(tab.filter_values.iptc_chunk(&paths, &|_| false).is_empty());
+        let original = tab.filter_values.values(path).unwrap().clone();
+        let exif = ExifSummary {
+            model: Some("File camera".into()),
+            ..ExifSummary::default()
+        };
+        tabs.record_capture(path, None, Some(&exif));
+        tabs.record_xmp_captures(
+            None,
+            vec![(path.clone(), CaptureTime::parse("2024:02:03 04:05:06"))],
+        );
+        assert_eq!(
+            tabs.active().unwrap().filter_values.values(path),
+            Some(&original)
+        );
+
+        tabs.forget_iptc(None, path);
+        let values = &mut tabs.active_mut().unwrap().filter_values;
+        assert_eq!(
+            values.iptc_chunk(&paths, &|_| false),
+            std::slice::from_ref(path),
+        );
+        values.mark_in_flight(std::slice::from_ref(path));
+        let edited = rawstride_metadata::FilterValues {
+            title: vec!["eagle".into()],
+            ..rawstride_metadata::FilterValues::default()
+        };
+        tabs.record_iptc(None, path, Ok(&edited));
+        let tab = tabs.active_mut().unwrap();
+        assert_eq!(
+            tab.filter_values.values(path).unwrap().value(Field::Title),
+            Some(&Value::Text("eagle".into()))
+        );
+        assert!(tab.refilter(true, &|_| None, None));
+        assert_eq!(tab.visible, [1]);
+    }
+
+    #[test]
+    fn dropping_from_catalog_tabs_keeps_folder_listings_and_advances_the_current_image() {
+        let mut tabs = Tabs::default();
+        let parent = std::env::current_dir().unwrap();
+        let paths = [
+            parent.join("first.arw"),
+            parent.join("second.arw"),
+            parent.join("third.arw"),
+        ];
+        tabs.open_new(parent.clone(), paths.to_vec(), 0);
+        for _ in 0..2 {
+            tabs.open_catalog(
+                Filter::default(),
+                MetaFilter::default(),
+                SortOrder::default(),
+                catalog_hits(&paths),
+                (0, 0),
+            );
+        }
+        let tab = tabs.active_mut().unwrap();
+        tab.current = 1;
+        tab.selection.all(&[1, 2]);
+        let moved = if cfg!(windows) {
+            parent.canonicalize().unwrap().join("SECOND.ARW")
+        } else {
+            paths[1].clone()
+        };
+        assert!(tabs.drop_from_catalog_tabs(&[moved], true, &|_| None));
+        assert_eq!(tabs.tabs()[0].files, paths);
+        for tab in &tabs.tabs()[1..] {
+            assert_eq!(tab.files, [paths[0].clone(), paths[2].clone()]);
+            assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
+            assert!(tab.filter_values.values(&paths[1]).is_none());
+        }
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.files[tab.current], paths[2]);
+        assert_eq!(tab.selection.marked_in(&tab.visible), [1]);
+        assert!(tabs.activate(0));
+        assert!(!tabs.drop_from_catalog_tabs(&paths[..1], true, &|_| None));
+        assert_eq!(tabs.tabs()[1].files, [paths[2].clone()]);
+        assert_eq!(tabs.tabs()[0].files, paths);
     }
 
     #[test]
@@ -1108,7 +1511,7 @@ mod tests {
                     tab
                 })
                 .collect(),
-            active: 0,
+            ..Tabs::default()
         }
     }
 

@@ -180,6 +180,7 @@ enum ReadState {
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
     image: ImageValues,
+    known: bool,
     state: ReadState,
     reread: bool,
     embedded: Option<ExifSummary>,
@@ -188,7 +189,9 @@ struct Entry {
 
 impl Entry {
     fn publish_exif(&mut self, path: &Path) {
-        if let (Some(embedded), Some(xmp)) = (&self.embedded, &self.xmp) {
+        if !self.known
+            && let (Some(embedded), Some(xmp)) = (&self.embedded, &self.xmp)
+        {
             self.image
                 .set_exif(exif_values_with_capture(path, Some(embedded), xmp.as_ref()));
         }
@@ -237,11 +240,26 @@ impl TabValues {
             .entry(path.to_owned())
             .or_insert_with(|| Entry {
                 image: named_image(path),
+                known: false,
                 state: ReadState::NotAsked,
                 reread: false,
                 embedded: None,
                 xmp: None,
             })
+    }
+    /// Installs both groups from a catalog hit, with no reads pending.
+    pub fn record_known(&mut self, path: &Path, values: ImageValues) {
+        self.entries.insert(
+            path.to_owned(),
+            Entry {
+                image: values,
+                known: true,
+                state: ReadState::NotAsked,
+                reread: false,
+                embedded: None,
+                xmp: None,
+            },
+        );
     }
     /// Drops all groups and pending reads on a fresh listing.
     pub fn clear(&mut self) {
@@ -374,7 +392,12 @@ impl TabValues {
     pub fn exif_wanted(&self, order: &[PathBuf]) -> Vec<PathBuf> {
         order
             .iter()
-            .filter(|p| !self.entries.get(*p).is_some_and(|e| e.embedded.is_some()))
+            .filter(|p| {
+                !self
+                    .entries
+                    .get(*p)
+                    .is_some_and(|e| e.known || e.embedded.is_some())
+            })
             .cloned()
             .collect()
     }

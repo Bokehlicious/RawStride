@@ -481,3 +481,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T472](T472-catalog-schema-3.md) | Catalog: schema 3, the filter's texts kept normalised and the turn kept (ADR 0030 K5b) |
 | [T473](T473-catalog-reads-the-turn.md) | Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) |
 | [T474](T474-catalog-query.md) | Catalog: a tab's filter and sort as one query, with the common test cases (ADR 0030 K5d) |
+| [T475](T475-catalog-tab-model.md) | Catalog search: the catalog tab's model (ADR 0030 K5e) |

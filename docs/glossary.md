@@ -317,6 +317,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Add Folder… | the button on the page Catalog that opens the folder dialog Add a Catalog Folder (T458). |
 | – | Start a New Catalog… | the button that offers to keep a damaged catalog under a new name and create an empty catalog immediately upon confirmation (ADR 0030 K-Q27, T458). |
 | – | catalog folder | a folder the owner chose whose images the catalog keeps. Called a root in the code and in ADR 0030. |
+| – | catalog tab, Catalog | a tab showing images from a catalog search. Its title is "Catalog" or "Catalog: {search text}" (ADR 0030 K-Q53, T475). |
 | – | Catalog (menu) | the menu between View and Help, with Update Catalog and Read Every Image Again… (ADR 0030 §5.3, T464). |
 | – | Update Catalog | the command that checks the catalog folders for new, changed and missing images (ADR 0030 §5.3, T464). |
 | – | Read Every Image Again… | the command that asks to read all images in the catalog folders again (ADR 0030 §5.3, T464). |

@@ -348,6 +348,14 @@ pub fn catalog_write_error_text(error: &CatalogError) -> String {
     format!("The catalog could not be updated: {detail}.")
 }
 
+pub fn catalog_tab_title_text(search: &str) -> String {
+    if search.split_whitespace().next().is_none() {
+        "Catalog".to_owned()
+    } else {
+        format!("Catalog: {}", search.trim())
+    }
+}
+
 pub fn catalog_no_folder_text() -> String {
     "The catalog cannot be used: the program's data folder was not found.".into()
 }
