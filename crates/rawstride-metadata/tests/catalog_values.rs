@@ -175,6 +175,7 @@ fn raw_rating_capture_time_and_position_come_from_the_sidecar() {
         &sidecar,
         &[
             "-XMP-xmp:Rating=4",
+            "-XMP-tiff:Orientation#=6",
             "-XMP-exif:GPSLatitude=-33.5",
             "-XMP-exif:GPSLongitude=151.25",
         ],
@@ -183,6 +184,7 @@ fn raw_rating_capture_time_and_position_come_from_the_sidecar() {
     let catalog = read(&mut tool, &raw);
     assert_eq!(catalog.rating.stars, Some(4));
     assert_eq!(Some(&catalog.rating), folder.ratings.get(&raw));
+    assert_eq!(catalog.orientation, Some(6));
     assert_eq!(
         catalog.xmp_capture_time.as_deref(),
         Some("2026:05:17 10:20:30")
@@ -192,6 +194,18 @@ fn raw_rating_capture_time_and_position_come_from_the_sidecar() {
         folder.capture_times.get(&raw)
     );
     assert_eq!(catalog.position, Some((-33.5, 151.25)));
+}
+
+#[test]
+fn jpeg_orientation_comes_from_embedded_xmp() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("jpeg-orientation");
+    let jpeg = dir.fixture("frame.jpg", JPEG);
+    write(&mut tool, &jpeg, &["-IFD0:Orientation#=6"]);
+    assert_eq!(read(&mut tool, &jpeg).orientation, None);
+
+    write(&mut tool, &jpeg, &["-XMP-tiff:Orientation#=8"]);
+    assert_eq!(read(&mut tool, &jpeg).orientation, Some(8));
 }
 
 #[test]

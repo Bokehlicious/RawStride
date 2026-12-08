@@ -13,6 +13,7 @@ use crate::{Error, ExifTool, FilterValues, FolderValues, Rating, Result};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CatalogValues {
     pub rating: Rating,
+    pub orientation: Option<u16>,
     pub xmp_capture_time: Option<String>,
     pub title: LanguageTexts,
     pub description: LanguageTexts,
@@ -85,6 +86,7 @@ impl CatalogValues {
         };
         Self {
             rating: folder.ratings.get(path).cloned().unwrap_or_default(),
+            orientation: folder.orientations.get(path).copied(),
             xmp_capture_time: folder.capture_times.get(path).cloned(),
             title: language_texts("dc:title", filter.title),
             description: language_texts("dc:description", filter.description),

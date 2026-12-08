@@ -479,3 +479,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T470](T470-catalog-window-tests-hold-the-run.md) | Catalog window tests: a counted run that cannot end during the test |
 | [T471](T471-filter-model-in-core.md) | Catalog search: the filter model moves to `rawstride-core` (ADR 0030 K5a) |
 | [T472](T472-catalog-schema-3.md) | Catalog: schema 3, the filter's texts kept normalised and the turn kept (ADR 0030 K5b) |
+| [T473](T473-catalog-reads-the-turn.md) | Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) |

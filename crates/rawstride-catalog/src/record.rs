@@ -13,7 +13,8 @@ pub struct ImageRecord {
     pub stars: Option<i8>,
     pub label: Option<String>,
     pub capture_time: Option<i64>,
-    /// XMP exif:DateTimeOriginal as read, if available.
+    /// XMP exif:DateTimeOriginal's local time in Exif form (`YYYY:MM:DD HH:MM:SS`, no zone or
+    /// fraction), as the metadata cache keeps it, if available.
     pub xmp_capture_time: Option<String>,
     /// XMP tiff:Orientation, if available.
     pub orientation: Option<u16>,

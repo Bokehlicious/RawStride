@@ -2004,6 +2004,8 @@ fn image_record(
         }
         record.stars = values.rating.stars;
         record.label = values.rating.label;
+        record.orientation = values.orientation;
+        record.xmp_capture_time = values.xmp_capture_time.clone();
         record.title = values.title.shown;
         record.description = values.description.shown;
         record.copyright_notice = values.copyright_notice.shown;
@@ -2060,6 +2062,7 @@ mod tests {
                 stars: Some(3),
                 label: Some("Green".into()),
             },
+            orientation: Some(6),
             xmp_capture_time: Some("2024:02:03 04:05:06".into()),
             title: LanguageTexts {
                 shown: Some("Title".into()),
@@ -2512,6 +2515,8 @@ mod tests {
             );
             assert_eq!(image.stars, expected.rating.stars);
             assert_eq!(image.label, expected.rating.label);
+            assert_eq!(image.orientation, expected.orientation);
+            assert_eq!(image.xmp_capture_time, expected.xmp_capture_time);
             assert_eq!(image.title, expected.title.shown);
             assert_eq!(image.description, expected.description.shown);
             assert_eq!(image.copyright_notice, expected.copyright_notice.shown);
