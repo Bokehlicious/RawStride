@@ -1540,7 +1540,7 @@ mod tests {
     fn every_menu_item_with_an_action_shows_its_default_first_key() {
         let map = KeyMap::default();
         let mut items = menu_items();
-        for entry in image_context_entries(true) {
+        for entry in image_context_entries(true, true) {
             match entry {
                 MenuEntry::Item(item) => items.push(item),
                 MenuEntry::Submenu(_, sub) => items.extend_from_slice(sub),

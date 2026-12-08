@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) enum InspectorText {
     /// The heading of the Exif summary section.
     Info,
+    /// The full path of a catalog image's folder.
+    Folder,
     /// The heading of the Edits section (ADR 0029 §2.3.1, T416).
     Edits,
     EditFile {
@@ -40,6 +42,7 @@ pub(crate) enum InspectorText {
 pub(crate) fn inspector_text(text: &InspectorText) -> String {
     match text {
         InspectorText::Info => "Info".to_owned(),
+        InspectorText::Folder => "Folder".to_owned(),
         InspectorText::Edits => "Edits".to_owned(),
         InspectorText::EditFile { name, time } => match time {
             Some(time) => format!("Edit file: {name}, changed {time}"),

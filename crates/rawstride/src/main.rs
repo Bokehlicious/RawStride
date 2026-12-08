@@ -236,7 +236,7 @@ use focus_point::{CropAnswer, FocusAnswer, FocusShape, crop_shade, crop_shape, f
 /// Width of the narrow star-condition list ("≥", "=", "≤", ADR 0014 §5.2, amendment 1).
 const CONDITION_COMBO_WIDTH: f32 = 40.0;
 const GRID_SPACING: f32 = 8.0;
-const GRID_LABEL_HEIGHT: f32 = 18.0;
+const GRID_LABEL_HEIGHT: u32 = 18;
 /// The compare's frames of the held and the current image (ADR 0014 §5.1: the label blue, which
 /// is also the dark theme's accent, ADR 0017 §2.5). A cell's frames and fill come from
 /// `image_area_from` (T378).
@@ -6286,12 +6286,17 @@ impl Loupe {
     }
 
     fn open(&mut self, path: &Path, new_tab: bool) {
+        self.open_with_mode(path, new_tab, None);
+    }
+
+    fn open_with_mode(&mut self, path: &Path, new_tab: bool, mode: Option<ViewMode>) {
         match list_folder(path) {
             Ok((files, pos)) => {
+                let is_folder = path.is_dir();
                 // While an import runs, the images it has not shown yet are left out (T260).
                 let (files, pos) =
-                    opened_during_import(self.import_tabs.as_ref(), files, pos, !path.is_dir());
-                let folder = if path.is_dir() {
+                    opened_during_import(self.import_tabs.as_ref(), files, pos, !is_folder);
+                let folder = if is_folder {
                     path.to_path_buf()
                 } else {
                     path.parent()
@@ -6312,12 +6317,15 @@ impl Loupe {
                 } else {
                     self.tabs.open_in_active(folder, files, pos);
                 }
-                self.tabs.set_mode(if path.is_dir() {
+                self.tabs.set_mode(mode.unwrap_or(if is_folder {
                     ViewMode::Grid
                 } else {
                     ViewMode::Loupe
-                });
+                }));
                 self.load_active_tab();
+                if mode == Some(ViewMode::Grid) {
+                    self.scroll_request = self.tabs.active().and_then(Tab::position);
+                }
                 self.save_library();
             }
             Err(e) => self.message = Some(open_error_text(&e)),
@@ -6703,7 +6711,9 @@ impl Loupe {
             return;
         };
         let cell_size = self.thumb_size as f32;
-        let stride = cell_size + GRID_SPACING;
+        let row_height = grid_row_height(self.thumb_size, tab.catalog.is_some());
+        let row_stride = row_height as f32 + GRID_SPACING;
+        let column_stride = cell_size + GRID_SPACING;
         let mut open_loupe = false;
         let mut clicked_cell = None;
         let mut right_clicked_cell = None;
@@ -6737,7 +6747,7 @@ impl Loupe {
                         anchor,
                         &tab,
                         self.ratings_ready(),
-                        stride,
+                        row_stride,
                         self.grid_columns,
                     )
                 };
@@ -6779,20 +6789,20 @@ impl Loupe {
                         offset: viewport.min.y,
                         height: viewport.height(),
                         columns: column_count,
-                        cell_size: self.thumb_size,
+                        cell_size: row_height,
                     },
                 ));
                 // Layout, rows and scrolling use positions in `tab.visible`; cells, thumbnails
                 // and textures use file indexes (ADR 0014 §4.2).
                 let shown = tab.visible.len();
                 let rows = shown.div_ceil(column_count);
-                let content_height = rows as f32 * stride;
+                let content_height = rows as f32 * row_stride;
                 ui.set_min_size(egui::vec2(width, content_height));
 
                 let positions = visible_range(
                     shown,
                     column_count,
-                    self.thumb_size,
+                    row_height,
                     GRID_SPACING as u32,
                     viewport.min.y,
                     viewport.height(),
@@ -6823,7 +6833,7 @@ impl Loupe {
                 let keep = visible_range(
                     shown,
                     column_count,
-                    self.thumb_size,
+                    row_height,
                     GRID_SPACING as u32,
                     viewport.min.y,
                     viewport.height(),
@@ -6848,19 +6858,19 @@ impl Loupe {
                     let column = position % column_count;
                     let cell_rect = egui::Rect::from_min_size(
                         egui::pos2(
-                            origin.x + column as f32 * stride,
-                            origin.y + row as f32 * stride,
+                            origin.x + column as f32 * column_stride,
+                            origin.y + row as f32 * row_stride,
                         ),
-                        egui::vec2(cell_size, cell_size),
+                        egui::vec2(cell_size, row_height as f32),
                     );
-                    let image_size = (cell_size - GRID_LABEL_HEIGHT).max(1.0);
+                    let image_size = (cell_size - GRID_LABEL_HEIGHT as f32).max(1.0);
                     let image_rect = egui::Rect::from_center_size(
                         egui::pos2(cell_rect.center().x, cell_rect.min.y + image_size * 0.5),
                         egui::vec2(image_size, image_size),
                     );
-                    let label_rect = egui::Rect::from_min_max(
-                        egui::pos2(cell_rect.min.x, cell_rect.max.y - GRID_LABEL_HEIGHT),
-                        cell_rect.max,
+                    let label_rect = egui::Rect::from_min_size(
+                        egui::pos2(cell_rect.min.x, image_rect.max.y),
+                        egui::vec2(cell_size, GRID_LABEL_HEIGHT as f32),
                     );
                     // Made before the cell is painted, so the cell under the pointer can be
                     // lighter (ADR 0017 U19-Q9, T396); it paints nothing.
@@ -6872,7 +6882,7 @@ impl Loupe {
                     let hovered = context_menu
                         && response.contains_pointer()
                         && !egui::Popup::is_any_open(ui.ctx());
-                    let marks = if self.settings.shell.edit_marks {
+                    let marks = if tab.catalog.is_none() && self.settings.shell.edit_marks {
                         edit_marks(&self.image_edits(path))
                     } else {
                         EditMarks::default()
@@ -6885,6 +6895,10 @@ impl Loupe {
                             label: label_rect,
                         },
                         path,
+                        tab.catalog
+                            .as_ref()
+                            .and_then(|search| search.labels.get(path.parent()?))
+                            .map(|label| (label.as_str(), ui.visuals().weak_text_color())),
                         shown_rating(&self.metadata, cwd.as_deref(), path),
                         marks,
                         tab.selection.is_marked(index),
@@ -6994,10 +7008,10 @@ impl Loupe {
                     let column = position % column_count;
                     let target = egui::Rect::from_min_size(
                         egui::pos2(
-                            origin.x + column as f32 * stride,
-                            origin.y + row as f32 * stride,
+                            origin.x + column as f32 * column_stride,
+                            origin.y + row as f32 * row_stride,
                         ),
-                        egui::vec2(cell_size, cell_size),
+                        egui::vec2(cell_size, row_height as f32),
                     );
                     ui.scroll_to_rect(target, Some(egui::Align::Center));
                 }
@@ -9573,7 +9587,9 @@ impl Loupe {
         let window_width = ui.ctx().content_rect().width();
         let (min, max) = column_width_range(window_width);
         let cwd = std::env::current_dir().ok();
-        let image = inspector_subject(self.tabs.active(), cwd.as_deref());
+        let tab = self.tabs.active();
+        let image = inspector_subject(tab, cwd.as_deref());
+        let folder = catalog_folder(tab, image.as_deref());
         let zoom = self.last_zoom;
         let histogram_path = if self.show_export {
             self.last_preview_path.as_deref()
@@ -9662,14 +9678,7 @@ impl Loupe {
                                 column_note(ui, &inspector_text(&InspectorText::NoImage));
                                 return;
                             };
-                            let file_name = path.file_name().map_or_else(
-                                || path.display().to_string(),
-                                |name| name.to_string_lossy().into_owned(),
-                            );
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(file_name).strong()).wrap(),
-                            );
-                            ui.add_space(PANEL_ROW_SPACING);
+                            draw_inspector_heading(ui, path, folder);
                             let info_title = inspector_text(&InspectorText::Info);
                             let camera_title = camera_data_text(&CameraDataText::Section);
                             let sections = [
@@ -9841,13 +9850,12 @@ impl Loupe {
     fn draw_filmstrip(&mut self, ui: &mut egui::Ui, blocked: bool) {
         let ctx = ui.ctx().clone();
         let only_marked = self.settings.shell.filmstrip_marked;
-        let Some((current, list)) = self
-            .tabs
-            .active()
-            .map(|tab| (tab.current, tab.preview_list(only_marked)))
-        else {
+        let Some(tab) = self.tabs.active() else {
             return;
         };
+        let current = tab.current;
+        let list = tab.preview_list(only_marked);
+        let show_edit_marks = tab.catalog.is_none() && self.settings.shell.edit_marks;
         let count = list.len();
         let cwd = std::env::current_dir().ok();
         // The held image of the compare, whose cell gets a dashed frame (U6-Q10, T153).
@@ -9969,7 +9977,7 @@ impl Loupe {
                     egui::pos2(cell_rect.min.x, image_rect.max.y),
                     cell_rect.max,
                 );
-                let marks = if self.settings.shell.edit_marks {
+                let marks = if show_edit_marks {
                     edit_marks(&self.image_edits(path))
                 } else {
                     EditMarks::default()
@@ -9982,6 +9990,7 @@ impl Loupe {
                         label: label_rect,
                     },
                     path,
+                    None,
                     shown_rating(&self.metadata, cwd.as_deref(), path),
                     marks,
                     *marked,
@@ -11512,6 +11521,9 @@ impl Loupe {
             }
             // Greyed while the active tab shows no current image (ADR 0019 §2.8, T203).
             Command::ShowInExplorer => tab.is_some_and(|tab| tab.position().is_some()),
+            Command::GoToFolder => {
+                tab.is_some_and(|tab| tab.catalog.is_some() && tab.position().is_some())
+            }
             Command::ToggleView => tab.is_some_and(|tab| !tab.visible.is_empty()),
             // Compare opens with two images in the stepped list, and closes an open compare; the
             // other four act only in the compare (T153, T154).
@@ -11588,6 +11600,12 @@ impl Loupe {
         self.exposure.pick_event(PickEvent::Command(command));
         match command {
             Command::OpenFolder => self.shell_action(ctx, ShellAction::OpenFolder),
+            Command::GoToFolder => {
+                let cwd = std::env::current_dir().ok();
+                if let Some(path) = inspector_subject(self.tabs.active(), cwd.as_deref()) {
+                    self.open_with_mode(&path, true, Some(ViewMode::Grid));
+                }
+            }
             Command::SearchCatalog => self.open_catalog_search(ctx),
             Command::ReloadFolder
                 if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) =>
@@ -12168,7 +12186,8 @@ impl Loupe {
     /// also has a View submenu for its commands (ADR 0027 §4.6). Clicked commands go into the
     /// frame's `commands` and the popup closes.
     fn image_context_menu(&self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
-        for entry in image_context_entries(self.in_preview()) {
+        let in_catalog = self.tabs.active().is_some_and(|tab| tab.catalog.is_some());
+        for entry in image_context_entries(self.in_preview(), in_catalog) {
             self.menu_entry(ui, entry, commands);
         }
     }
@@ -12768,6 +12787,7 @@ impl Loupe {
                     )
                 });
                 let (exif, metadata) = (&self.exif, &self.metadata);
+                let folder = catalog_folder(self.tabs.active(), image.as_deref());
                 let mut toggled = [false; 5];
                 let shown = egui::Panel::right("right-column")
                     .resizable(true)
@@ -12786,6 +12806,7 @@ impl Loupe {
                                 toggled = draw_inspector(
                                     ui,
                                     image.as_deref(),
+                                    folder,
                                     &shell,
                                     exif,
                                     metadata,
@@ -13150,9 +13171,9 @@ impl Loupe {
                 Some(FixedKey::PreviousTab) => self.tab_action(TabAction::Previous),
                 Some(fixed @ (FixedKey::Navigate(nav) | FixedKey::Extend(nav))) if in_grid => {
                     let extend = matches!(fixed, FixedKey::Extend(_));
-                    let visible_rows = ((rect.height() / (self.thumb_size as f32 + GRID_SPACING))
-                        .floor() as usize)
-                        .max(1);
+                    let in_catalog = self.tabs.active().is_some_and(|tab| tab.catalog.is_some());
+                    let stride = grid_row_height(self.thumb_size, in_catalog) as f32 + GRID_SPACING;
+                    let visible_rows = ((rect.height() / stride).floor() as usize).max(1);
                     self.grid_move(nav, extend, visible_rows);
                     scroll_to = self.tabs.active().and_then(Tab::position);
                 }
@@ -16704,8 +16725,12 @@ struct GridView {
     height: f32,
     /// The column count used.
     columns: usize,
-    /// The cell size (`thumb_size`).
+    /// The cell's height, including its labels.
     cell_size: u32,
+}
+
+fn grid_row_height(thumb_size: u32, in_catalog: bool) -> u32 {
+    thumb_size + if in_catalog { GRID_LABEL_HEIGHT } else { 0 }
 }
 
 /// What the contact sheet showed of one tab in a frame (ADR 0026 §2 point 5, T242): the tab's
@@ -17136,6 +17161,7 @@ fn paint_cell(
     painter: &egui::Painter,
     rects: CellRects,
     path: &Path,
+    folder_label: Option<(&str, egui::Color32)>,
     rating: Option<&Rating>,
     marks: EditMarks,
     marked: bool,
@@ -17225,6 +17251,16 @@ fn paint_cell(
         egui::FontId::proportional(12.0),
         text_color,
     );
+    if let Some((folder, color)) = folder_label {
+        let folder_rect = label_rect.translate(egui::vec2(0.0, label_rect.height()));
+        painter.with_clip_rect(folder_rect).text(
+            egui::pos2(pill.min.x + 4.0, folder_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            folder,
+            egui::FontId::proportional(12.0),
+            color,
+        );
+    }
 
     if marked {
         painter.rect_stroke(
@@ -18227,6 +18263,7 @@ fn draw_folder_list(
 fn draw_inspector(
     ui: &mut egui::Ui,
     image: Option<&Path>,
+    folder: Option<&Path>,
     shell: &ShellSettings,
     exif: &ExifInspector,
     metadata: &MetadataCache,
@@ -18240,12 +18277,7 @@ fn draw_inspector(
         column_note(ui, &inspector_text(&InspectorText::NoImage));
         return [false; 5];
     };
-    let file_name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    ui.add(egui::Label::new(egui::RichText::new(file_name).strong()).wrap());
-    ui.add_space(PANEL_ROW_SPACING);
+    draw_inspector_heading(ui, path, folder);
     let colours = palette(shell.theme);
     let info_title = inspector_text(&InspectorText::Info);
     let edits_title = inspector_text(&InspectorText::Edits);
@@ -18311,6 +18343,25 @@ fn draw_inspector(
         }
         band.toggled
     })
+}
+
+fn catalog_folder<'a>(tab: Option<&Tab>, image: Option<&'a Path>) -> Option<&'a Path> {
+    tab?.catalog.as_ref()?;
+    image?.parent()
+}
+
+fn draw_inspector_heading(ui: &mut egui::Ui, path: &Path, folder: Option<&Path>) {
+    let file_name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    ui.add(egui::Label::new(egui::RichText::new(file_name).strong()).wrap());
+    ui.add_space(PANEL_ROW_SPACING);
+    if let Some(folder) = folder {
+        let label = inspector_text(&InspectorText::Folder);
+        let value = folder.to_string_lossy();
+        draw_label_value_rows(ui, &[(label.as_str(), value.as_ref(), None)]);
+    }
 }
 
 fn draw_inspector_edits(ui: &mut egui::Ui, edits: &[ProfileMatch]) {
@@ -24288,7 +24339,10 @@ mod tests {
                         SEARCH_DELAY, SortKey, ViewMode,
                     };
                     use rawstride::meta_filter::Condition;
-                    use rawstride::{CatalogSearch, CatalogState, stamp_file};
+                    use rawstride::{
+                        CatalogSearch, CatalogState, ColumnState, ExternalProgram,
+                        dxo_photolab_profile, stamp_file,
+                    };
                     use rawstride_catalog::{Change, ImageRecord};
                     use std::path::PathBuf;
                     use std::time::Instant;
@@ -24300,17 +24354,31 @@ mod tests {
 
                     impl SearchWindow {
                         fn new(name: &str) -> Option<Self> {
+                            Self::with_folders(name, false)
+                        }
+
+                        fn with_folders(name: &str, split: bool) -> Option<Self> {
                             let mut window = Window::new(name);
                             let place = window.photos()?;
                             window.open();
                             window.store(&place);
                             let folder = window.dir.0.join("Photos");
-                            let paths = ["sample-alder.jpg", "sample-birch.jpg", "cedar.jpg"]
+                            let mut paths = ["sample-alder.jpg", "sample-birch.jpg", "cedar.jpg"]
                                 .map(|name| folder.join(name));
+                            let second = folder.join("Other").join("Photos");
+                            if split {
+                                std::fs::create_dir_all(&second).unwrap();
+                                paths[1] = second.join("sample-birch.jpg");
+                            }
                             let changes =
                                 paths.iter().zip([300, 100, 200]).map(|(path, capture)| {
                                     std::fs::copy(folder.join("image.jpg"), path).unwrap();
-                                    let stamp = stamp_file(path, &place.path).unwrap();
+                                    let folder_path = if path.starts_with(&second) {
+                                        rawstride::catalog_place(&second).unwrap().path
+                                    } else {
+                                        place.path.clone()
+                                    };
+                                    let stamp = stamp_file(path, &folder_path).unwrap();
                                     Change::Upsert(ImageRecord {
                                         volume_key: place.volume_key.clone(),
                                         folder: stamp.folder,
@@ -24349,7 +24417,12 @@ mod tests {
                                 });
                             window.loupe.catalog.write(changes.collect()).unwrap();
                             window.finish();
-                            window.loupe.tabs.open_in_active(folder, paths.to_vec(), 0);
+                            let files = paths
+                                .iter()
+                                .filter(|path| path.parent() == Some(folder.as_path()))
+                                .cloned()
+                                .collect();
+                            window.loupe.tabs.open_in_active(folder, files, 0);
                             Some(Self { window, paths })
                         }
 
@@ -24385,7 +24458,7 @@ mod tests {
                                 |ui| {
                                     loupe.sync_search_edit();
                                     if loupe.in_preview() {
-                                        loupe.draw(ui, &mut commands);
+                                        loupe.draw_preview(ui, loupe.dialog_open(), &mut commands);
                                     } else {
                                         let mut choice = None;
                                         egui::Panel::top("menu-bar").show(ui, |ui| {
@@ -24404,6 +24477,7 @@ mod tests {
                                                 loupe.draw_command_bar(ui, &mut commands);
                                             });
                                         });
+                                        loupe.draw_columns(ui);
                                         egui::CentralPanel::default()
                                             .show(ui, |ui| loupe.draw(ui, &mut commands));
                                     }
@@ -24448,6 +24522,20 @@ mod tests {
                                 .unwrap_or_else(|| panic!("expected visible label {label}"));
                             for pressed in [true, false] {
                                 self.draw_frame(super::super::pointer_event(pos, pressed));
+                            }
+                        }
+
+                        fn right_click_at(&mut self, pos: egui::Pos2) {
+                            for pressed in [true, false] {
+                                self.draw_frame(vec![
+                                    egui::Event::PointerMoved(pos),
+                                    egui::Event::PointerButton {
+                                        pos,
+                                        button: egui::PointerButton::Secondary,
+                                        pressed,
+                                        modifiers: egui::Modifiers::NONE,
+                                    },
+                                ]);
                             }
                         }
 
@@ -24496,6 +24584,202 @@ mod tests {
                             assert_eq!(metadata.current_rating(&self.paths[image]).stars, Some(3));
                             assert_eq!(metadata.orientation(&self.paths[image]), Some(6));
                         }
+                    }
+
+                    fn text_clip(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Rect {
+                        shapes
+                            .iter()
+                            .find_map(|shape| match &shape.shape {
+                                egui::Shape::Text(text) if text.galley.text() == label => {
+                                    Some(shape.clip_rect)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("expected painted text {label}"))
+                    }
+
+                    #[test]
+                    fn catalog_cells_draw_distinct_folder_labels_at_minimum_size() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-cell-folders", true)
+                        else {
+                            return;
+                        };
+                        search.window.loupe.thumb_size = crate::MIN_THUMBNAIL_SIZE;
+                        let folder_shapes = search.draw_frame(Vec::new());
+                        let ordinary_name = text_clip(&folder_shapes, "sample-alder.jpg");
+                        assert_eq!(ordinary_name.height(), crate::GRID_LABEL_HEIGHT as f32);
+
+                        search.open_from_folder("sample");
+                        search.wait_for_reply();
+                        let shapes = search.draw_frame(Vec::new());
+                        let labels = search.paths[..2]
+                            .iter()
+                            .map(|path| &search.search().labels[path.parent().unwrap()])
+                            .collect::<Vec<_>>();
+                        assert_ne!(labels[0], labels[1]);
+                        for (path, label) in search.paths.iter().zip(labels) {
+                            let name =
+                                text_clip(&shapes, path.file_name().unwrap().to_str().unwrap());
+                            let folder = text_clip(&shapes, label);
+                            assert_eq!(name.height(), ordinary_name.height());
+                            assert_eq!(folder.height(), ordinary_name.height());
+                            assert_eq!(folder.min.y, name.max.y);
+                            assert_eq!(folder.x_range(), name.x_range());
+                        }
+                    }
+
+                    #[test]
+                    fn catalog_inspectors_show_the_whole_folder_while_exif_loads() {
+                        let Some(mut search) = SearchWindow::new("catalog-inspector-folder") else {
+                            return;
+                        };
+                        let shell = &mut search.window.loupe.settings.shell;
+                        shell.columns_hidden = false;
+                        shell.right_column = ColumnState::Open;
+                        shell.inspector_info = ColumnState::Open;
+                        shell.preview_column = ColumnState::Open;
+                        shell.preview_info = ColumnState::Open;
+                        shell.filmstrip = false;
+                        let shapes = search.draw_frame(Vec::new());
+                        assert!(super::super::visible_menu_label(&shapes, "Folder").is_none());
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        let folder = search.paths[0].parent().unwrap().display().to_string();
+                        for mode in [ViewMode::Grid, ViewMode::Loupe] {
+                            if mode == ViewMode::Loupe {
+                                search.click_label("View");
+                                search.click_label("Preview");
+                            }
+                            assert_eq!(search.tab().mode, mode);
+                            let shapes = search.draw_frame(Vec::new());
+                            let visible = |label| {
+                                super::super::visible_menu_label(&shapes, label)
+                                    .unwrap_or_else(|| panic!("expected {label} in {mode:?}"))
+                            };
+                            let heading = visible("sample-alder.jpg");
+                            let row = visible("Folder");
+                            let full_path = visible(folder.as_str());
+                            let loading = visible("Reading camera information…");
+                            assert!(heading.y < row.y);
+                            assert!(row.y < loading.y && full_path.y < loading.y);
+                        }
+                    }
+
+                    #[test]
+                    fn go_to_folder_from_grid_and_preview_opens_or_reuses_the_folder_tab() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-go-to-folder", true)
+                        else {
+                            return;
+                        };
+                        let initial_tab = search.window.loupe.tabs.active_index();
+                        let shapes = search.draw_frame(Vec::new());
+                        search.right_click_at(text_clip(&shapes, "sample-alder.jpg").center());
+                        let shapes = search.draw_frame(Vec::new());
+                        assert!(
+                            super::super::visible_menu_label(&shapes, "Show in File Explorer")
+                                .is_some()
+                        );
+                        assert!(
+                            super::super::visible_menu_label(&shapes, "Go to Folder").is_none()
+                        );
+                        egui::Popup::close_all(&search.window.ctx);
+
+                        search.command(Command::SelectAll);
+                        search.open_from_folder("sample");
+                        search.wait_for_reply();
+                        let catalog_tab = search.window.loupe.tabs.active_index();
+                        let original = &search.window.loupe.tabs.tabs()[initial_tab];
+                        assert!(original.meta_filter.is_active());
+                        let alder = original
+                            .files
+                            .iter()
+                            .position(|path| path == &search.paths[0]);
+                        assert!(original.selection.is_marked(alder.unwrap()));
+                        let shapes = search.draw_frame(Vec::new());
+                        search.right_click_at(text_clip(&shapes, "sample-birch.jpg").center());
+                        search.click_label("Go to Folder");
+                        assert_eq!(search.tab().folder.as_deref(), search.paths[1].parent());
+                        assert_eq!(search.tab().files[search.tab().current], search.paths[1]);
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        assert!(
+                            search.window.loupe.tabs.tabs()[catalog_tab]
+                                .catalog
+                                .is_some()
+                        );
+
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), catalog_tab);
+                        let shapes = search.draw_frame(Vec::new());
+                        let pos = text_clip(&shapes, "sample-alder.jpg").center();
+                        for pressed in [true, false] {
+                            search.draw_frame(super::super::pointer_event(pos, pressed));
+                        }
+                        search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        search.draw_frame(Vec::new());
+                        search.right_click_at(egui::pos2(450.0, 325.0));
+                        search.click_label("Go to Folder");
+                        assert_eq!(search.window.loupe.tabs.active_index(), initial_tab);
+                        assert_eq!(search.tab().folder.as_deref(), search.paths[0].parent());
+                        assert_eq!(search.tab().files[search.tab().current], search.paths[0]);
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        assert!(!search.tab().meta_filter.is_active());
+                        assert!(
+                            search
+                                .tab()
+                                .selection
+                                .marked_in(&search.tab().visible)
+                                .is_empty()
+                        );
+                        assert!(
+                            search.window.loupe.tabs.tabs()[catalog_tab]
+                                .catalog
+                                .is_some()
+                        );
+                    }
+
+                    #[test]
+                    fn catalog_cells_neither_read_editor_files_nor_paint_edit_marks() {
+                        let Some(mut search) = SearchWindow::new("catalog-cell-edit-marks") else {
+                            return;
+                        };
+                        let folder = search.paths[0].parent().unwrap().to_path_buf();
+                        std::fs::write(folder.join("sample-alder.jpg.dop"), []).unwrap();
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.right_column = ColumnState::Collapsed;
+                        loupe.settings.shell.edit_marks = true;
+                        loupe.settings.external_programs.push(ExternalProgram {
+                            name: "Editor".into(),
+                            path: folder.join("editor.exe"),
+                            profile: dxo_photolab_profile(),
+                        });
+                        let has_mark = |shapes: &[egui::epaint::ClippedShape]| {
+                            shapes.iter().any(|shape| {
+                                matches!(&shape.shape, egui::Shape::LineSegment { stroke, .. }
+                                    if stroke.color == rawstride::image_area::EDIT_MARK)
+                            })
+                        };
+                        let shapes = search.draw_frame(Vec::new());
+                        assert!(!has_mark(&shapes));
+                        assert!(search.window.loupe.editor_files.is_empty());
+
+                        let pos = text_clip(&shapes, "sample-alder.jpg").center();
+                        search.right_click_at(pos);
+                        search.click_label("Go to Folder");
+                        let shapes = search.draw_frame(Vec::new());
+                        assert!(has_mark(&shapes));
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .editor_files
+                                .iter()
+                                .any(|(path, _)| path == &folder)
+                        );
                     }
 
                     #[test]

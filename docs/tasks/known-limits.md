@@ -699,6 +699,12 @@ only if it is seen in use.)
 - *An old rating or turn after a quick new search* (T480, owner 2026-12-07): a rating or turn
   written in a catalog tab can show its old value if the search is changed within the few seconds
   before the catalog has stored the write. A task only if seen in use.
+- *No folder line in the filmstrip* (T477): a catalog tab's cells in the contact sheet name each
+  image's folder, the filmstrip's cells do not. A task only if seen in use.
+- *No edit marks and no hidden exports in a catalog tab* (T477, owner 2026-12-07): the editor
+  files would be read per folder on the window thread, so a catalog tab's cells (contact sheet and
+  filmstrip) show no edit marks and its exports show beside their originals. A task only if seen in
+  use.
 
 ## LibRaw (`pw-libraw`)
 

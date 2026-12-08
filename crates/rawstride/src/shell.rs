@@ -914,6 +914,8 @@ pub const OPEN_IN_KEY: KeyChord = KeyChord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     OpenFolder,
+    /// Opens the current catalog image's folder with the image selected (ADR 0030 K-Q64).
+    GoToFolder,
     /// The active tab's folder listed again and every image's rating and metadata read again
     /// (File ▸ Reload Folder, F5 elsewhere than over the left column; ADR 0026 §3.1, F-Q1, T241).
     ReloadFolder,
@@ -1521,7 +1523,7 @@ pub const PREVIEW_VIEW_MENU: &[MenuEntry] = &[
 ];
 
 /// The right-click menu entries for the contact sheet or the preview (ADR 0019 E-Q17).
-pub fn image_context_entries(in_preview: bool) -> Vec<MenuEntry> {
+pub fn image_context_entries(in_preview: bool, in_catalog: bool) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     for &entry in IMAGE_CONTEXT_MENU {
         if entry == MenuEntry::PreviewView {
@@ -1530,6 +1532,9 @@ pub fn image_context_entries(in_preview: bool) -> Vec<MenuEntry> {
             }
         } else {
             entries.push(entry);
+            if in_catalog && entry == item(Command::ShowInExplorer, None) {
+                entries.push(item(Command::GoToFolder, None));
+            }
         }
     }
     entries
@@ -1594,7 +1599,7 @@ mod tests {
     #[test]
     fn the_default_map_gives_every_menu_item_its_old_key() {
         let map = KeyMap::default();
-        let context_items = image_context_entries(true)
+        let context_items = image_context_entries(true, true)
             .into_iter()
             .flat_map(|entry| match entry {
                 MenuEntry::Item(item) => vec![item],
@@ -2726,9 +2731,9 @@ mod tests {
             .copied()
             .filter(|entry| *entry != MenuEntry::PreviewView)
             .collect();
-        assert_eq!(image_context_entries(false), sheet);
+        assert_eq!(image_context_entries(false, false), sheet);
 
-        let preview = image_context_entries(true);
+        let preview = image_context_entries(true, false);
         let (prefix, suffix) = preview.split_at(preview.len() - 5);
         assert_eq!(prefix, &sheet[..sheet.len() - 3]);
         assert_eq!(
@@ -2741,6 +2746,20 @@ mod tests {
                 item(Command::DeleteToRecycleBin, plain(Key::Delete)),
             ]
         );
+    }
+
+    #[test]
+    fn only_catalog_image_menus_offer_go_to_folder() {
+        for in_preview in [false, true] {
+            let folder = image_context_entries(in_preview, false);
+            let mut catalog = image_context_entries(in_preview, true);
+            let index = catalog
+                .iter()
+                .position(|entry| *entry == item(Command::GoToFolder, None))
+                .unwrap();
+            catalog.remove(index);
+            assert_eq!(catalog, folder);
+        }
     }
 
     /// Apply Template is only in the right-click menu (U13-Q8, T303): no menu of the menu bar has

@@ -483,4 +483,5 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T474](T474-catalog-query.md) | Catalog: a tab's filter and sort as one query, with the common test cases (ADR 0030 K5d) |
 | [T475](T475-catalog-tab-model.md) | Catalog search: the catalog tab's model (ADR 0030 K5e) |
 | [T476](T476-catalog-tab-search.md) | Catalog search: the query thread and the catalog tab's texts (ADR 0030 K5f) |
+| [T477](T477-catalog-tab-at-work.md) | Catalog search: each image's folder in a catalog tab, and Go to Folder (ADR 0030 K5h) |
 | [T480](T480-catalog-tab-in-the-window.md) | Catalog search: Search the Catalog opens a catalog tab that searches as you type (ADR 0030 K5g) |

@@ -794,6 +794,7 @@ pub fn theme_text(theme: Theme) -> &'static str {
 pub fn command_text(command: Command) -> String {
     match command {
         Command::OpenFolder => "Open Folder…".to_owned(),
+        Command::GoToFolder => "Go to Folder".to_owned(),
         Command::ReloadFolder => "Reload Folder".to_owned(),
         Command::Import => "Import…".to_owned(),
         Command::MetadataTemplate => "Metadata Template…".to_owned(),
