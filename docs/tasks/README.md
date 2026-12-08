@@ -14,7 +14,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [`known-limits.md`](known-limits.md) | Accepted limits and leftovers, by area; a task only if seen in use |
 | [`known-limits-accepted.md`](known-limits-accepted.md) | Known limits accepted for good: not asked about again, read only when an item is seen in use |
 | [`reviewing.md`](reviewing.md) | The reviewer's own working rules; not for task agents |
-| [`plans/`](plans/) | Step lists for ADRs that have none of their own (ADR 0007 milestone 8, ADR 0017, ADR 0018–0031 in one order, in `adr-0018-0025-steps.md`), and making the repository public (`public-release.md`, accepted) |
+| [`plans/`](plans/) | Step lists for ADRs that have none of their own (ADR 0007 milestone 8, ADR 0017, the other ADRs in one order, in `adr-0018-0025-steps.md`), and making the repository public (`public-release.md`, accepted) |
 | [`done/`](done/README.md) | Finished tasks T1–T203, and the log they were kept in until 2026-11-13 |
 
 
