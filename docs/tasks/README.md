@@ -89,7 +89,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 |---|---|---|---|
 | [T478](T478-catalog-value-lists.md) | Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) | Blocked | Opus |
 | [T479](T479-catalog-tab-measurement.md) | Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) | Blocked | Opus |
-| [T481](T481-catalog-tab-moves-and-writes.md) | Catalog search: moves, deletes and writes in a catalog tab (ADR 0030 K5i) | Blocked | Opus |
+| [T481](T481-catalog-tab-moves-and-writes.md) | Catalog search: moves, deletes and writes in a catalog tab (ADR 0030 K5i) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
