@@ -28,6 +28,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   folder as you type, with the search box, the star and label filter, "Filter…", the sort and F5.
 - In a catalog tab each image shows its folder under its name, the inspector shows the whole
   folder path, and Go to Folder in the right-click menu opens the image's folder.
+- A catalog tab works like a folder tab for ratings, labels, metadata, Move to Picked, the reject
+  move, Undo Move and Delete; a batch of marked images may span several folders, and moved or
+  deleted images leave the tab's list at once.
 
 ### Changed
 

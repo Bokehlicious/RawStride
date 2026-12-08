@@ -523,6 +523,7 @@ struct CaptureDialog {
     window: CaptureWindow,
     index: usize,
     folder: Option<PathBuf>,
+    catalog_id: Option<u64>,
     focus_cancel: bool,
     escape: bool,
 }
@@ -530,7 +531,10 @@ struct CaptureDialog {
 impl CaptureDialog {
     fn tab_matches(&self, tabs: &Tabs) -> bool {
         tabs.active_index() == self.index
-            && tabs.active().is_some_and(|tab| tab.folder == self.folder)
+            && tabs.active().is_some_and(|tab| {
+                tab.folder == self.folder
+                    && tab.catalog.as_ref().map(|search| search.id) == self.catalog_id
+            })
     }
 
     fn refresh(&mut self, tab: &Tab) {
@@ -1638,10 +1642,11 @@ fn template_row_text(chosen: Option<&Path>, edit: Option<&ImportTemplateEdit>) -
 struct CompareOpen {
     /// The held image, as the tab's list of files names it.
     compare: Compare,
-    /// The active tab's index and folder when the compare opened; it closes when either differs
-    /// (U6-Q11).
+    /// The active tab's index, folder and catalog search (`CatalogSearch::id`, T481) when the
+    /// compare opened; it closes when any of them differs (U6-Q11).
     tab: usize,
     folder: Option<PathBuf>,
+    catalog_id: Option<u64>,
     /// The held side has not yet been given the current side's zoom and centre: set when the
     /// compare opens and when the held image changes, done once at the next drawn frame.
     view_pending: bool,
@@ -2303,6 +2308,10 @@ struct Loupe {
     /// The active tab's folder when the delete was asked for; `None` while `delete` is `Idle`.
     /// The confirmation is not shown for another tab (T189 point 5).
     delete_folder: Option<PathBuf>,
+    /// The active tab's `CatalogSearch::id` when the delete was asked for, so another catalog tab
+    /// (also without a folder) is never taken for it (T481 point 1); `None` for a folder tab and
+    /// while `delete` is `Idle`.
+    delete_catalog_id: Option<u64>,
     /// Whether the delete under way is Image ▸ Delete Rejected Images (T190): the images no longer
     /// rejected are left out when the prepare's answer comes and skipped while the batch runs.
     /// Set false by a plain Delete and whenever `delete` is `Idle` again (`delete_idle`).
@@ -8681,16 +8690,18 @@ impl Loupe {
             && self.delete_tab_active()
     }
 
-    /// Whether the active tab is of the folder the delete was asked for in (`same_folder`); the
+    /// Whether the active tab is of the folder or catalog search the delete was asked for in; the
     /// confirmation never asks about a tab that is not shown (T189 point 5).
     fn delete_tab_active(&self) -> bool {
-        match (
-            self.tabs.active().and_then(|tab| tab.folder.as_deref()),
-            self.delete_folder.as_deref(),
-        ) {
-            (Some(open), Some(folder)) => same_folder(open, folder),
-            _ => false,
-        }
+        self.tabs.active().is_some_and(|tab| {
+            let id = tab.catalog.as_ref().map(|search| search.id);
+            id == self.delete_catalog_id
+                && match (tab.folder.as_deref(), self.delete_folder.as_deref()) {
+                    (Some(open), Some(folder)) => same_folder(open, folder),
+                    (None, None) => id.is_some(),
+                    _ => false,
+                }
+        })
     }
 
     /// Keeps the window's state for `settings.txt` (ADR 0017 §2.5, T109): full screen, maximized,
@@ -9338,13 +9349,14 @@ impl Loupe {
         let Some((held, current)) = self.compare_open_indexes() else {
             return;
         };
-        let Some((held, folder)) = self
-            .tabs
-            .active()
-            .and_then(|tab| Some((tab.files.get(held)?.clone(), tab.folder.clone())))
-        else {
+        let Some(tab) = self.tabs.active() else {
             return;
         };
+        let Some(held) = tab.files.get(held).cloned() else {
+            return;
+        };
+        let folder = tab.folder.clone();
+        let catalog_id = tab.catalog.as_ref().map(|search| search.id);
         self.loupe_move(LoupeMove::To(current));
         if self.tabs.active().is_none_or(|tab| tab.current != current) {
             return;
@@ -9353,6 +9365,7 @@ impl Loupe {
             compare: Compare::new(held.clone()),
             tab: self.tabs.active_index(),
             folder,
+            catalog_id,
             view_pending: true,
             mode_sent: None,
             view_sent: None,
@@ -9391,6 +9404,7 @@ impl Loupe {
             && self.tabs.active().is_some_and(|tab| {
                 tab.mode == ViewMode::Loupe
                     && tab.folder == open.folder
+                    && tab.catalog.as_ref().map(|search| search.id) == open.catalog_id
                     && open.compare.still_valid(&tab.files)
                     && !tab.exports_hidden.contains(open.compare.held())
             });
@@ -10398,6 +10412,18 @@ impl Loupe {
         (active, errors)
     }
 
+    /// Drops moved or deleted `paths` from every catalog tab (T481 points 2 and 3), with the
+    /// ratings as `replace_tab_files` passes them; when the active tab lost a file, an open
+    /// capture-time window reads it again. Returns whether the active tab lost a file.
+    fn drop_from_catalog_tabs(&mut self, paths: &[PathBuf]) -> bool {
+        let ready = self.ratings_ready();
+        let cwd = std::env::current_dir().ok();
+        let rating_of = tab_rating(&self.metadata, cwd.as_deref());
+        let active = self.tabs.drop_from_catalog_tabs(paths, ready, &rating_of);
+        self.capture_read_arrived |= active;
+        active
+    }
+
     /// Lists every tab of each of `folders` again with `Tab::relist` (ADR 0026 §2 point 4, the
     /// owner 2026-11-21, T242): the files still there keep their order and the new ones are
     /// placed in the sort (or wait for their key), instead of the whole order being applied
@@ -10519,11 +10545,13 @@ impl Loupe {
     /// stays, since Ctrl+Z still does nothing.
     fn batch_done(&mut self, ctx: &egui::Context, batch: Batch) {
         let result = batch.finish();
-        let moved_from: HashSet<PathBuf> = result
+        let moved_from: Vec<PathBuf> = result
             .moved
             .iter()
             .flat_map(|image| image.moved.iter().map(|moved| moved.from.clone()))
             .collect();
+        let catalog_active = self.drop_from_catalog_tabs(&moved_from);
+        let moved_from: HashSet<_> = moved_from.into_iter().collect();
         let folders = image_folders(result.moved.iter().map(|image| image.image.as_path()));
         let (active, mut errors) = self.replace_tab_files(&folders, |tab| {
             let resolved = resolve_paths(&tab.files)?;
@@ -10536,7 +10564,7 @@ impl Loupe {
                 .collect();
             Ok((files, None))
         });
-        if active {
+        if active || catalog_active {
             self.active_reordered();
         }
         errors.extend(self.relist_tabs(ctx, &moved_to_folders(&result.moved)));
@@ -10597,6 +10625,13 @@ impl Loupe {
             {
                 errors.push(error.to_string());
             }
+        }
+        let moved_to: Vec<_> = restored
+            .iter()
+            .flat_map(|image| image.moved.iter().map(|moved| moved.to.clone()))
+            .collect();
+        if self.drop_from_catalog_tabs(&moved_to) {
+            self.active_reordered();
         }
         let folders = image_folders(restored.iter().map(|image| image.image.as_path()));
         let first = restored.first().map(|image| image.image.clone());
@@ -10674,13 +10709,14 @@ impl Loupe {
         if paths.is_empty() {
             return;
         }
-        let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) else {
+        let Some(tab) = self.tabs.active() else {
             return;
         };
         match resolve_paths(&paths) {
             Ok(images) => {
                 self.delete = DeleteStep::Preparing { images, id: None };
-                self.delete_folder = Some(folder);
+                self.delete_folder = tab.folder.clone();
+                self.delete_catalog_id = tab.catalog.as_ref().map(|search| search.id);
                 self.delete_rejected = false;
             }
             Err(error) => self.message = Some(error),
@@ -10738,6 +10774,7 @@ impl Loupe {
         }
         self.delete = DeleteStep::Preparing { images, id: None };
         self.delete_folder = Some(folder);
+        self.delete_catalog_id = tab.catalog.as_ref().map(|search| search.id);
         self.delete_rejected = true;
     }
 
@@ -10745,6 +10782,7 @@ impl Loupe {
     fn delete_idle(&mut self) {
         self.delete = DeleteStep::Idle;
         self.delete_folder = None;
+        self.delete_catalog_id = None;
         self.delete_rejected = false;
         self.delete_partners.clear();
         self.delete_ids.clear();
@@ -11239,6 +11277,7 @@ impl Loupe {
     fn deletes_done(&mut self, ctx: &egui::Context, batch: DeleteBatch) {
         let result = batch.finish();
         let deleted = &result.files;
+        let catalog_active = self.drop_from_catalog_tabs(deleted);
         let folders = image_folders(deleted.iter().map(PathBuf::as_path));
         let (active, mut errors) = self.replace_tab_files(&folders, |tab| {
             let resolved = resolve_paths(&tab.files)?;
@@ -11251,7 +11290,7 @@ impl Loupe {
                 .collect();
             Ok((files, None))
         });
-        if active {
+        if active || catalog_active {
             self.active_reordered();
         }
         self.metadata.forget_deleted(&result.files);
@@ -11364,6 +11403,7 @@ impl Loupe {
             window: CaptureWindow::new(paths, reference.clone()),
             index: self.tabs.active_index(),
             folder: tab.folder.clone(),
+            catalog_id: tab.catalog.as_ref().map(|search| search.id),
             focus_cancel: true,
             escape: false,
         };
@@ -11505,11 +11545,8 @@ impl Loupe {
             }
             // Greyed while the undo list is empty or a batch or an undo runs (U9-Q8).
             Command::UndoMove => !self.moves.undo.is_empty() && !self.moves.busy(),
-            // Greyed without a current image, and in a tab without a folder, whose list is not
-            // followed after a delete (T189). A running move or delete is said when chosen.
-            Command::DeleteToRecycleBin => {
-                tab.is_some_and(|tab| tab.position().is_some() && tab.folder.is_some())
-            }
+            // Greyed without a current image. A running move or delete is said when chosen.
+            Command::DeleteToRecycleBin => tab.is_some_and(|tab| tab.position().is_some()),
             // Greyed while the active tab has no folder (T190); a running move or delete, ratings
             // not read yet and no rejected image are said when chosen.
             Command::DeleteRejected => tab.is_some_and(|tab| tab.folder.is_some()),
@@ -12850,6 +12887,34 @@ impl Loupe {
         }
     }
 
+    /// A succeeded write of a file of the active tab (folder or catalog) updates the known rating
+    /// and turn of that file in every catalog tab listing it, under each tab's own spelling of the
+    /// path (T481 point 4). The cache's shown values belong to the active tab only, so a write
+    /// answered after the user left that tab changes nothing.
+    fn note_catalog_write(&mut self, cwd: Option<&Path>, path: &Path) {
+        if !self.tabs.tabs().iter().any(|tab| tab.catalog.is_some()) {
+            return;
+        }
+        let mut matches = Tabs::matching_file(cwd, path);
+        let Some(active_file) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.files.iter().find(|file| matches(file)))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(rating) = shown_rating(&self.metadata, cwd, &active_file) else {
+            return;
+        };
+        let turn = read_orientation(&self.metadata, cwd, &active_file);
+        for (files, catalog) in self.tabs.catalog_tabs_mut() {
+            for file in files.iter().filter(|file| matches(file)) {
+                catalog.note_written(file, rating.clone(), turn);
+            }
+        }
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         let ctx = ui.ctx().clone();
         let failures = self.metadata.poll(&mut self.metadata_worker);
@@ -12877,6 +12942,7 @@ impl Loupe {
             if !written.succeeded {
                 continue;
             }
+            self.note_catalog_write(cwd.as_deref(), &written.path);
             let Some(kept) = self.added_files.kept_as(&written.path, cwd.as_deref()) else {
                 continue;
             };
@@ -19601,6 +19667,7 @@ fn prepare_loupe(
             moves: Moves::default(),
             delete: DeleteStep::Idle,
             delete_folder: None,
+            delete_catalog_id: None,
             delete_rejected: false,
             delete_partners: Vec::new(),
             delete_ids: HashSet::new(),
@@ -21729,6 +21796,7 @@ mod tests {
                 window: CaptureWindow::new(files.clone(), files[0].clone()),
                 index: tabs.active_index(),
                 folder: Some(folder),
+                catalog_id: None,
                 focus_cancel: false,
                 escape: false,
             };
@@ -23664,6 +23732,14 @@ mod tests {
         }
 
         fn contact_sheet(ctx: &egui::Context, folder: &Path) -> (Loupe, [PathBuf; 2]) {
+            contact_sheet_with_journal(ctx, folder, None)
+        }
+
+        fn contact_sheet_with_journal(
+            ctx: &egui::Context,
+            folder: &Path,
+            journal: Option<crate::Journal>,
+        ) -> (Loupe, [PathBuf; 2]) {
             let start = prepare_loupe(
                 Config::default(),
                 LoupeStartup {
@@ -23674,7 +23750,7 @@ mod tests {
                     keys_path: None,
                     library: Default::default(),
                     drives: Vec::new(),
-                    journal: None,
+                    journal,
                     field_values: Default::default(),
                     field_values_path: None,
                     template_folder: None,
@@ -23899,8 +23975,8 @@ mod tests {
 
         mod catalog_window {
             use super::{
-                Command, Loupe, Path, PathBuf, contact_sheet, draw_frame, folder, remove_folder,
-                visible_menu_label,
+                Command, Loupe, Path, PathBuf, contact_sheet_with_journal, draw_frame, folder,
+                remove_folder, visible_menu_label,
             };
             use crate::{TaskAction, catalog_list_editable, draw_tasks};
             use rawstride::{
@@ -23959,9 +24035,15 @@ mod tests {
 
             impl Window {
                 fn new(name: &str) -> Self {
+                    Self::with_journal(name, false)
+                }
+
+                fn with_journal(name: &str, writes: bool) -> Self {
                     let dir = TestFolder(folder(name, &[]));
                     let ctx = egui::Context::default();
-                    let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+                    let journal =
+                        writes.then(|| crate::Journal::open(&dir.0.join("journal")).unwrap());
+                    let (mut loupe, _) = contact_sheet_with_journal(&ctx, &dir.0, journal);
                     let path = dir.0.join("catalog.sqlite");
                     let reads = Arc::new(Reads::default());
                     loupe.catalog = CatalogShell::new(Some(path.clone()));
@@ -24336,7 +24418,7 @@ mod tests {
                     use super::{Window, until};
                     use crate::{
                         Command, DeleteStep, FilterDraft, FilterField, MetaFilter, Row,
-                        SEARCH_DELAY, SortKey, ViewMode,
+                        SEARCH_DELAY, SortKey, ViewMode, WindowBody, delete_button_text,
                     };
                     use rawstride::meta_filter::Condition;
                     use rawstride::{
@@ -24344,7 +24426,8 @@ mod tests {
                         dxo_photolab_profile, stamp_file,
                     };
                     use rawstride_catalog::{Change, ImageRecord};
-                    use std::path::PathBuf;
+                    use rawstride_metadata::ExifTool;
+                    use std::path::{Path, PathBuf};
                     use std::time::Instant;
 
                     struct SearchWindow {
@@ -24358,7 +24441,19 @@ mod tests {
                         }
 
                         fn with_folders(name: &str, split: bool) -> Option<Self> {
-                            let mut window = Window::new(name);
+                            Self::fixture(name, split, None)
+                        }
+
+                        fn with_writes(name: &str, other_case: bool) -> Option<Self> {
+                            Self::fixture(name, true, Some(other_case))
+                        }
+
+                        fn fixture(
+                            name: &str,
+                            split: bool,
+                            write_case: Option<bool>,
+                        ) -> Option<Self> {
+                            let mut window = Window::with_journal(name, write_case.is_some());
                             let place = window.photos()?;
                             window.open();
                             window.store(&place);
@@ -24370,9 +24465,40 @@ mod tests {
                                 std::fs::create_dir_all(&second).unwrap();
                                 paths[1] = second.join("sample-birch.jpg");
                             }
-                            let changes =
-                                paths.iter().zip([300, 100, 200]).map(|(path, capture)| {
+                            let mut exiftool = write_case.and_then(|_| match ExifTool::start() {
+                                Ok(tool) => Some(tool),
+                                Err(error) => {
+                                    eprintln!("Skipped: ExifTool is unavailable: {error}");
+                                    None
+                                }
+                            });
+                            if write_case.is_some() && exiftool.is_none() {
+                                return None;
+                            }
+                            let changes = paths.iter().zip([300, 100, 200]).enumerate().map(
+                                |(index, (path, capture))| {
                                     std::fs::copy(folder.join("image.jpg"), path).unwrap();
+                                    let title = exiftool.as_mut().map(|tool| {
+                                        let title = if index == 0 {
+                                            "Orchid study"
+                                        } else {
+                                            "Before editing"
+                                        };
+                                        let result = tool
+                                            .execute(&[
+                                                "-overwrite_original".into(),
+                                                format!("-XMP-dc:Title={title}"),
+                                                "-XMP-xmp:Rating=3".into(),
+                                                "-XMP-tiff:Orientation#=6".into(),
+                                                path.display().to_string(),
+                                            ])
+                                            .unwrap();
+                                        assert!(
+                                            result.contains("1 image files updated"),
+                                            "{result}"
+                                        );
+                                        title.to_owned()
+                                    });
                                     let folder_path = if path.starts_with(&second) {
                                         rawstride::catalog_place(&second).unwrap().path
                                     } else {
@@ -24381,7 +24507,12 @@ mod tests {
                                     let stamp = stamp_file(path, &folder_path).unwrap();
                                     Change::Upsert(ImageRecord {
                                         volume_key: place.volume_key.clone(),
-                                        folder: stamp.folder,
+                                        folder: if write_case == Some(true) && index != 1 {
+                                            stamp.folder.strip_suffix("Photos").unwrap().to_owned()
+                                                + "PHOTOS"
+                                        } else {
+                                            stamp.folder
+                                        },
                                         file_name: stamp.file_name,
                                         size: stamp.size,
                                         mtime_ns: stamp.mtime_ns,
@@ -24400,7 +24531,7 @@ mod tests {
                                         aperture: None,
                                         exposure_time: None,
                                         iso: None,
-                                        title: None,
+                                        title,
                                         headline: None,
                                         description: None,
                                         copyright_notice: None,
@@ -24414,7 +24545,8 @@ mod tests {
                                         creators: Vec::new(),
                                         other_languages: Vec::new(),
                                     })
-                                });
+                                },
+                            );
                             window.loupe.catalog.write(changes.collect()).unwrap();
                             window.finish();
                             let files = paths
@@ -24482,6 +24614,9 @@ mod tests {
                                             .show(ui, |ui| loupe.draw(ui, &mut commands));
                                     }
                                     loupe.draw_filter_window(ctx);
+                                    loupe.draw_metadata_window(ctx);
+                                    loupe.draw_capture_window(ctx);
+                                    loupe.draw_delete_window(ctx);
                                 },
                             );
                             for command in commands {
@@ -24520,6 +24655,10 @@ mod tests {
                                     )
                                 })
                                 .unwrap_or_else(|| panic!("expected visible label {label}"));
+                            self.click_at(pos);
+                        }
+
+                        fn click_at(&mut self, pos: egui::Pos2) {
                             for pressed in [true, false] {
                                 self.draw_frame(super::super::pointer_event(pos, pressed));
                             }
@@ -24584,6 +24723,448 @@ mod tests {
                             assert_eq!(metadata.current_rating(&self.paths[image]).stars, Some(3));
                             assert_eq!(metadata.orientation(&self.paths[image]), Some(6));
                         }
+                    }
+
+                    fn sibling_after_move(path: &Path, folder: &str) -> PathBuf {
+                        path.parent()
+                            .unwrap()
+                            .join(folder)
+                            .join(path.file_name().unwrap())
+                    }
+
+                    fn title<'a>(tab: &'a rawstride::Tab, path: &Path) -> Option<&'a str> {
+                        match tab.filter_values.values(path)?.value(FilterField::Title)? {
+                            rawstride::meta_filter::Value::Text(value) => Some(value),
+                            other => panic!("expected a title, got {other:?}"),
+                        }
+                    }
+
+                    impl SearchWindow {
+                        fn open_hits(&mut self, text: &str) {
+                            self.open_from_folder(text);
+                            self.wait_for_reply();
+                            self.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        }
+
+                        fn edit_title(&mut self, old: &str, new: &str) {
+                            self.press(egui::Key::M, egui::Modifiers::NONE);
+                            until(|| {
+                                self.draw_frame(Vec::new());
+                                self.window
+                                    .loupe
+                                    .metadata_window
+                                    .as_ref()
+                                    .is_some_and(|window| {
+                                        matches!(&window.body, WindowBody::Form(_))
+                                    })
+                            });
+                            let shapes = self.draw_frame(Vec::new());
+                            if super::super::visible_menu_label(&shapes, old).is_none() {
+                                self.click_label("Content");
+                            }
+                            self.click_label(old);
+                            // Ctrl on Windows sets both `ctrl` and `command`; a text field selects
+                            // all only with `command`.
+                            self.press(
+                                egui::Key::A,
+                                egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+                            );
+                            self.draw_frame(vec![egui::Event::Text(new.to_owned())]);
+                            let window = self.window.loupe.metadata_window.as_ref().unwrap();
+                            let WindowBody::Form(state) = &window.body else {
+                                panic!("metadata form did not open");
+                            };
+                            assert_eq!(state.form.text(crate::EditorField::Title), new);
+                        }
+
+                        fn finish_moves(&mut self) {
+                            until(|| {
+                                self.draw_frame(Vec::new());
+                                !self.window.loupe.moves.busy()
+                            });
+                            self.window.finish();
+                        }
+
+                        fn add_same_search_tab(&mut self) {
+                            self.press(
+                                egui::Key::K,
+                                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                            );
+                            self.wait_for_reply();
+                            self.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        }
+                    }
+
+                    #[test]
+                    fn rating_key_refilters_and_persists_in_both_catalog_tabs() {
+                        let Some(mut search) = SearchWindow::with_writes("catalog-rate", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let first = search.window.loupe.tabs.active_index();
+                        search.add_same_search_tab();
+                        let second = search.window.loupe.tabs.active_index();
+                        let path = search.paths[0].clone();
+                        search.assert_known(0);
+                        search.click_label("All ratings");
+                        search.click_label("3 stars");
+                        assert_eq!(search.tab().visible.len(), 1);
+                        assert_eq!(search.tab().filter.stars, crate::StarFilter::Stars(3));
+                        assert_eq!(
+                            search.tab().filter.condition,
+                            rawstride::StarCondition::AtLeast
+                        );
+                        search.draw_frame(vec![egui::Event::Key {
+                            key: egui::Key::Num2,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]);
+                        assert!(search.tab().visible.is_empty());
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            !search.window.loupe.metadata.write_pending(&path)
+                        });
+                        for index in [first, second] {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            let known = &tab.catalog.as_ref().unwrap().known[&path];
+                            assert_eq!(known.rating.stars, Some(2));
+                            assert_eq!(known.turn, Some(6));
+                        }
+                        for (command, index) in
+                            [(Command::PreviousTab, first), (Command::NextTab, second)]
+                        {
+                            search.command(command);
+                            assert_eq!(search.window.loupe.tabs.active_index(), index);
+                            assert_eq!(
+                                search.window.loupe.metadata.current_rating(&path).stars,
+                                Some(2)
+                            );
+                        }
+                        assert!(search.tab().visible.is_empty());
+                    }
+
+                    #[test]
+                    fn a_title_edit_refilters_the_catalog_after_its_iptc_read() {
+                        let Some(mut search) = SearchWindow::with_writes("catalog-title", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("Orchid");
+                        let path = search.paths[0].clone();
+                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        assert_eq!(search.tab().visible.len(), 1);
+                        search.edit_title("Orchid study", "Birch study");
+                        search.click_label("OK");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            title(search.tab(), &path) == Some("Birch study")
+                        });
+                        assert!(search.window.loupe.metadata_window.is_none());
+                        assert!(search.tab().visible.is_empty());
+                    }
+
+                    #[test]
+                    fn picking_marked_catalog_hits_in_two_folders_removes_their_cells_until_refresh()
+                     {
+                        let Some(mut search) = SearchWindow::with_writes("catalog-pick", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        let sources = search.paths[..2].to_vec();
+                        let shapes = search.draw_frame(Vec::new());
+                        for path in &sources {
+                            text_clip(&shapes, path.file_name().unwrap().to_str().unwrap());
+                        }
+                        search.window.loupe.settings.shell.move_to_subfolders = true;
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        assert_eq!(
+                            search
+                                .tab()
+                                .selection
+                                .marked_in(&search.tab().visible)
+                                .len(),
+                            2
+                        );
+                        search.press(egui::Key::P, egui::Modifiers::NONE);
+                        search.finish_moves();
+                        assert!(search.tab().files.is_empty());
+                        let shapes = search.draw_frame(Vec::new());
+                        for path in &sources {
+                            assert!(!path.exists());
+                            assert!(sibling_after_move(path, "_picked").is_file());
+                            assert!(
+                                super::super::visible_menu_label(
+                                    &shapes,
+                                    path.file_name().unwrap().to_str().unwrap()
+                                )
+                                .is_none()
+                            );
+                        }
+                        search.press(egui::Key::Z, egui::Modifiers::CTRL);
+                        search.finish_moves();
+                        assert!(search.tab().files.is_empty());
+                        for path in &sources {
+                            assert!(path.is_file());
+                            assert!(!sibling_after_move(path, "_picked").exists());
+                        }
+                    }
+
+                    #[test]
+                    fn undo_drops_a_catalog_hit_in_the_picked_folder() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-undo-picked", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        search.window.loupe.settings.shell.move_to_subfolders = true;
+                        search.press(egui::Key::P, egui::Modifiers::NONE);
+                        search.finish_moves();
+                        let source = search.paths[0].clone();
+                        let picked = sibling_after_move(&source, "_picked");
+                        assert!(picked.is_file());
+                        search.press(egui::Key::F5, egui::Modifiers::NONE);
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, std::slice::from_ref(&picked));
+                        search.press(egui::Key::Z, egui::Modifiers::CTRL);
+                        search.finish_moves();
+                        assert!(source.is_file());
+                        assert!(!picked.exists());
+                        assert!(search.tab().files.is_empty());
+                    }
+
+                    #[test]
+                    fn rejecting_marked_catalog_hits_moves_files_from_both_folders() {
+                        let Some(mut search) = SearchWindow::with_writes("catalog-reject", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        search.window.loupe.settings.shell.move_to_subfolders = true;
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        search.press(egui::Key::X, egui::Modifiers::NONE);
+                        search.finish_moves();
+                        assert!(search.tab().files.is_empty());
+                        for path in &search.paths[..2] {
+                            assert!(!path.exists());
+                            assert!(sibling_after_move(path, "_rejected").is_file());
+                        }
+                    }
+
+                    #[test]
+                    fn delete_rejected_menu_does_not_open_a_catalog_confirmation() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-delete-menu", true)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        search.click_label("Image");
+                        search.click_label("Delete Rejected Images");
+                        assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
+                        assert!(search.paths[0].is_file());
+                    }
+
+                    #[test]
+                    #[ignore = "puts a RAW and JPEG in the real Recycle Bin (B-Q15); run by hand"]
+                    fn deleting_a_catalog_hit_recycles_its_raw_and_jpeg() {
+                        let Some(mut search) = SearchWindow::with_writes("catalog-recycle", false)
+                        else {
+                            return;
+                        };
+                        let jpeg = search.paths[0].clone();
+                        let raw = jpeg.with_extension("ARW");
+                        std::fs::copy(&jpeg, &raw).unwrap();
+                        search.open_hits("alder");
+                        assert_eq!(search.tab().files, std::slice::from_ref(&jpeg));
+                        let before = recycle_bin_count(&jpeg);
+                        search.click_label("Image");
+                        search.click_label("Delete to Recycle Bin");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            matches!(search.window.loupe.delete, DeleteStep::Confirming(_))
+                        });
+                        search.click_label(delete_button_text());
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            matches!(search.window.loupe.delete, DeleteStep::Idle)
+                        });
+                        search.window.finish();
+                        assert!(search.tab().files.is_empty());
+                        assert!(!raw.exists() && !jpeg.exists());
+                        assert!(recycle_bin_count(&jpeg) >= before + 2);
+                    }
+
+                    fn recycle_bin_count(path: &Path) -> i64 {
+                        use std::os::windows::ffi::OsStrExt;
+                        use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+
+                        let root: Vec<u16> = path
+                            .ancestors()
+                            .last()
+                            .unwrap()
+                            .as_os_str()
+                            .encode_wide()
+                            .chain(std::iter::once(0))
+                            .collect();
+                        let mut info = SHQUERYRBINFO {
+                            cbSize: std::mem::size_of::<SHQUERYRBINFO>().try_into().unwrap(),
+                            i64Size: 0,
+                            i64NumItems: 0,
+                        };
+                        // SAFETY: root is NUL-terminated and info is writable with its size set.
+                        assert_eq!(unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut info) }, 0);
+                        info.i64NumItems
+                    }
+
+                    #[test]
+                    fn replacing_a_catalog_tab_dismisses_its_delete_and_capture_windows() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-dialog-owner", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        let first = search.window.loupe.tabs.active_index();
+                        search.add_same_search_tab();
+                        let second = search.search().id;
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), first);
+                        search.click_label("Image");
+                        search.click_label("Delete to Recycle Bin");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            matches!(search.window.loupe.delete, DeleteStep::Confirming(_))
+                        });
+                        // Replace the tab between frames, bypassing the modal's input grab.
+                        search.window.loupe.tab_action(crate::TabAction::Next);
+                        let shapes = search.draw_frame(Vec::new());
+                        assert_eq!(search.search().id, second);
+                        assert!(
+                            super::super::visible_menu_label(&shapes, delete_button_text())
+                                .is_none()
+                        );
+                        assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
+                        assert!(search.paths[..2].iter().all(|path| path.is_file()));
+
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), first);
+                        search.click_label("Image");
+                        search.click_label("Adjust Capture Time…");
+                        assert!(search.window.loupe.capture_window.is_some());
+                        search.window.loupe.tab_action(crate::TabAction::Close);
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.window.loupe.tabs.active_index(), first);
+                        assert_eq!(search.search().id, second);
+                        assert!(search.window.loupe.capture_window.is_none());
+                    }
+
+                    #[test]
+                    fn compare_closes_when_another_catalog_preview_takes_its_tab_index() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-compare-owner", true)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        let first = search.window.loupe.tabs.active_index();
+                        search.add_same_search_tab();
+                        let second = search.search().id;
+                        search.click_label("View");
+                        search.click_label("Preview");
+                        search.window.loupe.tab_action(crate::TabAction::Previous);
+                        search.click_label("View");
+                        search.click_label("Preview");
+                        search.press(egui::Key::C, egui::Modifiers::NONE);
+                        assert!(search.window.loupe.compare.is_some());
+                        search.window.loupe.tab_action(crate::TabAction::Close);
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.window.loupe.tabs.active_index(), first);
+                        assert_eq!(search.search().id, second);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        assert!(search.window.loupe.compare.is_none());
+                    }
+
+                    #[test]
+                    fn applying_metadata_to_all_marked_catalog_hits_writes_both_folders() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-apply-marked", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        search.edit_title("Orchid study", "Field notes");
+                        search.click_label("Apply to 2 Marked");
+                        search.click_label("Write");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let window = search.window.loupe.metadata_window.as_ref().unwrap();
+                            matches!(window.status, crate::EditorStatus::Batch(_))
+                        });
+                        let mut tool = ExifTool::start().unwrap();
+                        for path in &search.paths[..2] {
+                            let value = tool
+                                .execute(&[
+                                    "-s3".into(),
+                                    "-XMP-dc:Title".into(),
+                                    path.display().to_string(),
+                                ])
+                                .unwrap();
+                            assert_eq!(value.trim(), "Field notes", "{path:?}");
+                        }
+                    }
+
+                    #[test]
+                    fn folder_writes_reach_a_catalog_hit_with_other_path_case() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-case-write", true)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let hit = search.tab().files[0].clone();
+                        let source = search.paths[0].clone();
+                        assert_ne!(hit, source);
+                        assert!(hit.is_file());
+                        let catalog = search.window.loupe.tabs.active_index();
+                        // The folder tab names the folder as the disk spells it ("Photos"); the
+                        // catalog stores it as "PHOTOS".
+                        search.window.loupe.open(source.parent().unwrap(), true);
+                        search.draw_frame(Vec::new());
+                        assert!(search.tab().catalog.is_none());
+                        assert!(search.tab().files.contains(&source));
+                        search.click_label("sample-alder.jpg");
+                        search.edit_title("Orchid study", "Field notes");
+                        search.click_label("OK");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.window.loupe.metadata_window.is_none()
+                        });
+                        search.press(egui::Key::Num2, egui::Modifiers::NONE);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            !search.window.loupe.metadata.write_pending(&source)
+                        });
+                        assert_eq!(
+                            search.window.loupe.metadata.current_rating(&source).stars,
+                            Some(2)
+                        );
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), catalog);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            title(search.tab(), &hit) == Some("Field notes")
+                        });
+                        assert_eq!(search.search().known[&hit].rating.stars, Some(2));
+                        assert_eq!(
+                            search.window.loupe.metadata.current_rating(&hit).stars,
+                            Some(2)
+                        );
                     }
 
                     fn text_clip(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Rect {

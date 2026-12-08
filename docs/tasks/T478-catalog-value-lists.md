@@ -1,4 +1,4 @@
-# T478. Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) — Blocked
+# T478. Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) — Open
 
 - **Why:** ADR 0030 §3.6 and K-Q60 (decided by the owner 2026-12-07, §5.5): in a catalog tab,
   the "is one of" lists of "Filter…" (camera, lens, keywords, city, country) count over the whole
@@ -91,3 +91,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T481 (formerly T477, before the split) |
 | 2026-12-07 | Blocked | Cold read: the counts are kept per catalog in a `Loupe` field, not per tab (no change of `catalog_tab.rs`), emptied at a query answer, F5 and the catalog turned off or on; requests sent from `draw_filter_window` (the operand function holds only `&Tab`), one per field and never replaced (two lists at once would otherwise wait for ever); texts for waiting, an error, no values and the catalog off; a repaint while waiting; the `u64` counts converted; the spelling difference between the tab kinds stated as intended; the narrowing as `narrow_entries` after `list_entries`, its box only above 30 entries, a no-match text, cleared by `set_kind` too |
+| 2026-12-08 | Open | T481 done |

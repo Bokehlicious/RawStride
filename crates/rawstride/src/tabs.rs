@@ -568,13 +568,10 @@ impl Tabs {
         path: &Path,
         mut apply: impl FnMut(&mut TabValues, &Path),
     ) {
+        let mut matches = Self::matching_file(cwd, path);
         for tab in &mut self.tabs {
             for file in &tab.files {
-                let matches = match cwd {
-                    Some(cwd) if !file.is_absolute() => cwd.join(file) == path,
-                    _ => file == path,
-                };
-                if matches {
+                if matches(file) {
                     apply(&mut tab.filter_values, file);
                 }
             }
@@ -617,6 +614,50 @@ impl Tabs {
 
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
+    }
+
+    /// Every catalog tab's list of files and its search, active or not, so a write reaches each
+    /// tab listing the path (T481 point 4).
+    pub fn catalog_tabs_mut(&mut self) -> impl Iterator<Item = (&[PathBuf], &mut CatalogSearch)> {
+        self.tabs
+            .iter_mut()
+            .filter_map(|tab| Some((tab.files.as_slice(), tab.catalog.as_mut()?)))
+    }
+
+    /// Matches a worker path to a tab's own path, resolving each candidate parent only once.
+    pub fn matching_file<'a>(
+        cwd: Option<&'a Path>,
+        path: &'a Path,
+    ) -> impl FnMut(&Path) -> bool + 'a {
+        let mut folders = HashMap::new();
+        let mut target_folder = None;
+        move |file| {
+            let joined;
+            let file = match cwd {
+                Some(cwd) if !file.is_absolute() => {
+                    joined = cwd.join(file);
+                    &joined
+                }
+                _ => file,
+            };
+            if file == path {
+                return true;
+            }
+            let Some((name, other_name)) = file.file_name().zip(path.file_name()) else {
+                return false;
+            };
+            if !same_file_name(name, other_name) {
+                return false;
+            }
+            let Some((parent, other_parent)) = file.parent().zip(path.parent()) else {
+                return false;
+            };
+            let target = target_folder.get_or_insert_with(|| resolved_folder(other_parent));
+            let resolved = folders
+                .entry(parent.to_path_buf())
+                .or_insert_with(|| resolved_folder(parent));
+            resolved == target
+        }
     }
 
     /// The tabs whose folder is `folder`, compared by `same_folder`: after a move or an undo every
@@ -701,6 +742,22 @@ impl Tabs {
 /// compared as it is. Only the comparison uses the resolved forms; the tab keeps the path given.
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     resolved_folder(a) == resolved_folder(b)
+}
+
+/// Whether two file names are the same name: equal, or on Windows equal but for case. Two ASCII
+/// names are compared without allocating (`Tabs::matching_file` runs for every file of every tab
+/// on each filter-read answer); only a non-ASCII name is lower-cased.
+fn same_file_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    if a == b {
+        return true;
+    }
+    if !cfg!(windows) {
+        return false;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 fn resolved_folder(path: &Path) -> PathBuf {

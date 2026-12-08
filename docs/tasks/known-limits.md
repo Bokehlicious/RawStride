@@ -705,6 +705,23 @@ only if it is seen in use.)
   files would be read per folder on the window thread, so a catalog tab's cells (contact sheet and
   filmstrip) show no edit marks and its exports show beside their originals. A task only if seen in
   use.
+- *A file moved back by Undo Move* (T481, K-Q64): it is not added to a catalog tab and shows
+  there only after F5. Accepted by K-Q64.
+- *No Delete Rejected in a catalog tab* (T481, owner 2026-12-07): the command stays greyed; the
+  same is reached by the star filter Rejected, all marked, and Delete. Accepted by the owner.
+- *A rating or turn answered after the tab was left* (T481): the known rating and turn of catalog
+  tabs change only while the written file is in the active tab; an answer that comes after the
+  user left it shows in catalog tabs only after F5. A task only if seen in use.
+- *A search answered just after a move or delete* (T481): a query sent before the move or delete,
+  or answered before the catalog stored it, may list the moved or deleted file again, shown as
+  unreadable, until F5. A task only if seen in use.
+- *Path matching per answer over every tab* (T481): each filter-read answer and each succeeded
+  write is matched against every file of every tab on the window thread (`Tabs::matching_file`,
+  allocation-free for ASCII names since T481's review), so a large catalog tab makes a folder's
+  filter read cost more per image. Taken up at T479's measurement.
+- *The search box keeps the keyboard after Enter* (T481's tests): after Search the Catalog's
+  Enter, Ctrl+Tab and Delete did not reach the window in the tests, which choose them from the
+  menu instead. Checked at K5's hand check.
 
 ## LibRaw (`pw-libraw`)
 
