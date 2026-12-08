@@ -878,6 +878,7 @@ pub fn command_text(command: Command) -> String {
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
+        Command::SearchCatalog => "Search the Catalog".to_owned(),
         Command::UpdateCatalog => "Update Catalog".to_owned(),
         Command::ReadCatalogAgain => "Read Every Image Again…".to_owned(),
         Command::CheckForUpdates => "Check for Updates…".to_owned(),
@@ -1145,6 +1146,7 @@ mod tests {
                 "Show Exports as Own Images",
                 "Dark",
                 "Light",
+                "Search the Catalog",
                 "Update Catalog",
                 "Read Every Image Again…",
                 "Check for Updates…",
@@ -1243,6 +1245,7 @@ mod tests {
             None,
             None,
             // Catalog (T464)
+            Some("Ctrl+Shift+K"),
             None,
             None,
             // Check for Updates… (T432)

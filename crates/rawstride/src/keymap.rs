@@ -64,6 +64,7 @@ pub enum KeyAction {
     ReloadFolder,
     Import,
     CloseTab,
+    SearchCatalog,
     UndoMove,
     SelectAll,
     Metadata,
@@ -179,11 +180,12 @@ const fn with_alt(key: Key) -> Option<KeyChord> {
 
 impl KeyAction {
     /// Every action, in the order the Settings page lists them (T281) and `keys.txt` writes them.
-    pub const ALL: [KeyAction; 62] = [
+    pub const ALL: [KeyAction; 63] = [
         Self::OpenFolder,
         Self::ReloadFolder,
         Self::Import,
         Self::CloseTab,
+        Self::SearchCatalog,
         Self::UndoMove,
         Self::SelectAll,
         Self::Metadata,
@@ -256,6 +258,7 @@ impl KeyAction {
             Self::ReloadFolder => "reload_folder",
             Self::Import => "import",
             Self::CloseTab => "close_tab",
+            Self::SearchCatalog => "search_catalog",
             Self::UndoMove => "undo_move",
             Self::SelectAll => "select_all",
             Self::Metadata => "metadata",
@@ -325,7 +328,11 @@ impl KeyAction {
     /// The menu the action is in.
     pub fn group(self) -> KeyGroup {
         match self {
-            Self::OpenFolder | Self::ReloadFolder | Self::Import | Self::CloseTab => KeyGroup::File,
+            Self::OpenFolder
+            | Self::ReloadFolder
+            | Self::Import
+            | Self::CloseTab
+            | Self::SearchCatalog => KeyGroup::File,
             Self::UndoMove
             | Self::SelectAll
             | Self::Metadata
@@ -391,7 +398,7 @@ impl KeyAction {
     /// preview takes their keys and does nothing with them (U3-Q1).
     pub fn acts_in(self) -> KeyView {
         match self {
-            Self::SelectAll => KeyView::Sheet,
+            Self::SelectAll | Self::SearchCatalog => KeyView::Sheet,
             Self::RawJpeg
             | Self::Fit
             | Self::ZoomToggle
@@ -435,6 +442,7 @@ impl KeyAction {
             Self::ReloadFolder => [plain(Key::F5), None],
             Self::Import => [with_ctrl(Key::I), None],
             Self::CloseTab => [with_ctrl(Key::W), None],
+            Self::SearchCatalog => [with_ctrl_shift(Key::K), None],
             Self::UndoMove => [with_ctrl(Key::Z), None],
             Self::SelectAll => [with_ctrl(Key::A), None],
             Self::Metadata => [plain(Key::M), None],
@@ -506,6 +514,7 @@ impl KeyAction {
             Command::ReloadFolder => Self::ReloadFolder,
             Command::Import => Self::Import,
             Command::CloseTab => Self::CloseTab,
+            Command::SearchCatalog => Self::SearchCatalog,
             Command::UndoMove => Self::UndoMove,
             Command::SelectAll => Self::SelectAll,
             Command::Metadata => Self::Metadata,
@@ -574,6 +583,7 @@ impl KeyAction {
             Self::ReloadFolder => Command::ReloadFolder,
             Self::Import => Command::Import,
             Self::CloseTab => Command::CloseTab,
+            Self::SearchCatalog => Command::SearchCatalog,
             Self::UndoMove => Command::UndoMove,
             Self::SelectAll => Command::SelectAll,
             Self::Metadata => Command::Metadata,
@@ -1390,6 +1400,7 @@ mod tests {
             KeyView::Sheet | KeyView::Preview if Some(chord) == with_ctrl_shift(Key::F) => {
                 Action(A::FilterWindow)
             }
+            KeyView::Sheet if Some(chord) == with_ctrl_shift(Key::K) => Action(A::SearchCatalog),
             KeyView::Sheet => match grid_key_action(key, ctrl, shift, alt) {
                 Some(GridKeyAction::OpenLoupe) if key == Key::G => Action(A::Preview),
                 Some(GridKeyAction::OpenLoupe) => Fixed(FixedKey::OpenPreview),
@@ -1450,6 +1461,15 @@ mod tests {
         }
         (view == KeyView::Preview && is_letter_digit_or_minus(chord.key))
             || matches!(chord.key, Key::M | Key::I)
+    }
+
+    #[test]
+    fn search_catalog_has_its_own_default_key() {
+        let chord = with_ctrl_shift(Key::K);
+        assert_eq!(KeyAction::SearchCatalog.default_keys(), [chord, None]);
+        assert!(KeyAction::ALL.into_iter().all(|action| {
+            action == KeyAction::SearchCatalog || !action.default_keys().contains(&chord)
+        }));
     }
 
     #[test]

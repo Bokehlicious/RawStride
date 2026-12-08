@@ -1275,6 +1275,18 @@ mod tests {
     /// clipping keys (J and Shift+J, T148) and the compare's keys (C, K, Shift+K and V, T153; L,
     /// T154) are asked before the loupe's keys, which take no Shift chord.
     fn command_of_key(chord: KeyChord, view: ViewMode) -> Option<Command> {
+        if KeyAction::SearchCatalog
+            .default_keys()
+            .contains(&Some(chord))
+        {
+            let view = match view {
+                ViewMode::Grid => KeyView::Sheet,
+                ViewMode::Loupe => KeyView::Preview,
+            };
+            return KeyMap::default()
+                .action_of(chord, view)
+                .and_then(KeyAction::command);
+        }
         let KeyChord {
             key,
             ctrl,
@@ -1400,6 +1412,18 @@ mod tests {
             // Alt+F4 is Windows' own key for closing the window, not RawStride's.
             if item.command == Command::Quit {
                 continue;
+            }
+            if item.command == Command::SearchCatalog {
+                assert_eq!(
+                    chord,
+                    KeyChord {
+                        key: egui::Key::K,
+                        ctrl: true,
+                        shift: true,
+                        alt: false
+                    }
+                );
+                assert_eq!(command_of_key(chord, ViewMode::Loupe), None);
             }
             let views: &[ViewMode] = match item.command.acts_in() {
                 Where::Both => &[ViewMode::Grid, ViewMode::Loupe],

@@ -1,4 +1,4 @@
-# T477. Catalog search: each image's folder in a catalog tab, and Go to Folder (ADR 0030 K5h) — Blocked
+# T477. Catalog search: each image's folder in a catalog tab, and Go to Folder (ADR 0030 K5h) — Open
 
 - **Why:** ADR 0030 §3.7, K-Q58 and K-Q64 (decided by the owner 2026-12-07, §5.5): a catalog
   tab's images come from many folders, so each cell names its folder, the inspector shows the
@@ -66,3 +66,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T476 |
 | 2026-12-07 | Blocked | Cold read: the task was too big and is split: this task is the display and Go to Folder; the moves, deletes, writes and batches are T481. Changed here: the cell is painted in `paint_cell` (not `grid.rs`), clipped not elided; the second row, its colour and its place below the pill fixed; the Folder row above the sections (the Info section holds only Exif rows) with its own `InspectorText` label, also in the preview's column; `command_text` and `image_context_entries` (with a catalog flag) in grid and preview; the reset of a reused folder tab stated. Now waits for T480 |
+| 2026-12-08 | Open | T480 done: `SearchWindow` in `main.rs`' catalog window tests (`tests::reload_folder::catalog_window::connected::search`) builds a catalog `Loupe` with three images and has `open_from_folder`, `type_search`, `finish_delay`, `wait_for_reply` and `draw_frame`; answers of the active tab wait in `catalog_query_deferred` (one per tab) while `catalog_answer_held`; Search the Catalog is reached from the contact sheet only (ADR 0030 K-Q52, 2026-12-08) |

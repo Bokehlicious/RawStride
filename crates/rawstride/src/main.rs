@@ -113,6 +113,12 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, SavedLibrary};
+use rawstride::{
+    CatalogQueries, CatalogSearch, QueryAnswer, QueryRequest, catalog_files,
+    catalog_missing_hits_text, catalog_search_error_text, catalog_search_failed_text,
+    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
+    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text, sort_by,
+};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -473,6 +479,7 @@ fn search_apply_due(edited_at: Option<Instant>, now: Instant, took_key: bool) ->
 struct SearchTab {
     index: usize,
     folder: Option<PathBuf>,
+    id: Option<u64>,
     count: usize,
     applied: String,
 }
@@ -508,6 +515,7 @@ struct FilterWindowState {
     draft: FilterDraft,
     index: usize,
     folder: Option<PathBuf>,
+    id: Option<u64>,
     escape: bool,
 }
 
@@ -574,7 +582,9 @@ fn filter_window_opening(active: bool, dialog: bool, preview: bool) -> (bool, bo
 /// folder); otherwise the window closes as Cancel and OK changes nothing.
 fn filter_window_tab_matches(window: &FilterWindowState, tabs: &Tabs) -> bool {
     tabs.active_index() == window.index
-        && tabs.active().is_some_and(|tab| tab.folder == window.folder)
+        && tabs.active().is_some_and(|tab| {
+            tab.folder == window.folder && tab.catalog.as_ref().map(|search| search.id) == window.id
+        })
 }
 
 /// A click on the status bar's update notice, acted on after the bar is drawn (T432).
@@ -1923,11 +1933,13 @@ fn pick_ends(picking: bool, event: PickEvent) -> bool {
 }
 
 fn command_available_in_view(command: Command, view: Option<ViewMode>, can_pick: bool) -> bool {
-    let in_scope = match command.acts_in() {
-        Where::Grid => view == Some(ViewMode::Grid),
-        Where::Loupe => view == Some(ViewMode::Loupe),
-        Where::Both => true,
-    };
+    // Search the Catalog is available even when no tab is open.
+    let in_scope = command == Command::SearchCatalog
+        || match command.acts_in() {
+            Where::Grid => view == Some(ViewMode::Grid),
+            Where::Loupe => view == Some(ViewMode::Loupe),
+            Where::Both => true,
+        };
     in_scope && (command != Command::PickGray || can_pick)
 }
 
@@ -2042,6 +2054,12 @@ struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
     catalog: CatalogShell,
+    catalog_queries: Result<CatalogQueries, CatalogError>,
+    catalog_query_dirty: HashSet<u64>,
+    catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
+    catalog_query_running: Option<(u64, u64, SortOrder)>,
+    catalog_query_deferred: HashMap<u64, (QueryAnswer, SortOrder)>,
+    catalog_search_error: Option<String>,
     catalog_index_write_error: Option<CatalogError>,
     catalog_places: Option<CatalogPlaces>,
     catalog_root_write_pending: bool,
@@ -3749,6 +3767,266 @@ impl Loupe {
         self.poll_catalog_after_writes(errors);
     }
 
+    fn open_catalog_search(&mut self, ctx: &egui::Context) {
+        let mut filter = MetaFilter::default();
+        if let Some(tab) = self.tabs.active() {
+            filter.set_search(tab.meta_filter.search());
+        }
+        if self.in_preview() {
+            self.switch_mode(ViewMode::Grid);
+        }
+        let search = filter.is_active();
+        self.tabs.open_catalog(
+            Filter::default(),
+            filter,
+            self.settings.shell.sort,
+            catalog_files(vec![], &HashMap::new()),
+            (0, 0),
+        );
+        self.load_active_tab();
+        self.focus_search(ctx);
+        if search {
+            self.mark_catalog_query();
+        }
+    }
+
+    fn mark_catalog_query(&mut self) {
+        if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut()) {
+            // Invalidate the previous answer even when this change will send no query.
+            search.request = search.request.wrapping_add(1);
+            search.error = None;
+            self.catalog_query_deferred.remove(&search.id);
+            self.catalog_query_dirty.insert(search.id);
+        }
+    }
+
+    fn catalog_request_tab(&self, id: u64, number: u64) -> Option<usize> {
+        self.tabs.tabs().iter().position(|tab| {
+            tab.catalog
+                .as_ref()
+                .is_some_and(|search| search.id == id && search.request == number)
+        })
+    }
+
+    fn pending_catalog_sort(&self, search: &CatalogSearch) -> Option<SortOrder> {
+        let matches = |id, number| search.id == id && search.request == number;
+        if self.catalog_query_dirty.contains(&search.id) {
+            return Some(self.settings.shell.sort);
+        }
+        self.catalog_query_running
+            .filter(|&(id, number, _)| matches(id, number))
+            .map(|(_, _, order)| order)
+            .or_else(|| {
+                self.catalog_query_queue
+                    .iter()
+                    .find(|(request, _)| matches(request.tab, request.number))
+                    .map(|(_, order)| *order)
+            })
+            .or_else(|| {
+                self.catalog_query_deferred
+                    .get(&search.id)
+                    .filter(|(answer, _)| matches(answer.tab, answer.number))
+                    .map(|(_, order)| *order)
+            })
+    }
+
+    /// Updates the search state by index without loading or visibly switching tabs.
+    fn update_catalog_search(&mut self, index: usize, update: impl FnOnce(&mut CatalogSearch)) {
+        let active = self.tabs.active_index();
+        if self.tabs.activate(index) {
+            if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut()) {
+                update(search);
+            }
+            self.tabs.activate(active);
+        }
+    }
+
+    fn catalog_unavailable_message(&mut self) {
+        self.message = match self.catalog.state() {
+            CatalogState::Off => Some(catalog_search_off_text().to_owned()),
+            state => catalog_state_text(state),
+        };
+    }
+
+    /// Takes the final conditions for the frame. Only one request per tab can wait for the worker;
+    /// dispatch one at a time so its shared inbox cannot displace a different tab's request.
+    fn send_catalog_queries(&mut self, ctx: &egui::Context) {
+        let dirty = std::mem::take(&mut self.catalog_query_dirty);
+        let order = self.settings.shell.sort;
+        for id in dirty {
+            let Some((index, tab, number)) =
+                self.tabs
+                    .tabs()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, tab)| {
+                        let search = tab.catalog.as_ref().filter(|search| search.id == id)?;
+                        Some((index, tab, search.request))
+                    })
+            else {
+                continue;
+            };
+            ctx.request_repaint();
+            self.catalog_query_queue
+                .retain(|(request, _)| request.tab != id);
+            if !tab.meta_filter.is_active() && !tab.filter.is_active() {
+                self.tabs.set_catalog_files(
+                    index,
+                    order,
+                    catalog_files(vec![], &HashMap::new()),
+                    (0, 0),
+                );
+                self.update_catalog_search(index, |search| search.answered = number);
+                if index == self.tabs.active_index() {
+                    self.load_tab(false);
+                    self.loupe_follows_visible();
+                    if self.catalog.state() != &CatalogState::Open {
+                        self.catalog_unavailable_message();
+                    }
+                }
+            } else if let Some(path) = self
+                .catalog
+                .path()
+                .filter(|_| self.catalog.state() == &CatalogState::Open)
+            {
+                self.catalog_query_queue.push_back((
+                    QueryRequest {
+                        path: path.to_owned(),
+                        tab: id,
+                        number,
+                        meta_filter: tab.meta_filter.clone(),
+                        filter: tab.filter,
+                        sort: sort_by(order.key),
+                        descending: order.descending,
+                    },
+                    order,
+                ));
+            } else {
+                self.update_catalog_search(index, |search| search.answered = number);
+                if index == self.tabs.active_index() {
+                    self.catalog_unavailable_message();
+                }
+            }
+        }
+        while self.catalog_query_running.is_none()
+            && let Some((request, order)) = self.catalog_query_queue.pop_front()
+        {
+            let Some(index) = self.catalog_request_tab(request.tab, request.number) else {
+                continue;
+            };
+            if self.catalog.state() != &CatalogState::Open {
+                self.update_catalog_search(index, |search| search.answered = request.number);
+                if index == self.tabs.active_index() {
+                    self.catalog_unavailable_message();
+                }
+                ctx.request_repaint();
+                continue;
+            }
+            match &self.catalog_queries {
+                Ok(queries) => {
+                    self.catalog_query_running = Some((request.tab, request.number, order));
+                    queries.send(request);
+                }
+                Err(error) => {
+                    let answer = QueryAnswer {
+                        tab: request.tab,
+                        number: request.number,
+                        result: Err(error.clone()),
+                    };
+                    self.apply_catalog_answer(answer, order);
+                }
+            }
+        }
+    }
+
+    fn catalog_answer_held(&self) -> bool {
+        self.moves.busy()
+            || !matches!(self.delete, DeleteStep::Idle)
+            || self.capture_window.is_some()
+            || self.compare.is_some()
+            || self.metadata_window.as_ref().is_some_and(|window| {
+                self.metadata.editor_saving()
+                    || self.metadata.editor_reloading()
+                    || self.metadata.batch_running()
+                    || window.template_waiting.is_some()
+                    || window.has_unsaved_edits()
+            })
+    }
+
+    fn poll_catalog_queries(&mut self) {
+        if !self.catalog_query_deferred.is_empty() {
+            if self.catalog_answer_held() {
+                let tabs = self.tabs.tabs();
+                self.catalog_query_deferred.retain(|id, _| {
+                    tabs.iter()
+                        .any(|tab| tab.catalog.as_ref().is_some_and(|search| search.id == *id))
+                });
+            } else {
+                for (_, (answer, order)) in std::mem::take(&mut self.catalog_query_deferred) {
+                    self.apply_catalog_answer(answer, order);
+                }
+            }
+        }
+        if let Some(answer) = self
+            .catalog_queries
+            .as_ref()
+            .ok()
+            .and_then(CatalogQueries::try_recv)
+            && let Some((_, _, order)) = self.catalog_query_running.take()
+        {
+            self.apply_catalog_answer(answer, order);
+        }
+    }
+
+    fn apply_catalog_answer(&mut self, answer: QueryAnswer, order: SortOrder) {
+        let Some(index) = self.catalog_request_tab(answer.tab, answer.number) else {
+            return;
+        };
+        let active = index == self.tabs.active_index();
+        if active && self.catalog_answer_held() {
+            self.catalog_query_deferred
+                .insert(answer.tab, (answer, order));
+            return;
+        }
+        self.update_catalog_search(index, |search| search.answered = answer.number);
+        match answer.result {
+            Ok((files, not_connected, missing)) => {
+                self.tabs
+                    .set_catalog_files(index, order, files, (not_connected, missing));
+                if active {
+                    self.load_tab(false);
+                    self.loupe_follows_visible();
+                    self.follow_catalog_metadata_window();
+                }
+            }
+            Err(error) => {
+                let line = catalog_search_failed_text(&error);
+                if self.catalog_search_error.as_ref() != Some(&line) {
+                    self.tasks.add_error(&line, ClockTime::now());
+                    self.catalog_search_error = Some(line);
+                }
+                self.update_catalog_search(index, |search| {
+                    search.error = Some(catalog_search_error_text(&error));
+                });
+            }
+        }
+    }
+
+    fn follow_catalog_metadata_window(&mut self) {
+        let Some(window) = &self.metadata_window else {
+            return;
+        };
+        let cwd = std::env::current_dir().ok();
+        if let Some(path) = metadata_subject(self.tabs.active(), cwd.as_deref()) {
+            if window.path != path && self.metadata.move_window(&path, &mut self.metadata_worker) {
+                let marked = marked_subjects(self.tabs.active(), cwd.as_deref());
+                self.metadata_window = Some(MetadataWindow::new(path, marked));
+            }
+        } else {
+            self.close_metadata_window();
+        }
+    }
+
     fn poll_catalog_after_writes(&mut self, errors: Vec<CatalogError>) {
         let write_failed = !errors.is_empty();
         for error in errors {
@@ -3927,6 +4205,7 @@ impl Loupe {
             return;
         }
         self.tabs.set_filter(filter);
+        self.mark_catalog_query();
         self.refilter_active(None);
         self.loupe_follows_visible();
     }
@@ -3938,6 +4217,7 @@ impl Loupe {
         if !set_tab_search(&mut self.tabs, text) {
             return;
         }
+        self.mark_catalog_query();
         self.refilter_active(None);
         self.loupe_follows_visible();
         self.scroll_request = self.tabs.active().and_then(Tab::position);
@@ -3947,6 +4227,7 @@ impl Loupe {
     /// refiltered and the contact sheet scrolls to the current image, as `set_search`.
     fn set_rows(&mut self, rows: Vec<Row>) {
         if set_tab_rows(&mut self.tabs, rows) {
+            self.mark_catalog_query();
             self.refilter_active(None);
             self.loupe_follows_visible();
             self.scroll_request = self.tabs.active().and_then(Tab::position);
@@ -3967,10 +4248,12 @@ impl Loupe {
             return;
         };
         let applied = tab.meta_filter.search();
+        let id = tab.catalog.as_ref().map(|search| search.id);
         let reload = self.search_tab.as_ref().is_none_or(|shown| {
             shown.index != index
                 || shown.count != count
                 || shown.folder != tab.folder
+                || shown.id != id
                 || (self.search_edited_at.is_none() && shown.applied != applied)
         });
         if reload {
@@ -3979,6 +4262,7 @@ impl Loupe {
             self.search_tab = Some(SearchTab {
                 index,
                 folder: tab.folder.clone(),
+                id,
                 count,
                 applied: applied.to_owned(),
             });
@@ -4038,6 +4322,7 @@ impl Loupe {
             draft: FilterDraft::from_filter(&tab.meta_filter),
             index: self.tabs.active_index(),
             folder: tab.folder.clone(),
+            id: tab.catalog.as_ref().map(|search| search.id),
             escape: false,
         };
         let scroll_to = back_to_sheet.then(|| self.switch_mode(ViewMode::Grid));
@@ -4107,6 +4392,10 @@ impl Loupe {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
         self.follow_sort(ctx);
+        if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) {
+            self.mark_catalog_query();
+            self.refilter_active(None);
+        }
     }
 
     /// The sort's follow-up of a frame (U14-Q4): takes the capture times that came back, asks
@@ -4153,7 +4442,7 @@ impl Loupe {
     /// Asks the reader for the capture times `capture_requests` names for the active tab. When
     /// the reader has stopped, a file counts as having no date, so the sort still completes.
     fn request_capture_times(&mut self) {
-        let Some(tab) = self.tabs.active() else {
+        let Some(tab) = self.tabs.active().filter(|tab| tab.catalog.is_none()) else {
             return;
         };
         let wanted = capture_requests(
@@ -4457,13 +4746,35 @@ impl Loupe {
     fn sort_status(&self) -> Option<String> {
         let order = self.settings.shell.sort;
         let tab = self.tabs.active()?;
-        if order.key != SortKey::Capture || tab.sorted == Some(order) || tab.files.is_empty() {
+        if tab.catalog.is_some()
+            || order.key != SortKey::Capture
+            || tab.sorted == Some(order)
+            || tab.files.is_empty()
+        {
             return None;
         }
         Some(sorting_text(
             tab.capture.read_count(&tab.files),
             tab.files.len(),
         ))
+    }
+
+    fn add_catalog_search_status(&self, parts: &mut Vec<String>) {
+        let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) else {
+            return;
+        };
+        if search.request != search.answered {
+            parts.push(catalog_searching_text().to_owned());
+        }
+        if search.not_connected > 0 {
+            parts.push(catalog_search_not_connected_text(search.not_connected));
+        }
+        if search.missing > 0 {
+            parts.push(catalog_missing_hits_text(search.missing));
+        }
+        if self.catalog_index.running() {
+            parts.push(catalog_search_updating_text().to_owned());
+        }
     }
 
     /// Opens the view core on the visible images of the active tab and goes to the current one:
@@ -5201,6 +5512,12 @@ impl Loupe {
     /// no files, the load's "no images" text stays. When held, the note stays and
     /// `follow_disk_changes` lists the tab once the hold ends.
     fn load_activated_tab(&mut self) {
+        if let Some(tab) = self.tabs.active()
+            && let Some(search) = tab.catalog.as_ref()
+            && self.pending_catalog_sort(search).or(tab.sorted) != Some(self.settings.shell.sort)
+        {
+            self.mark_catalog_query();
+        }
         if let Some(tab) = self.tabs.active_mut()
             && tab.unwatched
         {
@@ -6022,6 +6339,20 @@ impl Loupe {
         self.load_tab(false);
     }
 
+    fn begin_tab_metadata(&mut self, tab: Tab) -> Result<Vec<PathBuf>, String> {
+        if let Some(catalog) = tab.catalog {
+            let known = catalog
+                .known
+                .into_iter()
+                .map(|(path, known)| (path, known.rating, known.turn, known.xmp_capture_time))
+                .collect();
+            self.metadata.begin_known(tab.files, known)
+        } else {
+            self.metadata
+                .begin_load(tab.files, &mut self.metadata_worker)
+        }
+    }
+
     /// The body of `load_active_tab` and of "Reload Folder"'s reads (ADR 0026 §3.1, T242): with
     /// `reload` the metadata is read with `begin_reload` (the inspector's metadata always
     /// emptied) and the Exif summary and the histograms are left to the caller, which has called
@@ -6051,12 +6382,14 @@ impl Loupe {
         } else {
             self.thumb_worker.pause();
         }
-        let loaded = if reload {
+        let mode = tab.mode;
+        let folder = tab.folder.clone();
+        let catalog = tab.catalog.is_some();
+        let loaded = if reload && !catalog {
             self.metadata
                 .begin_reload(tab.files, &mut self.metadata_worker)
         } else {
-            self.metadata
-                .begin_load(tab.files, &mut self.metadata_worker)
+            self.begin_tab_metadata(tab)
         };
         // A tab load refilters without keeping the current image, as a folder load in `app.js`;
         // under an active filter nothing is shown until the ratings are read (Q7).
@@ -6077,7 +6410,7 @@ impl Loupe {
             self.exif.folder_loaded(&files);
             self.histograms.folder_loaded(&files);
         }
-        if tab.mode == ViewMode::Loupe {
+        if mode == ViewMode::Loupe {
             self.open_loupe_core(&files);
         } else {
             self.show_export = false;
@@ -6085,12 +6418,13 @@ impl Loupe {
             self.shown_export_times.clear();
             self.core.open_folder(Vec::new());
         }
-        self.message = if self
-            .tabs
-            .active()
-            .is_some_and(|active| active.files.is_empty())
+        self.message = if !catalog
+            && self
+                .tabs
+                .active()
+                .is_some_and(|active| active.files.is_empty())
         {
-            Some(no_images_text(tab.folder.as_deref()))
+            Some(no_images_text(folder.as_deref()))
         } else {
             None
         };
@@ -6209,10 +6543,7 @@ impl Loupe {
         match mode {
             ViewMode::Loupe => {
                 self.thumb_worker.pause();
-                match self
-                    .metadata
-                    .begin_load(tab.files, &mut self.metadata_worker)
-                {
+                match self.begin_tab_metadata(tab) {
                     Ok(files) => self.open_loupe_core(&files),
                     Err(error) => self.message = Some(error),
                 }
@@ -6709,8 +7040,22 @@ impl Loupe {
         let reading_metadata = counts
             .filter(|counts| counts.done < counts.total)
             .map(|counts| reading_metadata_text(counts.done, counts.total));
-        let nothing_shown = (tab.visible.is_empty() && !tab.files.is_empty())
-            .then(|| self.nothing_shown_text(&tab, reading_metadata.as_deref()));
+        let nothing_shown = if tab.visible.is_empty() {
+            if let Some(search) = &tab.catalog {
+                Some(search.error.clone().unwrap_or_else(|| {
+                    if tab.meta_filter.is_active() || tab.filter.is_active() {
+                        catalog_search_no_hits_text().to_owned()
+                    } else {
+                        catalog_search_hint_text().to_owned()
+                    }
+                }))
+            } else {
+                (!tab.files.is_empty())
+                    .then(|| self.nothing_shown_text(&tab, reading_metadata.as_deref()))
+            }
+        } else {
+            None
+        };
         let painter = ui.painter().clone();
         if tab.visible.is_empty() {
             let text = nothing_shown.clone().unwrap_or_else(|| {
@@ -6777,6 +7122,7 @@ impl Loupe {
             if let Some(sorting) = self.sort_status() {
                 parts.push(sorting);
             }
+            self.add_catalog_search_status(&mut parts);
             if let Some(notice) = self.metadata.notice(current_path.as_deref()) {
                 parts.push(notice);
             }
@@ -8425,14 +8771,17 @@ impl Loupe {
             return done;
         }
         if in_preview
+            && action != A::SearchCatalog
             && !self.dialog_open()
             && let Some(command) = action.command()
         {
             self.exposure.pick_event(PickEvent::Command(command));
         }
         match action {
-            A::OpenFolder | A::Import | A::CloseTab | A::FullScreen if in_preview => {}
+            A::OpenFolder | A::Import | A::CloseTab | A::FullScreen | A::SearchCatalog
+                if in_preview => {}
             A::OpenFolder => self.shell_action(ctx, ShellAction::OpenFolder),
+            A::SearchCatalog => self.run_command(ctx, Command::SearchCatalog),
             A::FullScreen => self.shell_action(ctx, ShellAction::ToggleFullscreen),
             A::Import => {
                 self.open_import();
@@ -10964,6 +11313,31 @@ impl Loupe {
         self.scroll_request = self.tabs.active().and_then(Tab::position);
     }
 
+    fn apply_filter_menu_choice(&mut self, ctx: &egui::Context, choice: FilterMenuChoice) {
+        if matches!(choice, FilterMenuChoice::Window) {
+            self.run_command(ctx, Command::FilterWindow);
+        } else if let Some(tab) = self.tabs.active() {
+            let show_all = matches!(choice, FilterMenuChoice::ShowAll);
+            let (filter, search) = choice.filter_and_search(tab.filter);
+            let filter_changed = filter != tab.filter;
+            let search_changed = search.is_some_and(|text| text != tab.meta_filter.search());
+            let rows_removed = show_all && set_tab_rows(&mut self.tabs, Vec::new());
+            if rows_removed {
+                self.mark_catalog_query();
+            }
+            self.apply_filter(ctx, filter);
+            if let Some(text) = search {
+                self.search_edit = text.to_owned();
+                self.apply_search_edit();
+            }
+            if rows_removed && !filter_changed && !search_changed {
+                self.refilter_active(None);
+                self.loupe_follows_visible();
+                self.scroll_request = self.tabs.active().and_then(Tab::position);
+            }
+        }
+    }
+
     fn capture_batch_available(&self) -> bool {
         !self.metadata.batch_running() && !self.capture_rereads_in_flight()
     }
@@ -11091,6 +11465,7 @@ impl Loupe {
             return false;
         }
         match command {
+            Command::SearchCatalog => self.catalog.state() == &CatalogState::Open,
             Command::UpdateCatalog | Command::ReadCatalogAgain => {
                 self.catalog.state() == &CatalogState::Open && !self.catalog_index.counting()
             }
@@ -11213,6 +11588,13 @@ impl Loupe {
         self.exposure.pick_event(PickEvent::Command(command));
         match command {
             Command::OpenFolder => self.shell_action(ctx, ShellAction::OpenFolder),
+            Command::SearchCatalog => self.open_catalog_search(ctx),
+            Command::ReloadFolder
+                if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) =>
+            {
+                self.mark_catalog_query();
+                self.refilter_active(None);
+            }
             Command::ReloadFolder => self.reload_active_tab(ctx),
             Command::Import => self.open_import(),
             Command::MetadataTemplate => self.open_template_window(None, false),
@@ -13190,6 +13572,7 @@ impl Loupe {
         if let Some(sorting) = self.sort_status() {
             parts.push(sorting);
         }
+        self.add_catalog_search_status(&mut parts);
         if let Some(notice) = &metadata_notice {
             parts.push(notice.clone());
         }
@@ -15950,7 +16333,7 @@ enum SortChange {
 /// one with no images (F5 is how it shows new files), and no batch of moves, undo or delete runs
 /// (`busy`), since a reload then could list a file on its way.
 fn reload_enabled(tab: Option<&Tab>, busy: bool) -> bool {
-    !busy && tab.is_some_and(|tab| tab.folder.is_some())
+    !busy && tab.is_some_and(|tab| tab.folder.is_some() || tab.catalog.is_some())
 }
 
 /// Whether the preview must go back to the contact sheet (ADR 0014 §2.3, T242 point 9.1): the
@@ -16276,7 +16659,7 @@ fn finish_capture_sort(
 /// Whether the active capture sort still waits for a read. Once sorted, only the files waiting
 /// to be placed need another frame (ADR 0020 C2).
 fn capture_sort_waiting(tab: &Tab, order: SortOrder) -> bool {
-    if order.key != SortKey::Capture {
+    if tab.catalog.is_some() || order.key != SortKey::Capture {
         return false;
     }
     let waiting = if tab.sorted == Some(order) {
@@ -16292,6 +16675,9 @@ fn capture_sort_waiting(tab: &Tab, order: SortOrder) -> bool {
 /// yet, so they are placed when they come; otherwise every file not read or asked for yet, the
 /// shown images first (`read_order`).
 fn capture_requests(tab: &Tab, order: SortOrder, in_flight: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    if tab.catalog.is_some() {
+        return Vec::new();
+    }
     let wanted = |path: &PathBuf| !tab.capture.embedded_read(path) && !in_flight.contains(path);
     if tab.sorted == Some(order) {
         return tab
@@ -18350,6 +18736,7 @@ impl eframe::App for Loupe {
         self.check_exiftool(&ctx);
         self.poll_update_check(&ctx);
         self.poll_catalog();
+        self.poll_catalog_queries();
         let working = input_work
             || thumbs_waiting
             || (self.in_preview() && matches!(self.last_frame_status, Status::Preparing { .. }));
@@ -18401,26 +18788,7 @@ impl eframe::App for Loupe {
             if let Some(choice) = filter_choice
                 && !blocked
             {
-                if matches!(choice, FilterMenuChoice::Window) {
-                    self.run_command(&ctx, Command::FilterWindow);
-                } else if let Some(tab) = self.tabs.active() {
-                    let show_all = matches!(choice, FilterMenuChoice::ShowAll);
-                    let (filter, search) = choice.filter_and_search(tab.filter);
-                    let filter_changed = filter != tab.filter;
-                    let search_changed =
-                        search.is_some_and(|text| text != tab.meta_filter.search());
-                    let rows_removed = show_all && set_tab_rows(&mut self.tabs, Vec::new());
-                    self.apply_filter(&ctx, filter);
-                    if let Some(text) = search {
-                        self.search_edit = text.to_owned();
-                        self.apply_search_edit();
-                    }
-                    if rows_removed && !filter_changed && !search_changed {
-                        self.refilter_active(None);
-                        self.loupe_follows_visible();
-                        self.scroll_request = self.tabs.active().and_then(Tab::position);
-                    }
-                }
+                self.apply_filter_menu_choice(&ctx, choice);
             }
             egui::Panel::top("command-bar").show(ui, |ui| {
                 ui.add_enabled_ui(!self.dialog_open(), |ui| {
@@ -18475,6 +18843,10 @@ impl eframe::App for Loupe {
         self.sync_search_edit();
         if self.search_edited_at.is_some() {
             self.apply_search_when_due(&ctx, false);
+        }
+        self.send_catalog_queries(&ctx);
+        if !self.catalog_query_deferred.is_empty() && !self.catalog_answer_held() {
+            ctx.request_repaint();
         }
         // Apply Template's list is read again at the next opening of the menu (T303).
         if !egui::Popup::is_any_open(&ctx) {
@@ -19028,7 +19400,10 @@ fn prepare_loupe(
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
-        let mut folder_watcher = FolderWatcher::start(Box::new(move || ctx.request_repaint()));
+        let mut folder_watcher = FolderWatcher::start(Box::new({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        }));
         folder_watcher.set_suffixes(watched_suffixes(&settings.external_programs));
         let mut histograms = HistogramInspector::new(
             inspector::INSPECTOR_READ_DELAY,
@@ -19036,12 +19411,23 @@ fn prepare_loupe(
         );
         histograms.set_levels(settings.shell.levels);
         let catalog = CatalogShell::new(rawstride_catalog::default_path());
+        let catalog_queries = CatalogQueries::start(Box::new({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        }))
+        .map_err(|error| CatalogError::Thread(error.to_string()));
         let catalog_index = CatalogIndex::new(
             catalog.path().map(Path::to_path_buf),
             Arc::new(|| Ok(Box::new(WorkerReads::start()?))),
         );
         let mut loupe = Loupe {
             catalog,
+            catalog_queries,
+            catalog_query_dirty: HashSet::new(),
+            catalog_query_queue: VecDeque::new(),
+            catalog_query_running: None,
+            catalog_query_deferred: HashMap::new(),
+            catalog_search_error: None,
             catalog_index,
             disk_use: DiskUse::default(),
             catalog_index_write_error: None,
@@ -19987,6 +20373,7 @@ mod tests {
                 draft: Default::default(),
                 index: tabs.active_index(),
                 folder: tabs.active().unwrap().folder.clone(),
+                id: None,
                 escape: false,
             };
             assert!(filter_window_tab_matches(&window, &tabs));
@@ -23892,6 +24279,579 @@ mod tests {
                             .iter()
                             .all(|&command| window.loupe.command_enabled(command))
                     );
+                }
+
+                mod search {
+                    use super::{Window, until};
+                    use crate::{
+                        Command, DeleteStep, FilterDraft, FilterField, MetaFilter, Row,
+                        SEARCH_DELAY, SortKey, ViewMode,
+                    };
+                    use rawstride::meta_filter::Condition;
+                    use rawstride::{CatalogSearch, CatalogState, stamp_file};
+                    use rawstride_catalog::{Change, ImageRecord};
+                    use std::path::PathBuf;
+                    use std::time::Instant;
+
+                    struct SearchWindow {
+                        window: Window,
+                        paths: [PathBuf; 3],
+                    }
+
+                    impl SearchWindow {
+                        fn new(name: &str) -> Option<Self> {
+                            let mut window = Window::new(name);
+                            let place = window.photos()?;
+                            window.open();
+                            window.store(&place);
+                            let folder = window.dir.0.join("Photos");
+                            let paths = ["sample-alder.jpg", "sample-birch.jpg", "cedar.jpg"]
+                                .map(|name| folder.join(name));
+                            let changes =
+                                paths.iter().zip([300, 100, 200]).map(|(path, capture)| {
+                                    std::fs::copy(folder.join("image.jpg"), path).unwrap();
+                                    let stamp = stamp_file(path, &place.path).unwrap();
+                                    Change::Upsert(ImageRecord {
+                                        volume_key: place.volume_key.clone(),
+                                        folder: stamp.folder,
+                                        file_name: stamp.file_name,
+                                        size: stamp.size,
+                                        mtime_ns: stamp.mtime_ns,
+                                        sidecar_size: None,
+                                        sidecar_mtime_ns: None,
+                                        unreadable: false,
+                                        file_type: Some("JPEG".into()),
+                                        stars: Some(3),
+                                        label: None,
+                                        capture_time: Some(capture),
+                                        xmp_capture_time: None,
+                                        orientation: Some(6),
+                                        camera: None,
+                                        lens: None,
+                                        focal_length: None,
+                                        aperture: None,
+                                        exposure_time: None,
+                                        iso: None,
+                                        title: None,
+                                        headline: None,
+                                        description: None,
+                                        copyright_notice: None,
+                                        city: None,
+                                        country: None,
+                                        location: None,
+                                        latitude: None,
+                                        longitude: None,
+                                        keywords: Vec::new(),
+                                        person_shown: Vec::new(),
+                                        creators: Vec::new(),
+                                        other_languages: Vec::new(),
+                                    })
+                                });
+                            window.loupe.catalog.write(changes.collect()).unwrap();
+                            window.finish();
+                            window.loupe.tabs.open_in_active(folder, paths.to_vec(), 0);
+                            Some(Self { window, paths })
+                        }
+
+                        fn tab(&self) -> &rawstride::Tab {
+                            self.window.loupe.tabs.active().unwrap()
+                        }
+
+                        fn search(&self) -> &CatalogSearch {
+                            self.tab().catalog.as_ref().unwrap()
+                        }
+
+                        fn command(&mut self, command: Command) {
+                            self.window.loupe.run_command(&self.window.ctx, command);
+                        }
+
+                        // Polling is explicit in these tests so a real worker reply can be held
+                        // across a subsequent UI action, independent of the worker's speed.
+                        fn draw_frame(
+                            &mut self,
+                            events: Vec<egui::Event>,
+                        ) -> Vec<egui::epaint::ClippedShape> {
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            let mut commands = Vec::new();
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(1000.0, 700.0),
+                                    )),
+                                    events,
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    loupe.sync_search_edit();
+                                    if loupe.in_preview() {
+                                        loupe.draw(ui, &mut commands);
+                                    } else {
+                                        let mut choice = None;
+                                        egui::Panel::top("menu-bar").show(ui, |ui| {
+                                            loupe.draw_menu_bar(
+                                                ui,
+                                                &mut commands,
+                                                &mut choice,
+                                                &mut None,
+                                            );
+                                        });
+                                        if let Some(choice) = choice {
+                                            loupe.apply_filter_menu_choice(ctx, choice);
+                                        }
+                                        egui::Panel::top("command-bar").show(ui, |ui| {
+                                            ui.add_enabled_ui(!loupe.dialog_open(), |ui| {
+                                                loupe.draw_command_bar(ui, &mut commands);
+                                            });
+                                        });
+                                        egui::CentralPanel::default()
+                                            .show(ui, |ui| loupe.draw(ui, &mut commands));
+                                    }
+                                    loupe.draw_filter_window(ctx);
+                                },
+                            );
+                            for command in commands {
+                                loupe.run_command(ctx, command);
+                            }
+                            loupe.sync_search_edit();
+                            if loupe.search_edited_at.is_some() {
+                                loupe.apply_search_when_due(ctx, false);
+                            }
+                            loupe.send_catalog_queries(ctx);
+                            output.textures_delta.clear();
+                            output.shapes
+                        }
+
+                        fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+                            self.draw_frame(
+                                [true, false]
+                                    .map(|pressed| egui::Event::Key {
+                                        key,
+                                        physical_key: None,
+                                        pressed,
+                                        repeat: false,
+                                        modifiers,
+                                    })
+                                    .into(),
+                            );
+                        }
+
+                        fn click_label(&mut self, label: &str) {
+                            // Floating areas can spend their first frame measuring their size.
+                            let pos = (0..4)
+                                .find_map(|_| {
+                                    super::super::visible_menu_label(
+                                        &self.draw_frame(Vec::new()),
+                                        label,
+                                    )
+                                })
+                                .unwrap_or_else(|| panic!("expected visible label {label}"));
+                            for pressed in [true, false] {
+                                self.draw_frame(super::super::pointer_event(pos, pressed));
+                            }
+                        }
+
+                        fn type_search(&mut self, text: &str) {
+                            self.command(Command::Search);
+                            self.draw_frame(Vec::new());
+                            if text.is_empty() {
+                                self.press(egui::Key::Backspace, egui::Modifiers::NONE);
+                            } else {
+                                self.draw_frame(vec![egui::Event::Text(text.to_owned())]);
+                            }
+                            assert_eq!(self.window.loupe.search_edit, text);
+                        }
+
+                        fn finish_delay(&mut self) {
+                            let edited = self.window.loupe.search_edited_at.as_mut().unwrap();
+                            *edited = Instant::now() - SEARCH_DELAY;
+                            self.draw_frame(Vec::new());
+                        }
+
+                        fn open_from_folder(&mut self, text: &str) {
+                            self.type_search(text);
+                            self.finish_delay();
+                            self.command(Command::SearchCatalog);
+                            self.draw_frame(Vec::new());
+                        }
+
+                        fn wait_for_reply(&mut self) {
+                            let loupe = &mut self.window.loupe;
+                            assert!(loupe.catalog_query_running.is_some());
+                            until(|| {
+                                loupe.poll_catalog_queries();
+                                loupe.catalog_query_running.is_none()
+                            });
+                        }
+
+                        fn assert_no_query(&self) {
+                            assert!(self.window.loupe.catalog_query_running.is_none());
+                            assert!(self.window.loupe.catalog_query_queue.is_empty());
+                            assert_eq!(self.search().request, self.search().answered);
+                        }
+
+                        fn assert_known(&self, image: usize) {
+                            let metadata = &self.window.loupe.metadata;
+                            assert!(metadata.ratings_ready());
+                            assert_eq!(metadata.current_rating(&self.paths[image]).stars, Some(3));
+                            assert_eq!(metadata.orientation(&self.paths[image]), Some(6));
+                        }
+                    }
+
+                    #[test]
+                    fn search_catalog_is_greyed_while_off() {
+                        let mut window = Window::new("search-off");
+                        assert!(!window.loupe.command_enabled(Command::SearchCatalog));
+                        window
+                            .loupe
+                            .run_command(&window.ctx, Command::SearchCatalog);
+                        assert!(window.loupe.tabs.active().unwrap().catalog.is_none());
+                    }
+
+                    #[test]
+                    fn search_catalog_opens_with_applied_text_and_known_metadata() {
+                        let Some(mut search) = SearchWindow::new("search-menu") else {
+                            return;
+                        };
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.type_search("birch");
+                        search.command(Command::SearchCatalog);
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        assert!(search.tab().files.is_empty());
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        search.assert_known(0);
+                    }
+
+                    #[test]
+                    fn search_catalog_shortcut_opens_in_grid_and_does_nothing_in_preview() {
+                        let Some(mut search) = SearchWindow::new("search-key") else {
+                            return;
+                        };
+                        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+                        search.command(Command::ToggleView);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        search.press(egui::Key::K, modifiers);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        assert!(search.tab().catalog.is_none());
+
+                        let pos = egui::pos2(450.0, 325.0);
+                        for pressed in [true, false] {
+                            search.draw_frame(vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Secondary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ]);
+                        }
+                        let shapes = search.draw_frame(Vec::new());
+                        assert!(super::super::visible_menu_label(&shapes, "View").is_some());
+                        assert!(
+                            super::super::visible_menu_label(&shapes, "Search the Catalog")
+                                .is_none()
+                        );
+                        egui::Popup::close_all(&search.window.ctx);
+
+                        search.command(Command::SearchCatalog);
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        assert!(search.tab().catalog.is_some());
+                        search.command(Command::CloseTab);
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        search.press(egui::Key::K, modifiers);
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        search.assert_known(0);
+                    }
+
+                    #[test]
+                    fn search_box_updates_catalog_results_after_the_delay() {
+                        let Some(mut search) = SearchWindow::new("search-delay") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        let old = search.search().request;
+                        search.type_search("birch");
+                        assert_eq!(search.search().request, old);
+                        search.finish_delay();
+                        assert!(search.search().request > old);
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                    }
+
+                    #[test]
+                    fn empty_search_clears_the_catalog_without_querying() {
+                        let Some(mut search) = SearchWindow::new("search-empty") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        search.type_search("");
+                        search.finish_delay();
+                        assert!(search.tab().files.is_empty());
+                        search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn a_new_search_drops_the_older_catalog_answer() {
+                        let Some(mut search) = SearchWindow::new("search-stale") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.type_search("birch");
+                        search.finish_delay();
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                    }
+
+                    #[test]
+                    fn a_closed_catalog_tab_drops_its_answer() {
+                        let Some(mut search) = SearchWindow::new("search-closed") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        let before = search.window.loupe.tabs.tabs()[0].files.clone();
+                        search.command(Command::CloseTab);
+                        search.wait_for_reply();
+                        assert_eq!(search.window.loupe.tabs.tabs().len(), 1);
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().files, before);
+                    }
+
+                    #[test]
+                    fn f5_while_the_catalog_is_off_keeps_hits_and_shows_the_status() {
+                        let Some(mut search) = SearchWindow::new("search-f5-off") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        search.press(egui::Key::F5, egui::Modifiers::NONE);
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .next_status
+                                .line
+                                .contains(rawstride::catalog_search_off_text())
+                        );
+                        search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn catalog_capture_sort_queries_without_reading_capture_times() {
+                        let Some(mut search) = SearchWindow::new("search-sort") else {
+                            return;
+                        };
+                        search.open_from_folder("sample");
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, search.paths[..2]);
+                        let request = search.search().request;
+                        search.command(Command::Sort(SortKey::Capture));
+                        search.draw_frame(Vec::new());
+                        assert!(search.search().request > request);
+                        let older_sort = search.search().request;
+                        search.command(Command::PreviousTab);
+                        search.command(Command::Sort(SortKey::Name));
+                        search.command(Command::NextTab);
+                        search.draw_frame(Vec::new());
+                        assert!(search.search().request > older_sort);
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, search.paths[..2]);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, search.paths[..2]);
+
+                        search.command(Command::Sort(SortKey::Capture));
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(
+                            search.tab().files,
+                            [search.paths[1].clone(), search.paths[0].clone()]
+                        );
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .capture_reads
+                                .capture_in_flight
+                                .is_empty()
+                        );
+                        assert!(
+                            search
+                                .tab()
+                                .files
+                                .iter()
+                                .all(|path| !search.tab().capture.embedded_read(path))
+                        );
+                    }
+
+                    #[test]
+                    fn switching_back_to_catalog_hits_loads_known_metadata_immediately() {
+                        let Some(mut search) = SearchWindow::new("search-switch") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        search.command(Command::PreviousTab);
+                        assert!(search.tab().catalog.is_none());
+                        search.command(Command::NextTab);
+                        search.assert_known(0);
+                    }
+
+                    #[test]
+                    fn catalog_show_all_empties_hits_and_drops_the_pending_answer_without_querying()
+                    {
+                        let Some(mut search) = SearchWindow::new("search-show-all") else {
+                            return;
+                        };
+                        search.open_from_folder("sample");
+                        search.wait_for_reply();
+                        search.command(Command::FilterWindow);
+                        let mut filter = MetaFilter::default();
+                        filter.set_rows(vec![
+                            Row::new(FilterField::FileName, Condition::Contains("alder".into()))
+                                .unwrap(),
+                        ]);
+                        search.window.loupe.filter_window.as_mut().unwrap().draft =
+                            FilterDraft::from_filter(&filter);
+                        search.click_label("OK");
+                        assert!(!search.tab().meta_filter.rows().is_empty());
+                        assert!(!search.tab().files.is_empty());
+                        let running = search.window.loupe.catalog_query_running;
+                        assert!(running.is_some());
+                        search.click_label("View");
+                        search.click_label("Filter");
+                        search.click_label("Show All");
+                        assert!(search.tab().files.is_empty());
+                        assert!(!search.tab().meta_filter.is_active());
+                        assert_eq!(search.window.loupe.catalog_query_running, running);
+                        assert!(search.window.loupe.catalog_query_queue.is_empty());
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn clearing_a_word_before_its_answer_keeps_the_catalog_empty() {
+                        let Some(mut search) = SearchWindow::new("search-clear-in-flight") else {
+                            return;
+                        };
+                        search.command(Command::SearchCatalog);
+                        search.draw_frame(Vec::new());
+                        search.assert_no_query();
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.type_search("");
+                        search.finish_delay();
+                        assert!(search.window.loupe.catalog_query_queue.is_empty());
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn a_catalog_answer_waits_for_delete_confirmation_to_close() {
+                        let Some(mut search) = SearchWindow::new("search-delete-hold") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        // Catalog deletion itself is T481. Hold the list in the same step as a
+                        // folder's confirmation, with the query already sent through the UI.
+                        search.window.loupe.delete =
+                            DeleteStep::Confirming(rawstride::DeletePlan {
+                                images: vec![search.paths[0].clone()],
+                                files: 1,
+                                bytes: 1,
+                                partners: Vec::new(),
+                                refused: Vec::new(),
+                            });
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        assert_ne!(search.search().request, search.search().answered);
+                        search.window.loupe.delete_idle();
+                        search.window.loupe.poll_catalog_queries();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                    }
+
+                    #[test]
+                    fn two_catalog_tabs_keep_their_deferred_answers_during_a_tab_switch() {
+                        let Some(mut search) = SearchWindow::new("search-two-held-tabs") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        let alder = search.window.loupe.tabs.active_index();
+                        search.command(Command::SearchCatalog);
+                        search.type_search("birch");
+                        search.finish_delay();
+                        let birch = search.window.loupe.tabs.active_index();
+                        assert_ne!(alder, birch);
+
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), alder);
+                        // The delete holds answers while tabs can still be switched. Keep its
+                        // preparation here without starting deletion of either tab's files.
+                        search.window.loupe.delete = DeleteStep::Preparing {
+                            images: Vec::new(),
+                            id: None,
+                        };
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        assert_ne!(search.search().request, search.search().answered);
+
+                        search.command(Command::NextTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), birch);
+                        search.window.loupe.send_catalog_queries(&search.window.ctx);
+                        search.wait_for_reply();
+                        for index in [alder, birch] {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            let state = tab.catalog.as_ref().unwrap();
+                            assert!(tab.files.is_empty());
+                            assert_ne!(state.request, state.answered);
+                        }
+
+                        search.window.loupe.delete_idle();
+                        search.window.loupe.poll_catalog_queries();
+                        for (index, path) in [(alder, &search.paths[0]), (birch, &search.paths[1])]
+                        {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            let state = tab.catalog.as_ref().unwrap();
+                            assert_eq!(&tab.files, std::slice::from_ref(path));
+                            assert_eq!(state.request, state.answered);
+                        }
+                    }
+
+                    #[test]
+                    fn catalog_search_releases_the_reader_for_starting_a_new_catalog() {
+                        let Some(mut search) = SearchWindow::new("search-start-new") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        let catalog = &mut search.window.loupe.catalog;
+                        let path = catalog.path().unwrap().to_owned();
+                        assert!(catalog.turn_off().is_empty());
+                        // Start a New Catalog is available when reopening a damaged catalog.
+                        std::fs::write(&path, b"damaged catalog").unwrap();
+                        catalog.turn_on();
+                        assert!(catalog.can_start_new());
+                        assert!(catalog.start_new("2026-12-08").unwrap().is_file());
+                        assert_eq!(catalog.state(), &CatalogState::Open);
+                    }
                 }
 
                 #[test]

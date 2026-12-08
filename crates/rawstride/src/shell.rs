@@ -1070,6 +1070,7 @@ pub enum Command {
     Sort(SortKey),
     /// Descending ↔ ascending (View ▸ Sort By ▸ Descending and the command bar's ↑/↓ button).
     SortDescending,
+    SearchCatalog,
     UpdateCatalog,
     ReadCatalogAgain,
     /// Opens "Check for Updates…" from Help, without a key (ADR 0031 UC-Q2, T432).
@@ -1099,7 +1100,7 @@ impl Command {
     /// Where the command does something; elsewhere its menu item is disabled (not hidden).
     pub fn acts_in(self) -> Where {
         match self {
-            Self::SelectAll | Self::ClearSelection => Where::Grid,
+            Self::SelectAll | Self::ClearSelection | Self::SearchCatalog => Where::Grid,
             Self::ToggleMode
             | Self::Fit
             | Self::ToggleZoom
@@ -1436,6 +1437,16 @@ pub const MENUS: &[Menu] = &[
     Menu {
         kind: MenuKind::Catalog,
         entries: &[
+            item(
+                Command::SearchCatalog,
+                Some(KeyChord {
+                    key: Key::K,
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                }),
+            ),
+            MenuEntry::Separator,
             item(Command::UpdateCatalog, None),
             item(Command::ReadCatalogAgain, None),
         ],
@@ -2191,6 +2202,16 @@ mod tests {
         assert_eq!(
             MENUS[4].entries,
             &[
+                item(
+                    Command::SearchCatalog,
+                    Some(KeyChord {
+                        key: Key::K,
+                        ctrl: true,
+                        shift: true,
+                        alt: false,
+                    }),
+                ),
+                MenuEntry::Separator,
                 item(Command::UpdateCatalog, None),
                 item(Command::ReadCatalogAgain, None),
             ]
@@ -2928,15 +2949,27 @@ mod tests {
             assert_eq!(command.acts_in(), Where::Loupe, "{command:?}");
         }
         let crop_key = (Command::ShowCrop, KeyChord { shift: true, ..c });
+        let search_catalog_key = (
+            Command::SearchCatalog,
+            KeyChord {
+                ctrl: true,
+                ..shift_k
+            },
+        );
+        assert_eq!(key_of(search_catalog_key.0), Some(search_catalog_key.1));
+        assert_eq!(search_catalog_key.0.acts_in(), Where::Grid);
         for item in &items {
             if item
                 .key
                 .is_some_and(|chord| matches!(chord.key, Key::C | Key::K | Key::V | Key::L))
             {
                 assert!(
-                    compare_items.iter().chain(std::iter::once(&crop_key)).any(
-                        |(command, chord)| item.command == *command && item.key == Some(*chord)
-                    ),
+                    compare_items
+                        .iter()
+                        .chain([&crop_key, &search_catalog_key])
+                        .any(
+                            |(command, chord)| item.command == *command && item.key == Some(*chord)
+                        ),
                     "{:?} has a key of the compare",
                     item.command
                 );

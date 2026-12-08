@@ -693,6 +693,12 @@ only if it is seen in use.)
   seen in use.
 - *No XMP turn or XMP capture time before schema 3* (T475): images stored before schema 3 have
   neither in a catalog tab until the catalog reads them again. A task only if seen in use.
+- *A catalog tab does not follow outside changes* (T480, K-Q56): a change made outside RawStride
+  reaches a catalog tab only at F5 or a new search; a file deleted outside shows as unreadable
+  until then. Accepted by K-Q56.
+- *An old rating or turn after a quick new search* (T480, owner 2026-12-07): a rating or turn
+  written in a catalog tab can show its old value if the search is changed within the few seconds
+  before the catalog has stored the write. A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
