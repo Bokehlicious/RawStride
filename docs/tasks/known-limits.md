@@ -732,6 +732,12 @@ only if it is seen in use.)
 - *A picked value shows `(0)` while the counts are read* (T478's independent review): until the
   catalog's counts come, or after an error, a picked value is listed with the count 0, as in a
   folder tab before its reads. A task only if seen in use.
+- *"Showing … of … images" until the next answer* (T483, K-Q59): the listed and found counts stay
+  as the last query answer gave them; a refilter in the tab, a rating that takes an image out, a
+  move or delete, a failed query, and a new search still running ("Searching the catalog…" stands
+  beside the old count) do not change them. A task only if seen in use.
+- *The Rating sort past the cap* (T483): ratings changed in a capped catalog tab sorted by Rating
+  do not bring in the next hits past the 10,000 until F5. A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 

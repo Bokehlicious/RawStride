@@ -372,6 +372,10 @@ pub fn catalog_searching_text() -> &'static str {
     "Searching the catalog…"
 }
 
+pub fn catalog_search_capped_text(listed: u64, found: u64) -> String {
+    format!("Showing {listed} of {found} images")
+}
+
 pub fn catalog_search_not_connected_text(count: u64) -> String {
     if count == 1 {
         format!("{count} image not shown: its disk is not connected")
@@ -415,6 +419,15 @@ mod tests {
             letter: 'E',
             path: "Photos".into(),
         }
+    }
+
+    #[test]
+    fn capped_catalog_search_text_shows_both_counts_without_separators() {
+        assert_eq!(catalog_search_capped_text(2, 3), "Showing 2 of 3 images");
+        assert_eq!(
+            catalog_search_capped_text(10000, 48213),
+            "Showing 10000 of 48213 images"
+        );
     }
 
     #[test]

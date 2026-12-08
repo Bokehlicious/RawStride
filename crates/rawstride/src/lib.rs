@@ -96,7 +96,8 @@ pub use catalog_index::{
     CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads,
 };
 pub use catalog_query::{
-    CatalogAnswer, CatalogQueries, CatalogRequest, QueryAnswer, QueryRequest, run_query,
+    CATALOG_HIT_LIMIT, CatalogAnswer, CatalogQueries, CatalogRequest, QueryAnswer, QueryRequest,
+    run_query,
 };
 pub use catalog_scan::{ListedImage, Listing, Plan, is_fat, list_root, plan, stamp_file};
 pub use catalog_shell::{
@@ -112,11 +113,11 @@ pub use catalog_text::{
     catalog_index_notice_text, catalog_inside_text, catalog_listing_failed_text,
     catalog_missing_hits_text, catalog_no_folder_text, catalog_place_refusal_text,
     catalog_progress_text, catalog_reads_failed_text, catalog_replace_text,
-    catalog_root_not_found_text, catalog_search_error_text, catalog_search_failed_text,
-    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
-    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text,
-    catalog_start_new_result_text, catalog_state_text, catalog_status_text, catalog_tab_title_text,
-    catalog_text, catalog_unreadable_folders_text, catalog_unreadable_text,
+    catalog_root_not_found_text, catalog_search_capped_text, catalog_search_error_text,
+    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
+    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
+    catalog_searching_text, catalog_start_new_result_text, catalog_state_text, catalog_status_text,
+    catalog_tab_title_text, catalog_text, catalog_unreadable_folders_text, catalog_unreadable_text,
     catalog_write_error_text,
 };
 pub use catalog_volumes::{

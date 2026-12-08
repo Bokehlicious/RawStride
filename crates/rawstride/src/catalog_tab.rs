@@ -16,6 +16,9 @@ pub struct CatalogSearch {
     pub request: u64,
     pub answered: u64,
     pub error: Option<String>,
+    /// Hit counts from the last successful query.
+    pub listed: u64,
+    pub found: u64,
     pub not_connected: u64,
     pub missing: u64,
     pub labels: HashMap<PathBuf, String>,
@@ -45,6 +48,8 @@ pub struct CatalogFiles {
     pub paths: Vec<PathBuf>,
     pub values: HashMap<PathBuf, ImageValues>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
+    pub listed: u64,
+    pub found: u64,
     /// Hits whose disk lost its drive letter after the query.
     pub not_connected: u64,
 }

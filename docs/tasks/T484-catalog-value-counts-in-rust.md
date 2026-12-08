@@ -62,3 +62,4 @@
 |---|---|---|
 | 2026-12-08 | Blocked | Added; waits for T483 (both change `query.rs` and the measurement) |
 | 2026-12-08 | Blocked | Cold read: the index's entries hold `image_id` and use BINARY order, as Rust's; `text` is a key lookup, not a sort. Added: a remedy if the planner puts `images` first (`CROSS JOIN` or `NOT EXISTS`); per-spelling counting by image order; the doc comment of `value_counts` names unreadable images; the order test given example values; the existing test already covers a value twice in one image and Missing and unreadable images, so those cases were dropped from the new tests; the empty-list test uses a value-list field (the others return before the SQL) |
+| 2026-12-08 | Blocked | T483 done; now waits for T487 (the owner's choice: a faster query first; both change `query.rs`) |

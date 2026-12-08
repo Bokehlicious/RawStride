@@ -423,6 +423,11 @@ it runs off the window thread at start, the catalog unavailable and the status l
 until it is done. The migration is one transaction, so a program closed during it leaves schema 2
 and the next start migrates again. Tasks T485–T486.
 
+2026-12-08 (owner, after T483's measurement): with the cap a catalog tab over 250,000 hits took
+1.63 s (median; the query 1.61 s of it) and held 27 MB, the memory within its limit and the time
+still over 1 s. **The query is made faster** before the value lists: a limited query reads its
+hits' values by their ids rather than ordering all hits a second time. Task T487, before T484.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

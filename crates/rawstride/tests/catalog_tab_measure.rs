@@ -359,6 +359,7 @@ struct Run {
     files: f64,
     tab: f64,
     hits: usize,
+    total: u64,
     tabs: Tabs,
 }
 
@@ -377,6 +378,7 @@ fn run(
     );
     assert_eq!(hits.missing, 0, "no hit may be missing");
     let counts = (hits.not_connected, hits.missing);
+    let total = hits.total;
 
     let start = Instant::now();
     let files = catalog_files(hits.hits, letters);
@@ -400,7 +402,7 @@ fn run(
     assert_eq!(
         tabs.active().map(|tab| tab.files.len()),
         Some(hit_count),
-        "the catalog tab holds every hit"
+        "the catalog tab holds all listed hits"
     );
 
     Run {
@@ -408,6 +410,7 @@ fn run(
         files: files_seconds,
         tab: tab_seconds,
         hits: hit_count,
+        total,
         tabs,
     }
 }
@@ -456,7 +459,8 @@ fn catalog_tab_with_250000_hits() {
         sort: SortBy::Capture,
         descending: true,
         connected: &connected,
-        limit: None,
+        // ADR 0030 K-Q59 caps a catalog tab at 10,000 hits.
+        limit: Some(10_000),
     };
 
     let reader = Reader::open(&path).expect("open the catalog for the query");
@@ -471,16 +475,21 @@ fn catalog_tab_with_250000_hits() {
     for index in 0..5 {
         drop(held.take());
         let measured = run(&reader, &query, &letters, &meta_filter);
-        assert_eq!(measured.hits, IMAGE_COUNT as usize, "every image is a hit");
+        assert_eq!(
+            measured.hits, 10_000,
+            "only the first 10,000 hits are listed"
+        );
+        assert_eq!(measured.total, IMAGE_COUNT, "every image is a hit");
         let sum = measured.query + measured.files + measured.tab;
         println!(
             "Run {}: query {:.3} s, catalog_files {:.3} s, open_catalog {:.3} s, sum {sum:.3} s, \
-             {} hits",
+             {} hits listed, {} total",
             index + 1,
             measured.query,
             measured.files,
             measured.tab,
-            measured.hits
+            measured.hits,
+            measured.total
         );
         query_times[index] = measured.query;
         files_times[index] = measured.files;

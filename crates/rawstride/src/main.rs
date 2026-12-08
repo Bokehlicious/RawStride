@@ -87,6 +87,13 @@ use rawstride::{
     preview_only_marked, thumb_button_hover_text,
 };
 use rawstride::{
+    CATALOG_HIT_LIMIT, CatalogAnswer, CatalogQueries, CatalogRequest, CatalogSearch, QueryAnswer,
+    QueryRequest, catalog_files, catalog_missing_hits_text, catalog_search_capped_text,
+    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
+    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
+    catalog_search_updating_text, catalog_searching_text, sort_by,
+};
+use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
     MENUS, MenuEntry, MenuItem, Palette, ProfileTexts, RatingKey, STATUS_TEXT_SIZE, SettingsPage,
     SettingsText, ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme,
@@ -113,13 +120,6 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, SavedLibrary};
-use rawstride::{
-    CatalogAnswer, CatalogQueries, CatalogRequest, CatalogSearch, QueryAnswer, QueryRequest,
-    catalog_files, catalog_missing_hits_text, catalog_search_error_text,
-    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
-    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
-    catalog_searching_text, sort_by,
-};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -2084,6 +2084,7 @@ struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
     catalog: CatalogShell,
+    catalog_hit_limit: usize,
     catalog_queries: Result<CatalogQueries, CatalogError>,
     catalog_query_dirty: HashSet<u64>,
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
@@ -3941,6 +3942,7 @@ impl Loupe {
                         filter: tab.filter,
                         sort: sort_by(order.key),
                         descending: order.descending,
+                        limit: self.catalog_hit_limit,
                     },
                     order,
                 ));
@@ -4892,6 +4894,9 @@ impl Loupe {
         };
         if search.request != search.answered {
             parts.push(catalog_searching_text().to_owned());
+        }
+        if search.found > search.listed {
+            parts.push(catalog_search_capped_text(search.listed, search.found));
         }
         if search.not_connected > 0 {
             parts.push(catalog_search_not_connected_text(search.not_connected));
@@ -19723,6 +19728,7 @@ fn prepare_loupe(
         );
         let mut loupe = Loupe {
             catalog,
+            catalog_hit_limit: CATALOG_HIT_LIMIT,
             catalog_queries,
             catalog_query_dirty: HashSet::new(),
             catalog_query_queue: VecDeque::new(),
@@ -24979,6 +24985,48 @@ mod tests {
                             self.wait_for_reply();
                             self.press(egui::Key::Enter, egui::Modifiers::NONE);
                         }
+                    }
+
+                    #[test]
+                    fn catalog_search_shows_the_cap_until_reload_lists_all_hits() {
+                        let Some(mut search) = SearchWindow::new("catalog-hit-cap") else {
+                            return;
+                        };
+                        search.window.loupe.catalog_hit_limit = 2;
+                        search.open_hits("jpg");
+                        assert_eq!(
+                            search.tab().files,
+                            [search.paths[2].clone(), search.paths[0].clone()]
+                        );
+                        search.draw_frame(Vec::new());
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .next_status
+                                .line
+                                .contains("Showing 2 of 3 images")
+                        );
+
+                        search.window.loupe.catalog_hit_limit = 3;
+                        search.click_label("File");
+                        search.click_label("Reload Folder");
+                        search.draw_frame(Vec::new());
+                        let line = &search.window.loupe.next_status.line;
+                        assert!(line.contains("Searching the catalog…"));
+                        assert!(line.contains("Showing 2 of 3 images"));
+
+                        search.wait_for_reply();
+                        assert_eq!(
+                            search.tab().files,
+                            [
+                                search.paths[2].clone(),
+                                search.paths[0].clone(),
+                                search.paths[1].clone()
+                            ]
+                        );
+                        search.draw_frame(Vec::new());
+                        assert!(!search.window.loupe.next_status.line.contains("Showing"));
                     }
 
                     #[test]

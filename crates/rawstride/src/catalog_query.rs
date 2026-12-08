@@ -16,6 +16,9 @@ use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
 use crate::meta_filter::{Field, Filter as MetaFilter};
 
+/// Maximum number of hits listed in a catalog tab (ADR 0030 K-Q59).
+pub const CATALOG_HIT_LIMIT: usize = 10_000;
+
 #[derive(Debug)]
 pub struct QueryRequest {
     pub path: PathBuf,
@@ -25,6 +28,7 @@ pub struct QueryRequest {
     pub filter: Filter,
     pub sort: SortBy,
     pub descending: bool,
+    pub limit: usize,
 }
 
 #[derive(Debug)]
@@ -57,9 +61,12 @@ pub fn run_query(
         sort: request.sort,
         descending: request.descending,
         connected: &connected,
-        limit: None,
+        limit: Some(request.limit),
     })?;
-    let files = catalog_files(hits.hits, &letters);
+    let total = hits.total;
+    let mut files = catalog_files(hits.hits, &letters);
+    files.listed = files.paths.len() as u64;
+    files.found = total - files.not_connected;
     let not_connected = hits.not_connected + files.not_connected;
     Ok((files, not_connected, hits.missing))
 }
@@ -319,6 +326,7 @@ mod tests {
             filter: Filter::default(),
             sort: SortBy::Name,
             descending: false,
+            limit: CATALOG_HIT_LIMIT,
         }
     }
 
@@ -411,6 +419,30 @@ mod tests {
         );
         assert_eq!(not_connected, 2);
         assert_eq!(missing, 1);
+    }
+
+    #[test]
+    fn run_query_caps_connected_hits_but_keeps_their_total() {
+        let dir = TestDir::new();
+        let path = dir.catalog(vec![
+            image("online", "b.jpg"),
+            image("offline", "a.jpg"),
+            image("online", "c.jpg"),
+        ]);
+        let reader = Reader::open(&path).unwrap();
+        let mut request = request(path, 1, 1);
+        let drives = [drive('E', "online")];
+        let folder = folder_on_letter('E', "photos");
+
+        request.limit = 1;
+        let (files, not_connected, _) = run_query(&reader, &request, &drives).unwrap();
+        assert_eq!(files.paths, [folder.join("b.jpg")]);
+        assert_eq!((files.listed, files.found, not_connected), (1, 2, 1));
+
+        request.limit = 2;
+        let (files, not_connected, _) = run_query(&reader, &request, &drives).unwrap();
+        assert_eq!(files.paths, [folder.join("b.jpg"), folder.join("c.jpg")]);
+        assert_eq!((files.listed, files.found, not_connected), (2, 2, 1));
     }
 
     #[test]
