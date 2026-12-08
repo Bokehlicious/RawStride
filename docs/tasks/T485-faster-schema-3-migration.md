@@ -1,4 +1,4 @@
-# T485. Catalog: a faster schema 3 migration (ADR 0030 K5) — Blocked
+# T485. Catalog: a faster schema 3 migration (ADR 0030 K5) — Open
 
 - **Why:** ADR 0030 §5.5, decided by the owner 2026-12-08: T479 measured 59.4 s for
   `Writer::start` migrating a schema-2 catalog of 250,000 images to schema 3, the size of the
@@ -64,3 +64,4 @@
 | 2026-12-08 | Blocked | Cold read: the migration runs with SQLite's default cache (about 2 MB), not 32 MB, since `configure_writer` comes after `migrate_with`; corrected in Why. Changed: the index statement moves into `fill_values` with the same text (left in the version-3 SQL it would run before `after`); the cache set in `open_write` before `migrate_with`, no reset needed; the list order of `read_into` named, which stays for the single-image read; the test uses `create_schema_two`, compares the whole table and the index's `sql` (not `rootpage`), and the existing row and cache tests stay |
 | 2026-12-08 | Blocked | Chain review (T485–T486, one fresh agent, the owner's yes): T485 builds alone; the tests with a no-op `after` do not check the index, a failed fill returns before it, a new catalog still gets it, and the cache checks still see -32768. T486 uses nothing T485 adds. Changed: the larger cache's memory named, since after T486 it is used while the window works; the rest in T486's log |
 | 2026-12-08 | Blocked | T484 done; now waits for T488 (the owner's choice: the value lists first) |
+| 2026-12-08 | Open | T488 done; opened in its Done commit |

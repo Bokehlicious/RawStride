@@ -214,27 +214,48 @@ impl Reader {
     }
 }
 
-// The field index carries image_id from the primary key, so it supplies both orderings.
-// Keep image_values on the outside of the join to preserve that order without a sort.
+// Scan images in id order and read each image's values by primary key so both
+// tables are read nearly in sequence. Sort only the distinct values in Rust.
 pub(crate) const VALUE_COUNT_ROWS: &str = "SELECT iv.image_id, iv.normalized, iv.text
-     FROM image_values AS iv CROSS JOIN images AS i ON i.id = iv.image_id
-     WHERE iv.field = ?1 AND i.missing = 0 AND i.unreadable = 0
-     ORDER BY iv.normalized COLLATE BINARY, iv.image_id";
+     FROM images AS i CROSS JOIN image_values AS iv ON iv.image_id = i.id AND iv.field = ?1
+     WHERE i.missing = 0 AND i.unreadable = 0
+     ORDER BY i.id";
+
+#[derive(Default)]
+struct ValueCount {
+    last_image: Option<i64>,
+    image_count: u64,
+    spellings: HashMap<String, (i64, u64)>,
+}
+
+impl ValueCount {
+    fn record(&mut self, image_id: i64, text: &str) {
+        if self.last_image != Some(image_id) {
+            self.last_image = Some(image_id);
+            self.image_count += 1;
+        }
+        if let Some((last_image, count)) = self.spellings.get_mut(text) {
+            if *last_image != image_id {
+                *last_image = image_id;
+                *count += 1;
+            }
+        } else {
+            self.spellings.insert(text.to_owned(), (image_id, 1));
+        }
+    }
+}
 
 fn read_value_counts(connection: &Connection, name: &str) -> rusqlite::Result<Vec<(String, u64)>> {
     let mut statement = connection.prepare(VALUE_COUNT_ROWS)?;
     let mut rows = statement.query([name])?;
-    let mut counts = Vec::new();
-    let mut normalized = String::new();
-    let mut previous_image = None;
-    let mut image_count = 0;
-    let mut spellings = HashMap::<String, (i64, u64)>::new();
+    let mut values = HashMap::<String, ValueCount>::new();
     while let Some(row) = rows.next()? {
         let text_column = |column| {
-            row.get_ref(column)?.as_str().map_err(|error| {
+            let value = row.get_ref(column)?;
+            value.as_str().map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
                     column,
-                    rusqlite::types::Type::Text,
+                    value.data_type(),
                     Box::new(error),
                 )
             })
@@ -242,41 +263,30 @@ fn read_value_counts(connection: &Connection, name: &str) -> rusqlite::Result<Ve
         let image_id: i64 = row.get(0)?;
         let value = text_column(1)?;
         let text = text_column(2)?;
-        if value != normalized {
-            counts.extend(finish_value_count(&mut spellings, image_count));
-            normalized.clear();
-            normalized.push_str(value);
-            previous_image = None;
-            image_count = 0;
-        }
-        // Image ids never go backwards within a value, even across different spellings.
-        if previous_image != Some(image_id) {
-            previous_image = Some(image_id);
-            image_count += 1;
-        }
-        if let Some((last_image, count)) = spellings.get_mut(text) {
-            if *last_image != image_id {
-                *last_image = image_id;
-                *count += 1;
-            }
+        if let Some(count) = values.get_mut(value) {
+            count.record(image_id, text);
         } else {
-            spellings.insert(text.to_owned(), (image_id, 1));
+            let mut count = ValueCount::default();
+            count.record(image_id, text);
+            values.insert(value.to_owned(), count);
         }
     }
-    counts.extend(finish_value_count(&mut spellings, image_count));
-    Ok(counts)
+    let mut values: Vec<_> = values.into_iter().collect();
+    values.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(values
+        .into_iter()
+        .filter_map(|(_, count)| finish_value_count(count))
+        .collect())
 }
 
-fn finish_value_count(
-    spellings: &mut HashMap<String, (i64, u64)>,
-    image_count: u64,
-) -> Option<(String, u64)> {
-    spellings
-        .drain()
+fn finish_value_count(count: ValueCount) -> Option<(String, u64)> {
+    count
+        .spellings
+        .into_iter()
         .min_by(|(left, (_, left_count)), (right, (_, right_count))| {
             right_count.cmp(left_count).then_with(|| left.cmp(right))
         })
-        .map(|(spelling, _)| (spelling, image_count))
+        .map(|(spelling, _)| (spelling, count.image_count))
 }
 
 pub(crate) const VALUES_BY_ID: &str =

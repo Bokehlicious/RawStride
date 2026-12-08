@@ -1106,28 +1106,94 @@ fn value_counts_are_empty_when_images_have_no_values_for_the_field() {
 }
 
 #[test]
-fn value_counts_use_the_field_index_without_a_temporary_sort() {
+fn value_counts_sort_values_when_images_are_in_reverse_value_order() {
+    let directory = TestDir::new("value-counts-image-order");
+    let reader = directory.write(
+        [("a.raw", "zebra"), ("b.raw", "apple")]
+            .into_iter()
+            .map(|(name, keyword)| {
+                Change::Upsert(ImageRecord {
+                    keywords: vec![keyword.to_owned()],
+                    ..image(name)
+                })
+            })
+            .collect(),
+    );
+    assert_eq!(
+        reader.value_counts(Field::Keywords).unwrap(),
+        [("apple".to_owned(), 1), ("zebra".to_owned(), 1)]
+    );
+}
+
+#[test]
+fn value_counts_merge_separated_images_and_skip_missing_images() {
+    let directory = TestDir::new("value-counts-separated");
+    let with_keywords = |name, keywords: &[&str]| ImageRecord {
+        keywords: keywords.iter().map(|text| (*text).to_owned()).collect(),
+        ..image(name)
+    };
+    let missing = with_keywords("c.raw", &["hawk"]);
+    let reader = directory.write(vec![
+        Change::Upsert(with_keywords("a.raw", &["Hawk", "hawk"])),
+        Change::Upsert(with_keywords("b.raw", &["owl"])),
+        Change::Upsert(missing.clone()),
+        Change::Upsert(with_keywords("d.raw", &["Hawk"])),
+        Change::SetMissing {
+            volume_key: missing.volume_key,
+            folder: missing.folder,
+            file_name: missing.file_name,
+            missing: true,
+        },
+    ]);
+    assert_eq!(
+        reader.value_counts(Field::Keywords).unwrap(),
+        [("Hawk".to_owned(), 2), ("owl".to_owned(), 1)]
+    );
+}
+
+#[test]
+fn value_counts_read_images_in_id_order_without_a_temporary_sort() {
     let directory = TestDir::new("value-counts-plan");
-    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
-    let mut statement = reader
-        .connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {VALUE_COUNT_ROWS}"))
-        .unwrap();
-    let plan = statement
-        .query_map(["keywords"], |row| row.get::<_, String>(3))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    for line in &plan {
-        println!("{line}");
-    }
-    assert!(
-        plan.first()
-            .is_some_and(|line| line.contains("USING INDEX image_values_field")),
-        "{plan:?}"
+    let check_plan = |reader: Reader| {
+        let mut statement = reader
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {VALUE_COUNT_ROWS}"))
+            .unwrap();
+        let plan = statement
+            .query_map(["keywords"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(plan.first().map(String::as_str), Some("SCAN i"), "{plan:?}");
+        assert!(
+            plan.get(1).is_some_and(
+                |line| line.starts_with("SEARCH iv USING PRIMARY KEY (image_id=? AND field=?)")
+            ),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter().all(|line| !line.contains("USE TEMP B-TREE")),
+            "{plan:?}"
+        );
+    };
+    check_plan(directory.write(Vec::new()));
+    drop(
+        directory.write(
+            ["a.raw", "b.raw", "c.raw"]
+                .into_iter()
+                .map(|name| {
+                    Change::Upsert(ImageRecord {
+                        keywords: vec![name.to_owned()],
+                        camera: Some("Camera".to_owned()),
+                        ..image(name)
+                    })
+                })
+                .collect(),
+        ),
     );
-    assert!(
-        plan.iter().all(|line| !line.contains("USE TEMP B-TREE")),
-        "{plan:?}"
-    );
+    let path = directory.0.join("catalog.sqlite");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute_batch("ANALYZE").unwrap();
+    drop(connection);
+    check_plan(Reader::open(&path).unwrap());
 }

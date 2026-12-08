@@ -438,7 +438,8 @@ order, with no temporary table, brought the value lists to 14.0 s for Keywords a
 Camera (median, 250,000 images), still over the 1 s limit; the cost is a lookup per row in
 `images` and in `image_values` at scattered places. T484 is kept, and **reading the images in id
 order** with each image's values by their primary key is tried next, without a schema change.
-Task T488, before T485.
+Task T488, before T485. T488 measured 0.83 s for Keywords and 0.33 s for Camera (median), within
+the limit.
 
 ## 6. Steps
 

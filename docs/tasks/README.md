@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T488](T488-catalog-value-counts-in-image-order.md) | Catalog search: the value lists of "Filter…" read in image order | Open | Sonnet |
-| [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration | Blocked: waits for T488 | Opus |
+| [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration | Open | Opus |
 | [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start | Blocked: waits for T485 | Opus |
 
 ## Writing a task (owner and reviewer)
