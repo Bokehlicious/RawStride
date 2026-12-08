@@ -678,7 +678,7 @@ only if it is seen in use.)
   only if seen in use.
 - *Schema 3's migration on the window thread:* the migration runs when the catalog is turned on
   at start (`turn_on`, on the window thread), so the first start after the update holds the window
-  for the time T479 measures. Taken up at T479's measurement.
+  for the time T479 measures (59 s on 250,000 images). Taken up by T485–T486 (owner, 2026-12-08).
 - *Schema 3 refused by an older RawStride:* a catalog at schema 3 is refused by RawStride 0.10.0
   and before (`NewerSchema`). Accepted: versions move forward only.
 - *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces

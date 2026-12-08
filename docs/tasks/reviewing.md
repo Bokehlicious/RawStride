@@ -251,13 +251,6 @@ result.
 New ways of working are tried on one task or chain before they become a rule in `README.md` or
 §1–§11. Each says where it is tried and when it is judged; §3 lists them.
 
-- **The write chain's check question** (2026-12-01): before the owner approves a chain that writes
-  to the user's files, the reviewer answers in its first task, at the chain review: (1) which views,
-  caches and kept values must read the file again after the write, and which do; (2) what happens
-  to images of a tab not shown; (3) how much the write adds to a worker's queue, and its limit.
-  Tried on ADR 0032 H1 (T425–T430; all "unchanged", but H1 changed no behaviour); prolonged to ADR
-  0030 K5 (2026-12-07), answered in T481's log before T481 is Open. Judged when K5 is done: moves
-  to §7 if it found what only the review would have; otherwise struck.
 - **Issues for outside contributors** (2026-12-05, after pull requests #7, #8 and #11), tried on the
   reviews from now on. Judged after ten more such issues or on 2027-01-31, whichever is first: if
   contributors take them and they rarely need rewriting, they move to §9 and §11; otherwise struck.

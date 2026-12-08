@@ -16,14 +16,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
-- **Schema 3's migration time and the Keywords value list** (T479's measurement, 2026-12-08;
-  the cap of K-Q59 was decided the same day, T482–T483). With 250,000 made-up images, schema 3's
-  migration held the window 59 s at the first start (a warm file, so a lower bound), and the
-  Keywords value list of "Filter…" took 33 s (Camera 1.4 s), with a catalog search waiting behind
-  it. The owner judges whether either needs a task: the migration could show what is happening or
-  run off the window thread; the value list took 3–4 s with `temp_store = MEMORY` in T478's quick
-  test. The numbers and conditions are in [T479's log](done/T479-catalog-tab-measurement.md#log).
-
 - **The catalog's fallback encoding** (ADR 0030 K-Q29, owner, 2026-12-06, T461 review).
   The catalog uses Windows-1252 for legacy metadata that needs a fallback encoding. Decide how the
   catalog will use the encoding chosen in Settings and when existing index rows are read again

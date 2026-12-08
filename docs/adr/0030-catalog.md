@@ -415,6 +415,14 @@ when there are more (for example "Showing 10000 of 48213 images"); the tab model
 page-by-page fetch is not done. Marking, Apply to All Marked and the other commands reach only the
 images listed. Tasks T482–T483.
 
+2026-12-08 (owner, the same measurement): **the value lists of "Filter…" over the catalog** take at
+most 1 s on 250,000 images (T479 measured 33 s for Keywords and 1.4 s for Camera); counting in Rust
+rather than in SQL's temporary tables is the way tried first. Task T484. **Schema 3's migration**
+(59 s on 250,000 images, the size of the owner's archive, with the window held) is made faster, and
+it runs off the window thread at start, the catalog unavailable and the status line saying so
+until it is done. The migration is one transaction, so a program closed during it leaves schema 2
+and the next start migrates again. Tasks T485–T486.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

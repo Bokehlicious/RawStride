@@ -89,10 +89,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 |---|---|---|---|
 | [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found | Open | Opus |
 | [T483](T483-catalog-tab-hit-cap.md) | Catalog search: at most 10,000 hits in a catalog tab | Blocked: waits for T482 | Opus |
+| [T484](T484-catalog-value-counts-in-rust.md) | Catalog search: the value lists of "Filter…" within 1 s on 250,000 images | Blocked: waits for T483 | Opus |
+| [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration | Blocked: waits for T484 | Opus |
+| [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start | Blocked: waits for T485 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T484 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T487 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
