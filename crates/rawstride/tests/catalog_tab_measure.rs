@@ -551,9 +551,11 @@ fn catalog_tab_with_250000_hits() {
         None => println!("Catalog tab memory limit ({MEMORY_LIMIT} bytes): not measured"),
     }
     println!(
-        "Value counts Keywords median: {keywords_median:.3} s (no limit set; for the owner to judge)"
+        "Value counts Keywords median: {keywords_median:.3} s (limit 1.000 s): {}",
+        limit_status(keywords_median > 1.000)
     );
     println!(
-        "Value counts Camera median: {camera_median:.3} s (no limit set; for the owner to judge)"
+        "Value counts Camera median: {camera_median:.3} s (limit 1.000 s): {}",
+        limit_status(camera_median > 1.000)
     );
 }

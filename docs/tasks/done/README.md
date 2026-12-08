@@ -491,3 +491,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found (ADR 0030 K-Q59) |
 | [T483](T483-catalog-tab-hit-cap.md) | Catalog search: at most 10,000 hits in a catalog tab, and the status line's count (ADR 0030 K-Q59) |
 | [T487](T487-catalog-query-values-by-id.md) | Catalog search: a limited query reads its hits' values by id, not by sorting again (ADR 0030 K-Q59) |
+| [T484](T484-catalog-value-counts-in-rust.md) | Catalog search: the value lists of "Filter…" counted in Rust, 14.0 s and 1.05 s on 250,000 images (ADR 0030 K-Q60) |

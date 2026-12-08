@@ -7,7 +7,7 @@ use rawstride_core::{
 
 use crate::{
     Change, Hits, ImageRecord, LanguageField, Query, Reader, SortBy, Writer, image_values,
-    query::VALUES_BY_ID,
+    query::{VALUE_COUNT_ROWS, VALUES_BY_ID},
 };
 
 const VOLUME: &str = "test-volume";
@@ -1050,4 +1050,84 @@ fn value_counts_cover_the_whole_catalog_and_merge_spellings_per_image() {
     for field in [Field::Title, Field::FileType, Field::FileName, Field::Iso] {
         assert!(reader.value_counts(field).unwrap().is_empty(), "{field:?}");
     }
+}
+
+#[test]
+fn value_counts_choose_spellings_by_distinct_images_then_byte_order() {
+    let directory = TestDir::new("value-counts-spellings");
+    let reader = directory.write(vec![
+        Change::Upsert(ImageRecord {
+            keywords: ["HAWK", "Hawk", "owl"].map(String::from).to_vec(),
+            ..image("a.raw")
+        }),
+        Change::Upsert(ImageRecord {
+            keywords: ["hawk", "Hawk", "Owl"].map(String::from).to_vec(),
+            ..image("b.raw")
+        }),
+    ]);
+
+    assert_eq!(
+        reader.value_counts(Field::Keywords).unwrap(),
+        [("Hawk".to_owned(), 2), ("Owl".to_owned(), 2)]
+    );
+}
+
+#[test]
+fn value_counts_are_ordered_by_normalised_value() {
+    let directory = TestDir::new("value-counts-order");
+    let reader = directory.write(vec![Change::Upsert(ImageRecord {
+        keywords: ["Zebra", "älg", "b", "A"].map(String::from).to_vec(),
+        ..image("order.raw")
+    })]);
+
+    assert_eq!(
+        reader.value_counts(Field::Keywords).unwrap(),
+        ["A", "b", "Zebra", "älg"].map(|text| (text.to_owned(), 1))
+    );
+}
+
+#[test]
+fn value_counts_are_empty_for_an_empty_catalog() {
+    let directory = TestDir::new("value-counts-empty");
+    let reader = directory.write(Vec::new());
+
+    assert!(reader.value_counts(Field::Keywords).unwrap().is_empty());
+}
+
+#[test]
+fn value_counts_are_empty_when_images_have_no_values_for_the_field() {
+    let directory = TestDir::new("value-counts-no-keywords");
+    let reader = directory.write(vec![Change::Upsert(ImageRecord {
+        camera: Some("Camera".to_owned()),
+        ..image("no-keywords.raw")
+    })]);
+
+    assert!(reader.value_counts(Field::Keywords).unwrap().is_empty());
+}
+
+#[test]
+fn value_counts_use_the_field_index_without_a_temporary_sort() {
+    let directory = TestDir::new("value-counts-plan");
+    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
+    let mut statement = reader
+        .connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {VALUE_COUNT_ROWS}"))
+        .unwrap();
+    let plan = statement
+        .query_map(["keywords"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for line in &plan {
+        println!("{line}");
+    }
+    assert!(
+        plan.first()
+            .is_some_and(|line| line.contains("USING INDEX image_values_field")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().all(|line| !line.contains("USE TEMP B-TREE")),
+        "{plan:?}"
+    );
 }

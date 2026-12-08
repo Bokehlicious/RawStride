@@ -200,8 +200,9 @@ impl Reader {
     }
 
     /// Counts the images per value of a field with a value list over the whole catalog,
-    /// Missing images left out. Values that differ only in case are one entry, shown in the
-    /// spelling most images have (ties by byte order), in the order of the normalised value.
+    /// Missing and unreadable images left out. Values that differ only in case are one entry,
+    /// counted once per image and shown in the spelling most images have (ties by byte order),
+    /// in the order of the normalised value.
     pub fn value_counts(&self, field: Field) -> Result<Vec<(String, u64)>, CatalogError> {
         let Some((_, name)) = TEXT_FIELDS
             .iter()
@@ -213,31 +214,69 @@ impl Reader {
     }
 }
 
+// The field index carries image_id from the primary key, so it supplies both orderings.
+// Keep image_values on the outside of the join to preserve that order without a sort.
+pub(crate) const VALUE_COUNT_ROWS: &str = "SELECT iv.image_id, iv.normalized, iv.text
+     FROM image_values AS iv CROSS JOIN images AS i ON i.id = iv.image_id
+     WHERE iv.field = ?1 AND i.missing = 0 AND i.unreadable = 0
+     ORDER BY iv.normalized COLLATE BINARY, iv.image_id";
+
 fn read_value_counts(connection: &Connection, name: &str) -> rusqlite::Result<Vec<(String, u64)>> {
-    // The filter never matches an unreadable record's metadata, so its values are not counted.
-    let mut statement = connection.prepare(
-        "WITH v AS (
-             SELECT DISTINCT iv.image_id, iv.normalized, iv.text
-             FROM image_values AS iv JOIN images AS i ON i.id = iv.image_id
-             WHERE iv.field = ?1 AND i.missing = 0 AND i.unreadable = 0
-         ),
-         spellings AS (
-             SELECT normalized, text, COUNT(*) AS images FROM v GROUP BY normalized, text
-         ),
-         totals AS (
-             SELECT normalized, COUNT(DISTINCT image_id) AS images FROM v GROUP BY normalized
-         )
-         SELECT (SELECT s.text FROM spellings AS s WHERE s.normalized = t.normalized
-                 ORDER BY s.images DESC, s.text COLLATE BINARY LIMIT 1),
-                t.images
-         FROM totals AS t ORDER BY t.normalized COLLATE BINARY",
-    )?;
+    let mut statement = connection.prepare(VALUE_COUNT_ROWS)?;
     let mut rows = statement.query([name])?;
     let mut counts = Vec::new();
+    let mut normalized = String::new();
+    let mut previous_image = None;
+    let mut image_count = 0;
+    let mut spellings = HashMap::<String, (i64, u64)>::new();
     while let Some(row) = rows.next()? {
-        counts.push((row.get(0)?, read_count(row, 1)?));
+        let text_column = |column| {
+            row.get_ref(column)?.as_str().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    column,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        };
+        let image_id: i64 = row.get(0)?;
+        let value = text_column(1)?;
+        let text = text_column(2)?;
+        if value != normalized {
+            counts.extend(finish_value_count(&mut spellings, image_count));
+            normalized.clear();
+            normalized.push_str(value);
+            previous_image = None;
+            image_count = 0;
+        }
+        // Image ids never go backwards within a value, even across different spellings.
+        if previous_image != Some(image_id) {
+            previous_image = Some(image_id);
+            image_count += 1;
+        }
+        if let Some((last_image, count)) = spellings.get_mut(text) {
+            if *last_image != image_id {
+                *last_image = image_id;
+                *count += 1;
+            }
+        } else {
+            spellings.insert(text.to_owned(), (image_id, 1));
+        }
     }
+    counts.extend(finish_value_count(&mut spellings, image_count));
     Ok(counts)
+}
+
+fn finish_value_count(
+    spellings: &mut HashMap<String, (i64, u64)>,
+    image_count: u64,
+) -> Option<(String, u64)> {
+    spellings
+        .drain()
+        .min_by(|(left, (_, left_count)), (right, (_, right_count))| {
+            right_count.cmp(left_count).then_with(|| left.cmp(right))
+        })
+        .map(|(spelling, _)| (spelling, image_count))
 }
 
 pub(crate) const VALUES_BY_ID: &str =

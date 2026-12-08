@@ -433,6 +433,13 @@ accepted** (median sum 1.126 s, the query 1.103 s of it, down from 1.63 s), alth
 limit; the value lists of "Filter…" (T484) come first. The count and hits statements still read
 every hit; making them faster is a task only if seen in use.
 
+2026-12-08 (owner, after T484's measurement): counting in Rust from the rows in the field index's
+order, with no temporary table, brought the value lists to 14.0 s for Keywords and 1.05 s for
+Camera (median, 250,000 images), still over the 1 s limit; the cost is a lookup per row in
+`images` and in `image_values` at scattered places. T484 is kept, and **reading the images in id
+order** with each image's values by their primary key is tried next, without a schema change.
+Task T488, before T485.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
