@@ -1,10 +1,13 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, config::DbConfig};
+use rusqlite::{
+    Connection, OpenFlags, Row, Rows, Transaction, TransactionBehavior, config::DbConfig,
+    fallible_streaming_iterator::FallibleStreamingIterator,
+};
 
 use crate::{
-    CatalogError, check_version, from_sqlite,
-    reader::{IMAGE_SELECT, ImageLists, read_image},
+    CatalogError, LanguageField, check_version, from_sqlite,
+    reader::{IMAGE_SELECT, read_image},
     writer::{INSERT_VALUE, store_values},
 };
 
@@ -113,7 +116,6 @@ CREATE TABLE image_values (
   normalized TEXT NOT NULL,           -- rawstride_core::normalized_text(text)
   PRIMARY KEY (image_id, field, position)
 ) WITHOUT ROWID;
-CREATE INDEX image_values_field ON image_values(field, normalized);
 ",
 ];
 
@@ -129,6 +131,15 @@ pub(crate) fn path_under_root(root: &str) -> String {
 
 pub(crate) fn open_write(path: &Path) -> Result<Connection, CatalogError> {
     let mut connection = open_writer_connection(path)?;
+    {
+        // Setting the cache reads the schema. Hold a read-only probe through that read so
+        // SQLite cannot recover a hot rollback journal on the writer connection.
+        let mut reader = open_read_only(path)?;
+        let _probe = checked_probe(&mut reader, SCHEMA_VERSION)?;
+        connection
+            .pragma_update(None, "cache_size", -262_144)
+            .map_err(from_sqlite)?;
+    }
     migrate_with(&mut connection, MIGRATIONS, &fill_values)?;
     configure_writer(&connection)?;
     connection
@@ -141,17 +152,91 @@ fn fill_values(transaction: &Transaction<'_>, version: i64) -> Result<(), Catalo
     if version != 3 {
         return Ok(());
     }
+    backfill_values(transaction)?;
+    transaction
+        .execute_batch("CREATE INDEX image_values_field ON image_values(field, normalized);")
+        .map_err(from_sqlite)
+}
 
+fn backfill_values(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     let mut images = transaction
         .prepare(&format!("{IMAGE_SELECT} ORDER BY i.id"))
         .map_err(from_sqlite)?;
     let rows = images.query_map([], read_image).map_err(from_sqlite)?;
-    let mut lists = ImageLists::prepare(transaction).map_err(from_sqlite)?;
+    let mut keywords = transaction
+        .prepare(
+            "SELECT ik.image_id, k.text FROM image_keywords AS ik
+             JOIN keywords AS k ON k.id = ik.keyword_id
+             ORDER BY ik.image_id, k.text COLLATE BINARY",
+        )
+        .map_err(from_sqlite)?;
+    let mut texts = transaction
+        .prepare(
+            "SELECT image_id, field = 'creator', text FROM image_texts
+             WHERE field IN ('person_shown', 'creator')
+             ORDER BY image_id, field, position",
+        )
+        .map_err(from_sqlite)?;
+    let mut languages = transaction
+        .prepare(
+            "SELECT image_id, CASE field WHEN ?1 THEN 0 WHEN ?2 THEN 1 ELSE 2 END AS field_order,
+                    text FROM image_languages WHERE field IN (?1, ?2, ?3)
+             ORDER BY image_id, field_order, position",
+        )
+        .map_err(from_sqlite)?;
+    let mut keywords = keywords.query([]).map_err(from_sqlite)?;
+    let mut texts = texts.query([]).map_err(from_sqlite)?;
+    let mut languages = languages
+        .query(LanguageField::ALL.map(LanguageField::as_str))
+        .map_err(from_sqlite)?;
+    for list in [&mut keywords, &mut texts, &mut languages] {
+        list.advance().map_err(from_sqlite)?;
+    }
+
     let mut insert = transaction.prepare(INSERT_VALUE).map_err(from_sqlite)?;
     for row in rows {
         let (id, mut record) = row.map_err(from_sqlite)?;
-        lists.read_into(id, &mut record).map_err(from_sqlite)?;
+        visit_list_rows(&mut keywords, id, |row| {
+            record.keywords.push(row.get(1)?);
+            Ok(())
+        })?;
+        visit_list_rows(&mut texts, id, |row| {
+            let values = if row.get(1)? {
+                &mut record.creators
+            } else {
+                &mut record.person_shown
+            };
+            values.push(row.get(2)?);
+            Ok(())
+        })?;
+        visit_list_rows(&mut languages, id, |row| {
+            let field_order: u8 = row.get(1)?;
+            let field = LanguageField::ALL
+                .get(usize::from(field_order))
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            record.other_languages.push((*field, row.get(2)?));
+            Ok(())
+        })?;
         store_values(&mut insert, id, &record)?;
+    }
+    Ok(())
+}
+
+// Each cursor stays on its first row for a later image until the image scan catches up.
+fn visit_list_rows(
+    rows: &mut Rows<'_>,
+    image_id: i64,
+    mut visit: impl FnMut(&Row<'_>) -> rusqlite::Result<()>,
+) -> Result<(), CatalogError> {
+    while let Some(row) = rows.get() {
+        let list_image_id: i64 = row.get(0).map_err(from_sqlite)?;
+        if list_image_id > image_id {
+            break;
+        }
+        if list_image_id == image_id {
+            visit(row).map_err(from_sqlite)?;
+        }
+        rows.advance().map_err(from_sqlite)?;
     }
     Ok(())
 }

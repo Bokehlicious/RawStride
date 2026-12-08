@@ -1,4 +1,4 @@
-# T486. Catalog: opened off the window thread at start, so a migration does not hold the window (ADR 0030 K5) — Blocked
+# T486. Catalog: opened off the window thread at start, so a migration does not hold the window (ADR 0030 K5) — Open
 
 - **Why:** ADR 0030 §5.5, decided by the owner 2026-12-08: schema 3's migration runs in
   `CatalogShell::turn_on` on the window thread (the window's constructor in `main.rs` calls it
@@ -104,3 +104,4 @@
 | 2026-12-08 | Blocked | Added; waits for T485 |
 | 2026-12-08 | Blocked | Cold read: `Writer` and `Reader` are `Send`; `read_roots` and `catalog_state_text` match every state; no test builds the window with the catalog on, so nothing races with `begin_turn_on`. Changed: `read_roots` gives `Closed` while `Opening`; the Settings catalog page shows the opening text, is not editable and is loaded again after (turning off would wait for the thread); the status part is shown with no tab open and in every tab, not only in catalog tabs; the catalog tab's and value lists' texts dropped (no catalog tab can exist while `Opening`); the follow-up runs in `poll_catalog` and the repaint beside `catalog_needs_poll`; `LoupeStartup` gets the catalog path so the window test never touches the real catalog; writes during `Opening` are found by the change check started after it |
 | 2026-12-08 | Blocked | Chain review (T485–T486, one fresh agent, the owner's yes; in T485's log): T486 needs nothing T485 adds; nothing else in the process opens the file while `Opening`; a failed migration's identity crosses the thread (`Send`). Changed: a thread that cannot start or ends without a result gives `Failed(Thread)`; the Settings page reloads with `refresh_catalog_page` too; the migration measurement's line no longer says the window is held (`measure.rs` added, one line); a second process's older-schema text and a folder move while opening named as known |
+| 2026-12-08 | Open | T485 done; opened in its Done commit |

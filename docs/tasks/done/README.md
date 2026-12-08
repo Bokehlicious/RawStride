@@ -493,3 +493,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T487](T487-catalog-query-values-by-id.md) | Catalog search: a limited query reads its hits' values by id, not by sorting again (ADR 0030 K-Q59) |
 | [T484](T484-catalog-value-counts-in-rust.md) | Catalog search: the value lists of "Filter…" counted in Rust, 14.0 s and 1.05 s on 250,000 images (ADR 0030 K-Q60) |
 | [T488](T488-catalog-value-counts-in-image-order.md) | Catalog search: the value lists of "Filter…" read in image order, 0.83 s and 0.33 s on 250,000 images (ADR 0030 K-Q60) |
+| [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration, 25.8 s on 250,000 images (ADR 0030 K5) |

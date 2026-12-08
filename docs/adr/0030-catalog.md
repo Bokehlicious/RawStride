@@ -441,6 +441,10 @@ order** with each image's values by their primary key is tried next, without a s
 Task T488, before T485. T488 measured 0.83 s for Keywords and 0.33 s for Camera (median), within
 the limit.
 
+2026-12-08 (owner, after T485's measurement): **schema 3's migration in 25.8 s** on 250,000 images
+(from 59.4 s; the index built after the rows, a 256 MB cache during the migration only, the lists
+read in three statements) is accepted; T486 moves it off the window thread.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

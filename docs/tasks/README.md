@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration | Open | Opus |
-| [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start | Blocked: waits for T485 | Opus |
+| [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

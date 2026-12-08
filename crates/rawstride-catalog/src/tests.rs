@@ -846,6 +846,110 @@ fn schema_two_migration_fills_the_same_values_as_upsert() {
 }
 
 #[test]
+fn schema_two_migration_matches_fresh_values_and_index() {
+    let directory = TestDir::new("schema-two-values-and-index");
+    let path = directory.catalog();
+    let connection = Connection::open(&path).unwrap();
+    create_schema_two(&connection);
+    connection
+        .execute_batch(
+            "INSERT INTO volumes (id, volume_key) VALUES (10, 'test-volume');
+             INSERT INTO folders (id, volume_id, path) VALUES (20, 10, 'photos');
+             INSERT INTO images (id, folder_id, file_name, size, mtime, title)
+             VALUES (3, 20, 'third.raw', 12345, 1700000000000000000, NULL),
+                    (2, 20, 'empty.raw', 12345, 1700000000000000000, NULL),
+                    (1, 20, 'first.raw', 12345, 1700000000000000000, 'Main');
+             INSERT INTO keywords (id, text) VALUES (1, 'Älg'), (2, 'zulu'), (3, 'Alfa');
+             INSERT INTO image_keywords (image_id, keyword_id)
+             VALUES (3, 1), (1, 1), (3, 2), (1, 3), (1, 2);
+             INSERT INTO image_texts (image_id, field, position, text)
+             VALUES (3, 'creator', 1, 'Ada'), (1, 'person_shown', 1, 'Bo'),
+                    (3, 'person_shown', 0, 'Di'), (1, 'creator', 0, 'Eli'),
+                    (3, 'creator', 0, 'Fran'), (1, 'person_shown', 0, 'Gail');
+             INSERT INTO image_languages (image_id, field, position, text)
+             VALUES (3, 'description', 1, 'Beskrivning'), (1, 'title', 1, 'Titel'),
+                    (3, 'title', 0, 'Rubrique'), (1, 'copyright_notice', 0, 'Droits'),
+                    (3, 'description', 0, 'Légende'), (1, 'title', 0, 'Rubrik'),
+                    (1, 'description', 0, 'Description');",
+        )
+        .unwrap();
+    drop(connection);
+
+    let first = ImageRecord {
+        title: Some("Main".into()),
+        keywords: vec!["Alfa".into(), "zulu".into(), "Älg".into()],
+        person_shown: vec!["Gail".into(), "Bo".into()],
+        creators: vec!["Eli".into()],
+        other_languages: vec![
+            (LanguageField::Title, "Rubrik".into()),
+            (LanguageField::Title, "Titel".into()),
+            (LanguageField::Description, "Description".into()),
+            (LanguageField::CopyrightNotice, "Droits".into()),
+        ],
+        ..image_record("first.raw")
+    };
+    let third = ImageRecord {
+        keywords: vec!["zulu".into(), "Älg".into()],
+        person_shown: vec!["Di".into()],
+        creators: vec!["Fran".into(), "Ada".into()],
+        other_languages: vec![
+            (LanguageField::Title, "Rubrique".into()),
+            (LanguageField::Description, "Légende".into()),
+            (LanguageField::Description, "Beskrivning".into()),
+        ],
+        ..image_record("third.raw")
+    };
+    let migrated = open_write(&path).unwrap();
+    let fresh_path = directory.0.join("fresh.sqlite");
+    let writer = Writer::start(&fresh_path).unwrap();
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(first),
+            Change::Upsert(image_record("empty.raw")),
+            Change::Upsert(third),
+        ],
+    )
+    .unwrap();
+    writer.close().unwrap();
+    let fresh = open_read(&fresh_path).unwrap();
+
+    let all_values = |connection: &Connection| -> Vec<[Value; 5]> {
+        connection
+            .prepare(
+                "SELECT image_id, field, position, text, normalized FROM image_values
+                 ORDER BY image_id, field, position",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok([
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ])
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(all_values(&migrated), all_values(&fresh));
+
+    let value_index = |connection: &Connection| -> [String; 4] {
+        connection
+            .query_row(
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema
+                 WHERE name = 'image_values_field'",
+                [],
+                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+            )
+            .unwrap()
+    };
+    assert_eq!(value_index(&migrated), value_index(&fresh));
+}
+
+#[test]
 fn failed_schema_three_fill_rolls_back() {
     let directory = TestDir::new("schema-three-fill-failure");
     let mut connection = Connection::open(directory.catalog()).unwrap();
