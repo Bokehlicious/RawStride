@@ -407,6 +407,14 @@ editor files would be read per folder on the window thread); a rating or turn th
 value when the search changes within the seconds before the catalog has stored the write is a
 known limit. Tasks T471–T481.
 
+2026-12-08 (owner, after T479's measurement): **K-Q59 decided: a cap of 10,000 hits.** With
+250,000 made-up images, all hits, the query and building the tab took 6.2 s and the tab held about
+675 MB, over both limits. A catalog search now lists at most the first 10,000 hits in the chosen
+sort order, with the values of only those, and the status line says how many were found in all
+when there are more (for example "Showing 10000 of 48213 images"); the tab model stays. §3.2's
+page-by-page fetch is not done. Marking, Apply to All Marked and the other commands reach only the
+images listed. Tasks T482–T483.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
