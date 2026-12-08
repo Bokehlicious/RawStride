@@ -31,6 +31,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A catalog tab works like a folder tab for ratings, labels, metadata, Move to Picked, the reject
   move, Undo Move and Delete; a batch of marked images may span several folders, and moved or
   deleted images leave the tab's list at once.
+- In a catalog tab, the "is one of" lists of Filter… count each value over the whole catalog, so
+  spelling variants stand out; in every tab, a list of more than 30 values gets a box that
+  narrows it.
 
 ### Changed
 

@@ -321,6 +321,8 @@ Every other property already uses IPTC's English name in both languages.
 | – | catalog tab, Catalog | a tab showing images from a catalog search. Its title is "Catalog" or "Catalog: {search text}" (ADR 0030 K-Q53, T475). |
 | – | Catalog (menu) | the menu between View and Help, with Search the Catalog, Update Catalog and Read Every Image Again… (ADR 0030 §5.3, T464 and §5.5, T480). |
 | – | Search the Catalog | opens a catalog tab with the active tab's applied search text, ready to search the catalog (ADR 0030 K-Q52, T480). |
+| – | Reading the values…, The values could not be read: {error}, No values in the catalog. | the texts of an "is one of" value list in a catalog tab's filter window, which counts over the whole catalog, Missing images left out: while the counts are read, when they could not be read, and when the catalog has none (ADR 0030 K-Q60, T478). |
+| – | Narrow the list, No values match. | the hint of the box above a value list of more than 30 entries, in both kinds of tab, and the text under the picked entries when the box's text matches no other value (ADR 0030 §3.6, T478). |
 | – | Update Catalog | the command that checks the catalog folders for new, changed and missing images (ADR 0030 §5.3, T464). |
 | – | Read Every Image Again… | the command that asks to read all images in the catalog folders again (ADR 0030 §5.3, T464). |
 | – | Read Again | the button that confirms reading every image in the catalog folders again (ADR 0030 §5.3, T464). |

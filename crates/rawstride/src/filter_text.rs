@@ -150,6 +150,10 @@ pub enum FilterText {
     Cancel,
     NoConditions,
     NoValues,
+    NoCatalogValues,
+    ReadingValues,
+    NarrowHint,
+    NoMatches,
 }
 
 /// The English text for a fixed filter window label.
@@ -163,8 +167,17 @@ pub fn filter_text(text: FilterText) -> String {
         FilterText::Cancel => "Cancel",
         FilterText::NoConditions => "No conditions: every image is shown.",
         FilterText::NoValues => "No values in the folder",
+        FilterText::NoCatalogValues => "No values in the catalog.",
+        FilterText::ReadingValues => "Reading the values…",
+        FilterText::NarrowHint => "Narrow the list",
+        FilterText::NoMatches => "No values match.",
     }
     .to_owned()
+}
+
+/// The catalog's value list could not be read.
+pub fn values_error_text(error: &str) -> String {
+    format!("The values could not be read: {error}")
 }
 
 #[cfg(test)]
@@ -294,8 +307,16 @@ mod tests {
             (Cancel, "Cancel"),
             (NoConditions, "No conditions: every image is shown."),
             (NoValues, "No values in the folder"),
+            (NoCatalogValues, "No values in the catalog."),
+            (ReadingValues, "Reading the values…"),
+            (NarrowHint, "Narrow the list"),
+            (NoMatches, "No values match."),
         ] {
             assert_eq!(filter_text(text), label);
         }
+        assert_eq!(
+            values_error_text("disk I/O error"),
+            "The values could not be read: disk I/O error"
+        );
     }
 }

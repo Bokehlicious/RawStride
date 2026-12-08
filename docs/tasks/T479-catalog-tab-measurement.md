@@ -1,4 +1,4 @@
-# T479. Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) — Blocked
+# T479. Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) — Open
 
 - **Why:** ADR 0030 K-Q59 (decided by the owner 2026-12-07, §5.5): K5 keeps every hit's path and
   values in memory (the tab model) instead of §3.2's page-by-page fetch. Measured on about 250,000
@@ -44,7 +44,14 @@
      `CatalogFiles` and the counts (it builds the tab's `CatalogSearch`, its `known` values and
      its folder labels itself, so they are timed here). Printed per run
      and as the median (`sorted[2]`) and the longest: each part and their sum, and the hits
-     (asserted 250,000, with `not_connected` and `missing` asserted 0).
+     (asserted 250,000, with `not_connected` and `missing` asserted 0). After point 4's second
+     memory value, with the same `Reader`: `Reader::value_counts` (T478) for `Field::Keywords`
+     and for `Field::Camera`, one run not counted, then 5 runs each, printed per run and as the
+     median and the longest, with the number of entries (each asserted above 0). The value lists
+     of "Filter…" in a catalog tab wait for this, and a catalog search waits behind it on the
+     same thread (T478's review: about 31 s for Keywords on 250,000 synthetic images in a quick
+     test outside RawStride, nearly all in SQLite's temporary B-trees on disk, 3–4 s with
+     `temp_store = MEMORY`).
   4. **The memory** (same test, Windows only; elsewhere a line `memory: not measured on this
      platform`): the process's working set (`K32GetProcessMemoryInfo` from `kernel32`, its
      `WorkingSetSize`, with `GetCurrentProcess` and a hand-written `PROCESS_MEMORY_COUNTERS`
@@ -59,7 +66,8 @@
      difference of point 4 with `> 300 * 1024 * 1024` bytes; and, for the owner's information
      only, the migration time of point 2, printed as how long the window is held at the first
      start after the update (the migration runs in `turn_on` on the window thread; no limit was
-     set; the owner judges it). No tolerance.
+     set; the owner judges it), and the median times of point 3's value counts (no limit was
+     set; the owner judges them). No tolerance.
      No time or size is asserted.
   6. **`tools/check.ps1`:** add both test names to `$skippedIgnoredTests`, after
      `'catalog_size_and_search_time_with_250000_images'`. Nothing else in the file.
@@ -87,3 +95,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T478 (it measures T474's query and T475's tab; it can run right after T475 if the owner wants the numbers before the window work) |
 | 2026-12-07 | Blocked | Cold read: drawing the orientation last would still shift every later image's draws, so it comes from a second generator with its own seed; the all-hits filter, the `CatalogSearch` built and timed, and the memory baseline (after the reader is open and the uncounted run dropped) named; `GetCurrentProcess` and `PROCESS_MEMORY_COUNTERS` declared by hand; the counts asserted 0. `DROP COLUMN` of a column with its own CHECK is allowed by SQLite; no `Cargo.toml` change needed |
+| 2026-12-08 | Open | T478 done. Added by the reviewer at T478's Done: point 3 also times `Reader::value_counts` for Keywords and Camera, and point 5 prints their medians for the owner (no limit), after T478's review measured about 31 s for Keywords on 250,000 synthetic images, mostly in SQLite's temporary B-trees on disk |

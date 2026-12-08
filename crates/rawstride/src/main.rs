@@ -27,10 +27,10 @@ use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, ove
 use rawstride::file_stamp;
 use rawstride::filter_text::{
     BetweenPart, FilterText, between_parts, condition_text, field_label, filter_button_text,
-    filter_text, group_label, missing_text, value_count_text, value_hint,
+    filter_text, group_label, missing_text, value_count_text, value_hint, values_error_text,
 };
 use rawstride::filter_values::SearchCounts;
-use rawstride::filter_window::{DraftRow, FilterDraft, list_entries};
+use rawstride::filter_window::{DraftRow, FilterDraft, NARROW_ABOVE, list_entries, narrow_entries};
 use rawstride::focus::FocusCache;
 use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{
@@ -114,10 +114,11 @@ use rawstride::{
 };
 use rawstride::{CaptureTime, SavedLibrary};
 use rawstride::{
-    CatalogQueries, CatalogSearch, QueryAnswer, QueryRequest, catalog_files,
-    catalog_missing_hits_text, catalog_search_error_text, catalog_search_failed_text,
-    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
-    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text, sort_by,
+    CatalogAnswer, CatalogQueries, CatalogRequest, CatalogSearch, QueryAnswer, QueryRequest,
+    catalog_files, catalog_missing_hits_text, catalog_search_error_text,
+    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
+    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
+    catalog_searching_text, sort_by,
 };
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
@@ -276,6 +277,8 @@ const DELETE_WINDOW_WIDTH: f32 = 420.0;
 const OPEN_WINDOW_WIDTH: f32 = 420.0;
 /// How often a frame is asked for while capture times are being read for the sort (T138).
 const CAPTURE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often a frame is asked for while the catalog's value counts are awaited (T478).
+const CATALOG_VALUES_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long an import with "Eject" waits for the watches on the card's drive to end before it
 /// starts anyway (ADR 0026 §3.2, T248); the window is blocked meanwhile, once per import.
 const EJECT_WATCH_WAIT: Duration = Duration::from_secs(2);
@@ -2055,6 +2058,28 @@ impl DiskUse {
     }
 }
 
+/// One field's value list over the whole catalog (T478).
+#[derive(Debug, Clone, PartialEq)]
+enum CatalogValueList {
+    /// Asked for with this request number; the answer has not come.
+    Asked(u64),
+    /// The values in the spelling shown, and their image counts.
+    Counts(Vec<(String, usize)>),
+    /// The text of the error the request answered with.
+    Error(String),
+}
+
+/// Where the filter window's value lists come from (T478).
+#[derive(Clone, Copy)]
+enum ValueLists<'a> {
+    /// A folder tab: counted from what the tab has read.
+    Folder,
+    /// A catalog tab while the catalog is not open.
+    CatalogOff,
+    /// A catalog tab: the whole catalog's counts.
+    Catalog(&'a HashMap<FilterField, CatalogValueList>),
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
@@ -2064,6 +2089,12 @@ struct Loupe {
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
     catalog_query_running: Option<(u64, u64, SortOrder)>,
     catalog_query_deferred: HashMap<u64, (QueryAnswer, SortOrder)>,
+    /// The whole catalog's value lists for the filter window of a catalog tab (ADR 0030 K-Q60,
+    /// T478), per field; a field not here has not been asked for. Emptied by a query answer, F5
+    /// and the catalog turned off or on.
+    catalog_value_lists: HashMap<FilterField, CatalogValueList>,
+    /// The number of the last value-count request; only its answer is kept.
+    catalog_value_number: u64,
     catalog_search_error: Option<String>,
     catalog_index_write_error: Option<CatalogError>,
     catalog_places: Option<CatalogPlaces>,
@@ -3533,6 +3564,7 @@ impl Loupe {
                 .unwrap_or(0);
             let date = local_date_text(seconds, local_offset_seconds(seconds));
             self.catalog_places = None;
+            self.catalog_value_lists.clear();
             let result = self.catalog.start_new(&date);
             self.load_catalog_draft(enabled);
             self.refresh_catalog_page();
@@ -3544,6 +3576,7 @@ impl Loupe {
         self.catalog_places = None;
         let was_open = self.catalog.state() == &CatalogState::Open;
         if draft.enabled && !was_open {
+            self.catalog_value_lists.clear();
             self.catalog.turn_on();
             if let Some(text) = catalog_state_text(self.catalog.state()) {
                 self.tasks.add_error(&text, ClockTime::now());
@@ -3597,6 +3630,7 @@ impl Loupe {
             }
         }
         if was_enabled && !draft.enabled {
+            self.catalog_value_lists.clear();
             self.catalog_index.stop();
             for error in self.catalog.turn_off() {
                 self.tasks
@@ -3934,7 +3968,7 @@ impl Loupe {
             match &self.catalog_queries {
                 Ok(queries) => {
                     self.catalog_query_running = Some((request.tab, request.number, order));
-                    queries.send(request);
+                    queries.send(CatalogRequest::Query(request));
                 }
                 Err(error) => {
                     let answer = QueryAnswer {
@@ -3976,18 +4010,102 @@ impl Loupe {
                 }
             }
         }
-        if let Some(answer) = self
+        while let Some(answer) = self
             .catalog_queries
             .as_ref()
             .ok()
             .and_then(CatalogQueries::try_recv)
-            && let Some((_, _, order)) = self.catalog_query_running.take()
         {
-            self.apply_catalog_answer(answer, order);
+            match answer {
+                CatalogAnswer::Query(answer) => {
+                    if let Some((_, _, order)) = self.catalog_query_running.take() {
+                        self.apply_catalog_answer(answer, order);
+                    }
+                }
+                CatalogAnswer::ValueCounts {
+                    field,
+                    number,
+                    result,
+                } => {
+                    self.record_catalog_values(field, number, result);
+                }
+            }
+        }
+    }
+
+    /// Keeps a field's catalog value counts only if the answer is to the request last asked
+    /// for: an older request's answer comes from before the counts were emptied.
+    fn record_catalog_values(
+        &mut self,
+        field: FilterField,
+        number: u64,
+        result: Result<Vec<(String, u64)>, CatalogError>,
+    ) {
+        if self.catalog_value_lists.get(&field) != Some(&CatalogValueList::Asked(number)) {
+            return;
+        }
+        let list = match result {
+            Ok(counts) => CatalogValueList::Counts(
+                counts
+                    .into_iter()
+                    .map(|(value, count)| (value, usize::try_from(count).unwrap_or(usize::MAX)))
+                    .collect(),
+            ),
+            Err(error) => CatalogValueList::Error(values_error_text(&error.to_string())),
+        };
+        self.catalog_value_lists.insert(field, list);
+    }
+
+    /// Asks for the whole catalog's counts of each value list the active catalog tab's draft
+    /// shows and that has none yet: one request per field.
+    fn ask_catalog_values(&mut self, ctx: &egui::Context) {
+        let Some(window) = &self.filter_window else {
+            return;
+        };
+        if self.tabs.active().is_none_or(|tab| tab.catalog.is_none()) {
+            return;
+        }
+        let Some(path) = self
+            .catalog
+            .path()
+            .filter(|_| self.catalog.state() == &CatalogState::Open)
+        else {
+            return;
+        };
+        for row in window.draft.rows() {
+            let field = row.field();
+            if row.kind() != ConditionKind::OneOf
+                || !field.has_value_list()
+                || self.catalog_value_lists.contains_key(&field)
+            {
+                continue;
+            }
+            let list = match &self.catalog_queries {
+                Ok(queries) => {
+                    self.catalog_value_number = self.catalog_value_number.wrapping_add(1);
+                    let number = self.catalog_value_number;
+                    queries.send(CatalogRequest::ValueCounts {
+                        field,
+                        path: path.to_owned(),
+                        number,
+                    });
+                    CatalogValueList::Asked(number)
+                }
+                Err(error) => CatalogValueList::Error(values_error_text(&error.to_string())),
+            };
+            self.catalog_value_lists.insert(field, list);
+        }
+        if self
+            .catalog_value_lists
+            .values()
+            .any(|list| matches!(list, CatalogValueList::Asked(_)))
+        {
+            ctx.request_repaint_after(CATALOG_VALUES_POLL_INTERVAL);
         }
     }
 
     fn apply_catalog_answer(&mut self, answer: QueryAnswer, order: SortOrder) {
+        self.catalog_value_lists.clear();
         let Some(index) = self.catalog_request_tab(answer.tab, answer.number) else {
             return;
         };
@@ -8542,15 +8660,25 @@ impl Loupe {
     /// Clear, OK (only while every row is complete) and Cancel. Escape, the close button and a
     /// change of the active tab are Cancel.
     fn draw_filter_window(&mut self, ctx: &egui::Context) {
-        let Some(mut window) = self.filter_window.take() else {
+        let Some(window) = self.filter_window.take() else {
             return;
         };
         if !filter_window_tab_matches(&window, &self.tabs) || window.escape {
             self.close_filter_window(ctx);
             return;
         }
+        self.filter_window = Some(window);
+        self.ask_catalog_values(ctx);
+        let Some(mut window) = self.filter_window.take() else {
+            return;
+        };
         let Some(tab) = self.tabs.active() else {
             return;
+        };
+        let lists = match &tab.catalog {
+            None => ValueLists::Folder,
+            Some(_) if self.catalog.state() != &CatalogState::Open => ValueLists::CatalogOff,
+            Some(_) => ValueLists::Catalog(&self.catalog_value_lists),
         };
         let list_groups = window.draft.list_groups();
         let screen = ctx.content_rect();
@@ -8590,7 +8718,7 @@ impl Loupe {
                         }
                         for (index, row) in window.draft.rows_mut().iter_mut().enumerate() {
                             ui.push_id(index, |ui| {
-                                if draw_filter_row(ui, row, tab) {
+                                if draw_filter_row(ui, row, tab, lists) {
                                     remove = Some(index);
                                 }
                             });
@@ -8625,7 +8753,13 @@ impl Loupe {
             }
             self.close_filter_window(ctx);
         } else {
-            if window.draft.list_groups() != list_groups {
+            let unasked = matches!(lists, ValueLists::Catalog(_))
+                && window.draft.rows().iter().any(|row| {
+                    row.kind() == ConditionKind::OneOf
+                        && row.field().has_value_list()
+                        && !self.catalog_value_lists.contains_key(&row.field())
+                });
+            if window.draft.list_groups() != list_groups || unasked {
                 ctx.request_repaint();
             }
             self.filter_window = Some(window);
@@ -11647,10 +11781,14 @@ impl Loupe {
             Command::ReloadFolder
                 if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) =>
             {
+                self.catalog_value_lists.clear();
                 self.mark_catalog_query();
                 self.refilter_active(None);
             }
-            Command::ReloadFolder => self.reload_active_tab(ctx),
+            Command::ReloadFolder => {
+                self.catalog_value_lists.clear();
+                self.reload_active_tab(ctx);
+            }
             Command::Import => self.open_import(),
             Command::MetadataTemplate => self.open_template_window(None, false),
             Command::CloseTab => self.tab_action(TabAction::Close),
@@ -16238,7 +16376,7 @@ fn filter_read_changed(had_answers: bool, ended: bool, exif_arrived: bool) -> bo
 
 /// Draws one row of the filter window (field, condition, value, Remove) and what it still
 /// misses; true when Remove was clicked.
-fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) -> bool {
+fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: ValueLists) -> bool {
     let mut remove = false;
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("field")
@@ -16272,7 +16410,7 @@ fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) -> bool {
                     }
                 }
             });
-        draw_filter_operand(ui, row, tab);
+        draw_filter_operand(ui, row, tab, lists);
         remove = ui.button(filter_text(FilterText::Remove)).clicked();
     });
     if let Err(missing) = row.to_row() {
@@ -16282,8 +16420,10 @@ fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) -> bool {
 }
 
 /// Draws a row's value: one text field, two in the order of `between_parts`, the file types'
-/// check boxes, or the value list counted from what the tab has read (S4-Q6, S4-Q7).
-fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) {
+/// check boxes, or the value list (S4-Q6, S4-Q7): in a folder tab counted from what the tab has
+/// read, in a catalog tab the whole catalog's counts (T478). A list of more than
+/// `NARROW_ABOVE` entries gets a box that narrows it.
+fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: ValueLists) {
     let field = row.field();
     let edit = |ui: &mut egui::Ui, text: &mut String, width| {
         with_field_border(ui, |ui| {
@@ -16323,17 +16463,60 @@ fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) {
             }
         }
         ConditionKind::OneOf if field.has_value_list() => {
-            let counts = tab.filter_values.value_counts(field, &tab.files);
+            // The counts, the text for an empty list, and a status under the list.
+            let (counts, empty, status) = match lists {
+                ValueLists::Folder => (
+                    tab.filter_values.value_counts(field, &tab.files),
+                    Some(filter_text(FilterText::NoValues)),
+                    value_list_progress_text(tab.filter_values.counts(field.group(), &tab.files)),
+                ),
+                ValueLists::CatalogOff => {
+                    (Vec::new(), None, Some(catalog_search_off_text().to_owned()))
+                }
+                ValueLists::Catalog(lists) => match lists.get(&field) {
+                    Some(CatalogValueList::Counts(counts)) => (
+                        counts.clone(),
+                        Some(filter_text(FilterText::NoCatalogValues)),
+                        None,
+                    ),
+                    Some(CatalogValueList::Error(error)) => (Vec::new(), None, Some(error.clone())),
+                    Some(CatalogValueList::Asked(_)) | None => (
+                        Vec::new(),
+                        None,
+                        Some(filter_text(FilterText::ReadingValues)),
+                    ),
+                },
+            };
             let entries = list_entries(&counts, row.picks());
+            let narrowing = entries.len() > NARROW_ABOVE;
             ui.vertical(|ui| {
-                if entries.is_empty() {
-                    ui.label(filter_text(FilterText::NoValues));
+                if narrowing {
+                    with_field_border(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(row.narrow_mut())
+                                .desired_width(160.0)
+                                .hint_text(filter_text(FilterText::NarrowHint)),
+                        )
+                    });
+                }
+                let unpicked = entries.iter().any(|(_, _, picked)| !*picked);
+                let shown = if narrowing {
+                    narrow_entries(entries, row.narrow())
+                } else {
+                    entries
+                };
+                // Nothing but the picked entries is left by the narrowing.
+                let no_match = narrowing && unpicked && shown.iter().all(|(_, _, picked)| *picked);
+                if shown.is_empty() {
+                    if let Some(text) = empty.filter(|_| !no_match) {
+                        ui.label(text);
+                    }
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt("values")
                         .max_height(120.0)
                         .show(ui, |ui| {
-                            for (value, count, mut picked) in entries {
+                            for (value, count, mut picked) in shown {
                                 if with_field_border(ui, |ui| {
                                     ui.checkbox(&mut picked, value_count_text(&value, count))
                                 })
@@ -16344,9 +16527,10 @@ fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab) {
                             }
                         });
                 }
-                if let Some(text) =
-                    value_list_progress_text(tab.filter_values.counts(field.group(), &tab.files))
-                {
+                if no_match {
+                    ui.label(filter_text(FilterText::NoMatches));
+                }
+                if let Some(text) = status {
                     ui.label(text);
                 }
             });
@@ -19544,6 +19728,8 @@ fn prepare_loupe(
             catalog_query_queue: VecDeque::new(),
             catalog_query_running: None,
             catalog_query_deferred: HashMap::new(),
+            catalog_value_lists: HashMap::new(),
+            catalog_value_number: 0,
             catalog_search_error: None,
             catalog_index,
             disk_use: DiskUse::default(),
@@ -25515,6 +25701,167 @@ mod tests {
                                 .contains(rawstride::catalog_search_off_text())
                         );
                         search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn catalog_value_lists_count_the_whole_catalog_without_image_reads() {
+                        use crate::{CatalogValueList, ConditionKind};
+                        let Some(mut search) = SearchWindow::new("search-value-lists") else {
+                            return;
+                        };
+                        // Two images that are not among the hits of "alder".
+                        let volume_key =
+                            rawstride::catalog_place(&search.window.dir.0.join("Photos"))
+                                .unwrap()
+                                .volume_key;
+                        let elsewhere = [
+                            ("not-a-hit-1.jpg", vec!["Fiskgjuse"], "Lund"),
+                            ("not-a-hit-2.jpg", vec!["fiskgjuse", "Örn"], "Lund"),
+                        ]
+                        .map(|(name, keywords, city)| {
+                            Change::Upsert(ImageRecord {
+                                volume_key: volume_key.clone(),
+                                folder: "Elsewhere".into(),
+                                file_name: name.into(),
+                                size: 1,
+                                mtime_ns: 1,
+                                sidecar_size: None,
+                                sidecar_mtime_ns: None,
+                                unreadable: false,
+                                file_type: Some("JPEG".into()),
+                                stars: None,
+                                label: None,
+                                capture_time: None,
+                                xmp_capture_time: None,
+                                orientation: None,
+                                camera: None,
+                                lens: None,
+                                focal_length: None,
+                                aperture: None,
+                                exposure_time: None,
+                                iso: None,
+                                title: None,
+                                headline: None,
+                                description: None,
+                                copyright_notice: None,
+                                city: Some(city.into()),
+                                country: None,
+                                location: None,
+                                latitude: None,
+                                longitude: None,
+                                keywords: keywords.into_iter().map(str::to_owned).collect(),
+                                person_shown: Vec::new(),
+                                creators: Vec::new(),
+                                other_languages: Vec::new(),
+                            })
+                        });
+                        search.window.loupe.catalog.write(elsewhere.into()).unwrap();
+                        search.window.finish();
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+
+                        let ctx = search.window.ctx.clone();
+                        search.window.loupe.open_filter_window(&ctx);
+                        let draft = &mut search.window.loupe.filter_window.as_mut().unwrap().draft;
+                        for (index, field) in [FilterField::Keywords, FilterField::City]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            draft.add();
+                            draft.rows_mut()[index].set_field(field);
+                            draft.rows_mut()[index].set_kind(ConditionKind::OneOf);
+                        }
+                        // Answers are taken only by an explicit poll, so the lists stay asked.
+                        assert!((0..4).any(|_| {
+                            super::super::visible_menu_label(
+                                &search.draw_frame(Vec::new()),
+                                "Reading the values…",
+                            )
+                            .is_some()
+                        }));
+                        let asked = |loupe: &crate::Loupe, field| match loupe
+                            .catalog_value_lists
+                            .get(&field)
+                        {
+                            Some(CatalogValueList::Asked(number)) => *number,
+                            other => panic!("expected {field:?} asked, got {other:?}"),
+                        };
+                        assert_eq!(search.window.loupe.catalog_value_lists.len(), 2);
+                        let old = asked(&search.window.loupe, FilterField::Keywords);
+                        asked(&search.window.loupe, FilterField::City);
+                        // The catalog tab's known entries start no IPTC read per image.
+                        search.window.loupe.follow_filter_values(&ctx);
+                        assert!(!search.window.loupe.metadata.filter_read_in_flight());
+                        assert!(search.window.loupe.filter_read_paths.is_empty());
+
+                        until(|| {
+                            search.window.loupe.poll_catalog_queries();
+                            search
+                                .window
+                                .loupe
+                                .catalog_value_lists
+                                .values()
+                                .all(|list| matches!(list, CatalogValueList::Counts(_)))
+                        });
+                        assert_eq!(
+                            search.window.loupe.catalog_value_lists[&FilterField::Keywords],
+                            CatalogValueList::Counts(vec![
+                                ("Fiskgjuse".into(), 2),
+                                ("Örn".into(), 1)
+                            ])
+                        );
+                        assert_eq!(
+                            search.window.loupe.catalog_value_lists[&FilterField::City],
+                            CatalogValueList::Counts(vec![("Lund".into(), 2)])
+                        );
+                        for label in ["Fiskgjuse (2)", "Örn (1)", "Lund (2)"] {
+                            assert!(
+                                (0..4).any(|_| super::super::visible_menu_label(
+                                    &search.draw_frame(Vec::new()),
+                                    label
+                                )
+                                .is_some()),
+                                "expected visible label {label}"
+                            );
+                        }
+
+                        // A query answer empties the kept counts, and they are asked again.
+                        search.window.loupe.mark_catalog_query();
+                        search.window.loupe.send_catalog_queries(&ctx);
+                        search.wait_for_reply();
+                        assert!(search.window.loupe.catalog_value_lists.is_empty());
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.window.loupe.catalog_value_lists.len(), 2);
+                        let new = asked(&search.window.loupe, FilterField::Keywords);
+                        asked(&search.window.loupe, FilterField::City);
+                        assert_ne!(new, old);
+                        search.window.loupe.follow_filter_values(&ctx);
+                        assert!(!search.window.loupe.metadata.filter_read_in_flight());
+
+                        // An answer to the older request is not kept; the newer one is.
+                        search.window.loupe.record_catalog_values(
+                            FilterField::Keywords,
+                            old,
+                            Ok(vec![("Stale".into(), 9)]),
+                        );
+                        assert_eq!(asked(&search.window.loupe, FilterField::Keywords), new);
+                        until(|| {
+                            search.window.loupe.poll_catalog_queries();
+                            search
+                                .window
+                                .loupe
+                                .catalog_value_lists
+                                .values()
+                                .all(|list| matches!(list, CatalogValueList::Counts(_)))
+                        });
+                        assert_eq!(
+                            search.window.loupe.catalog_value_lists[&FilterField::Keywords],
+                            CatalogValueList::Counts(vec![
+                                ("Fiskgjuse".into(), 2),
+                                ("Örn".into(), 1)
+                            ])
+                        );
                     }
 
                     #[test]

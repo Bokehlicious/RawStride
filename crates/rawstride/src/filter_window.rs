@@ -85,6 +85,7 @@ pub struct DraftRow {
     text: String,
     text2: String,
     picks: Vec<String>,
+    narrow: String,
 }
 
 impl DraftRow {
@@ -100,6 +101,7 @@ impl DraftRow {
             text: String::new(),
             text2: String::new(),
             picks: Vec::new(),
+            narrow: String::new(),
         }
     }
 
@@ -137,10 +139,17 @@ impl DraftRow {
         }
     }
 
-    /// Selects a supported kind, keeping the operands for further edits.
+    /// The text that narrows a long value list; not part of the filter.
+    pub fn narrow(&self) -> &str {
+        &self.narrow
+    }
+
+    /// Selects a supported kind, keeping the operands for further edits; a changed kind
+    /// clears the narrowing text.
     pub fn set_kind(&mut self, kind: ConditionKind) {
-        if self.field.kinds().contains(&kind) {
+        if self.field.kinds().contains(&kind) && self.kind != kind {
             self.kind = kind;
+            self.narrow.clear();
         }
     }
 
@@ -152,6 +161,11 @@ impl DraftRow {
     /// Edits the second text field.
     pub fn text2_mut(&mut self) -> &mut String {
         &mut self.text2
+    }
+
+    /// Edits the text that narrows a long value list.
+    pub fn narrow_mut(&mut self) -> &mut String {
+        &mut self.narrow
     }
 
     /// Adds a choice or removes matching choices using the filter's comparison form.
@@ -333,6 +347,22 @@ pub fn list_entries(counts: &[(String, usize)], picked: &[String]) -> Vec<(Strin
             .map(|pick| (pick.clone(), 0, true)),
     );
     entries
+}
+
+/// A value list longer than this gets a box that narrows it.
+pub const NARROW_ABOVE: usize = 30;
+
+/// Keeps the entries whose value contains the text, compared as the filter compares, and
+/// every picked entry whatever the text.
+pub fn narrow_entries(
+    entries: Vec<(String, usize, bool)>,
+    text: &str,
+) -> Vec<(String, usize, bool)> {
+    let key = normalized(text);
+    entries
+        .into_iter()
+        .filter(|(value, _, picked)| *picked || normalized(value).contains(&key))
+        .collect()
 }
 
 #[cfg(test)]
@@ -585,5 +615,46 @@ mod tests {
                 ("Ant".into(), 0, true)
             ]
         );
+    }
+
+    #[test]
+    fn narrowing_keeps_matches_and_every_pick() {
+        let entries = vec![
+            ("Fiskgjuse".into(), 3, false),
+            ("Havsörn".into(), 2, true),
+            ("Ormvråk".into(), 1, false),
+            ("GJUSAR".into(), 1, true),
+        ];
+        assert_eq!(
+            narrow_entries(entries.clone(), " gjus "),
+            [
+                ("Fiskgjuse".into(), 3, false),
+                ("Havsörn".into(), 2, true),
+                ("GJUSAR".into(), 1, true),
+            ]
+        );
+        assert_eq!(narrow_entries(entries.clone(), ""), entries);
+        assert_eq!(
+            narrow_entries(entries, "uggla"),
+            [("Havsörn".into(), 2, true), ("GJUSAR".into(), 1, true)]
+        );
+    }
+
+    #[test]
+    fn narrowing_text_is_cleared_by_a_field_or_kind_change_only() {
+        let mut row = DraftRow::new(Keywords);
+        row.set_kind(OneOf);
+        *row.narrow_mut() = "gjus".into();
+        row.set_kind(OneOf);
+        row.set_field(Keywords);
+        assert_eq!(row.narrow(), "gjus");
+        row.set_kind(Contains);
+        assert_eq!(row.narrow(), "");
+
+        row.set_kind(OneOf);
+        *row.narrow_mut() = "gjus".into();
+        row.set_field(City);
+        assert_eq!(row.kind(), OneOf);
+        assert_eq!(row.narrow(), "");
     }
 }

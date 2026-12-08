@@ -196,6 +196,46 @@ impl Reader {
         transaction.commit().map_err(from_sqlite)?;
         Ok(hits)
     }
+
+    /// Counts the images per value of a field with a value list over the whole catalog,
+    /// Missing images left out. Values that differ only in case are one entry, shown in the
+    /// spelling most images have (ties by byte order), in the order of the normalised value.
+    pub fn value_counts(&self, field: Field) -> Result<Vec<(String, u64)>, CatalogError> {
+        let Some((_, name)) = TEXT_FIELDS
+            .iter()
+            .find(|(candidate, _)| field.has_value_list() && *candidate == field)
+        else {
+            return Ok(Vec::new());
+        };
+        read_value_counts(&self.connection, name).map_err(from_sqlite)
+    }
+}
+
+fn read_value_counts(connection: &Connection, name: &str) -> rusqlite::Result<Vec<(String, u64)>> {
+    // The filter never matches an unreadable record's metadata, so its values are not counted.
+    let mut statement = connection.prepare(
+        "WITH v AS (
+             SELECT DISTINCT iv.image_id, iv.normalized, iv.text
+             FROM image_values AS iv JOIN images AS i ON i.id = iv.image_id
+             WHERE iv.field = ?1 AND i.missing = 0 AND i.unreadable = 0
+         ),
+         spellings AS (
+             SELECT normalized, text, COUNT(*) AS images FROM v GROUP BY normalized, text
+         ),
+         totals AS (
+             SELECT normalized, COUNT(DISTINCT image_id) AS images FROM v GROUP BY normalized
+         )
+         SELECT (SELECT s.text FROM spellings AS s WHERE s.normalized = t.normalized
+                 ORDER BY s.images DESC, s.text COLLATE BINARY LIMIT 1),
+                t.images
+         FROM totals AS t ORDER BY t.normalized COLLATE BINARY",
+    )?;
+    let mut rows = statement.query([name])?;
+    let mut counts = Vec::new();
+    while let Some(row) = rows.next()? {
+        counts.push((row.get(0)?, read_count(row, 1)?));
+    }
+    Ok(counts)
 }
 
 fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hits> {

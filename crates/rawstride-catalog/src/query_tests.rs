@@ -652,3 +652,53 @@ fn search_and_row_operands_treat_quotes_and_percent_as_text() {
     assert_eq!(got.hits.len(), 1);
     assert_eq!(got.hits[0].file_name, "yes.raw");
 }
+
+#[test]
+fn value_counts_cover_the_whole_catalog_and_merge_spellings_per_image() {
+    let directory = TestDir::new("value-counts");
+    let keywords = |name: &str, volume: &str, texts: &[&str]| ImageRecord {
+        volume_key: volume.into(),
+        keywords: texts.iter().map(|text| (*text).to_owned()).collect(),
+        ..image(name)
+    };
+    let missing = keywords("missing.raw", VOLUME, &["Fiskgjuse", "Gone"]);
+    let reader = directory.write(vec![
+        Change::Upsert(keywords("a.raw", VOLUME, &["Fiskgjuse", " Fiskgjuse "])),
+        Change::Upsert(keywords("b.raw", VOLUME, &["Fiskgjuse"])),
+        // A disk that is not connected is still part of the catalog.
+        Change::Upsert(keywords("c.raw", OTHER_VOLUME, &["fiskgjuse"])),
+        Change::Upsert(keywords("d.raw", VOLUME, &["ugglor", "Ugglor"])),
+        Change::Upsert(ImageRecord {
+            unreadable: true,
+            ..keywords("unreadable.raw", VOLUME, &["Unread"])
+        }),
+        Change::Upsert(missing.clone()),
+        Change::SetMissing {
+            volume_key: missing.volume_key,
+            folder: missing.folder,
+            file_name: missing.file_name,
+            missing: true,
+        },
+        Change::Upsert(ImageRecord {
+            city: Some("lund".into()),
+            title: Some("Title".into()),
+            ..image("e.raw")
+        }),
+        Change::Upsert(ImageRecord {
+            city: Some("Lund".into()),
+            ..image("f.raw")
+        }),
+    ]);
+    assert_eq!(
+        reader.value_counts(Field::Keywords).unwrap(),
+        [("Fiskgjuse".to_owned(), 3), ("Ugglor".to_owned(), 1)]
+    );
+    // A tie between spellings goes to the first in byte order.
+    assert_eq!(
+        reader.value_counts(Field::City).unwrap(),
+        [("Lund".to_owned(), 2)]
+    );
+    for field in [Field::Title, Field::FileType, Field::FileName, Field::Iso] {
+        assert!(reader.value_counts(field).unwrap().is_empty(), "{field:?}");
+    }
+}

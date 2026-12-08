@@ -95,7 +95,9 @@ pub use catalog_follow::{CatalogReadGroups, OwnWrite, plan_own_writes};
 pub use catalog_index::{
     CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads,
 };
-pub use catalog_query::{CatalogQueries, QueryAnswer, QueryRequest, run_query};
+pub use catalog_query::{
+    CatalogAnswer, CatalogQueries, CatalogRequest, QueryAnswer, QueryRequest, run_query,
+};
 pub use catalog_scan::{ListedImage, Listing, Plan, is_fat, list_root, plan, stamp_file};
 pub use catalog_shell::{
     AddOutcome, CatalogDraft, CatalogShell, CatalogState, DraftRoot, catalog_place_conflict,

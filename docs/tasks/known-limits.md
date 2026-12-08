@@ -722,6 +722,16 @@ only if it is seen in use.)
 - *The search box keeps the keyboard after Enter* (T481's tests): after Search the Catalog's
   Enter, Ctrl+Tab and Delete did not reach the window in the tests, which choose them from the
   menu instead. Checked at K5's hand check.
+- *Kept value lists after a change of the catalog* (T478): the catalog's value lists in
+  "Filter…" are kept until a query answer, F5 or the catalog turned off or on, so RawStride's own
+  keyword and text writes, Update Catalog and a removed catalog folder show in them only then, as
+  a catalog tab's hits (K-Q56). A task only if seen in use.
+- *"The catalog is turned off." when it could not be opened* (T478's independent review): a
+  catalog tab's value list shows that text in every state but `Open`, also when the catalog is on
+  but its file could not be opened. A task only if seen in use.
+- *A picked value shows `(0)` while the counts are read* (T478's independent review): until the
+  catalog's counts come, or after an error, a picked value is listed with the count 0, as in a
+  folder tab before its reads. A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
