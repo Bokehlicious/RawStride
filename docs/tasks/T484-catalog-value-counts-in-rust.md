@@ -1,4 +1,4 @@
-# T484. Catalog search: the value lists of "Filter…" within 1 s on 250,000 images (ADR 0030 K-Q60) — Blocked
+# T484. Catalog search: the value lists of "Filter…" within 1 s on 250,000 images (ADR 0030 K-Q60) — Open
 
 - **Why:** ADR 0030 §5.5, decided by the owner 2026-12-08: a value list of "Filter…" over the
   catalog takes at most 1 s on 250,000 images. T479 measured 33 s for Keywords and 1.4 s for
@@ -63,3 +63,4 @@
 | 2026-12-08 | Blocked | Added; waits for T483 (both change `query.rs` and the measurement) |
 | 2026-12-08 | Blocked | Cold read: the index's entries hold `image_id` and use BINARY order, as Rust's; `text` is a key lookup, not a sort. Added: a remedy if the planner puts `images` first (`CROSS JOIN` or `NOT EXISTS`); per-spelling counting by image order; the doc comment of `value_counts` names unreadable images; the order test given example values; the existing test already covers a value twice in one image and Missing and unreadable images, so those cases were dropped from the new tests; the empty-list test uses a value-list field (the others return before the SQL) |
 | 2026-12-08 | Blocked | T483 done; now waits for T487 (the owner's choice: a faster query first; both change `query.rs`) |
+| 2026-12-08 | Open | T487 done (only `read_hits` changed; `value_counts` as at the cold read); opened in its Done commit |

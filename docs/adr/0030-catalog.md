@@ -428,6 +428,11 @@ and the next start migrates again. Tasks T485–T486.
 still over 1 s. **The query is made faster** before the value lists: a limited query reads its
 hits' values by their ids rather than ordering all hits a second time. Task T487, before T484.
 
+2026-12-08 (owner, after T487's measurement): **a catalog tab over 250,000 hits in 1.13 s is
+accepted** (median sum 1.126 s, the query 1.103 s of it, down from 1.63 s), although over the 1 s
+limit; the value lists of "Filter…" (T484) come first. The count and hits statements still read
+every hit; making them faster is a task only if seen in use.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

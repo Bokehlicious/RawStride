@@ -240,6 +240,10 @@ fn read_value_counts(connection: &Connection, name: &str) -> rusqlite::Result<Ve
     Ok(counts)
 }
 
+pub(crate) const VALUES_BY_ID: &str =
+    "SELECT field, text FROM image_values WHERE image_id = ? AND field <> 'file_name'
+     ORDER BY field, position";
+
 fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hits> {
     let connected = if query.connected.is_empty() {
         "0".to_owned()
@@ -287,7 +291,7 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     let normalized_name = "(SELECT normalized FROM image_values WHERE image_id = h.id
                    AND field = 'file_name' AND position = 0) AS normalized_name";
     let limit = query.limit.and_then(|limit| i64::try_from(limit).ok());
-    let (hits_sql, values_cte, values_source) = if let Some(limit) = limit {
+    let hits_sql = if let Some(limit) = limit {
         conditions.params.push(SqlValue::Integer(limit));
         let named_hits = format!(
             "{hits_cte}, named_hits AS (
@@ -295,31 +299,19 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
          )"
         );
         let ordered = format!("FROM named_hits AS h ORDER BY {order} LIMIT ?");
-        // Keep the limited ids on the left of the join to look up their values by image id.
-        (
-            format!("{named_hits}\n         SELECT h.* {ordered}"),
-            format!(
-                "{named_hits}, limited_hits AS (
-             SELECT h.id, h.unreadable {ordered}
-         )"
-            ),
-            "limited_hits AS h\n         CROSS JOIN",
-        )
+        format!("{named_hits}\n         SELECT h.* {ordered}")
     } else {
-        (
-            format!(
-                "{hits_cte}
+        format!(
+            "{hits_cte}
          SELECT h.*,
                 {normalized_name}
          FROM hits AS h ORDER BY {order}"
-            ),
-            hits_cte,
-            "hits AS h\n         JOIN",
         )
     };
     let mut statement = connection.prepare(&hits_sql)?;
     let mut rows = statement.query(params_from_iter(&conditions.params))?;
     let mut hits = Vec::new();
+    let mut ids = Vec::new();
     let mut indexes = HashMap::new();
     while let Some(row) = rows.next()? {
         let file_name: String = row.get("file_name")?;
@@ -338,7 +330,12 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
             )
         };
         let values = values_with_numbers(&file_name, capture, numbers);
-        indexes.insert(row.get::<_, i64>("id")?, hits.len());
+        let id: i64 = row.get("id")?;
+        if query.limit.is_some() {
+            ids.push((id, unreadable));
+        } else {
+            indexes.insert(id, hits.len());
+        }
         hits.push(Hit {
             volume_key: row.get("volume_key")?,
             folder: row.get("path")?,
@@ -351,35 +348,67 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
         });
     }
 
-    let mut statement = connection.prepare(&format!(
-        "{values_cte}
-         SELECT v.image_id, v.field, v.text FROM {values_source} image_values AS v ON v.image_id = h.id
+    if query.limit.is_some() {
+        let mut statement = connection.prepare(VALUES_BY_ID)?;
+        for ((id, unreadable), hit) in ids.into_iter().zip(&mut hits) {
+            if unreadable {
+                continue;
+            }
+            let mut rows = statement.query([id])?;
+            let mut pending: Option<(String, Vec<String>)> = None;
+            let mut merge = |name: &str, texts| {
+                if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name) {
+                    set_texts(&mut hit.values, *field, texts);
+                }
+            };
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                if pending
+                    .as_ref()
+                    .is_some_and(|(previous, _)| *previous != name)
+                    && let Some((previous, texts)) = pending.take()
+                {
+                    merge(&previous, texts);
+                }
+                let (_, texts) = pending.get_or_insert_with(|| (name, Vec::new()));
+                texts.push(row.get(1)?);
+            }
+            if let Some((name, texts)) = pending {
+                merge(&name, texts);
+            }
+        }
+    } else {
+        let mut statement = connection.prepare(&format!(
+            "{hits_cte}
+         SELECT v.image_id, v.field, v.text FROM hits AS h
+         JOIN image_values AS v ON v.image_id = h.id
          WHERE h.unreadable = 0 AND v.field <> 'file_name'
          ORDER BY v.image_id, v.field, v.position"
-    ))?;
-    let mut rows = statement.query(params_from_iter(&conditions.params))?;
-    let mut pending = None;
-    let mut merge = |id, name: &str, texts| {
-        if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name)
-            && let Some(hit) = indexes.get(&id).and_then(|index| hits.get_mut(*index))
-        {
-            set_texts(&mut hit.values, *field, texts);
+        ))?;
+        let mut rows = statement.query(params_from_iter(&conditions.params))?;
+        let mut pending = None;
+        let mut merge = |id, name: &str, texts| {
+            if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name)
+                && let Some(hit) = indexes.get(&id).and_then(|index| hits.get_mut(*index))
+            {
+                set_texts(&mut hit.values, *field, texts);
+            }
+        };
+        while let Some(row) = rows.next()? {
+            let key = (row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
+            if pending
+                .as_ref()
+                .is_some_and(|(previous, _)| *previous != key)
+                && let Some(((id, name), texts)) = pending.take()
+            {
+                merge(id, &name, texts);
+            }
+            let (_, texts) = pending.get_or_insert_with(|| (key, Vec::new()));
+            texts.push(row.get(2)?);
         }
-    };
-    while let Some(row) = rows.next()? {
-        let key = (row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
-        if pending
-            .as_ref()
-            .is_some_and(|(previous, _)| *previous != key)
-            && let Some(((id, name), texts)) = pending.take()
-        {
+        if let Some(((id, name), texts)) = pending {
             merge(id, &name, texts);
         }
-        let (_, texts) = pending.get_or_insert_with(|| (key, Vec::new()));
-        texts.push(row.get(2)?);
-    }
-    if let Some(((id, name), texts)) = pending {
-        merge(id, &name, texts);
     }
     Ok(Hits {
         hits,

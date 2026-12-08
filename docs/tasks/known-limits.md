@@ -738,6 +738,10 @@ only if it is seen in use.)
   beside the old count) do not change them. A task only if seen in use.
 - *The Rating sort past the cap* (T483): ratings changed in a capped catalog tab sorted by Rating
   do not bring in the next hits past the 10,000 until F5. A task only if seen in use.
+- *A catalog tab over 250,000 hits in 1.13 s* (T487, accepted by the owner 2026-12-08, ADR 0030
+  §5.5): over the 1 s limit; the count and hits statements read every hit, and the hits statement
+  looks up each hit's normalized name also when it sorts by another field. A task only if seen in
+  use.
 
 ## LibRaw (`pw-libraw`)
 

@@ -7,6 +7,7 @@ use rawstride_core::{
 
 use crate::{
     Change, Hits, ImageRecord, LanguageField, Query, Reader, SortBy, Writer, image_values,
+    query::VALUES_BY_ID,
 };
 
 const VOLUME: &str = "test-volume";
@@ -413,6 +414,89 @@ fn query_values_match_the_read_record_and_keep_written_text() {
         assert_eq!(hit.orientation, record.orientation);
         assert_eq!(hit.xmp_capture_time, record.xmp_capture_time);
     }
+}
+
+#[test]
+fn limited_query_values_match_the_read_records_in_name_order() {
+    let directory = TestDir::new("limited-record-values");
+    let reader = directory.write(common_images().into_iter().map(Change::Upsert).collect());
+    let ascending = [
+        "asa.raw",
+        "coast.jpg",
+        "field.dng",
+        "lake.tif",
+        "oak.tif",
+        "ridge.jpg",
+        "slope.tif",
+        "unknown.raw",
+        "unreadable.raw",
+        "wave.raw",
+        "åsa.raw",
+        "ÅSA.RAW",
+    ];
+    let descending = [
+        "åsa.raw",
+        "ÅSA.RAW",
+        "wave.raw",
+        "unreadable.raw",
+        "unknown.raw",
+    ];
+    for (reverse, limit, expected) in [
+        (false, 12, ascending.as_slice()),
+        (false, 11, &ascending[..11]),
+        (true, 5, descending.as_slice()),
+    ] {
+        let got = reader
+            .query(&Query {
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Name,
+                descending: reverse,
+                connected: &[VOLUME.into()],
+                limit: Some(limit),
+            })
+            .unwrap();
+        let names: Vec<_> = got.hits.iter().map(|hit| hit.file_name.as_str()).collect();
+        assert_eq!(names, expected);
+        for hit in got.hits {
+            let record = reader
+                .image(&hit.volume_key, &hit.folder, &hit.file_name)
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.values, image_values(&record), "{}", hit.file_name);
+            assert_eq!(hit.stars, record.stars);
+            assert_eq!(hit.label, record.label);
+            assert_eq!(hit.orientation, record.orientation);
+            assert_eq!(hit.xmp_capture_time, record.xmp_capture_time);
+        }
+    }
+}
+
+#[test]
+fn values_by_id_use_the_primary_key_without_a_temporary_sort() {
+    let directory = TestDir::new("values-by-id-plan");
+    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
+    let mut statement = reader
+        .connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {VALUES_BY_ID}"))
+        .unwrap();
+    let plan = statement
+        .query_map([1_i64], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for line in &plan {
+        println!("{line}");
+    }
+    assert!(
+        plan.iter()
+            .any(|line| line.starts_with("SEARCH image_values USING PRIMARY KEY (image_id=?)")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().all(|line| !line.contains("USE TEMP B-TREE")),
+        "{plan:?}"
+    );
 }
 
 #[test]

@@ -490,3 +490,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T479](T479-catalog-tab-measurement.md) | Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) |
 | [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found (ADR 0030 K-Q59) |
 | [T483](T483-catalog-tab-hit-cap.md) | Catalog search: at most 10,000 hits in a catalog tab, and the status line's count (ADR 0030 K-Q59) |
+| [T487](T487-catalog-query-values-by-id.md) | Catalog search: a limited query reads its hits' values by id, not by sorting again (ADR 0030 K-Q59) |
