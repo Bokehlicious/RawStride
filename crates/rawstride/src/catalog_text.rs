@@ -360,6 +360,50 @@ pub fn catalog_no_folder_text() -> String {
     "The catalog cannot be used: the program's data folder was not found.".into()
 }
 
+pub fn catalog_search_hint_text() -> &'static str {
+    "Type in the search box, or open Filter…, to search the catalog."
+}
+
+pub fn catalog_search_no_hits_text() -> &'static str {
+    "No images in the catalog match the search."
+}
+
+pub fn catalog_searching_text() -> &'static str {
+    "Searching the catalog…"
+}
+
+pub fn catalog_search_not_connected_text(count: u64) -> String {
+    if count == 1 {
+        format!("{count} image not shown: its disk is not connected")
+    } else {
+        format!("{count} images not shown: their disk is not connected")
+    }
+}
+
+pub fn catalog_missing_hits_text(count: u64) -> String {
+    if count == 1 {
+        format!("{count} image not shown: its file is missing")
+    } else {
+        format!("{count} images not shown: their file is missing")
+    }
+}
+
+pub fn catalog_search_updating_text() -> &'static str {
+    "The catalog is being updated; the search may not find every image."
+}
+
+pub fn catalog_search_off_text() -> &'static str {
+    "The catalog is turned off."
+}
+
+pub fn catalog_search_error_text(error: &CatalogError) -> String {
+    format!("The search could not be run: {error}")
+}
+
+pub fn catalog_search_failed_text(error: &CatalogError) -> String {
+    format!("The catalog search failed: {error}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +415,49 @@ mod tests {
             letter: 'E',
             path: "Photos".into(),
         }
+    }
+
+    #[test]
+    fn catalog_search_texts_cover_tab_states_counts_and_errors() {
+        assert_eq!(
+            catalog_search_hint_text(),
+            "Type in the search box, or open Filter…, to search the catalog."
+        );
+        assert_eq!(
+            catalog_search_no_hits_text(),
+            "No images in the catalog match the search."
+        );
+        assert_eq!(catalog_searching_text(), "Searching the catalog…");
+        assert_eq!(
+            catalog_search_not_connected_text(1),
+            "1 image not shown: its disk is not connected"
+        );
+        assert_eq!(
+            catalog_search_not_connected_text(12),
+            "12 images not shown: their disk is not connected"
+        );
+        assert_eq!(
+            catalog_missing_hits_text(1),
+            "1 image not shown: its file is missing"
+        );
+        assert_eq!(
+            catalog_missing_hits_text(12),
+            "12 images not shown: their file is missing"
+        );
+        assert_eq!(
+            catalog_search_updating_text(),
+            "The catalog is being updated; the search may not find every image."
+        );
+        assert_eq!(catalog_search_off_text(), "The catalog is turned off.");
+        let error = CatalogError::NotACatalog;
+        assert_eq!(
+            catalog_search_error_text(&error),
+            "The search could not be run: The file is not a RawStride catalog."
+        );
+        assert_eq!(
+            catalog_search_failed_text(&error),
+            "The catalog search failed: The file is not a RawStride catalog."
+        );
     }
 
     #[test]
