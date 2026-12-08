@@ -28,6 +28,7 @@ pub struct Query<'a> {
     pub sort: SortBy,
     pub descending: bool,
     pub connected: &'a [String],
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -45,6 +46,7 @@ pub struct Hit {
 #[derive(Debug)]
 pub struct Hits {
     pub hits: Vec<Hit>,
+    pub total: u64,
     pub not_connected: u64,
     pub missing: u64,
 }
@@ -186,7 +188,7 @@ fn set_texts(values: &mut ImageValues, field: Field, mut texts: Vec<String>) {
 }
 
 impl Reader {
-    /// Reads the ordered matches, their filter values and the omitted counts in one snapshot.
+    /// Reads the ordered matches up to the limit, their filter values and the counts in one snapshot.
     pub fn query(&self, query: &Query<'_>) -> Result<Hits, CatalogError> {
         let transaction = self
             .connection
@@ -259,14 +261,21 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     let filter = if filter.is_empty() { "1" } else { &filter };
     const FROM: &str = "FROM images AS i JOIN folders AS f ON f.id = i.folder_id
                         JOIN volumes AS v ON v.id = f.volume_id";
-    let (not_connected, missing) = connection.query_row(
+    let (not_connected, missing, total) = connection.query_row(
         &format!(
             "SELECT COUNT(CASE WHEN NOT connected THEN 1 END),
-                    COUNT(CASE WHEN connected AND missing THEN 1 END)
+                    COUNT(CASE WHEN connected AND missing THEN 1 END),
+                    COUNT(CASE WHEN connected AND missing = 0 THEN 1 END)
              FROM (SELECT {connected} AS connected, i.missing {FROM} WHERE {filter})"
         ),
         params_from_iter(&conditions.params),
-        |row| Ok((read_count(row, 0)?, read_count(row, 1)?)),
+        |row| {
+            Ok((
+                read_count(row, 0)?,
+                read_count(row, 1)?,
+                read_count(row, 2)?,
+            ))
+        },
     )?;
     let hits_cte = format!(
         "WITH hits AS (
@@ -275,13 +284,40 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
          )"
     );
     let order = order_by(query.sort, query.descending);
-    let mut statement = connection.prepare(&format!(
-        "{hits_cte}
+    let normalized_name = "(SELECT normalized FROM image_values WHERE image_id = h.id
+                   AND field = 'file_name' AND position = 0) AS normalized_name";
+    let limit = query.limit.and_then(|limit| i64::try_from(limit).ok());
+    let (hits_sql, values_cte, values_source) = if let Some(limit) = limit {
+        conditions.params.push(SqlValue::Integer(limit));
+        let named_hits = format!(
+            "{hits_cte}, named_hits AS (
+             SELECT h.*, {normalized_name} FROM hits AS h
+         )"
+        );
+        let ordered = format!("FROM named_hits AS h ORDER BY {order} LIMIT ?");
+        // Keep the limited ids on the left of the join to look up their values by image id.
+        (
+            format!("{named_hits}\n         SELECT h.* {ordered}"),
+            format!(
+                "{named_hits}, limited_hits AS (
+             SELECT h.id, h.unreadable {ordered}
+         )"
+            ),
+            "limited_hits AS h\n         CROSS JOIN",
+        )
+    } else {
+        (
+            format!(
+                "{hits_cte}
          SELECT h.*,
-                (SELECT normalized FROM image_values WHERE image_id = h.id
-                   AND field = 'file_name' AND position = 0) AS normalized_name
+                {normalized_name}
          FROM hits AS h ORDER BY {order}"
-    ))?;
+            ),
+            hits_cte,
+            "hits AS h\n         JOIN",
+        )
+    };
+    let mut statement = connection.prepare(&hits_sql)?;
     let mut rows = statement.query(params_from_iter(&conditions.params))?;
     let mut hits = Vec::new();
     let mut indexes = HashMap::new();
@@ -316,9 +352,8 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     }
 
     let mut statement = connection.prepare(&format!(
-        "{hits_cte}
-         SELECT v.image_id, v.field, v.text FROM hits AS h
-         JOIN image_values AS v ON v.image_id = h.id
+        "{values_cte}
+         SELECT v.image_id, v.field, v.text FROM {values_source} image_values AS v ON v.image_id = h.id
          WHERE h.unreadable = 0 AND v.field <> 'file_name'
          ORDER BY v.image_id, v.field, v.position"
     ))?;
@@ -348,6 +383,7 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     }
     Ok(Hits {
         hits,
+        total,
         not_connected,
         missing,
     })

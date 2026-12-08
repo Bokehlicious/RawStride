@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found | Open | Opus |
-| [T483](T483-catalog-tab-hit-cap.md) | Catalog search: at most 10,000 hits in a catalog tab | Blocked: waits for T482 | Opus |
+| [T483](T483-catalog-tab-hit-cap.md) | Catalog search: at most 10,000 hits in a catalog tab | Open | Opus |
 | [T484](T484-catalog-value-counts-in-rust.md) | Catalog search: the value lists of "Filter…" within 1 s on 250,000 images | Blocked: waits for T483 | Opus |
 | [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration | Blocked: waits for T484 | Opus |
 | [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start | Blocked: waits for T485 | Opus |

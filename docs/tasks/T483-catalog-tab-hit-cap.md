@@ -1,4 +1,4 @@
-# T483. Catalog search: at most 10,000 hits in a catalog tab, and the status line's count (ADR 0030 K-Q59) — Blocked
+# T483. Catalog search: at most 10,000 hits in a catalog tab, and the status line's count (ADR 0030 K-Q59) — Open
 
 - **Why:** ADR 0030 K-Q59, decided by the owner 2026-12-08 (§5.5): T479 measured 6.2 s and about
   675 MB for a catalog tab with 250,000 hits, over both limits (1 s, 300 MB). A catalog search now
@@ -92,3 +92,4 @@
 | 2026-12-08 | Blocked | Added; waits for T482 |
 | 2026-12-08 | Blocked | Cold read: every `QueryRequest`, `CatalogFiles` and `CatalogSearch` is built in a listed file (the last two with `..Default`); a catalog tab is never sorted in Rust (`follow_sort` skips it, a sort change sends a new query), so the first 10,000 follow the sort; the status part is reached in the contact sheet, the loupe and Compare. Changed: `CATALOG_HIT_LIMIT` exported from `lib.rs` too (the module is private); the window is `Loupe`, its constructor named; the test reads `next_status.line` (the test frame draws no status bar), searches "jpg" (file names are searched), names the two listed images and uses F5 for the second search; the counts stay until the next answer (a known limit); the measurement's `Run` carries the total and its assertion of every hit changes |
 | 2026-12-08 | Blocked | Chain review (in T482's log): `listed` is the paths the tab gets and `found` leaves out hits whose disk lost its letter after the query, so "Showing … of …" and "not shown" do not contradict; `run_query` reads `Hits` before `catalog_files` takes it; a test with no cut added; the known limits widened to a running search and the Rating sort, added by the reviewer at Done. The filter window's value lists count the whole catalog, as before |
+| 2026-12-08 | Open | T482 done; opened in its Done commit |

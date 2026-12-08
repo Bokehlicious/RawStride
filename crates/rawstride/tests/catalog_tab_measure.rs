@@ -456,6 +456,7 @@ fn catalog_tab_with_250000_hits() {
         sort: SortBy::Capture,
         descending: true,
         connected: &connected,
+        limit: None,
     };
 
     let reader = Reader::open(&path).expect("open the catalog for the query");

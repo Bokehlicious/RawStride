@@ -488,3 +488,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T481](T481-catalog-tab-moves-and-writes.md) | Catalog search: moves, deletes and writes in a catalog tab (ADR 0030 K5i) |
 | [T478](T478-catalog-value-lists.md) | Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) |
 | [T479](T479-catalog-tab-measurement.md) | Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) |
+| [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found (ADR 0030 K-Q59) |

@@ -179,6 +179,7 @@ fn search(reader: &Reader, filter: &Filter, rating: &rating_filter::Filter) -> H
             sort: SortBy::Name,
             descending: false,
             connected: &[VOLUME.into()],
+            limit: None,
         })
         .unwrap()
 }
@@ -470,6 +471,7 @@ fn query_counts_only_omitted_matches_and_gives_offline_precedence() {
             sort: SortBy::Name,
             descending: false,
             connected: &[],
+            limit: None,
         })
         .unwrap();
     assert_eq!((got.not_connected, got.missing), (4, 0));
@@ -599,6 +601,7 @@ fn each_sql_sort_orders_keys_in_both_directions_with_fixed_ties() {
                     sort,
                     descending,
                     connected: &[VOLUME.into(), OTHER_VOLUME.into()],
+                    limit: None,
                 })
                 .unwrap();
             let identities: Vec<_> = got
@@ -620,6 +623,268 @@ fn each_sql_sort_orders_keys_in_both_directions_with_fixed_ties() {
                 }),
                 "{sort:?}, descending {descending}"
             );
+        }
+    }
+}
+
+#[test]
+fn limited_query_keeps_the_first_hits_even_when_the_sort_key_ties() {
+    let rows = [
+        ("A", VOLUME, "IMG.CR2", Some(20), 20, Some(3), Some("Red")),
+        (
+            "A",
+            OTHER_VOLUME,
+            "IMG.CR2",
+            Some(20),
+            20,
+            Some(3),
+            Some("Red"),
+        ),
+        (
+            "B",
+            OTHER_VOLUME,
+            "IMG.CR2",
+            Some(20),
+            20,
+            Some(3),
+            Some("Red"),
+        ),
+        (
+            "A",
+            OTHER_VOLUME,
+            "img.arw",
+            Some(10),
+            30,
+            Some(3),
+            Some("Purple"),
+        ),
+        ("A", OTHER_VOLUME, "bare", None, 10, None, None),
+        (
+            "A",
+            OTHER_VOLUME,
+            "a.CR2",
+            Some(20),
+            20,
+            Some(3),
+            Some("Red"),
+        ),
+        (
+            "A",
+            OTHER_VOLUME,
+            "orange.ARW",
+            Some(20),
+            20,
+            Some(3),
+            Some("Orange"),
+        ),
+        ("A", OTHER_VOLUME, "zero.jpg", Some(10), 10, Some(3), None),
+        (
+            "A",
+            OTHER_VOLUME,
+            "label.jpg",
+            None,
+            10,
+            None,
+            Some("Purple"),
+        ),
+        (
+            "A",
+            OTHER_VOLUME,
+            "reject.jpg",
+            Some(10),
+            10,
+            Some(-1),
+            Some("Blue"),
+        ),
+        ("B", OTHER_VOLUME, "a.jpg", Some(10), 10, Some(3), None),
+    ];
+    let directory = TestDir::new("limited-sort");
+    let reader = directory.write(
+        rows.iter()
+            .rev()
+            .map(|&(folder, volume, name, capture, modified, stars, label)| {
+                Change::Upsert(ImageRecord {
+                    folder: folder.into(),
+                    volume_key: volume.into(),
+                    capture_time: capture,
+                    mtime_ns: modified,
+                    stars,
+                    label: label.map(str::to_owned),
+                    ..image(name)
+                })
+            })
+            .collect(),
+    );
+    fn identities(hits: &[crate::Hit]) -> Vec<(&str, &str, &str)> {
+        hits.iter()
+            .map(|hit| {
+                (
+                    hit.folder.as_str(),
+                    hit.volume_key.as_str(),
+                    hit.file_name.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    // Each cut falls within a group with equal primary sort keys.
+    for (sort, ascending, descending) in [
+        (SortBy::Name, 5, 6),
+        (SortBy::Capture, 3, 2),
+        (SortBy::Modified, 4, 3),
+        (SortBy::Type, 2, 1),
+        (SortBy::Rating, 8, 7),
+    ] {
+        for (descending, limit) in [(false, ascending), (true, descending)] {
+            let query = Query {
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort,
+                descending,
+                connected: &[VOLUME.into(), OTHER_VOLUME.into()],
+                limit: None,
+            };
+            let all = reader.query(&query).unwrap();
+            let limited = reader
+                .query(&Query {
+                    limit: Some(limit),
+                    ..query
+                })
+                .unwrap();
+            assert_eq!(
+                identities(&limited.hits),
+                identities(&all.hits[..limit]),
+                "{sort:?}, descending {descending}"
+            );
+        }
+    }
+}
+
+#[test]
+fn limited_query_preserves_values_rating_and_orientation() {
+    let directory = TestDir::new("limited-values");
+    let reader = directory.write(
+        [
+            ("c.raw", "Forest", 2, "Green", 3),
+            ("b.raw", "River", 4, "Blue", 8),
+            ("a.raw", "Coast", 5, "Red", 6),
+        ]
+        .into_iter()
+        .map(|(name, text, stars, label, orientation)| {
+            Change::Upsert(ImageRecord {
+                stars: Some(stars),
+                label: Some(label.into()),
+                orientation: Some(orientation),
+                ..full_image(name, text, 10.0, 100)
+            })
+        })
+        .collect(),
+    );
+    let query = Query {
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let all = reader.query(&query).unwrap();
+    let limited = reader
+        .query(&Query {
+            limit: Some(2),
+            ..query
+        })
+        .unwrap();
+    assert_eq!(all.hits.len(), 3);
+    assert_eq!(limited.hits.len(), 2);
+    for (hit, expected) in limited.hits.iter().zip(&all.hits) {
+        assert_eq!(hit.file_name, expected.file_name);
+        assert!(hit.values.value(Field::Keywords).is_some());
+        assert!(hit.values.value(Field::Title).is_some());
+        assert_eq!(hit.values, expected.values);
+        assert_eq!(hit.stars, expected.stars);
+        assert_eq!(hit.label, expected.label);
+        assert_eq!(hit.orientation, expected.orientation);
+    }
+}
+
+#[test]
+fn query_counts_all_matches_and_omissions_at_every_limit() {
+    let directory = TestDir::new("limited-counts");
+    let missing = image("match-missing.raw");
+    let reader = directory.write(vec![
+        Change::Upsert(image("match-a.raw")),
+        Change::Upsert(image("match-b.raw")),
+        Change::Upsert(image("match-c.raw")),
+        Change::Upsert(image("unrelated.raw")),
+        Change::Upsert(ImageRecord {
+            volume_key: OTHER_VOLUME.into(),
+            ..image("match-offline.raw")
+        }),
+        Change::Upsert(missing.clone()),
+        Change::SetMissing {
+            volume_key: missing.volume_key,
+            folder: missing.folder,
+            file_name: missing.file_name,
+            missing: true,
+        },
+    ]);
+    let mut filter = Filter::default();
+    filter.set_search("match");
+    let query = Query {
+        filter: &filter,
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let all = reader.query(&query).unwrap();
+    assert_eq!(all.hits.len(), 3);
+    assert_eq!(all.total, 3);
+    assert_eq!((all.not_connected, all.missing), (1, 1));
+    for limit in [1, 0] {
+        let limited = reader
+            .query(&Query {
+                limit: Some(limit),
+                ..query
+            })
+            .unwrap();
+        assert_eq!(limited.hits.len(), limit);
+        assert_eq!(limited.total, all.total);
+        assert_eq!(limited.not_connected, all.not_connected);
+        assert_eq!(limited.missing, all.missing);
+    }
+}
+
+#[test]
+fn a_limit_above_the_hit_count_returns_every_hit() {
+    let directory = TestDir::new("large-limit");
+    let reader = directory.write(vec![
+        Change::Upsert(image("b.raw")),
+        Change::Upsert(image("a.raw")),
+    ]);
+    let query = Query {
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let all = reader.query(&query).unwrap();
+    assert_eq!(all.hits.len(), 2);
+    for limit in [3, usize::MAX] {
+        let limited = reader
+            .query(&Query {
+                limit: Some(limit),
+                ..query
+            })
+            .unwrap();
+        assert_eq!(limited.hits.len(), all.hits.len());
+        assert_eq!(limited.total, all.total);
+        for (hit, expected) in limited.hits.iter().zip(&all.hits) {
+            assert_eq!(hit.file_name, expected.file_name);
         }
     }
 }

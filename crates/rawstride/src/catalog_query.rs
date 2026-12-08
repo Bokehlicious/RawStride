@@ -57,6 +57,7 @@ pub fn run_query(
         sort: request.sort,
         descending: request.descending,
         connected: &connected,
+        limit: None,
     })?;
     let files = catalog_files(hits.hits, &letters);
     let not_connected = hits.not_connected + files.not_connected;
