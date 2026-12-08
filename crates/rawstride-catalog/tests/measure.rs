@@ -1,4 +1,10 @@
-use std::{collections::HashSet, fs, io::ErrorKind, path::Path, time::Instant};
+use std::{
+    collections::HashSet,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use rawstride_catalog::{Change, ImageRecord, Reader, Writer};
 use rusqlite::Connection;
@@ -74,6 +80,7 @@ fn civil_date(mut days: i64) -> (i64, usize, i64) {
 
 fn image(
     random: &mut Generator,
+    turns: &mut Generator,
     vocabulary: &[String],
     k: i64,
     j: i64,
@@ -133,6 +140,8 @@ fn image(
     } else {
         (None, None)
     };
+    // Drawn from its own generator so that `random` makes the same draws as before T479.
+    let orientation = (turns.below(50) == 0).then_some(6);
 
     ImageRecord {
         volume_key: volume_key.to_owned(),
@@ -148,7 +157,7 @@ fn image(
         label,
         capture_time: Some(capture_time),
         xmp_capture_time: None,
-        orientation: None,
+        orientation,
         camera: Some(camera),
         lens: Some(lens),
         focal_length: Some(focal_length),
@@ -171,7 +180,12 @@ fn image(
     }
 }
 
-fn write_catalog(path: &Path, random: &mut Generator, vocabulary: &[String]) {
+fn write_catalog(
+    path: &Path,
+    random: &mut Generator,
+    turns: &mut Generator,
+    vocabulary: &[String],
+) {
     const EPOCH_TO_2005: i64 = 12_784;
     let start = Instant::now();
     let writer = Writer::start(path).expect("start the catalog writer");
@@ -186,6 +200,7 @@ fn write_catalog(path: &Path, random: &mut Generator, vocabulary: &[String]) {
             for j in 0..IMAGES_PER_FOLDER {
                 changes.push(Change::Upsert(image(
                     random,
+                    turns,
                     vocabulary,
                     k,
                     j,
@@ -262,11 +277,10 @@ fn limit_status(over: bool) -> &'static str {
     }
 }
 
-#[test]
-#[ignore = "a time measurement, run by hand with --release"]
-fn catalog_size_and_search_time_with_250000_images() {
+/// Removes `<CARGO_TARGET_TMPDIR>/<name>` if present and creates it again, empty.
+fn fresh_folder(name: &str) -> PathBuf {
     let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let folder = temporary.join("catalog-measure");
+    let folder = temporary.join(name);
     match fs::symlink_metadata(&folder) {
         Ok(_) => {
             assert_eq!(
@@ -276,7 +290,7 @@ fn catalog_size_and_search_time_with_250000_images() {
                 temporary
                     .canonicalize()
                     .expect("resolve Cargo's temporary directory")
-                    .join("catalog-measure"),
+                    .join(name),
                 "remove only the measurement folder",
             );
             fs::remove_dir_all(&folder).expect("remove the old measurement folder");
@@ -285,8 +299,12 @@ fn catalog_size_and_search_time_with_250000_images() {
         Err(error) => panic!("inspect the measurement folder: {error}"),
     }
     fs::create_dir_all(&folder).expect("create the measurement folder");
-    let path = folder.join("catalog.sqlite");
+    folder
+}
 
+/// Writes T454's 250,000 made-up images, with T472's orientation from a second generator, and
+/// returns the vocabulary. `crates/rawstride/tests/catalog_tab_measure.rs` holds a copy.
+fn write_made_up_catalog(path: &Path) -> Vec<String> {
     let mut random = Generator(0x5253_5443);
     let vocabulary = vocabulary(&mut random);
     let accented = vocabulary
@@ -295,7 +313,16 @@ fn catalog_size_and_search_time_with_250000_images() {
         .count();
     println!("Vocabulary: {accented} of 1000 words contain å, ä or ö");
 
-    write_catalog(&path, &mut random, &vocabulary);
+    let mut turns = Generator(0x5253_5444);
+    write_catalog(path, &mut random, &mut turns, &vocabulary);
+    vocabulary
+}
+
+#[test]
+#[ignore = "a time measurement, run by hand with --release"]
+fn catalog_size_and_search_time_with_250000_images() {
+    let path = fresh_folder("catalog-measure").join("catalog.sqlite");
+    let vocabulary = write_made_up_catalog(&path);
     let bytes = measure_size(&path);
     let reader = Reader::open(&path).expect("open the catalog for searching");
     assert_eq!(
@@ -331,4 +358,49 @@ fn catalog_size_and_search_time_with_250000_images() {
             limit_status(median > 1.0)
         );
     }
+}
+
+#[test]
+#[ignore = "a time measurement, run by hand with --release"]
+fn catalog_schema_3_migration_with_250000_images() {
+    let path = fresh_folder("catalog-migration-measure").join("catalog.sqlite");
+    write_made_up_catalog(&path);
+
+    // Turn the catalog back into schema 2: what an existing catalog holds before the update.
+    let connection = Connection::open(&path).expect("open the catalog to make it schema 2");
+    connection
+        .execute_batch(
+            "DROP TABLE image_values;
+             ALTER TABLE images DROP COLUMN orientation;
+             ALTER TABLE images DROP COLUMN xmp_capture_time;
+             PRAGMA user_version = 2;",
+        )
+        .expect("make the catalog schema 2");
+    drop(connection);
+
+    let start = Instant::now();
+    let writer = Writer::start(&path).expect("start the writer, migrating 2 to 3");
+    writer.close().expect("close the catalog writer");
+    let seconds = start.elapsed().as_secs_f64();
+    println!("Writer::start (migration 2 to 3) and close(): {seconds:.3} s");
+
+    let connection = Connection::open(&path).expect("open the migrated catalog");
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read the schema version");
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM image_values", [], |row| row.get(0))
+        .expect("count the image_values rows");
+    println!("Schema version after the migration: {version}");
+    println!("image_values rows: {rows}");
+    assert_eq!(version, 3, "the catalog must be migrated to schema 3");
+    assert!(
+        rows > IMAGE_COUNT as i64,
+        "every image must have values after the migration"
+    );
+
+    println!(
+        "Schema 3 migration: the window is held {seconds:.3} s at the first start after the \
+         update (no limit set; for the owner to judge)"
+    );
 }

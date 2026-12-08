@@ -16,6 +16,15 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
+- **A catalog tab with many hits** (ADR 0030 K-Q59, T479's measurement, 2026-12-08). With
+  250,000 made-up images, all hits, the query and building the tab took 6.2 s (the query alone
+  5.3 s) and the tab held about 675 MB, over both limits (1 s, 300 MB); the window's own copy of
+  the tab is not counted, so the real cost is higher. The owner chooses between a cap (for example
+  "Showing 10,000 of 48,213 images") and fetching page by page. For the owner to judge at the same
+  time: schema 3's migration held the window 59 s at the first start (250,000 images, a warm
+  file), and the Keywords value list of "Filter…" took 33 s (Camera 1.4 s). The numbers and
+  conditions are in [T479's log](done/T479-catalog-tab-measurement.md#log).
+
 - **The catalog's fallback encoding** (ADR 0030 K-Q29, owner, 2026-12-06, T461 review).
   The catalog uses Windows-1252 for legacy metadata that needs a fallback encoding. Decide how the
   catalog will use the encoding chosen in Settings and when existing index rows are read again

@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T479](T479-catalog-tab-measurement.md) | Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) | Open | Opus |
+| – | No open tasks | – | – |
 
 ## Writing a task (owner and reviewer)
 

@@ -487,3 +487,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T480](T480-catalog-tab-in-the-window.md) | Catalog search: Search the Catalog opens a catalog tab that searches as you type (ADR 0030 K5g) |
 | [T481](T481-catalog-tab-moves-and-writes.md) | Catalog search: moves, deletes and writes in a catalog tab (ADR 0030 K5i) |
 | [T478](T478-catalog-value-lists.md) | Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) |
+| [T479](T479-catalog-tab-measurement.md) | Catalog search: time and memory with 250,000 hits, and schema 3's migration time (ADR 0030 K5k) |
