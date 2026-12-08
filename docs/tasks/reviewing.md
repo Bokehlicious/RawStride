@@ -44,7 +44,8 @@ stands in one place; the others point to it.
    `T304 done: the metadata window in two columns`, so `git log --oneline` reads as a list; an empty
    line; a body wrapped at about 100 characters: files and what changed, the check's result, the
    personal-data search. Older messages stay as they are.
-4. No `Co-Authored-By` or other tool attribution line, even when the tool suggests one.
+4. No `Co-Authored-By`, no "Generated with Claude Code" line and no other tool attribution, even
+   when the tool suggests one.
 
 ## 3. The Start of a Session
 After `CLAUDE.md` §1 and before the owner's first request, list for the owner one short
