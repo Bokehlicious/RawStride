@@ -13,11 +13,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod query;
 mod reader;
 mod record;
 mod schema;
 mod writer;
 
+pub use query::{Hit, Hits, Query, SortBy, image_values};
 pub use reader::Reader;
 pub use record::{
     Change, ImageRecord, LanguageField, RootCounts, RootRow, StoredStamp, WriteReport,
@@ -25,6 +27,8 @@ pub use record::{
 pub use schema::SCHEMA_VERSION;
 pub use writer::Writer;
 
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;
 

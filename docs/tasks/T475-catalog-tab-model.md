@@ -1,4 +1,4 @@
-# T475. Catalog search: the catalog tab's model (ADR 0030 K5e) — Blocked
+# T475. Catalog search: the catalog tab's model (ADR 0030 K5e) — Open
 
 - **Why:** ADR 0030 §3.6, K-Q53–K-Q58 and K-Q64 (decided by the owner 2026-12-07, §5.5): a
   catalog tab is a tab like a folder's, built from a query's hits (T474) instead of a folder
@@ -153,3 +153,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T474 |
 | 2026-12-07 | Blocked | Cold read: `begin_known` spelled out (paths inserted `Loading`, request id 0, `mark_ready`, the fields `begin` clears, `camera_data.folder_loaded`, `allow(dead_code)` until used); the reason for the `known` flag corrected (`record_exif` through `record_capture`, not an empty summary); `CatalogSearch` holds no copy of the filters (the tab's own are the query's) and gets `request`, `known` and `labels` built by `open_catalog`/`set_catalog_files`, whose resets are named; `open_new` must not fill an active catalog tab, `follow_sort`/`forget_sort` skip catalog tabs (point 7); `drop_from_catalog_tabs` resolves each parent once, ignores case on Windows, prunes `known` and `filter_values`; `catalog_index.rs` added for the round-trip test (single values of headline and places, T472's limit); the `list_names` example and Windows-only tests corrected. Chain renumbered: T476 and T477 split at their cold reads into T476 → T480 and T477 → T481 |
+| 2026-12-08 | Open | T474 done: `Reader::query` gives the hits in the sort's order with their filter values, stars, label, turn and XMP capture time, and the counts `not_connected` and `missing`; `SortBy::Type` ties by the normalised name before the folder |

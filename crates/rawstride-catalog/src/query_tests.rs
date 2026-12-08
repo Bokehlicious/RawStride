@@ -1,0 +1,654 @@
+use std::{collections::BTreeSet, fs, path::PathBuf};
+
+use rawstride_core::{
+    filter::{Condition, ConditionKind, Field, Filter, Group, Row, Value},
+    rating_filter::{self, LabelChoice, LabelFilter, STAR_CONDITIONS, STAR_FILTERS, StarFilter},
+};
+
+use crate::{
+    Change, Hits, ImageRecord, LanguageField, Query, Reader, SortBy, Writer, image_values,
+};
+
+const VOLUME: &str = "test-volume";
+const OTHER_VOLUME: &str = "other-volume";
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "rawstride-catalog-query-{name}-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, changes: Vec<Change>) -> Reader {
+        let path = self.0.join("catalog.sqlite");
+        let writer = Writer::start(&path).unwrap();
+        writer.write(changes).unwrap().recv().unwrap().unwrap();
+        writer.close().unwrap();
+        Reader::open(&path).unwrap()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn image(name: &str) -> ImageRecord {
+    ImageRecord {
+        volume_key: VOLUME.into(),
+        folder: "photos".into(),
+        file_name: name.into(),
+        size: 100,
+        mtime_ns: 200,
+        sidecar_size: None,
+        sidecar_mtime_ns: None,
+        unreadable: false,
+        file_type: None,
+        stars: None,
+        label: None,
+        capture_time: None,
+        xmp_capture_time: None,
+        orientation: None,
+        camera: None,
+        lens: None,
+        focal_length: None,
+        aperture: None,
+        exposure_time: None,
+        iso: None,
+        title: None,
+        headline: None,
+        description: None,
+        copyright_notice: None,
+        city: None,
+        country: None,
+        location: None,
+        latitude: None,
+        longitude: None,
+        keywords: Vec::new(),
+        person_shown: Vec::new(),
+        creators: Vec::new(),
+        other_languages: Vec::new(),
+    }
+}
+
+fn full_image(name: &str, text: &str, n: f64, seconds: i64) -> ImageRecord {
+    ImageRecord {
+        file_type: Some("RAW".into()),
+        camera: Some(text.into()),
+        lens: Some(text.into()),
+        focal_length: Some(n),
+        aperture: Some(n),
+        exposure_time: Some(n),
+        iso: Some(n),
+        capture_time: Some(seconds),
+        title: Some(text.into()),
+        headline: Some(text.into()),
+        description: Some(text.into()),
+        copyright_notice: Some(text.into()),
+        city: Some(text.into()),
+        country: Some(text.into()),
+        location: Some(text.into()),
+        keywords: vec![text.into()],
+        person_shown: vec![text.into()],
+        creators: vec![text.into()],
+        ..image(name)
+    }
+}
+
+fn common_images() -> Vec<ImageRecord> {
+    vec![
+        ImageRecord {
+            stars: Some(1),
+            label: Some("Red".into()),
+            orientation: Some(6),
+            xmp_capture_time: Some("2026:12:07 10:11:12".into()),
+            other_languages: vec![
+                (LanguageField::Title, "Vinterljus".into()),
+                (LanguageField::Description, "Other description".into()),
+                (LanguageField::CopyrightNotice, "Other copyright".into()),
+            ],
+            keywords: vec!["ÅSA".into(), "Night".into()],
+            ..full_image("ÅSA.RAW", "ÅSA", 10.0, 100)
+        },
+        ImageRecord {
+            stars: Some(3),
+            label: Some("Purple".into()),
+            folder: "elsewhere".into(),
+            keywords: vec![" åsa ".into(), " åsa".into(), " åsa".into()],
+            ..full_image("åsa.raw", "åsa", 12.0, 102)
+        },
+        ImageRecord {
+            stars: Some(5),
+            label: Some("Orange".into()),
+            ..full_image("asa.raw", "asa", 14.0, 104)
+        },
+        ImageRecord {
+            stars: Some(-1),
+            label: Some("Red".into()),
+            ..full_image("ridge.jpg", "Ridge", 11.0, 101)
+        },
+        ImageRecord {
+            label: Some("Purple".into()),
+            file_type: Some("JPEG".into()),
+            ..full_image("coast.jpg", "Coast", 13.0, 103)
+        },
+        ImageRecord {
+            stars: Some(3),
+            ..full_image("lake.tif", "Lake", 9.0, 99)
+        },
+        ImageRecord {
+            stars: Some(1),
+            ..full_image("oak.tif", "Oak", 15.0, 105)
+        },
+        ImageRecord {
+            file_type: Some("TIFF".into()),
+            ..image("slope.tif")
+        },
+        ImageRecord {
+            file_type: Some("DNG".into()),
+            ..image("field.dng")
+        },
+        ImageRecord {
+            camera: Some(" \t ".into()),
+            aperture: Some(f64::INFINITY),
+            ..image("wave.raw")
+        },
+        ImageRecord {
+            unreadable: true,
+            ..image("unreadable.raw")
+        },
+        // The writer also accepts unreadable records with metadata. Query by name only.
+        ImageRecord {
+            unreadable: true,
+            ..full_image("unknown.raw", "Buried", 12.0, 102)
+        },
+    ]
+}
+
+fn search(reader: &Reader, filter: &Filter, rating: &rating_filter::Filter) -> Hits {
+    reader
+        .query(&Query {
+            filter,
+            rating,
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+        })
+        .unwrap()
+}
+
+fn condition_cases(field: Field, kind: ConditionKind) -> Vec<Condition> {
+    use ConditionKind::*;
+    let words = match field {
+        Field::FileName => &["ÅSA.RAW", "åsa.raw", "asa.raw", ".raw", "a", "å", "unknown"][..],
+        Field::FileType => &["RAW", "jpeg", "TIFF", "DNG"][..],
+        Field::Title => &[
+            "ÅSA",
+            "åsa",
+            "asa",
+            "ridge",
+            "vinterljus",
+            "int",
+            "a",
+            "å",
+            "buried",
+        ][..],
+        Field::Keywords => &["ÅSA", "åsa", "asa", "night", "igh", "a", "å", "buried"][..],
+        _ => &["ÅSA", "åsa", "asa", "ridge", "idg", "a", "å", "buried"][..],
+    };
+    let offset = if field == Field::CaptureDate {
+        90.0
+    } else {
+        0.0
+    };
+    match kind {
+        Contains | Is | IsNot => words
+            .iter()
+            .copied()
+            .chain(["absent"])
+            .map(|text| match kind {
+                Contains => Condition::Contains(text.into()),
+                Is => Condition::Is(text.into()),
+                _ => Condition::IsNot(text.into()),
+            })
+            .collect(),
+        OneOf => words
+            .iter()
+            .map(|text| Condition::OneOf(vec![(*text).into()]))
+            .chain([
+                Condition::OneOf(vec![words[0].into(), " ".into(), words[2].into()]),
+                Condition::OneOf(vec!["absent".into()]),
+            ])
+            .collect(),
+        AtLeast | AtMost => [10.0, 11.5, 12.0, 14.0]
+            .into_iter()
+            .map(|n| {
+                if kind == AtLeast {
+                    Condition::AtLeast(n + offset)
+                } else {
+                    Condition::AtMost(n + offset)
+                }
+            })
+            .collect(),
+        Between => [(10.0, 14.0), (12.0, 12.0), (13.5, 10.5)]
+            .into_iter()
+            .map(|(a, b)| Condition::Between(a + offset, b + offset))
+            .collect(),
+        IsEmpty => vec![Condition::HasNo],
+    }
+}
+
+#[test]
+fn sql_and_rust_agree_on_the_common_filter_cases() {
+    let directory = TestDir::new("common");
+    let records = common_images();
+    let reader = directory.write(records.iter().cloned().map(Change::Upsert).collect());
+    let records: Vec<_> = records
+        .iter()
+        .map(|record| {
+            reader
+                .image(&record.volume_key, &record.folder, &record.file_name)
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let assert_matches = |filter: &Filter, rating: &rating_filter::Filter| {
+        let expected: BTreeSet<_> = records
+            .iter()
+            .filter(|record| {
+                filter.matches(&image_values(record))
+                    && rating_filter::matches(rating, record.stars, record.label.as_deref())
+            })
+            .map(|record| (record.folder.as_str(), record.file_name.as_str()))
+            .collect();
+        let got = search(&reader, filter, rating);
+        let pairs = got
+            .hits
+            .iter()
+            .map(|hit| (hit.folder.as_str(), hit.file_name.as_str()))
+            .collect();
+        assert_eq!(expected, pairs, "{filter:?}, {rating:?}");
+        assert_eq!(
+            got.hits.len(),
+            expected.len(),
+            "duplicate hit with {filter:?}, {rating:?}"
+        );
+        assert_eq!((got.not_connected, got.missing), (0, 0));
+    };
+
+    let all_ratings = rating_filter::Filter::default();
+    for field in Field::ALL {
+        for &kind in field.kinds() {
+            for condition in condition_cases(field, kind) {
+                let mut filter = Filter::default();
+                filter.push(Row::new(field, condition).unwrap());
+                assert_matches(&filter, &all_ratings);
+            }
+        }
+    }
+    for text in [
+        "",
+        " \t ",
+        "a",
+        "å",
+        "as",
+        "ås",
+        "asa",
+        "ÅSA",
+        "idge",
+        "raw night",
+        "raw å",
+        "vinterljus",
+        "absent",
+        "buried",
+        "UNKNOWN",
+    ] {
+        let mut filter = Filter::default();
+        filter.set_search(text);
+        assert_matches(&filter, &all_ratings);
+    }
+    let red = LabelChoice::Label("Red");
+    let purple = LabelChoice::Label("Purple");
+    let no_label = LabelChoice::NoLabel;
+    for choices in [
+        &[][..],
+        &[red],
+        &[purple],
+        &[red, purple],
+        &[no_label],
+        &[red, no_label],
+    ] {
+        let mut label = LabelFilter::all();
+        for &choice in choices {
+            label.toggle(choice);
+        }
+        for stars in STAR_FILTERS
+            .into_iter()
+            .chain([StarFilter::Stars(0), StarFilter::Stars(6)])
+        {
+            for condition in STAR_CONDITIONS {
+                assert_matches(
+                    &Filter::default(),
+                    &rating_filter::Filter {
+                        stars,
+                        condition,
+                        label,
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn query_values_match_the_read_record_and_keep_written_text() {
+    use Field::*;
+    let records = common_images();
+    let mut full = records[0].clone();
+    full.iso = Some(f64::INFINITY);
+    full.location = Some(" ".into());
+    let values = image_values(&full);
+    for group in [Group::Exif, Group::Iptc] {
+        assert!(values.is_read(group));
+    }
+    let texts = |texts: &[&str]| Value::List(texts.iter().map(|text| (*text).into()).collect());
+    for (field, expected) in [
+        (FileType, Value::Text("RAW".into())),
+        (Camera, Value::Text("ÅSA".into())),
+        (Lens, Value::Text("ÅSA".into())),
+        (FocalLength, Value::Number(10.0)),
+        (Aperture, Value::Number(10.0)),
+        (ExposureTime, Value::Number(10.0)),
+        (CaptureDate, Value::Date(100)),
+        (Title, texts(&["ÅSA", "Vinterljus"])),
+        (Headline, Value::Text("ÅSA".into())),
+        (Description, texts(&["ÅSA", "Other description"])),
+        (Keywords, texts(&["Night", "ÅSA"])),
+        (PersonShown, texts(&["ÅSA"])),
+        (Creator, texts(&["ÅSA"])),
+        (CopyrightNotice, texts(&["ÅSA", "Other copyright"])),
+        (City, Value::Text("ÅSA".into())),
+        (Country, Value::Text("ÅSA".into())),
+    ] {
+        assert_eq!(values.value(field), Some(&expected), "{field:?}");
+    }
+    assert_eq!(values.value(Iso), None);
+    assert_eq!(values.value(Location), None);
+    let complete = image_values(&records[0]);
+    assert_eq!(complete.value(Iso), Some(&Value::Number(10.0)));
+    assert_eq!(complete.value(Location), Some(&Value::Text("ÅSA".into())));
+    for record in records.iter().filter(|record| record.unreadable) {
+        let unreadable = image_values(record);
+        assert!(unreadable.is_read(Group::Exif) && unreadable.is_read(Group::Iptc));
+        assert!(
+            Field::ALL
+                .into_iter()
+                .all(|field| unreadable.value(field).is_none())
+        );
+    }
+
+    let directory = TestDir::new("values");
+    let reader = directory.write(records.into_iter().map(Change::Upsert).collect());
+    let got = search(
+        &reader,
+        &Filter::default(),
+        &rating_filter::Filter::default(),
+    );
+    assert_eq!(got.hits.len(), 12);
+    for hit in got.hits {
+        let record = reader
+            .image(&hit.volume_key, &hit.folder, &hit.file_name)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.values, image_values(&record), "{}", hit.file_name);
+        assert_eq!(hit.stars, record.stars);
+        assert_eq!(hit.label, record.label);
+        assert_eq!(hit.orientation, record.orientation);
+        assert_eq!(hit.xmp_capture_time, record.xmp_capture_time);
+    }
+}
+
+#[test]
+fn query_counts_only_omitted_matches_and_gives_offline_precedence() {
+    let directory = TestDir::new("omitted");
+    let mut changes = Vec::new();
+    for (volume, name, missing, city, stars) in [
+        (VOLUME, "keep.raw", false, "Lund", 3),
+        (VOLUME, "keep-missing.raw", true, "Lund", 3),
+        (OTHER_VOLUME, "keep-other.raw", false, "Lund", 3),
+        (OTHER_VOLUME, "keep-other-missing.raw", true, "Lund", 3),
+        (OTHER_VOLUME, "skip-search.raw", true, "Lund", 3),
+        (VOLUME, "keep-wrong-city.raw", true, "Umeå", 3),
+        (OTHER_VOLUME, "keep-wrong-stars.raw", true, "Lund", 1),
+    ] {
+        let record = ImageRecord {
+            volume_key: volume.into(),
+            city: Some(city.into()),
+            stars: Some(stars),
+            ..image(name)
+        };
+        if missing {
+            changes.push(Change::Upsert(record.clone()));
+            changes.push(Change::SetMissing {
+                volume_key: record.volume_key,
+                folder: record.folder,
+                file_name: record.file_name,
+                missing: true,
+            });
+        } else {
+            changes.push(Change::Upsert(record));
+        }
+    }
+    let reader = directory.write(changes);
+    let mut filter = Filter::default();
+    filter.set_search("keep");
+    filter.push(Row::new(Field::City, Condition::Is("Lund".into())).unwrap());
+    filter.push(Row::new(Field::FileName, Condition::IsNot("wrong.raw".into())).unwrap());
+    let rating = rating_filter::Filter {
+        stars: StarFilter::Stars(3),
+        ..Default::default()
+    };
+    let got = search(&reader, &filter, &rating);
+    assert_eq!((got.not_connected, got.missing), (2, 1));
+    assert_eq!(
+        got.hits
+            .iter()
+            .map(|hit| hit.file_name.as_str())
+            .collect::<Vec<_>>(),
+        ["keep.raw"]
+    );
+    let got = reader
+        .query(&Query {
+            filter: &filter,
+            rating: &rating,
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[],
+        })
+        .unwrap();
+    assert_eq!((got.not_connected, got.missing), (4, 0));
+    assert!(got.hits.is_empty());
+}
+
+#[test]
+fn each_sql_sort_orders_keys_in_both_directions_with_fixed_ties() {
+    let rows = [
+        ("A", VOLUME, "IMG.CR2", Some(20), 20, Some(3), Some("Red")),
+        (
+            "A",
+            OTHER_VOLUME,
+            "IMG.CR2",
+            Some(20),
+            20,
+            Some(3),
+            Some("Red"),
+        ),
+        (
+            "B",
+            OTHER_VOLUME,
+            "IMG.CR2",
+            Some(20),
+            20,
+            Some(3),
+            Some("Red"),
+        ),
+        (
+            "A",
+            OTHER_VOLUME,
+            "img.arw",
+            Some(10),
+            30,
+            Some(3),
+            Some("Purple"),
+        ),
+        ("A", OTHER_VOLUME, "bare", None, 10, None, None),
+        (
+            "A",
+            OTHER_VOLUME,
+            "a.CR2",
+            Some(20),
+            20,
+            Some(3),
+            Some("Red"),
+        ),
+        (
+            "A",
+            OTHER_VOLUME,
+            "orange.ARW",
+            Some(20),
+            20,
+            Some(3),
+            Some("Orange"),
+        ),
+        ("A", OTHER_VOLUME, "zero.jpg", Some(10), 10, Some(3), None),
+        (
+            "A",
+            OTHER_VOLUME,
+            "label.jpg",
+            None,
+            10,
+            None,
+            Some("Purple"),
+        ),
+        (
+            "A",
+            OTHER_VOLUME,
+            "reject.jpg",
+            Some(10),
+            10,
+            Some(-1),
+            Some("Blue"),
+        ),
+        ("B", OTHER_VOLUME, "a.jpg", Some(10), 10, Some(3), None),
+    ];
+    let directory = TestDir::new("sort");
+    let reader = directory.write(
+        rows.iter()
+            .rev()
+            .map(|&(folder, volume, name, capture, modified, stars, label)| {
+                Change::Upsert(ImageRecord {
+                    folder: folder.into(),
+                    volume_key: volume.into(),
+                    capture_time: capture,
+                    mtime_ns: modified,
+                    stars,
+                    label: label.map(str::to_owned),
+                    ..image(name)
+                })
+            })
+            .collect(),
+    );
+    for (sort, ascending, descending) in [
+        (
+            SortBy::Name,
+            [5, 10, 4, 3, 1, 0, 2, 8, 6, 9, 7],
+            [7, 9, 6, 8, 1, 0, 2, 3, 4, 10, 5],
+        ),
+        (
+            SortBy::Capture,
+            [3, 9, 7, 10, 5, 1, 0, 6, 2, 4, 8],
+            [5, 1, 0, 6, 2, 3, 9, 7, 10, 4, 8],
+        ),
+        (
+            SortBy::Modified,
+            [4, 8, 9, 7, 10, 5, 1, 0, 6, 2, 3],
+            [3, 5, 1, 0, 6, 2, 4, 8, 9, 7, 10],
+        ),
+        (
+            SortBy::Type,
+            [4, 3, 6, 5, 1, 0, 2, 10, 8, 9, 7],
+            [10, 8, 9, 7, 5, 1, 0, 2, 3, 6, 4],
+        ),
+        (
+            SortBy::Rating,
+            [9, 8, 7, 10, 6, 3, 5, 1, 0, 2, 4],
+            [5, 1, 0, 2, 3, 6, 7, 10, 8, 9, 4],
+        ),
+    ] {
+        for (descending, expected) in [(false, ascending), (true, descending)] {
+            let got = reader
+                .query(&Query {
+                    filter: &Filter::default(),
+                    rating: &rating_filter::Filter::default(),
+                    sort,
+                    descending,
+                    connected: &[VOLUME.into(), OTHER_VOLUME.into()],
+                })
+                .unwrap();
+            let identities: Vec<_> = got
+                .hits
+                .iter()
+                .map(|hit| {
+                    (
+                        hit.folder.as_str(),
+                        hit.volume_key.as_str(),
+                        hit.file_name.as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                identities,
+                expected.map(|index| {
+                    let (folder, volume, name, ..) = rows[index];
+                    (folder, volume, name)
+                }),
+                "{sort:?}, descending {descending}"
+            );
+        }
+    }
+}
+
+#[test]
+fn search_and_row_operands_treat_quotes_and_percent_as_text() {
+    let directory = TestDir::new("bound");
+    let literal = "text'\"%";
+    let reader = directory.write(vec![
+        Change::Upsert(ImageRecord {
+            title: Some(literal.into()),
+            ..image("yes.raw")
+        }),
+        Change::Upsert(ImageRecord {
+            title: Some("text'\"wildcard".into()),
+            ..image("no.raw")
+        }),
+    ]);
+    let mut filter = Filter::default();
+    filter.set_search(literal);
+    let rating = rating_filter::Filter::default();
+    assert_eq!(
+        search(&reader, &filter, &rating).hits[0].file_name,
+        "yes.raw"
+    );
+    assert_eq!(search(&reader, &filter, &rating).hits.len(), 1);
+    filter.set_search("");
+    filter.push(Row::new(Field::Title, Condition::Contains(literal.into())).unwrap());
+    let got = search(&reader, &filter, &rating);
+    assert_eq!(got.hits.len(), 1);
+    assert_eq!(got.hits[0].file_name, "yes.raw");
+}

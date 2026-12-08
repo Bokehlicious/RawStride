@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T474](T474-catalog-query.md) | Catalog: a tab's filter and sort as one query, with the common test cases (ADR 0030 K5d) | Open | Opus |
-| [T475](T475-catalog-tab-model.md) | Catalog search: the catalog tab's model (ADR 0030 K5e) | Blocked | Opus |
+| [T475](T475-catalog-tab-model.md) | Catalog search: the catalog tab's model (ADR 0030 K5e) | Open | Opus |
 | [T476](T476-catalog-tab-search.md) | Catalog search: the query thread and the catalog tab's texts (ADR 0030 K5f) | Blocked | Opus |
 | [T477](T477-catalog-tab-at-work.md) | Catalog search: each image's folder in a catalog tab, and Go to Folder (ADR 0030 K5h) | Blocked | Opus |
 | [T478](T478-catalog-value-lists.md) | Catalog search: value lists over the whole catalog, and a box that narrows a long list (ADR 0030 K5j) | Blocked | Opus |

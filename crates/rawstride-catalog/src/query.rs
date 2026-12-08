@@ -1,0 +1,484 @@
+use std::collections::{HashMap, HashSet};
+
+use rawstride_core::{
+    filter::{Condition, Field, Filter, ImageValues, Row, Value},
+    normalized_text,
+    rating_filter::{self, LABEL_CHOICES, LabelChoice, StarCondition, StarFilter},
+};
+use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
+
+use crate::{
+    CatalogError, ImageRecord, LanguageField, Reader, from_sqlite,
+    reader::{read_count, search_condition},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    Name,
+    Capture,
+    Modified,
+    Type,
+    Rating,
+}
+
+#[derive(Debug)]
+pub struct Query<'a> {
+    pub filter: &'a Filter,
+    pub rating: &'a rating_filter::Filter,
+    pub sort: SortBy,
+    pub descending: bool,
+    pub connected: &'a [String],
+}
+
+#[derive(Debug)]
+pub struct Hit {
+    pub volume_key: String,
+    pub folder: String,
+    pub file_name: String,
+    pub stars: Option<i8>,
+    pub label: Option<String>,
+    pub orientation: Option<u16>,
+    pub xmp_capture_time: Option<String>,
+    pub values: ImageValues,
+}
+
+#[derive(Debug)]
+pub struct Hits {
+    pub hits: Vec<Hit>,
+    pub not_connected: u64,
+    pub missing: u64,
+}
+
+const TEXT_FIELDS: [(Field, &str); 14] = [
+    (Field::FileName, "file_name"),
+    (Field::FileType, "file_type"),
+    (Field::Camera, "camera"),
+    (Field::Lens, "lens"),
+    (Field::Title, "title"),
+    (Field::Headline, "headline"),
+    (Field::Description, "description"),
+    (Field::Keywords, "keywords"),
+    (Field::PersonShown, "person_shown"),
+    (Field::Creator, "creator"),
+    (Field::CopyrightNotice, "copyright_notice"),
+    (Field::City, "city"),
+    (Field::Country, "country"),
+    (Field::Location, "location"),
+];
+
+/// Reconstructs the filter values for a catalog record, marking both groups read.
+pub fn image_values(record: &ImageRecord) -> ImageValues {
+    let (capture, numbers) = if record.unreadable {
+        (None, [None; 4])
+    } else {
+        (
+            record.capture_time,
+            [
+                record.focal_length,
+                record.aperture,
+                record.exposure_time,
+                record.iso,
+            ],
+        )
+    };
+    let mut values = values_with_numbers(&record.file_name, capture, numbers);
+    if record.unreadable {
+        return values;
+    }
+
+    for (field, text) in [
+        (Field::FileType, &record.file_type),
+        (Field::Camera, &record.camera),
+        (Field::Lens, &record.lens),
+        (Field::Headline, &record.headline),
+        (Field::City, &record.city),
+        (Field::Country, &record.country),
+        (Field::Location, &record.location),
+    ] {
+        set_texts(
+            &mut values,
+            field,
+            clean_texts(text.iter().map(String::as_str)),
+        );
+    }
+    for (field, language_field, shown) in [
+        (Field::Title, LanguageField::Title, &record.title),
+        (
+            Field::Description,
+            LanguageField::Description,
+            &record.description,
+        ),
+        (
+            Field::CopyrightNotice,
+            LanguageField::CopyrightNotice,
+            &record.copyright_notice,
+        ),
+    ] {
+        let texts = shown
+            .iter()
+            .map(String::as_str)
+            .chain(record.language_texts(language_field));
+        set_texts(&mut values, field, clean_texts(texts));
+    }
+    for (field, texts) in [
+        (Field::PersonShown, &record.person_shown),
+        (Field::Creator, &record.creators),
+    ] {
+        set_texts(
+            &mut values,
+            field,
+            clean_texts(texts.iter().map(String::as_str)),
+        );
+    }
+    let mut seen = HashSet::new();
+    let keywords = record
+        .keywords
+        .iter()
+        .map(String::as_str)
+        .filter(|text| seen.insert(*text));
+    set_texts(&mut values, Field::Keywords, clean_texts(keywords));
+    values
+}
+
+fn values_with_numbers(
+    file_name: &str,
+    capture: Option<i64>,
+    numbers: [Option<f64>; 4],
+) -> ImageValues {
+    let exif = [
+        Field::FocalLength,
+        Field::Aperture,
+        Field::ExposureTime,
+        Field::Iso,
+    ]
+    .into_iter()
+    .zip(numbers)
+    .filter_map(|(field, number)| Some((field, Value::Number(number.filter(|n| n.is_finite())?))))
+    .chain(capture.map(|seconds| (Field::CaptureDate, Value::Date(seconds))))
+    .collect();
+    let mut values = ImageValues::new(file_name);
+    values.set_exif(exif);
+    values.set_iptc(Vec::new());
+    values
+}
+
+fn clean_texts<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
+    texts
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn set_texts(values: &mut ImageValues, field: Field, mut texts: Vec<String>) {
+    let value = match (field, texts.as_slice()) {
+        (_, []) => return,
+        // The writer's order and the schema migration's order can differ.
+        (Field::Keywords, _) => {
+            texts.sort_unstable();
+            Value::List(texts)
+        }
+        (Field::PersonShown | Field::Creator, _) => Value::List(texts),
+        (_, [text]) => Value::Text(text.clone()),
+        _ => Value::List(texts),
+    };
+    values.set_value(field, Some(value));
+}
+
+impl Reader {
+    /// Reads the ordered matches, their filter values and the omitted counts in one snapshot.
+    pub fn query(&self, query: &Query<'_>) -> Result<Hits, CatalogError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(from_sqlite)?;
+        let hits = read_hits(&transaction, query).map_err(from_sqlite)?;
+        transaction.commit().map_err(from_sqlite)?;
+        Ok(hits)
+    }
+}
+
+fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hits> {
+    let connected = if query.connected.is_empty() {
+        "0".to_owned()
+    } else {
+        format!("v.volume_key IN ({})", placeholders(query.connected.len()))
+    };
+    let mut conditions = Conditions {
+        clauses: Vec::new(),
+        params: query
+            .connected
+            .iter()
+            .cloned()
+            .map(SqlValue::Text)
+            .collect(),
+    };
+    conditions.push_filter(query.filter);
+    conditions.push_rating(query.rating);
+    let filter = conditions.clauses.join(" AND ");
+    let filter = if filter.is_empty() { "1" } else { &filter };
+    const FROM: &str = "FROM images AS i JOIN folders AS f ON f.id = i.folder_id
+                        JOIN volumes AS v ON v.id = f.volume_id";
+    let (not_connected, missing) = connection.query_row(
+        &format!(
+            "SELECT COUNT(CASE WHEN NOT connected THEN 1 END),
+                    COUNT(CASE WHEN connected AND missing THEN 1 END)
+             FROM (SELECT {connected} AS connected, i.missing {FROM} WHERE {filter})"
+        ),
+        params_from_iter(&conditions.params),
+        |row| Ok((read_count(row, 0)?, read_count(row, 1)?)),
+    )?;
+    let hits_cte = format!(
+        "WITH hits AS (
+             SELECT i.*, v.volume_key, f.path {FROM}
+             WHERE ({connected}) AND i.missing = 0 AND {filter}
+         )"
+    );
+    let order = order_by(query.sort, query.descending);
+    let mut statement = connection.prepare(&format!(
+        "{hits_cte}
+         SELECT h.*,
+                (SELECT normalized FROM image_values WHERE image_id = h.id
+                   AND field = 'file_name' AND position = 0) AS normalized_name
+         FROM hits AS h ORDER BY {order}"
+    ))?;
+    let mut rows = statement.query(params_from_iter(&conditions.params))?;
+    let mut hits = Vec::new();
+    let mut indexes = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let file_name: String = row.get("file_name")?;
+        let unreadable: bool = row.get("unreadable")?;
+        let (capture, numbers) = if unreadable {
+            (None, [None; 4])
+        } else {
+            (
+                row.get("capture_time")?,
+                [
+                    row.get("focal_length")?,
+                    row.get("aperture")?,
+                    row.get("exposure_time")?,
+                    row.get("iso")?,
+                ],
+            )
+        };
+        let values = values_with_numbers(&file_name, capture, numbers);
+        indexes.insert(row.get::<_, i64>("id")?, hits.len());
+        hits.push(Hit {
+            volume_key: row.get("volume_key")?,
+            folder: row.get("path")?,
+            file_name,
+            stars: row.get("stars")?,
+            label: row.get("label")?,
+            orientation: row.get("orientation")?,
+            xmp_capture_time: row.get("xmp_capture_time")?,
+            values,
+        });
+    }
+
+    let mut statement = connection.prepare(&format!(
+        "{hits_cte}
+         SELECT v.image_id, v.field, v.text FROM hits AS h
+         JOIN image_values AS v ON v.image_id = h.id
+         WHERE h.unreadable = 0 AND v.field <> 'file_name'
+         ORDER BY v.image_id, v.field, v.position"
+    ))?;
+    let mut rows = statement.query(params_from_iter(&conditions.params))?;
+    let mut pending = None;
+    let mut merge = |id, name: &str, texts| {
+        if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name)
+            && let Some(hit) = indexes.get(&id).and_then(|index| hits.get_mut(*index))
+        {
+            set_texts(&mut hit.values, *field, texts);
+        }
+    };
+    while let Some(row) = rows.next()? {
+        let key = (row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
+        if pending
+            .as_ref()
+            .is_some_and(|(previous, _)| *previous != key)
+            && let Some(((id, name), texts)) = pending.take()
+        {
+            merge(id, &name, texts);
+        }
+        let (_, texts) = pending.get_or_insert_with(|| (key, Vec::new()));
+        texts.push(row.get(2)?);
+    }
+    if let Some(((id, name), texts)) = pending {
+        merge(id, &name, texts);
+    }
+    Ok(Hits {
+        hits,
+        not_connected,
+        missing,
+    })
+}
+
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
+struct Conditions {
+    clauses: Vec<String>,
+    params: Vec<SqlValue>,
+}
+
+impl Conditions {
+    fn push_filter(&mut self, filter: &Filter) {
+        let (search, params) = search_condition(filter.search());
+        if !search.is_empty() {
+            self.clauses
+                .push(format!("i.id IN (SELECT rowid FROM search WHERE {search})"));
+            self.params.extend(params.into_iter().map(SqlValue::Text));
+            // An unreadable record may still carry metadata from a direct catalog write.
+            for word in filter.search().split_whitespace() {
+                self.clauses.push(
+                    "(i.unreadable = 0 OR EXISTS (SELECT 1 FROM image_values AS v
+                       WHERE v.image_id = i.id AND v.field = 'file_name'
+                         AND instr(v.normalized, ?) > 0))"
+                        .into(),
+                );
+                self.params.push(SqlValue::Text(normalized_text(word)));
+            }
+        }
+        for row in filter.rows() {
+            self.push_row(row);
+        }
+    }
+
+    fn push_row(&mut self, row: &Row) {
+        let condition = row.condition();
+        if let Some((field, name)) = TEXT_FIELDS.iter().find(|(field, _)| *field == row.field()) {
+            let predicate = match condition {
+                Condition::Contains(text) => {
+                    self.params.push(SqlValue::Text(normalized_text(text)));
+                    " AND instr(v.normalized, ?) > 0".into()
+                }
+                Condition::Is(text) | Condition::IsNot(text) => {
+                    self.params.push(SqlValue::Text(normalized_text(text)));
+                    " AND v.normalized = ?".into()
+                }
+                Condition::OneOf(texts) => {
+                    let start = self.params.len();
+                    self.params.extend(
+                        texts
+                            .iter()
+                            .map(|text| normalized_text(text))
+                            .filter(|text| !text.is_empty())
+                            .map(SqlValue::Text),
+                    );
+                    format!(
+                        " AND v.normalized IN ({})",
+                        placeholders(self.params.len() - start)
+                    )
+                }
+                Condition::HasNo => String::new(),
+                _ => return, // Row::new validates the field and condition.
+            };
+            let readable = if *field == Field::FileName {
+                ""
+            } else {
+                " AND i.unreadable = 0"
+            };
+            let negate = if matches!(condition, Condition::IsNot(_) | Condition::HasNo) {
+                "NOT "
+            } else {
+                ""
+            };
+            self.clauses.push(format!(
+                "{negate}EXISTS (SELECT 1 FROM image_values AS v
+                 WHERE v.image_id = i.id AND v.field = '{name}'{readable}{predicate})"
+            ));
+        } else {
+            let column = match row.field() {
+                Field::FocalLength => "i.focal_length",
+                Field::Aperture => "i.aperture",
+                Field::ExposureTime => "i.exposure_time",
+                Field::Iso => "i.iso",
+                // ImageValues compares dates after conversion to f64.
+                Field::CaptureDate => "CAST(i.capture_time AS REAL)",
+                _ => return,
+            };
+            let comparison = match *condition {
+                Condition::AtLeast(bound) => {
+                    self.params.push(SqlValue::Real(bound));
+                    ">= ?"
+                }
+                Condition::AtMost(bound) => {
+                    self.params.push(SqlValue::Real(bound));
+                    "<= ?"
+                }
+                Condition::Between(a, b) => {
+                    self.params.extend([SqlValue::Real(a), SqlValue::Real(b)]);
+                    "BETWEEN ? AND ?"
+                }
+                _ => return,
+            };
+            self.clauses
+                .push(format!("(i.unreadable = 0 AND {column} {comparison})"));
+        }
+    }
+
+    fn push_rating(&mut self, rating: &rating_filter::Filter) {
+        let stars = match rating.stars {
+            StarFilter::All => "1",
+            StarFilter::Stars(n) => {
+                self.params
+                    .push(SqlValue::Integer(i64::from(n.clamp(1, 5))));
+                match rating.condition {
+                    StarCondition::AtLeast => "i.stars >= ?",
+                    StarCondition::Exactly => "i.stars = ?",
+                    StarCondition::AtMost => "(i.stars IS NULL OR i.stars BETWEEN 0 AND ?)",
+                }
+            }
+            StarFilter::Unrated => "i.stars IS NULL",
+            StarFilter::Rejected => "i.stars = -1",
+            StarFilter::NotRejected => "(i.stars IS NULL OR i.stars <> -1)",
+        };
+        if rating.stars != StarFilter::All {
+            self.clauses.push(stars.into());
+        }
+        if !rating.label.is_all() {
+            let mut labels = Vec::new();
+            let start = self.params.len();
+            for choice in LABEL_CHOICES {
+                if rating.label.contains(choice) {
+                    match choice {
+                        LabelChoice::NoLabel => labels.push("i.label IS NULL".into()),
+                        LabelChoice::Label(label) => self.params.push(SqlValue::Text(label.into())),
+                    }
+                }
+            }
+            let count = self.params.len() - start;
+            if count > 0 {
+                labels.push(format!("i.label IN ({})", placeholders(count)));
+            }
+            self.clauses.push(format!("({})", labels.join(" OR ")));
+        }
+    }
+}
+
+fn order_by(sort: SortBy, descending: bool) -> String {
+    let direction = if descending { "DESC" } else { "ASC" };
+    let primary = match sort {
+        SortBy::Name => format!("normalized_name {direction}"),
+        SortBy::Capture => format!("h.capture_time IS NULL, h.capture_time {direction}"),
+        SortBy::Modified => format!("h.mtime {direction}"),
+        SortBy::Type => format!(
+            "CASE WHEN instr(h.file_name, '.') > 0 THEN
+               lower(substr(h.file_name, length(rtrim(h.file_name, replace(h.file_name, '.', ''))) + 1))
+             ELSE '' END {direction}"
+        ),
+        SortBy::Rating => format!(
+            "(h.stars IS NULL AND h.label IS NULL), coalesce(h.stars, 0) {direction},
+             CASE h.label WHEN 'Red' THEN 6 WHEN 'Yellow' THEN 5 WHEN 'Green' THEN 4
+                          WHEN 'Blue' THEN 3 WHEN 'Purple' THEN 2
+                          ELSE (h.label IS NOT NULL) END {direction}"
+        ),
+    };
+    let ties = if sort == SortBy::Type {
+        "normalized_name ASC, h.path COLLATE BINARY"
+    } else {
+        "h.path COLLATE BINARY, normalized_name ASC"
+    };
+    format!("{primary}, {ties}, h.file_name COLLATE BINARY, h.volume_key")
+}

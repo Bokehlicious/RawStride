@@ -684,6 +684,9 @@ only if it is seen in use.)
 - *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces
   the keywords and the list fields but adds to `other_languages`, so a record read into twice holds
   its translations twice. Both callers pass a fresh record. A task only if a caller reuses one.
+- *No file type for an unreadable image* (T474): the catalog stores no file type for an image it
+  could not read, where a folder tab takes the type from the path, so a File Type row does not
+  find such an image in a catalog tab. A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
