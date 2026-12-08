@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found | Blocked: cold read | Opus |
+| [T482](T482-catalog-query-limit.md) | Catalog search: a limit on the query's hits, and the total found | Open | Opus |
 | [T483](T483-catalog-tab-hit-cap.md) | Catalog search: at most 10,000 hits in a catalog tab | Blocked: waits for T482 | Opus |
 
 ## Writing a task (owner and reviewer)

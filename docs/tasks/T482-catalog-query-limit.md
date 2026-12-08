@@ -1,4 +1,4 @@
-# T482. Catalog search: a limit on the query's hits, and the total found (ADR 0030 K-Q59) — Blocked
+# T482. Catalog search: a limit on the query's hits, and the total found (ADR 0030 K-Q59) — Open
 
 - **Why:** ADR 0030 K-Q59, decided by the owner 2026-12-08 (§5.5): a catalog tab lists at most
   10,000 hits. T479 measured 5.3 s of 6.2 s in `Reader::query`, which reads every hit's row and
@@ -34,8 +34,9 @@
      today's SQL text.
   4. **The callers** in `rawstride` (`run_query` in `catalog_query.rs` and the test
      `catalog_tab_with_250000_hits`) pass `limit: None`; nothing else in them changes (T483 sets
-     the limit).
-- **Tests to add** (`query_tests.rs`; new tests, the existing ones unchanged, README rule 5):
+     the limit). The three existing tests in `query_tests.rs` that build a `Query` get
+     `limit: None` in it and nothing else.
+- **Tests to add** (`query_tests.rs`; new tests; the existing ones change only as point 4 says):
   - for each `SortBy` in both directions, over the images of the sort test
     (`each_sql_sort_orders_keys_in_both_directions_with_fixed_ties`, built again in the new test):
     the query with `Some(n)` lists exactly the first `n` of the same query with `None`, in the
@@ -61,3 +62,4 @@
 |---|---|---|
 | 2026-12-08 | Blocked | Added |
 | 2026-12-08 | Blocked | Cold read: every `Query { .. }` is in a listed file and `Hits` is built only in `query.rs`. Added: `normalized_name` exists only in the outer `SELECT`, so a limited table of ids computes it in a common table; the limit's parameter comes after the filter's and is converted with a check; "ties included" said as the tie-breakers; with `None` today's SQL text exactly; the sort test's images have no keywords, so the values test uses images of its own (`full_image`); the cut chosen per sort and direction; the omitted-counts test's single hit too few for `total`, so the test has at least three hits of its own |
+| 2026-12-08 | Open | Chain review (T482–T483, one fresh agent, the owner's yes): the workspace builds after T482 alone once the three existing `Query` literals in `query_tests.rs` get `limit: None` (added to point 4); the count and the hits come from one transaction with the same conditions, so without a limit the hits equal `total`. Changed in T483: `listed` and `found` defined so a disk losing its letter after the query does not contradict the "not shown" part; the known limits widened (a running search, the Rating sort). Set Open with the owner's yes |

@@ -24,14 +24,19 @@
      passes `Some(request.limit)` as T482's `Query::limit`. The test helper that builds a
      `QueryRequest` in `catalog_query.rs` gives `CATALOG_HIT_LIMIT`.
   2. **The counts** (`catalog_tab.rs`, `catalog_query.rs`): `CatalogFiles` gets two fields,
-     `listed: u64`, the number of hits the query returned (`Hits::hits.len()` before
-     `catalog_files` leaves out the hits whose disk lost its letter), and `found: u64`, T482's
-     `Hits::total`. `run_query` sets both. `CatalogSearch` gets the same two fields, set by
+     `listed: u64`, the number of paths the tab gets (`paths.len()`), and `found: u64`, T482's
+     `Hits::total` less the hits `catalog_files` leaves out because their disk lost its letter
+     after the query (those are counted in the "not shown" part instead). So `found > listed`
+     exactly when the limit cut the list, and the two parts never count an image twice.
+     `run_query` sets both, reading what it needs from `Hits` before `catalog_files` takes the
+     hits. `CatalogSearch` gets the same two fields, set by
      `Tab::load_catalog_files` (`tabs.rs`) from the `CatalogFiles` it is given, where it already
      sets `not_connected` and `missing`. Nothing else in the tab changes: it keeps the listed
      paths as today. Both counts stay as the last answer gave them until the next answer: a
-     refilter in the tab, a rating that takes an image out, a move or delete, and a failed query
-     do not change them (a known limit, named at Done).
+     refilter in the tab, a rating that takes an image out, a move or delete, a failed query, and a
+     new search still running (its "Searching the catalog…" stands beside the old count) do not
+     change them; under the Rating sort, ratings changed in the tab do not bring in the next hits
+     past the limit until F5. Both are known limits the reviewer adds to `known-limits.md` at Done.
   3. **The text** (`catalog_text.rs`, `docs/tasks/README.md` rule 13): a function
      `catalog_search_capped_text(listed: u64, found: u64) -> String` giving
      `Showing {listed} of {found} images`, one template, the numbers written as the other
@@ -59,7 +64,7 @@
   - `catalog_text.rs`: the text of point 3 for (2, 3) and (10000, 48213).
   - `catalog_query.rs`: `run_query` with a limit of 1 over two connected hits and one on a disk
     not connected: one path listed, `listed` 1, `found` 2, the not-connected count as without a
-    limit.
+    limit; and with a limit of 2, `listed` and `found` both 2 (no cut).
   - `tabs.rs`: `load_catalog_files` stores `listed` and `found` in the tab's `CatalogSearch`.
   - `main.rs`, in `catalog_window::connected::search`, through the window (`docs/tasks/reviewing.md`
     §6 point 4, the search box and Enter as `open_hits` does), on a `SearchWindow` with the
@@ -86,3 +91,4 @@
 |---|---|---|
 | 2026-12-08 | Blocked | Added; waits for T482 |
 | 2026-12-08 | Blocked | Cold read: every `QueryRequest`, `CatalogFiles` and `CatalogSearch` is built in a listed file (the last two with `..Default`); a catalog tab is never sorted in Rust (`follow_sort` skips it, a sort change sends a new query), so the first 10,000 follow the sort; the status part is reached in the contact sheet, the loupe and Compare. Changed: `CATALOG_HIT_LIMIT` exported from `lib.rs` too (the module is private); the window is `Loupe`, its constructor named; the test reads `next_status.line` (the test frame draws no status bar), searches "jpg" (file names are searched), names the two listed images and uses F5 for the second search; the counts stay until the next answer (a known limit); the measurement's `Run` carries the total and its assertion of every hit changes |
+| 2026-12-08 | Blocked | Chain review (in T482's log): `listed` is the paths the tab gets and `found` leaves out hits whose disk lost its letter after the query, so "Showing … of …" and "not shown" do not contradict; `run_query` reads `Hits` before `catalog_files` takes it; a test with no cut added; the known limits widened to a running search and the Rating sort, added by the reviewer at Done. The filter window's value lists count the whole catalog, as before |
