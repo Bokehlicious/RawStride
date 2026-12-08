@@ -1962,6 +1962,8 @@ fn image_record(
         stars: None,
         label: None,
         capture_time: None,
+        xmp_capture_time: None,
+        orientation: None,
         camera: None,
         lens: None,
         focal_length: None,

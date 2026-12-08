@@ -147,6 +147,8 @@ fn image(
         stars: (stars != 0).then_some(stars),
         label,
         capture_time: Some(capture_time),
+        xmp_capture_time: None,
+        orientation: None,
         camera: Some(camera),
         lens: Some(lens),
         focal_length: Some(focal_length),

@@ -1,4 +1,4 @@
-# T473. Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) — Blocked
+# T473. Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) — Open
 
 - **Why:** the owner, 2026-12-07 (writing K5's tasks, recorded in ADR 0030 §5.5): a catalog tab
   shows a turned image turned without reading the file, so the index keeps the XMP turn that
@@ -51,3 +51,4 @@
 |---|---|---|
 | 2026-12-07 | Blocked | Added; waits for T472 |
 | 2026-12-07 | Blocked | Cold read: no unit test of `from_read` exists (it is private, its input cannot be made by hand), so the tests of point 1 go in the ExifTool integration file `crates/rawstride-metadata/tests/catalog_values.rs`, now in the Files list (the RAW sidecar test extended, a JPEG with embedded XMP orientation added); the catalog_index test named (`maps_metadata_and_stamps_in_folder_chunks`); no ignored `PW_TESTDATA` test of `read_catalog_values` exists, so point 3's test is dropped. Why: a JPEG/TIFF/DNG turned by RawStride gets IFD0 orientation, which the thumbnail reads from the file, so only the XMP turn is needed in the catalog |
+| 2026-12-08 | Open | T472 done: `ImageRecord` has `orientation` and `xmp_capture_time`, schema 3 stores them. From T472's review: the upsert does not check the orientation itself, so one outside 1–8 fails the whole batch on the column's CHECK; `catalog_index.rs` calls `clear_invalid` on the record before it is sent, which clears it, and that call stays |

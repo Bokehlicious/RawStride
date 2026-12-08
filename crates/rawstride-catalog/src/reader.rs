@@ -1,12 +1,18 @@
 use std::path::Path;
 
 use rawstride_core::normalized_text;
-use rusqlite::{Connection, OptionalExtension, Row, named_params, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Statement, named_params, params, params_from_iter,
+};
 
 use crate::{
     CatalogError, ImageRecord, LanguageField, RootCounts, RootRow, StoredStamp, from_sqlite,
     schema::{open_read, path_under_root},
 };
+
+pub(crate) const IMAGE_SELECT: &str = "SELECT v.volume_key, f.path, i.* FROM images AS i
+     JOIN folders AS f ON f.id = i.folder_id
+     JOIN volumes AS v ON v.id = f.volume_id";
 
 /// A read-only catalog connection for use on one thread at a time.
 #[derive(Debug)]
@@ -196,15 +202,10 @@ impl Reader {
             .map_err(from_sqlite)?;
         let image = transaction
             .query_row(
-                "SELECT v.volume_key, f.path, i.id, i.file_name, i.size, i.mtime,
-                        i.file_type, i.stars, i.label, i.capture_time, i.camera, i.lens,
-                        i.focal_length, i.aperture, i.exposure_time, i.iso, i.title, i.headline,
-                        i.description, i.copyright_notice, i.city, i.country, i.location,
-                        i.latitude, i.longitude, i.sidecar_size, i.sidecar_mtime, i.unreadable
-                 FROM images AS i
-                 JOIN folders AS f ON f.id = i.folder_id
-                 JOIN volumes AS v ON v.id = f.volume_id
-                 WHERE v.volume_key = :volume_key AND f.path = :folder AND i.file_name = :name",
+                &format!(
+                    "{IMAGE_SELECT}
+                     WHERE v.volume_key = :volume_key AND f.path = :folder AND i.file_name = :name"
+                ),
                 named_params! { ":volume_key": volume_key, ":folder": folder, ":name": file_name },
                 read_image,
             )
@@ -215,50 +216,61 @@ impl Reader {
             return Ok(None);
         };
 
-        {
-            let mut keywords = transaction
-                .prepare(
-                    "SELECT k.text FROM image_keywords AS ik
-                     JOIN keywords AS k ON k.id = ik.keyword_id
-                     WHERE ik.image_id = ?1 ORDER BY k.text COLLATE BINARY",
-                )
-                .map_err(from_sqlite)?;
-            record.keywords = keywords
-                .query_map([id], |row| row.get(0))
-                .and_then(Iterator::collect)
-                .map_err(from_sqlite)?;
-            let mut texts = transaction
-                .prepare(
-                    "SELECT text FROM image_texts
-                     WHERE image_id = ?1 AND field = ?2 ORDER BY position",
-                )
-                .map_err(from_sqlite)?;
-            record.person_shown = texts
-                .query_map(params![id, "person_shown"], |row| row.get(0))
-                .and_then(Iterator::collect)
-                .map_err(from_sqlite)?;
-            record.creators = texts
-                .query_map(params![id, "creator"], |row| row.get(0))
-                .and_then(Iterator::collect)
-                .map_err(from_sqlite)?;
-
-            let mut languages = transaction
-                .prepare(
-                    "SELECT text FROM image_languages
-                     WHERE image_id = ?1 AND field = ?2 ORDER BY position",
-                )
-                .map_err(from_sqlite)?;
-            for field in LanguageField::ALL {
-                let rows = languages
-                    .query_map(params![id, field.as_str()], |row| Ok((field, row.get(0)?)))
-                    .map_err(from_sqlite)?;
-                for language in rows {
-                    record.other_languages.push(language.map_err(from_sqlite)?);
-                }
-            }
-        }
+        ImageLists::prepare(&transaction)
+            .and_then(|mut lists| lists.read_into(id, &mut record))
+            .map_err(from_sqlite)?;
         transaction.commit().map_err(from_sqlite)?;
         Ok(Some(record))
+    }
+}
+
+pub(crate) struct ImageLists<'connection> {
+    keywords: Statement<'connection>,
+    texts: Statement<'connection>,
+    languages: Statement<'connection>,
+}
+
+impl<'connection> ImageLists<'connection> {
+    pub(crate) fn prepare(connection: &'connection Connection) -> rusqlite::Result<Self> {
+        Ok(Self {
+            keywords: connection.prepare(
+                "SELECT k.text FROM image_keywords AS ik
+                     JOIN keywords AS k ON k.id = ik.keyword_id
+                     WHERE ik.image_id = ?1 ORDER BY k.text COLLATE BINARY",
+            )?,
+            texts: connection.prepare(
+                "SELECT text FROM image_texts
+                     WHERE image_id = ?1 AND field = ?2 ORDER BY position",
+            )?,
+            languages: connection.prepare(
+                "SELECT text FROM image_languages
+                     WHERE image_id = ?1 AND field = ?2 ORDER BY position",
+            )?,
+        })
+    }
+
+    pub(crate) fn read_into(&mut self, id: i64, record: &mut ImageRecord) -> rusqlite::Result<()> {
+        record.keywords = self
+            .keywords
+            .query_map([id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        record.person_shown = self
+            .texts
+            .query_map(params![id, "person_shown"], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        record.creators = self
+            .texts
+            .query_map(params![id, "creator"], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for field in LanguageField::ALL {
+            let rows = self
+                .languages
+                .query_map(params![id, field.as_str()], |row| Ok((field, row.get(0)?)))?;
+            for language in rows {
+                record.other_languages.push(language?);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -267,7 +279,7 @@ fn read_count(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
     u64::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, count))
 }
 
-fn read_image(row: &Row<'_>) -> rusqlite::Result<(i64, ImageRecord)> {
+pub(crate) fn read_image(row: &Row<'_>) -> rusqlite::Result<(i64, ImageRecord)> {
     Ok((
         row.get("id")?,
         ImageRecord {
@@ -283,6 +295,8 @@ fn read_image(row: &Row<'_>) -> rusqlite::Result<(i64, ImageRecord)> {
             stars: row.get("stars")?,
             label: row.get("label")?,
             capture_time: row.get("capture_time")?,
+            xmp_capture_time: row.get("xmp_capture_time")?,
+            orientation: row.get("orientation")?,
             camera: row.get("camera")?,
             lens: row.get("lens")?,
             focal_length: row.get("focal_length")?,

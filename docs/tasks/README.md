@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T472](T472-catalog-schema-3.md) | Catalog: schema 3, the filter's texts kept normalised and the turn kept (ADR 0030 K5b) | Open | Opus |
-| [T473](T473-catalog-reads-the-turn.md) | Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) | Blocked | Opus |
+| [T473](T473-catalog-reads-the-turn.md) | Catalog: the index keeps each image's XMP turn and XMP capture time (ADR 0030 K5c) | Open | Opus |
 | [T474](T474-catalog-query.md) | Catalog: a tab's filter and sort as one query, with the common test cases (ADR 0030 K5d) | Blocked | Opus |
 | [T475](T475-catalog-tab-model.md) | Catalog search: the catalog tab's model (ADR 0030 K5e) | Blocked | Opus |
 | [T476](T476-catalog-tab-search.md) | Catalog search: the query thread and the catalog tab's texts (ADR 0030 K5f) | Blocked | Opus |

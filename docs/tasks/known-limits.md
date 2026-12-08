@@ -667,6 +667,24 @@ only if it is seen in use.)
   folder check does nothing there (no marks, no notice) until the next change check, which reports
   the folder as unreadable. Not covered by a test. A task only if seen in use.
 
+## The catalog's filter values (ADR 0030 K5)
+
+(T472, 2026-12-08.)
+
+- *One value of a plain list:* the catalog keeps one value of Headline, City, Country and
+  Location, and of a Title, Description or Copyright Notice stored as a plain list rather than in
+  languages (K3, `catalog_values.rs`), where a folder tab keeps every value, so a filter row on the
+  second value of such a list finds the image in a folder tab and not in a catalog tab. A task
+  only if seen in use.
+- *Schema 3's migration on the window thread:* the migration runs when the catalog is turned on
+  at start (`turn_on`, on the window thread), so the first start after the update holds the window
+  for the time T479 measures. Taken up at T479's measurement.
+- *Schema 3 refused by an older RawStride:* a catalog at schema 3 is refused by RawStride 0.10.0
+  and before (`NewerSchema`). Accepted: versions move forward only.
+- *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces
+  the keywords and the list fields but adds to `other_languages`, so a record read into twice holds
+  its translations twice. Both callers pass a fresh record. A task only if a caller reuses one.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

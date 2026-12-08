@@ -2,10 +2,14 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, config::DbConfig};
 
-use crate::{CatalogError, check_version, from_sqlite};
+use crate::{
+    CatalogError, check_version, from_sqlite,
+    reader::{IMAGE_SELECT, ImageLists, read_image},
+    writer::{INSERT_VALUE, store_values},
+};
 
 /// The latest catalog schema this build supports.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const APPLICATION_ID: i64 = 0x52535443; // RSTC
 const NO_CHECKPOINT_ON_CLOSE: DbConfig = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
@@ -94,6 +98,23 @@ CREATE TABLE image_languages (
   PRIMARY KEY (image_id, field, position)
 ) WITHOUT ROWID;
 ",
+    r"
+ALTER TABLE images ADD COLUMN orientation INTEGER CHECK (orientation BETWEEN 1 AND 8);
+                                      -- XMP tiff:Orientation, NULL absent or not read
+ALTER TABLE images ADD COLUMN xmp_capture_time TEXT;
+                                      -- XMP exif:DateTimeOriginal, NULL absent or not read
+CREATE TABLE image_values (
+  image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  field TEXT NOT NULL CHECK (field IN ('file_name', 'file_type', 'camera', 'lens', 'title',
+    'headline', 'description', 'keywords', 'person_shown', 'creator', 'copyright_notice',
+    'city', 'country', 'location')),
+  position INTEGER NOT NULL,
+  text TEXT NOT NULL,                 -- as written, trimmed
+  normalized TEXT NOT NULL,           -- rawstride_core::normalized_text(text)
+  PRIMARY KEY (image_id, field, position)
+) WITHOUT ROWID;
+CREATE INDEX image_values_field ON image_values(field, normalized);
+",
 ];
 
 // Match the candidate folder f.path against a SQL root path expression on the same volume.
@@ -108,12 +129,31 @@ pub(crate) fn path_under_root(root: &str) -> String {
 
 pub(crate) fn open_write(path: &Path) -> Result<Connection, CatalogError> {
     let mut connection = open_writer_connection(path)?;
-    migrate_with(&mut connection, MIGRATIONS)?;
+    migrate_with(&mut connection, MIGRATIONS, &fill_values)?;
     configure_writer(&connection)?;
     connection
         .set_db_config(NO_CHECKPOINT_ON_CLOSE, false)
         .map_err(from_sqlite)?;
     Ok(connection)
+}
+
+fn fill_values(transaction: &Transaction<'_>, version: i64) -> Result<(), CatalogError> {
+    if version != 3 {
+        return Ok(());
+    }
+
+    let mut images = transaction
+        .prepare(&format!("{IMAGE_SELECT} ORDER BY i.id"))
+        .map_err(from_sqlite)?;
+    let rows = images.query_map([], read_image).map_err(from_sqlite)?;
+    let mut lists = ImageLists::prepare(transaction).map_err(from_sqlite)?;
+    let mut insert = transaction.prepare(INSERT_VALUE).map_err(from_sqlite)?;
+    for row in rows {
+        let (id, mut record) = row.map_err(from_sqlite)?;
+        lists.read_into(id, &mut record).map_err(from_sqlite)?;
+        store_values(&mut insert, id, &record)?;
+    }
+    Ok(())
 }
 
 fn open_writer_connection(path: &Path) -> Result<Connection, CatalogError> {
@@ -253,6 +293,7 @@ fn prepare_wal(
 pub(crate) fn migrate_with(
     connection: &mut Connection,
     migrations: &[&str],
+    after: &dyn Fn(&Transaction<'_>, i64) -> Result<(), CatalogError>,
 ) -> Result<(), CatalogError> {
     let to = migrations.len() as i64;
     let path = connection
@@ -278,7 +319,9 @@ pub(crate) fn migrate_with(
     let migration_error = |error: rusqlite::Error| migration_failed(from, to, error.to_string());
     for (index, sql) in migrations.iter().enumerate().skip(start) {
         transaction.execute_batch(sql).map_err(migration_error)?;
-        let version = index + 1;
+        let version = index as i64 + 1;
+        after(&transaction, version)
+            .map_err(|error| migration_failed(from, to, error.to_string()))?;
         transaction
             .execute_batch(&format!("PRAGMA user_version = {version}"))
             .map_err(migration_error)?;

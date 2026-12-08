@@ -276,7 +276,7 @@ fn migration_revalidates_an_empty_database_after_the_write_lock_is_acquired() {
     let before = fs::read(&path).unwrap();
 
     assert_eq!(
-        migrate_with(&mut writer, MIGRATIONS),
+        migrate_with(&mut writer, MIGRATIONS, &|_, _| Ok(())),
         Err(CatalogError::NotACatalog)
     );
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -440,7 +440,7 @@ fn failed_migration_rolls_back_tables_and_header() {
     let before = fs::read(&path).unwrap();
     let migrations = [MIGRATIONS[0], "INVALID SQL"];
     assert!(matches!(
-        migrate_with(&mut connection, &migrations),
+        migrate_with(&mut connection, &migrations, &|_, _| Ok(())),
         Err(CatalogError::MigrationFailed { from: 0, to: 2, message }) if !message.is_empty()
     ));
     assert_eq!(pragma::<i64>(&connection, "user_version"), 0);
@@ -457,7 +457,7 @@ fn older_catalog_runs_only_missing_migrations() {
     let mut connection = open_write(&path).unwrap();
     let mut migrations = MIGRATIONS.to_vec();
     migrations.push("CREATE TABLE additional (id INTEGER PRIMARY KEY)");
-    migrate_with(&mut connection, &migrations).unwrap();
+    migrate_with(&mut connection, &migrations, &|_, _| Ok(())).unwrap();
     assert_eq!(
         pragma::<i64>(&connection, "user_version"),
         SCHEMA_VERSION + 1
@@ -557,6 +557,8 @@ fn image_record(file_name: impl Into<String>) -> ImageRecord {
         stars: None,
         label: None,
         capture_time: None,
+        xmp_capture_time: None,
+        orientation: None,
         camera: None,
         lens: None,
         focal_length: None,
@@ -587,6 +589,287 @@ fn read_record(reader: &Reader, record: &ImageRecord) -> Option<ImageRecord> {
     reader
         .image(&record.volume_key, &record.folder, &record.file_name)
         .unwrap()
+}
+
+fn image_values(connection: &Connection, file_name: &str) -> Vec<(String, i64, String, String)> {
+    connection
+        .prepare(
+            "SELECT iv.field, iv.position, iv.text, iv.normalized FROM image_values AS iv
+             JOIN images AS i ON i.id = iv.image_id WHERE i.file_name = ?1
+             ORDER BY iv.field, iv.position",
+        )
+        .unwrap()
+        .query_map([file_name], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn new_catalog_has_schema_three_filter_values_and_xmp_columns() {
+    let directory = TestDir::new("schema-three");
+    let connection = open_write(&directory.catalog()).unwrap();
+
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
+    assert!(schema_entry_exists(&connection, "image_values", "table"));
+    assert!(schema_entry_exists(
+        &connection,
+        "image_values_field",
+        "index"
+    ));
+    for column in ["orientation", "xmp_capture_time"] {
+        assert!(
+            connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('images') WHERE name = ?1)",
+                    [column],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn upsert_replaces_filter_values_and_image_and_root_removal_cascade() {
+    let directory = TestDir::new("image-values");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let record = ImageRecord {
+        file_type: Some("RAW".into()),
+        camera: Some("Camera".into()),
+        lens: Some(" Lens ".into()),
+        title: Some(" Title ".into()),
+        headline: Some("Headline".into()),
+        description: Some("Description".into()),
+        copyright_notice: Some("Copyright".into()),
+        city: Some(" ÅSA ".into()),
+        country: Some("Sweden".into()),
+        location: Some("Beach".into()),
+        keywords: vec![" Zulu ".into(), " ".into(), "Alfa".into(), " Zulu ".into()],
+        person_shown: vec![" Bo ".into(), "Ada".into()],
+        creators: vec!["Cy".into(), "Di".into()],
+        other_languages: vec![
+            (LanguageField::Title, " Titel ".into()),
+            (LanguageField::Description, "Text".into()),
+            (LanguageField::CopyrightNotice, "Rättigheter".into()),
+        ],
+        ..image_record("Photo.RAW")
+    };
+    write_batch(
+        &writer,
+        vec![
+            add_root(&record.volume_key, &record.folder),
+            Change::Upsert(record.clone()),
+        ],
+    )
+    .unwrap();
+    let connection = open_read(&path).unwrap();
+    let expected = [
+        ("camera", 0, "Camera", "camera"),
+        ("city", 0, "ÅSA", "åsa"),
+        ("copyright_notice", 0, "Copyright", "copyright"),
+        ("copyright_notice", 1, "Rättigheter", "rättigheter"),
+        ("country", 0, "Sweden", "sweden"),
+        ("creator", 0, "Cy", "cy"),
+        ("creator", 1, "Di", "di"),
+        ("description", 0, "Description", "description"),
+        ("description", 1, "Text", "text"),
+        ("file_name", 0, "Photo.RAW", "photo.raw"),
+        ("file_type", 0, "RAW", "raw"),
+        ("headline", 0, "Headline", "headline"),
+        ("keywords", 0, "Zulu", "zulu"),
+        ("keywords", 1, "Alfa", "alfa"),
+        ("lens", 0, "Lens", "lens"),
+        ("location", 0, "Beach", "beach"),
+        ("person_shown", 0, "Bo", "bo"),
+        ("person_shown", 1, "Ada", "ada"),
+        ("title", 0, "Title", "title"),
+        ("title", 1, "Titel", "titel"),
+    ]
+    .map(|(field, position, text, normalized)| {
+        (field.into(), position, text.into(), normalized.into())
+    });
+    assert_eq!(image_values(&connection, &record.file_name), expected);
+
+    let updated = ImageRecord {
+        title: Some("New".into()),
+        ..image_record(&record.file_name)
+    };
+    write_batch(&writer, vec![Change::Upsert(updated.clone())]).unwrap();
+    assert_eq!(
+        image_values(&connection, &record.file_name),
+        [
+            (
+                "file_name".into(),
+                0,
+                "Photo.RAW".into(),
+                "photo.raw".into()
+            ),
+            ("title".into(), 0, "New".into(), "new".into()),
+        ]
+    );
+
+    let count = || {
+        connection
+            .query_row("SELECT COUNT(*) FROM image_values", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    write_batch(
+        &writer,
+        vec![Change::Remove {
+            volume_key: record.volume_key.clone(),
+            folder: record.folder.clone(),
+            file_name: record.file_name,
+        }],
+    )
+    .unwrap();
+    assert_eq!(count(), 0);
+    write_batch(&writer, vec![Change::Upsert(updated)]).unwrap();
+    assert_eq!(count(), 2);
+    write_batch(
+        &writer,
+        vec![remove_root(&record.volume_key, &record.folder)],
+    )
+    .unwrap();
+    assert_eq!(count(), 0);
+    writer.close().unwrap();
+}
+
+#[test]
+fn xmp_orientation_and_capture_time_round_trip_and_handle_invalid_values() {
+    let directory = TestDir::new("xmp-orientation-and-time");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let mut record = ImageRecord {
+        orientation: Some(6),
+        xmp_capture_time: Some("2024:02:03 04:05:06".into()),
+        ..image_record("turned.raw")
+    };
+    assert!(record.clear_invalid().is_empty());
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &record), Some(record.clone()));
+
+    for orientation in [9, 0] {
+        record.orientation = Some(orientation);
+        assert_eq!(record.clear_invalid(), ["orientation"]);
+        assert_eq!(record.orientation, None);
+    }
+    record.xmp_capture_time = Some(" \t".into());
+    write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+    record.xmp_capture_time = None;
+    assert_eq!(read_record(&reader, &record), Some(record.clone()));
+    writer.close().unwrap();
+}
+
+fn create_schema_two(connection: &Connection) {
+    connection.execute_batch(MIGRATIONS[0]).unwrap();
+    connection.execute_batch(MIGRATIONS[1]).unwrap();
+    connection.pragma_update(None, "user_version", 2).unwrap();
+}
+
+#[test]
+fn schema_two_migration_fills_the_same_values_as_upsert() {
+    let directory = TestDir::new("schema-two-migration");
+    let path = directory.catalog();
+    let connection = Connection::open(&path).unwrap();
+    create_schema_two(&connection);
+    connection
+        .execute_batch(
+            "INSERT INTO volumes (id, volume_key) VALUES (10, 'test-volume');
+             INSERT INTO folders (id, volume_id, path) VALUES (20, 10, 'photos');
+             INSERT INTO images (id, folder_id, file_name, size, mtime, title, city)
+             VALUES (40, 20, 'second.raw', 12345, 1700000000000000000, NULL, ' ÅSA '),
+                    (30, 20, 'first.raw', 12345, 1700000000000000000, ' Title ', NULL);
+             INSERT INTO keywords (id, text) VALUES (1, 'Öland'), (2, 'Alfa');
+             INSERT INTO image_keywords (image_id, keyword_id) VALUES (30, 1), (30, 2), (40, 1);
+             INSERT INTO image_texts (image_id, field, position, text)
+             VALUES (30, 'person_shown', 1, 'Ada'), (30, 'person_shown', 0, 'Bo'),
+                    (40, 'creator', 0, 'Di');
+             INSERT INTO image_languages (image_id, field, position, text)
+             VALUES (30, 'title', 1, 'Rubrik'), (30, 'title', 0, 'Titel'),
+                    (40, 'description', 0, 'Beskrivning');",
+        )
+        .unwrap();
+    drop(connection);
+
+    let first = ImageRecord {
+        title: Some(" Title ".into()),
+        keywords: vec!["Alfa".into(), "Öland".into()],
+        person_shown: vec!["Bo".into(), "Ada".into()],
+        other_languages: vec![
+            (LanguageField::Title, "Titel".into()),
+            (LanguageField::Title, "Rubrik".into()),
+        ],
+        ..image_record("first.raw")
+    };
+    let second = ImageRecord {
+        city: Some(" ÅSA ".into()),
+        keywords: vec!["Öland".into()],
+        creators: vec!["Di".into()],
+        other_languages: vec![(LanguageField::Description, "Beskrivning".into())],
+        ..image_record("second.raw")
+    };
+    let writer = Writer::start(&path).unwrap();
+    let migrated = open_read(&path).unwrap();
+    assert_eq!(pragma::<i64>(&migrated, "user_version"), 3);
+    assert_eq!(
+        migrated.query_row(
+            "SELECT COUNT(*) FROM images WHERE orientation IS NULL AND xmp_capture_time IS NULL",
+            [],
+            |row| row.get::<_, i64>(0),
+        ).unwrap(),
+        2
+    );
+
+    let fresh_path = directory.0.join("fresh.sqlite");
+    let fresh_writer = Writer::start(&fresh_path).unwrap();
+    let names = [first.file_name.clone(), second.file_name.clone()];
+    write_batch(
+        &fresh_writer,
+        vec![Change::Upsert(first), Change::Upsert(second)],
+    )
+    .unwrap();
+    let fresh = open_read(&fresh_path).unwrap();
+    for name in names {
+        let expected = image_values(&fresh, &name);
+        assert!(!expected.is_empty());
+        assert_eq!(image_values(&migrated, &name), expected);
+    }
+    fresh_writer.close().unwrap();
+    writer.close().unwrap();
+}
+
+#[test]
+fn failed_schema_three_fill_rolls_back() {
+    let directory = TestDir::new("schema-three-fill-failure");
+    let mut connection = Connection::open(directory.catalog()).unwrap();
+    create_schema_two(&connection);
+    let before = schema_rows(&connection);
+    let error = CatalogError::Sqlite("test fill failure".into());
+    assert_eq!(
+        migrate_with(&mut connection, MIGRATIONS, &|transaction, version| {
+            if version == 3 {
+                assert_eq!(pragma::<i64>(transaction, "user_version"), 2);
+                assert!(schema_entry_exists(transaction, "image_values", "table"));
+                return Err(error.clone());
+            }
+            Ok(())
+        }),
+        Err(CatalogError::MigrationFailed {
+            from: 2,
+            to: 3,
+            message: error.to_string()
+        })
+    );
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert!(!schema_entry_exists(&connection, "image_values", "table"));
+    assert_eq!(schema_rows(&connection), before);
 }
 
 #[test]
@@ -623,8 +906,20 @@ fn schema_one_migrates_with_its_image_intact() {
 
     let writer = Writer::start(&path).unwrap();
     let connection = Connection::open(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
     assert!(schema_entry_exists(&connection, "image_languages", "table"));
+    assert_eq!(
+        image_values(&connection, "old.raw"),
+        [
+            ("file_name".into(), 0, "old.raw".into(), "old.raw".into()),
+            (
+                "title".into(),
+                0,
+                "Existing title".into(),
+                "existing title".into()
+            ),
+        ]
+    );
     let columns: (i64, Option<i64>, Option<i64>, i64) = connection
         .query_row(
             "SELECT missing, sidecar_size, sidecar_mtime, unreadable FROM images WHERE id = 30",
@@ -947,8 +1242,8 @@ fn root_counts_include_missing_and_unreadable_images_and_empty_roots() {
 }
 
 #[test]
-fn reopening_schema_two_preserves_schema_and_data() {
-    let directory = TestDir::new("reopen-schema-two");
+fn reopening_schema_three_preserves_schema_and_data() {
+    let directory = TestDir::new("reopen-schema-three");
     let path = directory.catalog();
     let record = ImageRecord {
         sidecar_size: Some(100),
@@ -961,13 +1256,15 @@ fn reopening_schema_two_preserves_schema_and_data() {
     writer.close().unwrap();
     let connection = Connection::open(&path).unwrap();
     let before = schema_rows(&connection);
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
+    let values = image_values(&connection, &record.file_name);
     drop(connection);
 
     let writer = Writer::start(&path).unwrap();
     let connection = Connection::open(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 2);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
     assert_eq!(schema_rows(&connection), before);
+    assert_eq!(image_values(&connection, &record.file_name), values);
     let reader = Reader::open(&path).unwrap();
     assert_eq!(read_record(&reader, &record), Some(record));
     writer.close().unwrap();

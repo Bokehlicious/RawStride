@@ -27,7 +27,7 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Changed
 
-- Turning on the catalog upgrades its database to schema 2 and preserves existing folders and images.
+- Turning on the catalog upgrades its database to schema 3 and preserves existing folders and images.
 
 ### Fixed
 

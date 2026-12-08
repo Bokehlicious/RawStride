@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::Path,
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
@@ -369,6 +370,8 @@ struct BatchStatements<'connection> {
     insert_text: Statement<'connection>,
     clear_languages: Statement<'connection>,
     insert_language: Statement<'connection>,
+    clear_values: Statement<'connection>,
+    insert_value: Statement<'connection>,
     remove_image: Statement<'connection>,
     set_missing: Statement<'connection>,
     delete_search: Statement<'connection>,
@@ -393,13 +396,15 @@ impl<'connection> BatchStatements<'connection> {
                 "INSERT INTO images (
                     folder_id, file_name, size, mtime, sidecar_size, sidecar_mtime, unreadable,
                     missing, file_type, stars, label,
-                    capture_time, camera, lens, focal_length, aperture, exposure_time, iso,
+                    capture_time, xmp_capture_time, orientation, camera, lens,
+                    focal_length, aperture, exposure_time, iso,
                     title, headline, description, copyright_notice, city, country, location,
                     latitude, longitude
                  ) VALUES (
                     :folder_id, :file_name, :size, :mtime, :sidecar_size, :sidecar_mtime, :unreadable,
                     0, :file_type, :stars, :label,
-                    :capture_time, :camera, :lens, :focal_length, :aperture, :exposure_time, :iso,
+                    :capture_time, :xmp_capture_time, :orientation, :camera, :lens,
+                    :focal_length, :aperture, :exposure_time, :iso,
                     :title, :headline, :description, :copyright_notice, :city, :country, :location,
                     :latitude, :longitude
                  )
@@ -408,7 +413,8 @@ impl<'connection> BatchStatements<'connection> {
                     sidecar_size = excluded.sidecar_size, sidecar_mtime = excluded.sidecar_mtime,
                     unreadable = excluded.unreadable,
                     file_type = excluded.file_type, stars = excluded.stars, label = excluded.label,
-                    capture_time = excluded.capture_time, camera = excluded.camera,
+                    capture_time = excluded.capture_time, xmp_capture_time = excluded.xmp_capture_time,
+                    orientation = excluded.orientation, camera = excluded.camera,
                     lens = excluded.lens, focal_length = excluded.focal_length,
                     aperture = excluded.aperture, exposure_time = excluded.exposure_time,
                     iso = excluded.iso, title = excluded.title, headline = excluded.headline,
@@ -432,6 +438,8 @@ impl<'connection> BatchStatements<'connection> {
                 "INSERT INTO image_languages (image_id, field, position, text)
                  VALUES (?1, ?2, ?3, ?4)",
             )?,
+            clear_values: connection.prepare("DELETE FROM image_values WHERE image_id = ?1")?,
+            insert_value: connection.prepare(INSERT_VALUE)?,
             remove_image: connection.prepare(
                 "DELETE FROM images WHERE file_name = ?3 AND folder_id = (
                      SELECT f.id FROM folders AS f
@@ -497,6 +505,8 @@ fn store_record(
                 ":stars": record.stars,
                 ":label": optional_text(record.label.as_deref()),
                 ":capture_time": record.capture_time,
+                ":xmp_capture_time": optional_text(record.xmp_capture_time.as_deref()),
+                ":orientation": record.orientation,
                 ":camera": optional_text(record.camera.as_deref()),
                 ":lens": optional_text(record.lens.as_deref()),
                 ":focal_length": record.focal_length.filter(|value| value.is_finite()),
@@ -571,6 +581,11 @@ fn store_record(
         }
     }
     statements
+        .clear_values
+        .execute([image_id])
+        .map_err(from_sqlite)?;
+    store_values(&mut statements.insert_value, image_id, record)?;
+    statements
         .delete_search
         .execute([image_id])
         .map_err(from_sqlite)?;
@@ -581,8 +596,81 @@ fn store_record(
     Ok(())
 }
 
+pub(crate) const INSERT_VALUE: &str =
+    "INSERT INTO image_values (image_id, field, position, text, normalized)
+     VALUES (?1, ?2, ?3, ?4, ?5)";
+
+pub(crate) fn store_values(
+    insert: &mut Statement<'_>,
+    image_id: i64,
+    record: &ImageRecord,
+) -> Result<(), CatalogError> {
+    let mut store_field =
+        |field, texts: &mut dyn Iterator<Item = &str>| -> Result<(), CatalogError> {
+            for (position, text) in texts
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .enumerate()
+            {
+                let position = i64::try_from(position)
+                    .map_err(|error| CatalogError::Sqlite(error.to_string()))?;
+                insert
+                    .execute(params![
+                        image_id,
+                        field,
+                        position,
+                        text,
+                        normalized_text(text)
+                    ])
+                    .map_err(from_sqlite)?;
+            }
+            Ok(())
+        };
+
+    for (field, text) in [
+        ("file_name", Some(record.file_name.as_str())),
+        ("file_type", record.file_type.as_deref()),
+        ("camera", record.camera.as_deref()),
+        ("lens", record.lens.as_deref()),
+        ("headline", record.headline.as_deref()),
+        ("city", record.city.as_deref()),
+        ("country", record.country.as_deref()),
+        ("location", record.location.as_deref()),
+    ] {
+        store_field(field, &mut text.into_iter())?;
+    }
+
+    for (field, shown) in [
+        (LanguageField::Title, record.title.as_deref()),
+        (LanguageField::Description, record.description.as_deref()),
+        (
+            LanguageField::CopyrightNotice,
+            record.copyright_notice.as_deref(),
+        ),
+    ] {
+        store_field(
+            field.as_str(),
+            &mut shown.into_iter().chain(record.language_texts(field)),
+        )?;
+    }
+
+    let mut seen = HashSet::new();
+    let mut keywords = record
+        .keywords
+        .iter()
+        .map(String::as_str)
+        .filter(|text| seen.insert(*text));
+    store_field("keywords", &mut keywords)?;
+    store_field(
+        "person_shown",
+        &mut record.person_shown.iter().map(String::as_str),
+    )?;
+    store_field("creator", &mut record.creators.iter().map(String::as_str))?;
+    Ok(())
+}
+
 fn search_text(record: &ImageRecord) -> String {
-    // Keep these fields in sync with SEARCH_FIELDS in crates/rawstride-core/src/filter.rs.
+    // Keep these fields in sync with rawstride_core::filter::SEARCH_FIELDS.
     std::iter::once(record.file_name.as_str())
         .chain(record.title.as_deref())
         .chain(record.language_texts(LanguageField::Title))

@@ -13,6 +13,10 @@ pub struct ImageRecord {
     pub stars: Option<i8>,
     pub label: Option<String>,
     pub capture_time: Option<i64>,
+    /// XMP exif:DateTimeOriginal as read, if available.
+    pub xmp_capture_time: Option<String>,
+    /// XMP tiff:Orientation, if available.
+    pub orientation: Option<u16>,
     pub camera: Option<String>,
     pub lens: Option<String>,
     pub focal_length: Option<f64>,
@@ -35,12 +39,16 @@ pub struct ImageRecord {
 }
 
 impl ImageRecord {
-    /// Clears invalid ratings and positions, returning the names of the fields cleared.
+    /// Clears invalid ratings, orientations and positions, returning the names of the fields cleared.
     pub fn clear_invalid(&mut self) -> Vec<&'static str> {
         let mut cleared = Vec::new();
         if self.stars.is_some_and(|stars| !matches!(stars, -1 | 1..=5)) {
             self.stars = None;
             cleared.push("stars");
+        }
+        if self.orientation.is_some_and(|turn| !matches!(turn, 1..=8)) {
+            self.orientation = None;
+            cleared.push("orientation");
         }
         let valid_position = match (self.latitude, self.longitude) {
             (None, None) => true,
