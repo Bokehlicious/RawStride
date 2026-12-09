@@ -110,6 +110,7 @@ and a catalog tab.
   size and mtime; a file whose size or mtime changed, or which is new, is read again; a file gone
   is marked missing. A folder's mtime is not enough, since a file rewritten in place does not change
   it. A **full re-read** is a separate command, for changes the listing cannot see (K-Q4).
+  Decided but not built yet: the same check also every 15 minutes while RawStride runs (K-Q69).
 - **RawStride's own writes** (ratings, labels, metadata, rename, move, delete) update the catalog
   through one shared hook after the safe write has answered, so the catalog never runs ahead of
   the file.
@@ -197,12 +198,12 @@ Sizes: the catalog 0.3–0.5 GB; a disk thumbnail cache (K-Q8) about 2.5 GB at 2
 | K-Q5 | The drift check: a command with a report, or automatic? | A command, with a report in the Tasks list (as proposed) |
 | K-Q6 | Keywords breaking the lower-case rule: a report only, or also a warning or lower-casing in the metadata window? | A report in the catalog first; anything in the metadata window is a new feature for a later ADR. K0: no keyword with upper case in the sample (as proposed) |
 | K-Q7 | Collections: kept in the catalog only (then the catalog must be backed up), or written to the files? A keyword such as `collections\|portfolio` breaks the flat-keyword rule | Not in the first steps; decided before collections are built (as proposed) |
-| K-Q8 | A disk thumbnail cache: when, where (C: or D:), which size, with a size limit and "Empty Cache"? | Not in the first steps; decided after the search is in use (as proposed) |
+| K-Q8 | A disk thumbnail cache: when, where (C: or D:), which size, with a size limit and "Empty Cache"? | **Changed by the owner, 2026-12-09 (K-Q72):** the catalog saves thumbnails, on the same disk as the catalog file. Before: Not in the first steps; decided after the search is in use (as proposed) |
 | K-Q9 | Names in the library (Catalog, All Photos, Last Import, Missing, Volumes) | Proposed in each step, checked against the glossary (as proposed) |
 | K-Q10 | Broader terms (a search for `rovfåglar` finding `fiskgjuse`): a synonym list in RawStride? | Later, in RawStride's settings, never written to the files (as proposed) |
 | K-Q11 | The catalog off by default? | Yes: turned on by the owner in Settings (as proposed) |
 | K-Q12 | Priority against the work under way (ADR 0019 E4, 0024 O1, 0027 W1–W9, 0029) | After them; K0 may be run earlier, as it touches nothing in the program (as proposed) |
-| K-Q13 | Watch the catalog roots for changes while RawStride runs, beyond the open folders of ADR 0026? | No: the change check at start and on "Update Catalog" is enough. K0: the listing takes about 80 s for all roots, so a check at start is cheap (as proposed) |
+| K-Q13 | Watch the catalog roots for changes while RawStride runs, beyond the open folders of ADR 0026? | **Changed by the owner, 2026-12-09 (K-Q69):** the roots are still not watched, but the change check also runs every 15 minutes while RawStride runs. Before: No: the change check at start and on "Update Catalog" is enough. K0: the listing takes about 80 s for all roots, so a check at start is cheap (as proposed) |
 
 ### 5.1 K1's questions (decided by the owner, 2026-12-05: every proposal approved)
 
@@ -460,6 +461,23 @@ the status line after the catalog is turned on again (T491). 39 missing images o
 traced to a folder deleted in File Explorer and to changes made with the catalog off or by 0.10.0,
 before K4 (the known limit "A move or delete while the catalog is off"); a delete during a read
 could not be reproduced. K5 is done.
+
+### 5.6 After K5's hand check (decided by the owner, 2026-12-09)
+
+The owner asked: (1) the catalog must be kept up to date also for catalog folders that are not
+open, without Update Catalog by hand; (2) the missing images must be shown, not only counted
+("n missing"), since the owner has to know which images they are; (3) the images the catalog could
+not read must be reachable too. Nothing of this is built yet: the owner decides when, so that no
+half-finished solution is built and changed later (owner, 2026-12-09).
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q69 | Keeping catalog folders that are not open up to date (**changes K-Q13**) | While RawStride runs, the change check of §3.4, the same as at start, runs by itself every 15 minutes, in the background. The disks are not watched, and the check does not start when the window gets the focus again (owner, 2026-12-09) |
+| K-Q70 | How the missing images are shown | In a contact sheet, with the picture and a **Missing** mark, so the photographer knows them by sight. The pictures are the catalog's thumbnails (K-Q72); an image that went missing before its thumbnail was saved is shown without a picture (owner, 2026-12-09) |
+| K-Q71 | Removing missing images from the catalog | Yes: missing images can be removed from the catalog, so "n missing" goes. RawStride asks first, and nothing on a disk changes (owner, 2026-12-09) |
+| K-Q72 | The catalog's thumbnails (**decides K-Q8**) | The catalog saves small thumbnails of its images, about 2.5 GB (§4), on the same disk as the catalog file (owner, 2026-12-09). A size limit and "Empty Cache" are not decided |
+| K-Q73 | The images the catalog could not read | A contact sheet of their own, with a **Could not be read** mark. The files exist, so they are opened, checked and deleted as any image (owner, 2026-12-09) |
+| K-Q74 | How the two contact sheets are opened | Decided when K6, the library's Catalog section, is written (owner, 2026-12-09) |
 
 ## 6. Steps
 
