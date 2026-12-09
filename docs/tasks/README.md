@@ -87,10 +87,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T492](T492-commit-msg-hook-refuses-tool-attribution.md) | A commit-msg hook refuses tool attribution in a commit message | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T492 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T493 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
