@@ -40,7 +40,7 @@ type ImageReads = Vec<(PathBuf, Result<CatalogValues, String>)>;
 type ReadsFactory = dyn Fn() -> Result<Box<dyn CatalogReads>, String> + Send + Sync;
 type VolumeCheck = dyn Fn(&IndexRoot) -> bool + Send + Sync;
 
-fn volume_matches(root: &IndexRoot) -> bool {
+pub fn volume_matches(root: &IndexRoot) -> bool {
     catalog_place(&folder_on_letter(root.letter, ""))
         .is_ok_and(|place| place.volume_key == root.volume_key)
 }
@@ -381,6 +381,23 @@ impl Mark {
             missing,
         })
     }
+}
+
+/// Checks a failed catalog image read against the stored spelling on the known disk.
+pub fn missing_change(
+    root: &IndexRoot,
+    folder: &str,
+    file_name: &str,
+    mut same_volume: impl FnMut(&IndexRoot) -> bool,
+) -> Option<Change> {
+    if !same_volume(root) {
+        return None;
+    }
+    Mark::Missing {
+        folder: folder.to_owned(),
+        file_name: file_name.to_owned(),
+    }
+    .revalidate(root)
 }
 
 struct DeferredMarks {
@@ -2414,6 +2431,76 @@ mod tests {
         fs::rename(path, &intermediate).unwrap();
         fs::rename(intermediate, &renamed).unwrap();
         renamed
+    }
+
+    fn missing_image_change(root: &IndexRoot, name: &str) -> Option<Change> {
+        Some(Change::SetMissing {
+            volume_key: root.volume_key.clone(),
+            folder: root.path.clone(),
+            file_name: name.into(),
+            missing: true,
+        })
+    }
+
+    #[test]
+    fn missing_change_finds_an_image_deleted_after_indexing() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "image.jpg");
+        fixture.scan(&root, false);
+        assert!(fixture.image(&root, "image.jpg").is_some());
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            missing_change(&root, &root.path, "image.jpg", |_| true),
+            missing_image_change(&root, "image.jpg")
+        );
+    }
+
+    #[test]
+    fn missing_change_leaves_an_existing_image_alone() {
+        let fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "image.jpg");
+        assert_eq!(
+            missing_change(&root, &root.path, "image.jpg", |_| true),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_change_uses_the_stored_file_name_case() {
+        let fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "image.jpg");
+        assert!(rename_case(&path, "IMAGE.jpg").is_file());
+        assert_eq!(
+            missing_change(&root, &root.path, "image.jpg", |_| true),
+            missing_image_change(&root, "image.jpg")
+        );
+    }
+
+    #[test]
+    fn missing_change_finds_an_image_in_a_deleted_folder() {
+        let fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "image.jpg");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(
+            missing_change(&root, &root.path, "image.jpg", |_| true),
+            missing_image_change(&root, "image.jpg")
+        );
+    }
+
+    #[test]
+    fn missing_change_leaves_a_missing_image_on_a_disconnected_volume_alone() {
+        let fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put(&root, "image.jpg");
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            missing_change(&root, &root.path, "image.jpg", |_| false),
+            None
+        );
     }
 
     struct Junction(PathBuf);

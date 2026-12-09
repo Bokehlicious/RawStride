@@ -93,7 +93,8 @@ pub use capture_time_text::{
 pub use capture_window::{CaptureApply, CaptureInputs, CaptureLeftOut, CaptureWindow};
 pub use catalog_follow::{CatalogReadGroups, OwnWrite, plan_own_writes};
 pub use catalog_index::{
-    CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads,
+    CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads, missing_change,
+    volume_matches,
 };
 pub use catalog_query::{
     CATALOG_HIT_LIMIT, CatalogAnswer, CatalogQueries, CatalogRequest, QueryAnswer, QueryRequest,
@@ -119,6 +120,7 @@ pub use catalog_text::{
     catalog_search_updating_text, catalog_searching_text, catalog_start_new_result_text,
     catalog_state_text, catalog_status_text, catalog_tab_title_text, catalog_text,
     catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
+    missing_cell_text, missing_image_text,
 };
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,

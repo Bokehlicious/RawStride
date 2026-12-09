@@ -388,6 +388,14 @@ pub fn catalog_search_not_connected_text(count: u64) -> String {
     }
 }
 
+pub fn missing_cell_text() -> &'static str {
+    "Missing"
+}
+
+pub fn missing_image_text(file_name: &str) -> String {
+    format!("{file_name} was not found. It is marked Missing.")
+}
+
 pub fn catalog_missing_hits_text(count: u64) -> String {
     if count == 1 {
         format!("{count} image not shown: its file is missing")
@@ -415,6 +423,15 @@ pub fn catalog_search_failed_text(error: &CatalogError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_text_names_the_image_in_the_preview() {
+        assert_eq!(missing_cell_text(), "Missing");
+        assert_eq!(
+            missing_image_text("fågel.jpg"),
+            "fågel.jpg was not found. It is marked Missing."
+        );
+    }
 
     fn root() -> IndexRoot {
         IndexRoot {

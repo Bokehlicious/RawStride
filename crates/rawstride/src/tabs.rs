@@ -133,7 +133,8 @@ impl Tab {
         catalog.error = None;
         catalog.listed = files.listed;
         catalog.found = files.found;
-        (catalog.not_connected, catalog.missing) = counts;
+        (catalog.not_connected, catalog.missing_hits) = counts;
+        catalog.missing.clear();
         catalog.labels = folder_labels(&self.files);
         self.refilter(
             true,
@@ -952,7 +953,7 @@ mod tests {
         assert_eq!(tab.current, 0);
         assert_eq!(tab.mode, ViewMode::Grid);
         let catalog = tab.catalog.as_mut().unwrap();
-        assert_eq!((catalog.not_connected, catalog.missing), (2, 3));
+        assert_eq!((catalog.not_connected, catalog.missing_hits), (2, 3));
         catalog.request = 9;
         catalog.answered = 8;
         catalog.error = Some("query failed".into());
@@ -976,7 +977,7 @@ mod tests {
         assert!(tab.unplaced.is_empty() && tab.unread.is_empty() && tab.exports_hidden.is_empty());
         let catalog = tab.catalog.as_ref().unwrap();
         assert_eq!((catalog.request, catalog.answered), (9, 8));
-        assert_eq!((catalog.not_connected, catalog.missing), (4, 5));
+        assert_eq!((catalog.not_connected, catalog.missing_hits), (4, 5));
         assert_eq!(catalog.error, None);
         tab.meta_filter.set_search(" \t ");
         assert_eq!(tabs.titles(), ["Catalog"]);

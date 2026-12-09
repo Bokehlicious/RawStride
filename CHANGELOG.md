@@ -36,6 +36,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - In a catalog tab, the "is one of" lists of Filter… count each value over the whole catalog, so
   spelling variants stand out; in every tab, a list of more than 30 values gets a box that
   narrows it.
+- In a catalog tab, an image whose file was deleted outside RawStride shows "Missing" in its cell
+  and in the preview when its thumbnail or preview cannot be read, and the catalog records it as
+  missing.
 
 ### Changed
 

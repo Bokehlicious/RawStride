@@ -20,7 +20,9 @@ pub struct CatalogSearch {
     pub listed: u64,
     pub found: u64,
     pub not_connected: u64,
-    pub missing: u64,
+    pub missing_hits: u64,
+    /// Missing images noticed while showing this tab's current query answer.
+    pub missing: HashSet<PathBuf>,
     pub labels: HashMap<PathBuf, String>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
 }
@@ -37,6 +39,9 @@ impl CatalogSearch {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogFileMetadata {
+    pub volume_key: String,
+    pub folder: String,
+    pub file_name: String,
     pub rating: Rating,
     pub turn: Option<u16>,
     pub xmp_capture_time: Option<String>,
@@ -66,6 +71,9 @@ pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> Catalog
         files.known.insert(
             path.clone(),
             CatalogFileMetadata {
+                volume_key: hit.volume_key,
+                folder: hit.folder,
+                file_name: hit.file_name,
                 rating: Rating {
                     stars: hit.stars,
                     label: hit.label,
@@ -142,16 +150,27 @@ mod tests {
         );
         assert_eq!(files.values.len(), 2);
         assert_eq!(files.known.len(), 2);
-        for (path, title, stars, label, turn, time) in [
+        for (path, disk, folder, title, stars, label, turn, time) in [
             (
                 &files.paths[0],
+                "first",
+                "a",
                 "Osprey",
                 4,
                 "Green",
                 6,
                 "2024:02:03 04:05:06",
             ),
-            (&files.paths[1], "Hawk", 3, "Blue", 8, "2019:02:03 04:05:06"),
+            (
+                &files.paths[1],
+                "second",
+                "",
+                "Hawk",
+                3,
+                "Blue",
+                8,
+                "2019:02:03 04:05:06",
+            ),
         ] {
             assert_eq!(
                 files.values[path].value(Field::Title),
@@ -160,6 +179,9 @@ mod tests {
             assert_eq!(
                 files.known[path],
                 CatalogFileMetadata {
+                    volume_key: disk.into(),
+                    folder: folder.into(),
+                    file_name: "x.arw".into(),
                     rating: Rating {
                         stars: Some(stars),
                         label: Some(label.into())

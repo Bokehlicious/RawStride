@@ -75,7 +75,8 @@ use rawstride::{
     catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
     catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
     folder_on_letter, is_listed, lies_under, local_date_text, local_offset_seconds,
-    plan_own_writes, root_state,
+    missing_cell_text, missing_change, missing_image_text, plan_own_writes, root_state,
+    volume_matches,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -214,7 +215,7 @@ use rawstride_metadata::{
     Rating, WriteSetup, supports_rating,
 };
 use rawstride_render::{Textures, view_px};
-use rawstride_thumbcache::{ThumbWorker, ThumbnailRequest};
+use rawstride_thumbcache::{ThumbError, ThumbWorker, ThumbnailRequest};
 use rawstride_viewcore::native::NativeBackend;
 use rawstride_viewcore::{
     Channel, ClippingState, Config, ExposureMode, FocusMap, FocusState, Frame, ImageStatistics,
@@ -2116,6 +2117,8 @@ struct Loupe {
     catalog_root_write_pending: bool,
     #[cfg(test)]
     catalog_place_builds: usize,
+    #[cfg(test)]
+    catalog_missing_writes: usize,
     own_writes: Vec<OwnWrite>,
     core: ViewCore<NativeBackend>,
     /// The second view core, for the held image of the compare (ADR 0017 §2.2, U6-Q2, U6-Q3,
@@ -2409,6 +2412,7 @@ struct Loupe {
     shown_export_times: HashMap<PathBuf, Option<SystemTime>>,
     /// The unresolved path, source and manual steps in the last drawn current frame (T335).
     last_preview_path: Option<PathBuf>,
+    last_missing_check: [Option<PathBuf>; 2],
     last_preview_source: Option<Source>,
     /// White balance choices and mode from the last drawn current frame.
     last_white_balance: WhiteBalanceState,
@@ -2483,6 +2487,8 @@ struct Loupe {
     /// refusal is not tried again at each `Placed` (T465).
     import_catalog_looked: bool,
 }
+
+type VolumeCache = HashMap<(char, String), bool>;
 
 /// Connected roots and the parent folders looked up for completed writes (ADR 0030 K4b).
 struct CatalogPlaces {
@@ -3792,6 +3798,105 @@ impl Loupe {
         }
     }
 
+    /// Returns whether the image is marked Missing, or None while a safe write is pending.
+    fn mark_missing(&mut self, path: &Path, volumes: &mut VolumeCache) -> Option<bool> {
+        let Some(tab) = self.tabs.active() else {
+            return Some(false);
+        };
+        let Some(search) = tab.catalog.as_ref() else {
+            return Some(false);
+        };
+        let cwd = std::env::current_dir().ok();
+        if tab_pending(&self.metadata, cwd.as_deref())(path) {
+            return None;
+        }
+        let mut matches = Tabs::matching_file(cwd.as_deref(), path);
+        let Some(file) = tab
+            .files
+            .iter()
+            .find(|file| file.as_path() == path)
+            .or_else(|| tab.files.iter().find(|file| matches(file)))
+        else {
+            return Some(false);
+        };
+        if search.missing.contains(file) {
+            return Some(true);
+        }
+        if file != path && tab_pending(&self.metadata, cwd.as_deref())(file) {
+            return None;
+        }
+        let Some(known) = search.known.get(file) else {
+            return Some(false);
+        };
+        let Some(letter) = window_disk(Some(file), cwd.as_deref(), true) else {
+            return Some(false);
+        };
+        let root = IndexRoot {
+            volume_key: known.volume_key.clone(),
+            label: None,
+            letter,
+            path: String::new(),
+        };
+        let Some(change) = missing_change(&root, &known.folder, &known.file_name, |root| {
+            *volumes
+                .entry((root.letter, root.volume_key.clone()))
+                .or_insert_with(|| volume_matches(root))
+        }) else {
+            return Some(false);
+        };
+        let file_name = known.file_name.clone();
+        let mut already_marked = false;
+        for (files, search) in self.tabs.catalog_tabs_mut() {
+            // A stale tab can list another volume or an older spelling on the same letter.
+            for file in files.iter().filter(|file| {
+                search.known.get(*file).is_some_and(|known| {
+                    known.volume_key == root.volume_key && known.file_name == file_name
+                }) && matches(file)
+            }) {
+                already_marked |= !search.missing.insert(file.clone());
+            }
+        }
+        if !already_marked && self.catalog.state() == &CatalogState::Open {
+            #[cfg(test)]
+            {
+                self.catalog_missing_writes += 1;
+            }
+            if let Err(error) = self.catalog.write(vec![change]) {
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+            }
+        }
+        Some(true)
+    }
+
+    fn preview_missing(&mut self, frame: &Frame, held_side: bool) -> bool {
+        let [current, held] = &mut self.last_missing_check;
+        let last = if held_side { held } else { current };
+        if *last != frame.path {
+            *last = None;
+        }
+        let Some(path) = frame.path.as_deref() else {
+            return false;
+        };
+        if last.is_none()
+            && matches!(frame.status, Status::Error(_))
+            && let Some(missing) = self.mark_missing(path, &mut VolumeCache::new())
+        {
+            let [current, held] = &mut self.last_missing_check;
+            *(if held_side { held } else { current }) = frame.path.clone();
+            return missing;
+        }
+        let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) else {
+            return false;
+        };
+        if search.missing.is_empty() || search.known.contains_key(path) {
+            return search.missing.contains(path);
+        }
+        let cwd = std::env::current_dir().ok();
+        let mut matches = Tabs::matching_file(cwd.as_deref(), path);
+        search.missing.iter().any(|file| matches(file))
+    }
+
     fn catalog_folders_changed(&mut self, folders: Vec<PathBuf>) {
         if folders.is_empty() || self.catalog.state() != &CatalogState::Open {
             return;
@@ -5041,8 +5146,8 @@ impl Loupe {
         if search.not_connected > 0 {
             parts.push(catalog_search_not_connected_text(search.not_connected));
         }
-        if search.missing > 0 {
-            parts.push(catalog_missing_hits_text(search.missing));
+        if search.missing_hits > 0 {
+            parts.push(catalog_missing_hits_text(search.missing_hits));
         }
         if self.catalog_index.running() {
             parts.push(catalog_search_updating_text().to_owned());
@@ -6639,6 +6744,7 @@ impl Loupe {
     /// their `folder_reloaded`. Returns false when the reads could not begin (the error is in the
     /// status line).
     fn load_tab(&mut self, reload: bool) -> bool {
+        self.last_missing_check.fill(None);
         self.exports_stale = true;
         // A folder opened (or opened again) or another tab: the order is applied now when its keys
         // need nothing read (U14-Q5), so the thumbnails below are asked for in it. The ratings
@@ -6909,6 +7015,7 @@ impl Loupe {
     /// (`tab_pending`), the mark is taken but nothing is made anew.
     fn poll_thumbnails(&mut self, ctx: &egui::Context) {
         let cwd = std::env::current_dir().ok();
+        let mut volumes = VolumeCache::new();
         loop {
             match self.thumb_worker.try_recv() {
                 Ok(event) => {
@@ -6936,8 +7043,13 @@ impl Loupe {
                                     Some(shell_text(ShellText::InvalidThumbnail).to_string());
                             }
                         }
-                        Err(_) => {
+                        Err(error) => {
                             self.thumb_textures.remove(&event.index);
+                            if matches!(error, ThumbError::Unreadable(_))
+                                && self.mark_missing(&event.path, &mut volumes) == Some(true)
+                            {
+                                ctx.request_repaint();
+                            }
                         }
                     }
                     if self.added_files.contains(&event.path)
@@ -7176,6 +7288,9 @@ impl Loupe {
                         tab.selection.is_marked(index),
                         index == tab.current,
                         hovered,
+                        tab.catalog
+                            .as_ref()
+                            .is_some_and(|search| search.missing.contains(path)),
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         &image,
@@ -9649,6 +9764,8 @@ impl Loupe {
     /// gets an empty list and its clipping marks are released (as the contact sheet does). Its
     /// dropped textures are taken back at the next sync of `second_textures`.
     fn close_compare(&mut self) {
+        let [_, held] = &mut self.last_missing_check;
+        *held = None;
         if self.compare.take().is_none() {
             return;
         }
@@ -10183,9 +10300,9 @@ impl Loupe {
             // run (the status of the last drawn frame; the gate is set again after this frame).
             let keep = filmstrip_range(count, offset, width, FILMSTRIP_MARGIN);
             let keep_files = list.get(keep).unwrap_or(&[]);
-            // Only these cells are copied out of the tab (file index, path, marked), not its
+            // Only these cells are copied out of the tab (file index, path, marks), not its
             // whole list of files: this runs on every frame of a step.
-            let cells: Vec<(usize, PathBuf, bool)> = self
+            let cells: Vec<_> = self
                 .tabs
                 .active()
                 .map(|tab| {
@@ -10193,19 +10310,23 @@ impl Loupe {
                         .iter()
                         .filter_map(|&index| {
                             let path = tab.files.get(index)?.clone();
-                            Some((index, path, tab.selection.is_marked(index)))
+                            let missing = tab
+                                .catalog
+                                .as_ref()
+                                .is_some_and(|search| search.missing.contains(&path));
+                            Some((index, path, tab.selection.is_marked(index), missing))
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            let cell_of = |index: usize| cells.iter().find(|(file, _, _)| *file == index);
+            let cell_of = |index: usize| cells.iter().find(|(file, ..)| *file == index);
             if thumbnail_gate(&self.last_frame_status) == ThumbGate::Run {
                 self.thumb_worker
                     .set_visible(index_span(keep_files.iter().copied()));
                 // The contact sheet's cell size, so the same cached thumbnails are used.
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
                 for index in self.thumb_grid.to_request_indexes(keep_files, cell) {
-                    if let Some((_, path, _)) = cell_of(index) {
+                    if let Some((_, path, ..)) = cell_of(index) {
                         if self.added_files.contains(path) {
                             self.added_files.note_requested(path, file_stamp(path));
                         }
@@ -10241,7 +10362,7 @@ impl Loupe {
             let stride = FILMSTRIP_CELL_WIDTH + FILMSTRIP_SPACING;
             let shown = filmstrip_range(count, offset, width, 0);
             for (position, &index) in shown.clone().zip(list.get(shown).unwrap_or(&[])) {
-                let Some((_, path, marked)) = cell_of(index) else {
+                let Some((_, path, marked, missing)) = cell_of(index) else {
                     continue;
                 };
                 let left = rect.min.x + position as f32 * stride - offset;
@@ -10276,6 +10397,7 @@ impl Loupe {
                     *marked,
                     index == current,
                     false,
+                    *missing,
                     self.thumb_grid.state(index),
                     self.thumb_textures.get(&index),
                     &image,
@@ -13646,53 +13768,6 @@ impl Loupe {
             0.0,
             image_area_from(style_lab_current().as_ref()).background,
         );
-        // The tab's current image comes from the tab, not from `frame.pos`: every step goes through
-        // the tab and the core follows it (ADR 0014 §4.4). The total excludes hidden exports.
-        let tab = self.tabs.active();
-        let total = tab.map_or(0, Tab::shown_total);
-        let counts = tab.and_then(|tab| self.tab_search_counts(tab));
-        let reading_metadata = counts
-            .filter(|counts| counts.done < counts.total)
-            .filter(|_| tab.is_some_and(|tab| tab.visible.is_empty()))
-            .map(|counts| reading_metadata_text(counts.done, counts.total));
-        let cwd = std::env::current_dir().ok();
-        let original = self
-            .show_export
-            .then(|| inspector_subject(tab, cwd.as_deref()))
-            .flatten();
-        let shown = ImageAreaShown {
-            anchor_at_pointer: self.anchor_at_pointer,
-            picking: self.exposure.picking,
-            choice: ClipChoice {
-                highlights: self.settings.shell.clip_highlights,
-                shadows: self.settings.shell.clip_shadows,
-            },
-            focus: self.settings.shell.focus_marking,
-            focus_point: self.settings.shell.focus_point,
-            show_crop: self.settings.shell.show_crop,
-            mark_colours: self.settings.shell.mark_colours,
-            metadata: &self.metadata,
-            rating_path: original.as_deref(),
-            indicator_after: self.indicator_after,
-            message: self.message.as_deref(),
-            reading_metadata: reading_metadata.as_deref(),
-            total,
-            mode_key: self.key_map.first_key(KeyAction::RawJpeg),
-            fine_key: self.key_map.first_key(KeyAction::FineDetails),
-            sharpen_key: self.key_map.first_key(KeyAction::Sharpening),
-            sharpening: self.settings.shell.sharpening,
-            exposure_keys: ExposureKeys {
-                brighter: self.key_map.first_key(KeyAction::ExposureBrighter),
-                darker: self.key_map.first_key(KeyAction::ExposureDarker),
-                auto: self.key_map.first_key(KeyAction::AutoExposure),
-                camera: self.key_map.first_key(KeyAction::CameraBrightness),
-            },
-            shadows_key: self.key_map.first_key(KeyAction::Shadows),
-            wb_key: self.key_map.first_key(KeyAction::AutoWhiteBalance),
-            shadows_amount: self.settings.shell.shadows_amount,
-            channel: self.exposure.channel,
-            channel_key: self.key_map.first_key(KeyAction::NextChannel),
-        };
         // While comparing, the image area is two halves (U6-Q5, T153): the held image left or on
         // top from the second view core, the current image right or below from the first.
         let halves = self.compare_sides(rect);
@@ -13701,24 +13776,23 @@ impl Loupe {
         // image as the keys do; none while a dialog holds the program (ADR 0019 §2.9, E-Q15,
         // E-Q16, T221).
         let context_menu = !self.dialog_open();
-        let (frame, response, line_bottom) = draw_image_area(
+        let picking = self.exposure.picking;
+        let (frame, response) = prepare_image_area(
             ui,
             &self.core,
             &self.core,
             &mut self.textures,
-            &mut self.clip_overlay,
-            &mut self.focus_overlay,
             current_rect,
             ui.scope_id().with("image"),
-            &shown,
+            self.anchor_at_pointer,
+            picking,
         );
         if self.last_preview_path != frame.path {
             self.exposure.pick_event(PickEvent::ImageChanged);
         }
         self.exposure
             .pick_event(PickEvent::FrameCanPick(frame.white_balance.can_pick));
-        let mut held_area = None;
-        match (halves, &mut self.compare) {
+        let held_view = match (halves, &mut self.compare) {
             (Some((held_rect, _)), Some(open)) => {
                 if self.last_preview_path.is_some() && self.last_preview_path != frame.path {
                     self.second_core.reset_exposure_steps();
@@ -13751,22 +13825,99 @@ impl Loupe {
                 } else {
                     &self.second_core
                 };
+                let (held_frame, held) = prepare_image_area(
+                    ui,
+                    &self.second_core,
+                    held_mouse,
+                    &mut self.second_textures,
+                    held_rect,
+                    ui.scope_id().with("held-image"),
+                    self.anchor_at_pointer,
+                    picking,
+                );
+                Some((held_rect, held_frame, held))
+            }
+            _ => None,
+        };
+        let missing = self.preview_missing(&frame, false);
+        let held_missing = held_view
+            .as_ref()
+            .is_some_and(|(_, frame, _)| self.preview_missing(frame, true));
+        // The tab's current image comes from the tab, not from `frame.pos`: every step goes through
+        // the tab and the core follows it (ADR 0014 §4.4). The total excludes hidden exports.
+        let tab = self.tabs.active();
+        let total = tab.map_or(0, Tab::shown_total);
+        let counts = tab.and_then(|tab| self.tab_search_counts(tab));
+        let reading_metadata = counts
+            .filter(|counts| counts.done < counts.total)
+            .filter(|_| tab.is_some_and(|tab| tab.visible.is_empty()))
+            .map(|counts| reading_metadata_text(counts.done, counts.total));
+        let cwd = std::env::current_dir().ok();
+        let original = self
+            .show_export
+            .then(|| inspector_subject(tab, cwd.as_deref()))
+            .flatten();
+        let shown = ImageAreaShown {
+            missing,
+            choice: ClipChoice {
+                highlights: self.settings.shell.clip_highlights,
+                shadows: self.settings.shell.clip_shadows,
+            },
+            focus: self.settings.shell.focus_marking,
+            focus_point: self.settings.shell.focus_point,
+            show_crop: self.settings.shell.show_crop,
+            mark_colours: self.settings.shell.mark_colours,
+            metadata: &self.metadata,
+            rating_path: original.as_deref(),
+            indicator_after: self.indicator_after,
+            message: self.message.as_deref(),
+            reading_metadata: reading_metadata.as_deref(),
+            total,
+            mode_key: self.key_map.first_key(KeyAction::RawJpeg),
+            fine_key: self.key_map.first_key(KeyAction::FineDetails),
+            sharpen_key: self.key_map.first_key(KeyAction::Sharpening),
+            sharpening: self.settings.shell.sharpening,
+            exposure_keys: ExposureKeys {
+                brighter: self.key_map.first_key(KeyAction::ExposureBrighter),
+                darker: self.key_map.first_key(KeyAction::ExposureDarker),
+                auto: self.key_map.first_key(KeyAction::AutoExposure),
+                camera: self.key_map.first_key(KeyAction::CameraBrightness),
+            },
+            shadows_key: self.key_map.first_key(KeyAction::Shadows),
+            wb_key: self.key_map.first_key(KeyAction::AutoWhiteBalance),
+            shadows_amount: self.settings.shell.shadows_amount,
+            channel: self.exposure.channel,
+            channel_key: self.key_map.first_key(KeyAction::NextChannel),
+        };
+        let line_bottom = draw_image_area(
+            ui,
+            &self.textures,
+            &mut self.clip_overlay,
+            &mut self.focus_overlay,
+            current_rect,
+            &frame,
+            &response,
+            &shown,
+        );
+        let mut held_area = None;
+        match (held_view, &mut self.compare) {
+            (Some((held_rect, held_frame, held)), Some(open)) => {
                 let held_original = self
                     .show_export
                     .then(|| metadata_key(open.compare.held(), cwd.as_deref()));
                 let held_shown = ImageAreaShown {
                     rating_path: held_original.as_deref(),
+                    missing: held_missing,
                     ..shown
                 };
-                let (held_frame, held, held_line_bottom) = draw_image_area(
+                let held_line_bottom = draw_image_area(
                     ui,
-                    &self.second_core,
-                    held_mouse,
-                    &mut self.second_textures,
+                    &self.second_textures,
                     &mut self.second_clip_overlay,
                     &mut self.second_focus_overlay,
                     held_rect,
-                    ui.scope_id().with("held-image"),
+                    &held_frame,
+                    &held,
                     &held_shown,
                 );
                 if open.last_held_path != held_frame.path {
@@ -13785,7 +13936,7 @@ impl Loupe {
                 // it (T150), so it is sent again at the next frame (T154).
                 if !open.held_size_known && held_frame.size.is_some() {
                     open.held_size_known = true;
-                    if locked {
+                    if self.settings.shell.compare_locked {
                         open.view_sent = None;
                         ui.ctx().request_repaint();
                     }
@@ -13981,9 +14132,7 @@ impl Loupe {
 /// What the image area shows besides the view core's image (T152): the caller's state the
 /// drawing reads.
 struct ImageAreaShown<'a> {
-    /// Zooming goes around the pointer (otherwise around the view's centre).
-    anchor_at_pointer: bool,
-    picking: bool,
+    missing: bool,
     /// The clipping overlays that are on.
     choice: ClipChoice,
     /// The focus marking is on (T168).
@@ -14048,33 +14197,26 @@ fn pointer_in_view(pos: egui::Pos2, rect: egui::Rect, ppp: f32) -> [f64; 2] {
     ]
 }
 
-/// Draws one view core's image area into `rect` (ADR 0017 §2.2, U6, T152): the mouse
-/// (double-click = Z, drag = pan, wheel = zoom) under the interaction `id`, acting on
-/// `mouse_core` (the same core, or the current side's while the compare is locked, T154), the
-/// sync of the core's `textures`, the frame asked of the core, the image, the focus marking from
-/// `focus_overlay` and over it the clipping marks from `clip_overlay`, the rating badge, and the error, indicator and empty-area texts. The
-/// background is the caller's. Returns the core's frame, the area's response and the space
-/// available above the marks and rating badge for the gray pick line.
-#[allow(clippy::too_many_arguments)] // one core's area, the core its mouse acts on, its state
-fn draw_image_area(
+/// Handles the area's mouse input and takes the view core's frame after syncing textures.
+#[allow(clippy::too_many_arguments)] // The held side can send mouse input to the current core.
+fn prepare_image_area(
     ui: &egui::Ui,
     core: &ViewCore<NativeBackend>,
     mouse_core: &ViewCore<NativeBackend>,
     textures: &mut Textures,
-    clip_overlay: &mut OverlayCache<egui::TextureHandle>,
-    focus_overlay: &mut FocusCache<egui::TextureHandle>,
     rect: egui::Rect,
     id: egui::Id,
-    shown: &ImageAreaShown<'_>,
-) -> (Frame, egui::Response, f32) {
+    anchor_at_pointer: bool,
+    picking: bool,
+) -> (Frame, egui::Response) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
-    if shown.picking && response.contains_pointer() {
+    if picking && response.contains_pointer() {
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     let pointer = response.hover_pos();
-    let anchor = zoom_anchor(shown.anchor_at_pointer, pointer, rect, ppp);
+    let anchor = zoom_anchor(anchor_at_pointer, pointer, rect, ppp);
     // mouse: double-click = Z, drag = pan, wheel = zoom
     if response.double_clicked() {
         mouse_core.toggle_zoom(anchor);
@@ -14094,9 +14236,28 @@ fn draw_image_area(
     let max_side = ctx.input(|i| i.max_texture_side);
     textures.sync(&ctx, core, max_side);
     let frame = core.frame(view_px(rect, ppp));
+    (frame, response)
+}
+
+/// Paints a prepared view core frame and its overlays, returning the space above the
+/// marks and rating badge for the gray pick line.
+#[allow(clippy::too_many_arguments)] // The area's frame, textures, overlays and display options.
+fn draw_image_area(
+    ui: &egui::Ui,
+    textures: &Textures,
+    clip_overlay: &mut OverlayCache<egui::TextureHandle>,
+    focus_overlay: &mut FocusCache<egui::TextureHandle>,
+    rect: egui::Rect,
+    frame: &Frame,
+    response: &egui::Response,
+    shown: &ImageAreaShown<'_>,
+) -> f32 {
+    let ctx = ui.ctx();
+    let ppp = ctx.pixels_per_point();
+    let max_side = ctx.input(|i| i.max_texture_side);
     // Clipped to `rect`, so one side of the compare never draws on the other (T153).
     let painter = ui.painter_at(rect);
-    let image_shown = textures.paint(&painter, rect, ppp, &frame);
+    let image_shown = !shown.missing && textures.paint(&painter, rect, ppp, frame);
     let dest = frame
         .draw
         .filter(|_| image_shown && (shown.show_crop || shown.focus_point))
@@ -14224,7 +14385,7 @@ fn draw_image_area(
     // T318), from this frame's state, only while an image is drawn; the rating badge is at the
     // bottom left.
     let mut line_bottom = rect.max.y;
-    if frame.draw.is_some() {
+    if !shown.missing && frame.draw.is_some() {
         let marks = adjustment_marks(
             &frame.fine,
             shown.fine_key,
@@ -14236,7 +14397,7 @@ fn draw_image_area(
             (&frame.white_balance, shown.wb_key),
             (&frame.channel, shown.channel, shown.channel_key),
         );
-        if let Some(top) = paint_adjustment_marks(&painter, rect, &marks, &response) {
+        if let Some(top) = paint_adjustment_marks(&painter, rect, &marks, response) {
             line_bottom = top;
         }
     }
@@ -14265,11 +14426,27 @@ fn draw_image_area(
             image_area::TEXT,
         );
     };
+    if shown.missing
+        && let Some(name) = frame.path.as_deref().and_then(Path::file_name)
+    {
+        let galley = painter.layout(
+            missing_image_text(&name.to_string_lossy()),
+            egui::FontId::proportional(18.0),
+            image_area::TEXT,
+            rect.width(),
+        );
+        painter.galley(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            image_area::TEXT,
+        );
+        return line_bottom;
+    }
     match &frame.status {
         Status::Error(e) => centre_text(&error_text_with_key(e, frame.mode, shown.mode_key)),
         Status::Preparing {
             indicator: true, ..
-        } => centre_text(&indicator_text(&frame)),
+        } => centre_text(&indicator_text(frame)),
         Status::Preparing {
             since,
             indicator: false,
@@ -14280,11 +14457,11 @@ fn draw_image_area(
         }
         Status::Empty => match shown.reading_metadata.or(shown.message) {
             Some(message) => centre_text(message),
-            None => centre_text(&status_line(&frame, true, shown.total)),
+            None => centre_text(&status_line(frame, true, shown.total)),
         },
         Status::Ready => {}
     }
-    (frame, response, line_bottom)
+    line_bottom
 }
 
 fn paint_crop(painter: &egui::Painter, points: [egui::Pos2; 4], clip: egui::Rect, ppp: f32) {
@@ -17557,6 +17734,7 @@ fn paint_cell(
     marked: bool,
     current: bool,
     hovered: bool,
+    missing: bool,
     state: CellState,
     texture: Option<&egui::TextureHandle>,
     colours: &image_area::ImageAreaColours,
@@ -17576,8 +17754,9 @@ fn paint_cell(
         colours.cell
     };
     painter.rect_filled(image_rect, 0.0, square);
-    match state {
-        CellState::Ready => {
+    match (missing, state) {
+        (true, _) => cell_text(painter, image_rect, missing_cell_text().to_owned()),
+        (false, CellState::Ready) => {
             if let Some(texture) = texture {
                 let size = texture.size_vec2();
                 let scale = (image_rect.width() / size.x.max(1.0))
@@ -17593,9 +17772,13 @@ fn paint_cell(
             }
         }
         // A file without a preview has its own state (T116); a failed one shows its error.
-        CellState::NoPreview => cell_text(painter, image_rect, no_preview_text().to_string()),
-        CellState::Failed(error) => cell_text(painter, image_rect, failed_cell_text(&error)),
-        CellState::Missing | CellState::Requested => {}
+        (false, CellState::NoPreview) => {
+            cell_text(painter, image_rect, no_preview_text().to_string())
+        }
+        (false, CellState::Failed(error)) => {
+            cell_text(painter, image_rect, failed_cell_text(&error))
+        }
+        (false, CellState::Missing | CellState::Requested) => {}
     }
     if rating.is_some_and(|rating| rating.stars == Some(-1)) {
         painter.rect_filled(
@@ -19883,6 +20066,8 @@ fn prepare_loupe(
             catalog_root_write_pending: false,
             #[cfg(test)]
             catalog_place_builds: 0,
+            #[cfg(test)]
+            catalog_missing_writes: 0,
             own_writes: Vec::new(),
             core,
             second_core,
@@ -20018,6 +20203,7 @@ fn prepare_loupe(
             shown_files: Vec::new(),
             shown_export_times: HashMap::new(),
             last_preview_path: None,
+            last_missing_check: [None, None],
             last_preview_source: None,
             last_white_balance: WhiteBalanceState::off(),
             last_exposure_steps: 0,
@@ -24938,8 +25124,8 @@ mod tests {
                     };
                     use rawstride::meta_filter::Condition;
                     use rawstride::{
-                        CatalogSearch, CatalogState, ColumnState, ExternalProgram,
-                        dxo_photolab_profile, stamp_file,
+                        CatalogSearch, CatalogState, CellState, ColumnState, ExternalProgram,
+                        RatingKey, dxo_photolab_profile, stamp_file,
                     };
                     use rawstride_catalog::{Change, ImageRecord};
                     use rawstride_metadata::ExifTool;
@@ -25240,6 +25426,196 @@ mod tests {
                             assert_eq!(metadata.current_rating(&self.paths[image]).stars, Some(3));
                             assert_eq!(metadata.orientation(&self.paths[image]), Some(6));
                         }
+                    }
+
+                    impl SearchWindow {
+                        fn before_first_catalog_grid(name: &str) -> Option<Self> {
+                            let mut search = Self::new(name)?;
+                            search.open_from_folder("alder");
+                            search.wait_for_reply();
+                            assert_eq!(search.tab().mode, ViewMode::Grid);
+                            assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                            assert_eq!(search.window.loupe.thumb_grid.state(0), CellState::Missing);
+                            Some(search)
+                        }
+
+                        fn wait_for_failed_thumbnail(&mut self) {
+                            until(|| {
+                                self.draw_frame(Vec::new());
+                                matches!(
+                                    self.window.loupe.thumb_grid.state(0),
+                                    CellState::Failed(_)
+                                )
+                            });
+                        }
+
+                        fn draws_missing_cell(&mut self) -> bool {
+                            super::super::visible_menu_label(
+                                &self.draw_frame(Vec::new()),
+                                "Missing",
+                            )
+                            .is_some()
+                        }
+                    }
+
+                    #[test]
+                    fn a_deleted_catalog_thumbnail_marks_the_cell_and_updates_the_catalog() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-cell")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        let prior = search.window.loupe.catalog.root_counts().unwrap()[0].missing;
+                        std::fs::remove_file(&path).unwrap();
+                        search.wait_for_failed_thumbnail();
+                        assert!(search.draws_missing_cell());
+                        assert!(search.search().missing.contains(&path));
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 1);
+                        search.window.finish();
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior + 1
+                        );
+                    }
+
+                    #[test]
+                    fn a_deleted_catalog_thumbnail_is_marked_while_the_catalog_is_off() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-cell-off")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        std::fs::remove_file(&path).unwrap();
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        search.wait_for_failed_thumbnail();
+                        assert!(search.draws_missing_cell());
+                        assert!(search.search().missing.contains(&path));
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 0);
+                        search.command(Command::ReloadFolder);
+                        assert!(search.draws_missing_cell());
+                        search.assert_no_query();
+                        assert!(search.search().missing.contains(&path));
+                    }
+
+                    #[test]
+                    fn a_deleted_catalog_thumbnail_marks_both_tabs_with_one_write() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-both-tabs")
+                        else {
+                            return;
+                        };
+                        let first = search.window.loupe.tabs.active_index();
+                        search.command(Command::SearchCatalog);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        let second = search.window.loupe.tabs.active_index();
+                        assert_ne!(first, second);
+                        let path = search.paths[0].clone();
+                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        std::fs::remove_file(&path).unwrap();
+                        search.wait_for_failed_thumbnail();
+                        for index in [first, second] {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            assert!(tab.catalog.as_ref().unwrap().missing.contains(&path));
+                        }
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 1);
+                    }
+
+                    #[test]
+                    fn a_deleted_catalog_thumbnail_is_not_checked_while_a_write_is_pending() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-pending-write")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        loupe
+                            .metadata
+                            .set_rating(&path, RatingKey::Stars(2))
+                            .unwrap();
+                        std::fs::remove_file(&path).unwrap();
+                        // Hold the metadata write in its queue while the real thumbnail worker fails.
+                        until(|| {
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(1000.0, 700.0),
+                                    )),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    let rect = ui.max_rect();
+                                    loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
+                                },
+                            );
+                            output.textures_delta.clear();
+                            matches!(loupe.thumb_grid.state(0), CellState::Failed(_))
+                        });
+                        assert!(loupe.metadata.write_pending(&path));
+                        assert_eq!(loupe.catalog_missing_writes, 0);
+                        assert!(search.search().missing.is_empty());
+                    }
+
+                    #[test]
+                    fn a_catalog_thumbnail_decode_error_leaves_an_existing_image_unmarked() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-bad-bytes")
+                        else {
+                            return;
+                        };
+                        std::fs::write(&search.paths[0], b"not a JPEG").unwrap();
+                        search.wait_for_failed_thumbnail();
+                        assert!(!search.draws_missing_cell());
+                        assert!(search.search().missing.is_empty());
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 0);
+                    }
+
+                    #[test]
+                    fn a_catalog_preview_marks_a_deleted_image_without_a_grid_frame() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-preview")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        std::fs::remove_file(&path).unwrap();
+                        search.window.loupe.settings.shell.filmstrip = false;
+                        search.command(Command::ToggleView);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        until(|| {
+                            super::super::visible_menu_label(
+                                &search.draw_frame(Vec::new()),
+                                "sample-alder.jpg was not found. It is marked Missing.",
+                            )
+                            .is_some()
+                        });
+                        assert!(search.search().missing.contains(&path));
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 1);
+                    }
+
+                    #[test]
+                    fn f5_clears_the_cell_mark_and_omits_the_missing_catalog_hit() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-f5")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        std::fs::remove_file(&path).unwrap();
+                        search.wait_for_failed_thumbnail();
+                        assert!(search.search().missing.contains(&path));
+                        search.window.finish();
+                        search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        search.press(egui::Key::F5, egui::Modifiers::NONE);
+                        search.wait_for_reply();
+                        assert!(search.search().missing.is_empty());
+                        assert!(search.tab().files.is_empty());
+                        assert_eq!(search.search().missing_hits, 1);
                     }
 
                     fn sibling_after_move(path: &Path, folder: &str) -> PathBuf {
