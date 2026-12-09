@@ -32,11 +32,10 @@ section `<name>`) in `target\dist\`. The release workflow
 `.github/workflows/release.yml` runs it on a `v*` tag; a local run rebuilds `target\release\`.
 
 The hooks in `git-hooks/` refuse tool attribution in commit messages. Add new wording to
-`git-hooks/attribution-patterns.txt` with a test message in `git-hooks/test-messages/`. After T492
-is Done, run `powershell -ExecutionPolicy Bypass -File .\tools\install-git-hooks.ps1` once per clone.
-It sets `core.hooksPath` to `tools/git-hooks` in the shared configuration for all worktrees.
-Git then uses these hooks in place of the original `.git/hooks/pre-push`. A worktree whose checkout
-lacks `tools/git-hooks` runs no hooks. Run `git config --unset core.hooksPath` to undo the setting.
-`git commit --no-verify`
-skips the commit-msg hook, and the pre-push hook checks the maintainer's own commits that are
-absent from all remotes for tool attribution before a push.
+`git-hooks/attribution-patterns.txt` with a test message in `git-hooks/test-messages/`. Run
+`powershell -ExecutionPolicy Bypass -File .\tools\install-git-hooks.ps1` once per clone. It sets
+`core.hooksPath` to `tools/git-hooks` in the shared configuration for all worktrees. Git then uses
+these hooks in place of the original `.git/hooks/pre-push`. A worktree whose checkout lacks
+`tools/git-hooks` runs no hooks. Run `git config --unset core.hooksPath` to undo the setting.
+`git commit --no-verify` skips the commit-msg hook, and the pre-push hook checks the maintainer's
+own commits that are absent from all remotes for tool attribution before a push.
