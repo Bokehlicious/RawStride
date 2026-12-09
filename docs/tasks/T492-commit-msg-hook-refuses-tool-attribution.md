@@ -92,9 +92,9 @@
     message, then `git push`: the pre-push hook refuses it and names the commit.
   The report and the log row hold no scratchpad path (`AGENTS.md` §2): write `<scratch>`.
 - **Not in this task:** running `install-git-hooks.ps1` in this repository; deleting or changing
-  `.git/hooks/pre-push`; a CI check of commit messages; any change outside `tools/`. The lists of
-  `check.ps1`'s steps in `AGENTS.md` §5 and `docs/TESTING.md` §5 are updated by the reviewer in the
-  Done commit.
+  `.git/hooks/pre-push`; a CI check of commit messages; any change outside `tools/`. The list of
+  `check.ps1`'s steps in `docs/TESTING.md` §5 is updated by the reviewer in the Done commit;
+  `AGENTS.md` is not changed (the owner has locked it, 2026-12-09).
 - **Rules:** `docs/tasks/README.md`. The hooks are `sh` scripts with LF line endings and no CR
   byte: check the files on disk (for example `grep -c $'\r'` gives 0) and
   `git check-attr text eol -- tools/git-hooks/commit-msg`. Do not commit, and do not set
@@ -107,3 +107,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-09 | Open | Added. Cold read: the pattern file's comment and empty lines filtered by the hooks; the `-by` trailer exception written without lookahead; patterns anchored to the start of a line and tool words as whole words (`cursor` dropped), after a scan of the history (f3e8f1f, b55acff and d68834d would have been refused); the scissors line and `#` lines; `core.hooksPath`'s effect on both worktrees and the old hook; `sh` from Git's `bin\sh.exe`; the line-ending check on disk; a hand test of the pre-push hook; who updates the step lists in `AGENTS.md` §5 and `docs/TESTING.md` §5. At Done the reviewer adds the hooks with `git add --chmod=+x`. |
+| 2026-12-09 | Open | `AGENTS.md` §5's list of steps is not updated at Done, only `docs/TESTING.md` §5: the owner has locked `AGENTS.md`. |
