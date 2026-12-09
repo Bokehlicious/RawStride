@@ -56,16 +56,16 @@ The build runs the Windows SDK's resource compiler `rc.exe` (from the Build Tool
 ```
 
 It runs `cargo fmt --all --check`, a personal-data search, the commit message hooks, `cargo audit`,
-`cargo test --workspace`, `cargo clippy --workspace --all-targets`, and `cargo doc --workspace --no-deps`
-(with rustdoc warnings as errors), and writes the whole output to `test-output.txt`. It must
-end with every step OK before a change is committed (`CONTRIBUTING.md`). The personal-data search
-looks for paths into a user's folder and for real e-mail addresses; `THIRD-PARTY-NOTICES.txt` is
-not searched for e-mail addresses, since it holds other people's copyright notices as they are
-written. `cargo audit` fetches the
-RustSec advisory database, so it needs the network; it fails only on a known vulnerability, not on
-warnings such as unmaintained crates. Without cargo-audit installed the step is reported as
-`SKIPPED` and does not fail the check. If PowerShell refuses to
-run the script, run it with `powershell -ExecutionPolicy Bypass -File .\tools\check.ps1`.
+`cargo test --workspace`, `cargo clippy --workspace --all-targets`, and
+`cargo doc --workspace --no-deps` (with rustdoc warnings as errors), and writes the whole output to
+`test-output.txt`. It must end with every step OK before a change is committed
+(`CONTRIBUTING.md`). The personal-data search looks for paths into a user's folder and for real
+e-mail addresses; `THIRD-PARTY-NOTICES.txt` is not searched for e-mail addresses, since it holds
+other people's copyright notices as they are written. `cargo audit` fetches the RustSec advisory
+database, so it needs the network; it fails only on a known vulnerability, not on warnings such as
+unmaintained crates. Without cargo-audit installed the step is reported as `SKIPPED` and does not
+fail the check. If PowerShell refuses to run the script, run it with
+`powershell -ExecutionPolicy Bypass -File .\tools\check.ps1`.
 
 The workflow `.github/workflows/ci.yml` runs the same check on GitHub, on a clean Windows machine,
 when started by hand, on a push to `main` or `feature/gui-workspace`, and on a pull request to

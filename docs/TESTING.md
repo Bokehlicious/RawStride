@@ -239,9 +239,9 @@ The implemented workflow is `.github/workflows/ci.yml` (`docs/building.md` §4):
 `feature/gui-workspace`, or by a pull request to `main`. It has no `PW_TESTDATA`, so the real-file
 tests (§4.4) are ignored there: a green run means formatting, the personal data check, the commit
 message hooks, `cargo audit`, the tests that need no camera files, clippy and the documentation
-passed. It does not mean that one
-RAW file was decoded or written. Those tests run only on the maintainer's machine with `-Ignored`,
-until free test files are in `tests/fixtures/` (`docs/tasks/plans/public-release.md`, R9).
+passed. It does not mean that one RAW file was decoded or written. Those tests run only on the
+maintainer's machine with `-Ignored`, until free test files are in `tests/fixtures/`
+(`docs/tasks/plans/public-release.md`, R9).
 
 ## 12. Test Documentation Maintenance
 
