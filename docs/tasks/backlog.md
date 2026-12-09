@@ -249,9 +249,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 GitHub issues marked `good first issue` (owner, 2026-11-20); no agent task, and a task in the same
 code leaves them alone.
 
-- [#4](https://github.com/Bokehlicious/RawStride/issues/4): a new program icon; changing it is
-  replacing `crates/rawstride/assets/rawstride.ico` and `rawstride-128.png`, no code change (T226
-  brought back the old Tauri app's icon from M1).
 - [#13](https://github.com/Bokehlicious/RawStride/issues/13): the same in `rawstride-ingest`
   (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata` (`lib.rs`); `editor.rs`'s
   `const` block is left as it is (2026-12-05).
