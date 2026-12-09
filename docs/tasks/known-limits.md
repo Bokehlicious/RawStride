@@ -676,9 +676,6 @@ only if it is seen in use.)
   languages (K3, `catalog_values.rs`), where a folder tab keeps every value, so a filter row on the
   second value of such a list finds the image in a folder tab and not in a catalog tab. A task
   only if seen in use.
-- *Schema 3's migration on the window thread:* the migration runs when the catalog is turned on
-  at start (`turn_on`, on the window thread), so the first start after the update holds the window
-  for the time T479 measures (59 s on 250,000 images). Taken up by T485–T486 (owner, 2026-12-08).
 - *Schema 3 refused by an older RawStride:* a catalog at schema 3 is refused by RawStride 0.10.0
   and before (`NewerSchema`). Accepted: versions move forward only.
 - *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces
@@ -718,10 +715,9 @@ only if it is seen in use.)
 - *Path matching per answer over every tab* (T481): each filter-read answer and each succeeded
   write is matched against every file of every tab on the window thread (`Tabs::matching_file`,
   allocation-free for ASCII names since T481's review), so a large catalog tab makes a folder's
-  filter read cost more per image. Taken up at T479's measurement.
-- *The search box keeps the keyboard after Enter* (T481's tests): after Search the Catalog's
-  Enter, Ctrl+Tab and Delete did not reach the window in the tests, which choose them from the
-  menu instead. Checked at K5's hand check.
+  filter read cost more per image. K5's hand check found no slowdown (`latency.ps1` in a folder
+  tab: median 5.6 ms with a 10,000-hit catalog tab open, 5.2 ms without). A task only if seen in
+  use.
 - *Kept value lists after a change of the catalog* (T478): the catalog's value lists in
   "Filter…" are kept until a query answer, F5 or the catalog turned off or on, so RawStride's own
   keyword and text writes, Update Catalog and a removed catalog folder show in them only then, as
