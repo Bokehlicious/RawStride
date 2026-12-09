@@ -75,8 +75,8 @@ use rawstride::{
     catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
     catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
     folder_on_letter, is_listed, lies_under, local_date_text, local_offset_seconds,
-    missing_cell_text, missing_change, missing_image_text, plan_own_writes, root_state,
-    volume_matches,
+    missing_cell_text, missing_change, missing_image_text, missing_refused_text,
+    missing_skipped_text, plan_own_writes, root_state, volume_matches,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -2119,6 +2119,10 @@ struct Loupe {
     catalog_place_builds: usize,
     #[cfg(test)]
     catalog_missing_writes: usize,
+    #[cfg(test)]
+    catalog_missing_checks: usize,
+    #[cfg(test)]
+    open_requests: Option<Vec<OpenRequest>>,
     own_writes: Vec<OwnWrite>,
     core: ViewCore<NativeBackend>,
     /// The second view core, for the held image of the compare (ADR 0017 §2.2, U6-Q2, U6-Q3,
@@ -3800,57 +3804,64 @@ impl Loupe {
 
     /// Returns whether the image is marked Missing, or None while a safe write is pending.
     fn mark_missing(&mut self, path: &Path, volumes: &mut VolumeCache) -> Option<bool> {
-        let Some(tab) = self.tabs.active() else {
-            return Some(false);
-        };
-        let Some(search) = tab.catalog.as_ref() else {
-            return Some(false);
-        };
         let cwd = std::env::current_dir().ok();
         if tab_pending(&self.metadata, cwd.as_deref())(path) {
             return None;
         }
         let mut matches = Tabs::matching_file(cwd.as_deref(), path);
-        let Some(file) = tab
-            .files
-            .iter()
-            .find(|file| file.as_path() == path)
-            .or_else(|| tab.files.iter().find(|file| matches(file)))
-        else {
-            return Some(false);
-        };
-        if search.missing.contains(file) {
-            return Some(true);
+        let mut marked = false;
+        let mut found = None;
+        for tab in self.tabs.tabs() {
+            let Some(search) = &tab.catalog else { continue };
+            let Some(file) = tab
+                .files
+                .iter()
+                .find(|file| file.as_path() == path)
+                .or_else(|| tab.files.iter().find(|file| matches(file)))
+            else {
+                continue;
+            };
+            if search.missing.contains(file) {
+                marked = true;
+                continue;
+            }
+            if file != path && tab_pending(&self.metadata, cwd.as_deref())(file) {
+                return None;
+            }
+            let Some(known) = search.known.get(file) else {
+                continue;
+            };
+            let Some(letter) = window_disk(Some(file), cwd.as_deref(), true) else {
+                continue;
+            };
+            let root = IndexRoot {
+                volume_key: known.volume_key.clone(),
+                label: None,
+                letter,
+                path: String::new(),
+            };
+            #[cfg(test)]
+            {
+                self.catalog_missing_checks += 1;
+            }
+            if let Some(change) = missing_change(&root, &known.folder, &known.file_name, |root| {
+                *volumes
+                    .entry((root.letter, root.volume_key.clone()))
+                    .or_insert_with(|| volume_matches(root))
+            }) {
+                found = Some((root.volume_key, known.file_name.clone(), change));
+                break;
+            }
         }
-        if file != path && tab_pending(&self.metadata, cwd.as_deref())(file) {
-            return None;
-        }
-        let Some(known) = search.known.get(file) else {
-            return Some(false);
+        let Some((volume_key, file_name, change)) = found else {
+            return Some(marked);
         };
-        let Some(letter) = window_disk(Some(file), cwd.as_deref(), true) else {
-            return Some(false);
-        };
-        let root = IndexRoot {
-            volume_key: known.volume_key.clone(),
-            label: None,
-            letter,
-            path: String::new(),
-        };
-        let Some(change) = missing_change(&root, &known.folder, &known.file_name, |root| {
-            *volumes
-                .entry((root.letter, root.volume_key.clone()))
-                .or_insert_with(|| volume_matches(root))
-        }) else {
-            return Some(false);
-        };
-        let file_name = known.file_name.clone();
         let mut already_marked = false;
         for (files, search) in self.tabs.catalog_tabs_mut() {
             // A stale tab can list another volume or an older spelling on the same letter.
             for file in files.iter().filter(|file| {
                 search.known.get(*file).is_some_and(|known| {
-                    known.volume_key == root.volume_key && known.file_name == file_name
+                    known.volume_key == volume_key && known.file_name == file_name
                 }) && matches(file)
             }) {
                 already_marked |= !search.missing.insert(file.clone());
@@ -3869,6 +3880,50 @@ impl Loupe {
         Some(true)
     }
 
+    /// A mark in the active catalog tab blocks writes until the file returns.
+    fn refused_missing(&mut self, path: &Path) -> bool {
+        let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) else {
+            return false;
+        };
+        if search.missing.is_empty() {
+            return false;
+        }
+        let cwd = std::env::current_dir().ok();
+        let mut matches = Tabs::matching_file(cwd.as_deref(), path);
+        let Some(file) = search
+            .missing
+            .get(path)
+            .or_else(|| search.missing.iter().find(|file| matches(file)))
+        else {
+            return false;
+        };
+        if std::fs::symlink_metadata(file).is_err() {
+            return true;
+        }
+        let file = file.clone();
+        let mut matches = Tabs::matching_file(cwd.as_deref(), &file);
+        for (_, search) in self.tabs.catalog_tabs_mut() {
+            search.missing.retain(|other| !matches(other));
+        }
+        false
+    }
+
+    fn filter_missing_targets(&mut self, mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let total = paths.len();
+        if let [path] = paths.as_slice() {
+            if self.refused_missing(path) {
+                self.message = Some(missing_refused_text(&image_name(path)));
+                paths.clear();
+            }
+        } else {
+            paths.retain(|path| !self.refused_missing(path));
+            if paths.len() < total {
+                self.message = Some(missing_skipped_text(total - paths.len()));
+            }
+        }
+        paths
+    }
+
     fn preview_missing(&mut self, frame: &Frame, held_side: bool) -> bool {
         let [current, held] = &mut self.last_missing_check;
         let last = if held_side { held } else { current };
@@ -3880,6 +3935,7 @@ impl Loupe {
         };
         if last.is_none()
             && matches!(frame.status, Status::Error(_))
+            && self.tabs.active().is_some_and(|tab| tab.catalog.is_some())
             && let Some(missing) = self.mark_missing(path, &mut VolumeCache::new())
         {
             let [current, held] = &mut self.last_missing_check;
@@ -7046,6 +7102,7 @@ impl Loupe {
                         Err(error) => {
                             self.thumb_textures.remove(&event.index);
                             if matches!(error, ThumbError::Unreadable(_))
+                                && self.tabs.active().is_some_and(|tab| tab.catalog.is_some())
                                 && self.mark_missing(&event.path, &mut volumes) == Some(true)
                             {
                                 ctx.request_repaint();
@@ -7761,6 +7818,9 @@ impl Loupe {
     /// one image), refused as the keys refuse it. Not part of the form's edits, and the tab is not
     /// refiltered until the window moves or closes (U10c-Q4).
     fn rate_window(&mut self, window: &mut MetadataWindow, action: RatingKey) {
+        if self.refuse_missing_window(window) {
+            return;
+        }
         match self
             .metadata
             .set_ratings(std::slice::from_ref(&window.path), action)
@@ -7771,6 +7831,14 @@ impl Loupe {
             }
             Err(error) => self.message = Some(error.to_string()),
         }
+    }
+
+    fn refuse_missing_window(&mut self, window: &mut MetadataWindow) -> bool {
+        if !self.refused_missing(&window.path) {
+            return false;
+        }
+        window.status = EditorStatus::Failed(missing_refused_text(&image_name(&window.path)));
+        true
     }
 
     /// Adds the values of the metadata window's write that succeeded to the recent values (ADR
@@ -7818,6 +7886,9 @@ impl Loupe {
                 WriteOutcome::FieldErrors
             }
             Ok(edits) => {
+                if self.refuse_missing_window(window) {
+                    return None;
+                }
                 window.errors.clear();
                 window.status = EditorStatus::Idle;
                 match self
@@ -8344,9 +8415,17 @@ impl Loupe {
             }
             match apply_answer {
                 Some(true) => {
-                    if let Some(plan) = window.apply_question.take() {
+                    if let Some(mut plan) = window.apply_question.take()
+                        && !self.refuse_missing_window(&mut window)
+                    {
                         window.errors.clear();
-                        window.status = EditorStatus::Idle;
+                        let count = plan.others.len();
+                        plan.others.retain(|(path, _)| !self.refused_missing(path));
+                        if plan.others.len() < count {
+                            window.status = EditorStatus::Failed(missing_skipped_text(
+                                count - plan.others.len(),
+                            ));
+                        }
                         // Recent values once a write of the batch has succeeded (U12a-Q2, T141).
                         window.written = match &window.body {
                             WindowBody::Form(state) => state.form.written_values(),
@@ -8372,15 +8451,26 @@ impl Loupe {
         }
         // "Apply to {n} Marked": the confirmation is asked before anything is written; a field
         // error is shown under its field and named in the status line instead (U11c-Q9, T181).
-        if apply && let WindowBody::Form(state) = &window.body {
-            match ApplyPlan::new(&state.form, &window.path, &window.marked) {
-                Ok(plan) => {
-                    window.status = EditorStatus::Idle;
-                    window.apply_question = Some(plan);
-                }
-                Err(errors) => {
-                    window.status = not_saved_status(&errors, state.form.lists_with_errors());
-                    window.errors = errors;
+        if apply {
+            if !self.refuse_missing_window(&mut window)
+                && let WindowBody::Form(state) = &window.body
+            {
+                let mut marked = window.marked.clone();
+                marked.retain(|path| path == &window.path || !self.refused_missing(path));
+                let skipped = window.marked.len() - marked.len();
+                match ApplyPlan::new(&state.form, &window.path, &marked) {
+                    Ok(plan) => {
+                        window.status = if skipped == 0 {
+                            EditorStatus::Idle
+                        } else {
+                            EditorStatus::Failed(missing_skipped_text(skipped))
+                        };
+                        window.apply_question = Some(plan);
+                    }
+                    Err(errors) => {
+                        window.status = not_saved_status(&errors, state.form.lists_with_errors());
+                        window.errors = errors;
+                    }
                 }
             }
             ctx.request_repaint();
@@ -10480,7 +10570,7 @@ impl Loupe {
     /// U9-Q6, T174), the images to move: those now rejected that have a `_rejected` target, each
     /// with its rating before the key. An X that clears a reject moves nothing.
     fn rate(&mut self, action: RatingKey) -> (Option<Option<usize>>, MoveImages) {
-        let paths = self.key_targets();
+        let paths = self.filter_missing_targets(self.key_targets());
         if paths.is_empty() {
             return (None, Vec::new());
         }
@@ -10528,7 +10618,7 @@ impl Loupe {
     /// thread when it has stopped). A turn changes no marking, filter or current image, and
     /// moves nothing; a refused turn says why.
     fn rotate(&mut self, ctx: &egui::Context, clockwise: bool) {
-        let targets = self.key_targets();
+        let targets = self.filter_missing_targets(self.key_targets());
         if targets.is_empty() {
             return;
         }
@@ -11593,10 +11683,21 @@ impl Loupe {
         let OpenRequest { program, images } = request;
         let now = ClockTime::now();
         let mut left = Vec::with_capacity(images.len());
+        let mut volumes = VolumeCache::new();
+        let cwd = std::env::current_dir().ok();
         for image in images {
             if image.is_file() {
                 left.push(image);
             } else {
+                let mut matches = Tabs::matching_file(cwd.as_deref(), &image);
+                let marked = self.tabs.tabs().iter().any(|tab| {
+                    tab.catalog
+                        .as_ref()
+                        .is_some_and(|search| search.missing.iter().any(|file| matches(file)))
+                });
+                if !marked {
+                    self.mark_missing(&image, &mut volumes);
+                }
                 self.tasks
                     .add_error(&image_gone_text(&image_name(&image)), now);
             }
@@ -11610,7 +11711,16 @@ impl Loupe {
             images: left,
         };
         let name = &request.program.name;
-        match start_program(&request) {
+        #[cfg(test)]
+        let result = if let Some(requests) = &mut self.open_requests {
+            requests.push(request.clone());
+            Ok(())
+        } else {
+            start_program(&request)
+        };
+        #[cfg(not(test))]
+        let result = start_program(&request);
+        match result {
             Ok(()) => self.message = Some(opened_text(request.images.len(), name)),
             Err(error) => {
                 let text = match error {
@@ -12244,20 +12354,23 @@ impl Loupe {
             template_message(&name, &template_text(&TemplateText::ApplyNoTarget));
             return;
         }
+        let targets = self.filter_missing_targets(wait.targets);
+        if targets.is_empty() {
+            return;
+        }
         let question = TemplateText::ApplyQuestion {
             name: name.clone(),
-            images: wait.targets.len(),
+            images: targets.len(),
             left_out: wait.left_out,
             not_loaded: not_loaded_lines(&read, &[]),
         };
         if !template_question(question, TemplateText::Apply) {
             return;
         }
-        if self.metadata.start_template_batch(
-            wait.targets,
-            read.template,
-            &mut self.metadata_worker,
-        ) {
+        if self
+            .metadata
+            .start_template_batch(targets, read.template, &mut self.metadata_worker)
+        {
             self.template_batch_name = Some(name);
         } else {
             template_message(&name, &template_text(&TemplateText::ApplyBatchRunning));
@@ -13325,6 +13438,7 @@ impl Loupe {
         let cwd = std::env::current_dir().ok();
         let written = self.metadata.take_written();
         self.own_writes.extend(own_metadata_writes(&written));
+        let mut volumes = VolumeCache::new();
         for written in written {
             self.tabs.forget_iptc(cwd.as_deref(), &written.path);
             self.histograms.written(
@@ -13333,6 +13447,11 @@ impl Loupe {
                 self.histogram_reader.reads(),
             );
             if !written.succeeded {
+                if std::fs::symlink_metadata(&written.path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                {
+                    self.mark_missing(&written.path, &mut volumes);
+                }
                 continue;
             }
             self.note_catalog_write(cwd.as_deref(), &written.path);
@@ -20068,6 +20187,10 @@ fn prepare_loupe(
             catalog_place_builds: 0,
             #[cfg(test)]
             catalog_missing_writes: 0,
+            #[cfg(test)]
+            catalog_missing_checks: 0,
+            #[cfg(test)]
+            open_requests: None,
             own_writes: Vec::new(),
             core,
             second_core,
@@ -25616,6 +25739,384 @@ mod tests {
                         assert!(search.search().missing.is_empty());
                         assert!(search.tab().files.is_empty());
                         assert_eq!(search.search().missing_hits, 1);
+                    }
+
+                    impl SearchWindow {
+                        fn wait_for_write(&mut self, path: &Path) {
+                            assert!(self.window.loupe.metadata.write_pending(path));
+                            until(|| {
+                                self.draw_frame(Vec::new());
+                                !self.window.loupe.metadata.write_pending(path)
+                            });
+                        }
+
+                        fn assert_write_failed(&self) {
+                            assert!(self.window.loupe.metadata.failure_text().is_some());
+                            assert!(self.window.loupe.tasks.errors().next().is_some());
+                        }
+
+                        fn delete_and_mark(&mut self, path: &Path) {
+                            std::fs::remove_file(path).unwrap();
+                            assert_eq!(
+                                self.window
+                                    .loupe
+                                    .mark_missing(path, &mut crate::VolumeCache::new()),
+                                Some(true)
+                            );
+                        }
+                    }
+
+                    fn read_written_tag(path: &Path, tag: &str) -> String {
+                        ExifTool::start()
+                            .unwrap()
+                            .execute(&["-s3".into(), tag.into(), path.display().to_string()])
+                            .unwrap()
+                            .trim()
+                            .to_owned()
+                    }
+
+                    #[test]
+                    fn a_failed_rating_marks_the_deleted_catalog_image_and_stores_missing() {
+                        let Some(mut search) = SearchWindow::with_writes("rating-missing", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let path = search.paths[0].clone();
+                        std::fs::remove_file(&path).unwrap();
+                        assert!(search.search().missing.is_empty());
+                        search.command(Command::Stars(2));
+                        search.wait_for_write(&path);
+                        search.assert_write_failed();
+                        assert!(search.search().missing.contains(&path));
+                        let loupe = &mut search.window.loupe;
+                        until(|| {
+                            loupe.poll_catalog();
+                            !loupe.catalog.has_pending_writes()
+                        });
+                        assert_eq!(loupe.catalog.root_counts().unwrap()[0].missing, 1);
+                    }
+
+                    #[test]
+                    fn a_failed_rating_marks_the_inactive_catalog_tab_that_lists_the_image() {
+                        let Some(mut search) = SearchWindow::with_writes("rating-inactive", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let first = search.window.loupe.tabs.active_index();
+                        search.add_same_search_tab();
+                        search.type_search("birch");
+                        search.finish_delay();
+                        search.wait_for_reply();
+                        search.command(Command::PreviousTab);
+                        let path = search.paths[0].clone();
+                        std::fs::remove_file(&path).unwrap();
+                        search.command(Command::Stars(2));
+                        search.command(Command::NextTab);
+                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        search.wait_for_write(&path);
+                        search.assert_write_failed();
+                        assert!(search.search().missing.is_empty());
+                        let tab = &search.window.loupe.tabs.tabs()[first];
+                        assert!(tab.catalog.as_ref().unwrap().missing.contains(&path));
+                    }
+
+                    #[test]
+                    fn a_failed_rating_propagates_an_existing_missing_mark_without_a_second_write()
+                    {
+                        let Some(mut search) = SearchWindow::with_writes("rating-two-tabs", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let first = search.window.loupe.tabs.active_index();
+                        search.add_same_search_tab();
+                        let path = search.paths[0].clone();
+                        search.delete_and_mark(&path);
+                        // Model a search answer with this hit that was prepared before the mark.
+                        search
+                            .window
+                            .loupe
+                            .tabs
+                            .active_mut()
+                            .unwrap()
+                            .catalog
+                            .as_mut()
+                            .unwrap()
+                            .missing
+                            .clear();
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 1);
+                        search.command(Command::Stars(2));
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.window.loupe.tabs.active_index(), first);
+                        search.wait_for_write(&path);
+                        search.assert_write_failed();
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .tabs
+                                .tabs()
+                                .iter()
+                                .filter_map(|tab| tab.catalog.as_ref())
+                                .all(|catalog| catalog.missing.contains(&path))
+                        );
+                        assert_eq!(search.window.loupe.catalog_missing_writes, 1);
+                    }
+
+                    #[test]
+                    fn rating_a_marked_image_refuses_the_write() {
+                        let Some(mut search) = SearchWindow::with_writes("rating-refused", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let path = search.paths[0].clone();
+                        search.delete_and_mark(&path);
+                        search.command(Command::Stars(2));
+                        assert!(!search.window.loupe.metadata.write_pending(&path));
+                        assert_eq!(
+                            search.window.loupe.message.as_deref(),
+                            Some("sample-alder.jpg is marked Missing: its file was not found.")
+                        );
+                    }
+
+                    #[test]
+                    fn rejecting_an_already_rejected_missing_image_queues_neither_write_nor_move() {
+                        let Some(mut search) = SearchWindow::with_writes("reject-refused", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let path = search.paths[0].clone();
+                        search.command(Command::Reject);
+                        search.wait_for_write(&path);
+                        assert_eq!(read_written_tag(&path, "-XMP-xmp:Rating"), "-1");
+                        search.delete_and_mark(&path);
+                        search.window.loupe.settings.shell.move_to_subfolders = true;
+                        search.command(Command::Reject);
+                        let loupe = &search.window.loupe;
+                        assert!(!loupe.metadata.write_pending(&path));
+                        assert!(!loupe.moves.busy());
+                        assert_eq!(loupe.metadata.current_rating(&path).stars, Some(-1));
+                    }
+
+                    #[test]
+                    fn rating_a_returned_image_clears_the_mark_in_both_tabs_and_writes_it() {
+                        let Some(mut search) = SearchWindow::with_writes("rating-returned", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        search.add_same_search_tab();
+                        let path = search.paths[0].clone();
+                        let bytes = std::fs::read(&path).unwrap();
+                        search.delete_and_mark(&path);
+                        assert!(search.search().missing.contains(&path));
+                        std::fs::write(&path, bytes).unwrap();
+                        search.command(Command::Stars(2));
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .tabs
+                                .tabs()
+                                .iter()
+                                .filter_map(|tab| tab.catalog.as_ref())
+                                .all(|catalog| catalog.missing.is_empty())
+                        );
+                        search.wait_for_write(&path);
+                        assert_eq!(read_written_tag(&path, "-XMP-xmp:Rating"), "2");
+                    }
+
+                    #[test]
+                    fn a_star_key_writes_the_two_present_images_and_reports_the_missing_one() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("rating-skip-missing", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("jpg");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        let [first, missing, third] = search.paths.clone();
+                        search.delete_and_mark(&missing);
+                        search.press(egui::Key::Num2, egui::Modifiers::NONE);
+                        assert_eq!(
+                            search.window.loupe.message.as_deref(),
+                            Some("1 image skipped: its file was not found.")
+                        );
+                        assert!(!search.window.loupe.metadata.write_pending(&missing));
+                        assert!(search.window.loupe.metadata.write_pending(&first));
+                        search.wait_for_write(&third);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            !search.window.loupe.metadata.write_pending(&first)
+                        });
+                        for path in [first, third] {
+                            assert_eq!(read_written_tag(&path, "-XMP-xmp:Rating"), "2");
+                        }
+                    }
+
+                    #[test]
+                    fn applying_to_all_marked_confirms_and_writes_only_present_images() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("apply-skip-missing", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("jpg");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        let current = search.tab().files[search.tab().current].clone();
+                        let old = if current == search.paths[0] {
+                            "Orchid study"
+                        } else {
+                            "Before editing"
+                        };
+                        search.edit_title(old, "Field notes");
+                        let missing = search
+                            .paths
+                            .iter()
+                            .find(|path| **path != current)
+                            .unwrap()
+                            .clone();
+                        search.delete_and_mark(&missing);
+                        search.click_label("Apply to 3 Marked");
+                        let window = search.window.loupe.metadata_window.as_ref().unwrap();
+                        assert_eq!(
+                            window.status,
+                            crate::EditorStatus::Failed(
+                                "1 image skipped: its file was not found.".into()
+                            )
+                        );
+                        let plan = window.apply_question.as_ref().unwrap();
+                        assert_eq!(plan.lines[0], "Write 1 changed field to 2 images?");
+                        assert_eq!(plan.others.len(), 1);
+                        search.click_label("Write");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let window = search.window.loupe.metadata_window.as_ref().unwrap();
+                            matches!(window.status, crate::EditorStatus::Batch(_))
+                        });
+                        for path in search.paths.iter().filter(|path| **path != missing) {
+                            assert_eq!(read_written_tag(path, "-XMP-dc:Title"), "Field notes");
+                        }
+                        assert!(search.window.loupe.tasks.errors().next().is_none());
+                    }
+
+                    #[test]
+                    fn applying_to_all_marked_refuses_the_batch_when_the_windows_image_is_missing()
+                    {
+                        let Some(mut search) = SearchWindow::with_writes("apply-refused", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("jpg");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        let current = search.tab().files[search.tab().current].clone();
+                        let old = if current == search.paths[0] {
+                            "Orchid study"
+                        } else {
+                            "Before editing"
+                        };
+                        search.edit_title(old, "Field notes");
+                        search.delete_and_mark(&current);
+                        search.click_label("Apply to 3 Marked");
+                        let loupe = &search.window.loupe;
+                        let window = loupe.metadata_window.as_ref().unwrap();
+                        assert!(window.apply_question.is_none());
+                        assert_eq!(
+                            window.status,
+                            crate::EditorStatus::Failed(format!(
+                                "{} is marked Missing: its file was not found.",
+                                crate::image_name(&current)
+                            ))
+                        );
+                        assert!(
+                            search
+                                .paths
+                                .iter()
+                                .all(|path| !loupe.metadata.write_pending(path))
+                        );
+                    }
+
+                    #[test]
+                    fn open_in_starts_only_the_present_image_and_marks_the_deleted_catalog_hit() {
+                        let Some(mut search) = SearchWindow::with_writes("open-in-missing", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        let [missing, present, program_path] = search.paths.clone();
+                        let loupe = &mut search.window.loupe;
+                        loupe.open_requests = Some(Vec::new());
+                        loupe.settings.external_programs.push(ExternalProgram {
+                            name: "Editor".into(),
+                            path: program_path,
+                            profile: dxo_photolab_profile(),
+                        });
+                        search.command(Command::OpenIn(0));
+                        std::fs::remove_file(&missing).unwrap();
+                        let Window { loupe, ctx, .. } = &mut search.window;
+                        loupe.follow_open(ctx);
+                        let requests = loupe.open_requests.as_ref().unwrap();
+                        assert_eq!(requests.len(), 1);
+                        assert_eq!(requests[0].images, [present]);
+                        assert!(loupe.tasks.errors().next().is_some());
+                        assert_eq!(loupe.catalog_missing_writes, 1);
+                        assert!(search.search().missing.contains(&missing));
+                    }
+
+                    #[test]
+                    fn a_read_only_catalog_image_fails_to_write_without_a_missing_check() {
+                        let Some(mut search) = SearchWindow::with_writes("rating-read-only", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let path = search.paths[0].clone();
+                        let permissions = std::fs::metadata(&path).unwrap().permissions();
+                        let mut read_only = permissions.clone();
+                        read_only.set_readonly(true);
+                        std::fs::set_permissions(&path, read_only).unwrap();
+                        search.command(Command::Stars(2));
+                        search.wait_for_write(&path);
+                        std::fs::set_permissions(&path, permissions).unwrap();
+                        search.assert_write_failed();
+                        assert!(search.search().missing.is_empty());
+                        assert_eq!(search.window.loupe.catalog_missing_checks, 0);
+                    }
+
+                    #[test]
+                    fn rating_a_deleted_raw_from_a_folder_leaves_its_sidecar_bytes_unchanged() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("rating-deleted-raw", false)
+                        else {
+                            return;
+                        };
+                        let raw = search.paths[0].with_extension("arw");
+                        let sidecar = raw.with_extension("xmp");
+                        std::fs::copy(&search.paths[0], &raw).unwrap();
+                        let result = ExifTool::start()
+                            .unwrap()
+                            .execute(&[
+                                "-o".into(),
+                                sidecar.display().to_string(),
+                                "-XMP-xmp:Rating=3".into(),
+                                search.paths[0].display().to_string(),
+                            ])
+                            .unwrap();
+                        let bytes = std::fs::read(&sidecar)
+                            .unwrap_or_else(|error| panic!("{result}: {error}"));
+                        search.window.loupe.open(&raw, false);
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().files[search.tab().current], raw);
+                        std::fs::remove_file(&raw).unwrap();
+                        search.command(Command::Stars(2));
+                        search.wait_for_write(&raw);
+                        search.assert_write_failed();
+                        assert_eq!(std::fs::read(&sidecar).unwrap(), bytes);
                     }
 
                     fn sibling_after_move(path: &Path, folder: &str) -> PathBuf {

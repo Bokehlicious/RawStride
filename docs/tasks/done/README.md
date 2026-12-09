@@ -501,3 +501,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T492](T492-commit-msg-hook-refuses-tool-attribution.md) | A commit-msg hook refuses tool attribution in a commit message |
 | [T493](T493-rustdoc-warnings-in-the-check.md) | `check.ps1` fails on rustdoc warnings |
 | [T494](T494-catalog-missing-when-shown.md) | Catalog: an image marked Missing in a catalog tab when its thumbnail or preview finds no file (ADR 0030 K6a) |
+| [T495](T495-catalog-missing-on-write.md) | Catalog: a failed write or "Open in" marks a missing image, and an image marked Missing is not written (ADR 0030 K6a) |

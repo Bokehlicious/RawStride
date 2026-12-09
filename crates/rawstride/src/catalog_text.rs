@@ -396,6 +396,18 @@ pub fn missing_image_text(file_name: &str) -> String {
     format!("{file_name} was not found. It is marked Missing.")
 }
 
+pub fn missing_refused_text(file_name: &str) -> String {
+    format!("{file_name} is marked Missing: its file was not found.")
+}
+
+pub fn missing_skipped_text(count: usize) -> String {
+    if count == 1 {
+        format!("{count} image skipped: its file was not found.")
+    } else {
+        format!("{count} images skipped: their files were not found.")
+    }
+}
+
 pub fn catalog_missing_hits_text(count: u64) -> String {
     if count == 1 {
         format!("{count} image not shown: its file is missing")
@@ -430,6 +442,22 @@ mod tests {
         assert_eq!(
             missing_image_text("fågel.jpg"),
             "fågel.jpg was not found. It is marked Missing."
+        );
+    }
+
+    #[test]
+    fn missing_write_text_names_the_refused_image_or_counts_the_skipped_images() {
+        assert_eq!(
+            missing_refused_text("fågel.jpg"),
+            "fågel.jpg is marked Missing: its file was not found."
+        );
+        assert_eq!(
+            missing_skipped_text(1),
+            "1 image skipped: its file was not found."
+        );
+        assert_eq!(
+            missing_skipped_text(2),
+            "2 images skipped: their files were not found."
         );
     }
 

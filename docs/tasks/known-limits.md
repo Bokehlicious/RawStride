@@ -632,6 +632,15 @@ developers" at the end of this file. Sorted by what the user does.
 - **"Missing" for a moment during a move or delete.** *You notice:* during RawStride's own move
   or delete, a moved file's cell can show "Missing" until the batch takes it out of the tab.
   (T494.) A task only if seen in use.
+- **A failed move or delete of a missing image.** *You notice:* moving or deleting an image whose
+  file is gone fails with "not found", but the image is not marked "Missing" and stays in the
+  catalog tab. (T495.) A task only if seen in use.
+- **A missing image counted as a plain failure.** *You notice:* the summary after Apply to All
+  Marked or a template counts an image whose file is gone as failed, without saying it is
+  missing. (T495.) A task only if seen in use.
+- **Writes already on their way.** *You notice:* a rating or other write sent before the image was
+  marked "Missing" is still tried, and fails with its own text in the status line and the Tasks
+  list. (T495.) A task only if seen in use.
 - **Undo Move does not bring the file back into the tab.** *You notice:* a file moved back by Undo
   Move shows in the catalog tab only after F5. (T481, K-Q64.) Accepted by K-Q64.
 - **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done

@@ -87,7 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T495](T495-catalog-missing-on-write.md) | A write or "Open in" on a missing catalog image | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

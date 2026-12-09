@@ -39,6 +39,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - In a catalog tab, an image whose file was deleted outside RawStride shows "Missing" in its cell
   and in the preview when its thumbnail or preview cannot be read, and the catalog records it as
   missing.
+- In a catalog tab, a rating, a metadata write or "Open in" that finds an image's file gone marks
+  the image Missing. An image already marked Missing is not written: the status line says so, and
+  in a batch the other images are written.
 
 ### Changed
 
