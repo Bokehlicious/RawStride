@@ -221,10 +221,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     weeks came before the Recycle Bin, the watcher, Show in Explorer, the templates and the MSI);
     macOS about as much again, mostly packaging. Ongoing
     cost: every later change to files, cards or windows tested on three platforms.
-- **Rustdoc warnings in the check** (owner, 2026-12-04, at T428's review). `check.ps1` does not
-  build the docs, so new warnings are not caught. The existing ones were fixed by issue #6 (closed
-  2026-12-05), so the tool task can be written: it adds `cargo doc` with warnings as errors to
-  `tools/check.ps1` (a tooling change, so a task; it lengthens every check run).
 
 ## Watched
 
