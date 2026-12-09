@@ -172,6 +172,45 @@ fn folder_values_read_the_sidecar_capture_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn folder_values_reuse_a_shared_sidecar_for_both_images() {
+    let dir = temp_dir("folder-values-shared-sidecar");
+    let nef = image_with_sidecar(
+        &dir,
+        "shared.NEF",
+        Some(
+            "xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/' \
+             xmp:Rating='3' xmp:Label='Red' tiff:Orientation='6' \
+             exif:DateTimeOriginal='2026-10-27T14:28:37+02:00' \
+             xmpMM:PreservedFileName='original.NEF'",
+        ),
+    );
+    let arw = image_with_sidecar(&dir, "shared.ARW", None);
+    let rating = Rating {
+        stars: Some(3),
+        label: Some("Red".to_owned()),
+    };
+    let mut tool = exiftool();
+    for images in [[nef.clone(), arw.clone()], [arw.clone(), nef.clone()]] {
+        let values = tool.read_folder_values(&images).unwrap();
+        assert_eq!(values.ratings.len(), images.len());
+        for image in &images {
+            assert_eq!(values.ratings.get(image), Some(&rating));
+            assert_eq!(values.orientations.get(image), Some(&6));
+            assert_eq!(
+                values.capture_times.get(image).map(String::as_str),
+                Some("2026:10:27 14:28:37"),
+            );
+            assert_eq!(
+                values.preserved_names.get(image).map(String::as_str),
+                Some("original.NEF"),
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// T230: the sidecars' `tiff:Orientation` of three RAW kinds is read in the batch read.
 #[cfg(windows)]
 #[test]

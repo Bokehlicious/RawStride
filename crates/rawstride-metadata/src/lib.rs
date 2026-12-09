@@ -312,12 +312,12 @@ impl ExifTool {
     }
 
     /// Reads rating, label, XMP orientation (ADR 0024 §2.4), XMP capture time (ADR 0020 C2)
-    /// and XMP preserved file name (ADR 0029 §2.3.2) for the given images in one ExifTool
+    /// and XMP preserved file name (ADR 0029 §2.3.2) for images in a folder in one ExifTool
     /// call, from the same files as
     /// [`ExifTool::read_ratings`]. An orientation is kept only when it is 1–8; `1` is kept,
     /// because a sidecar saying 1 overrides an embedded turn.
     pub fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
-        let mut by_sidecar: HashMap<String, PathBuf> = HashMap::new();
+        let mut by_sidecar: HashMap<String, Vec<&Path>> = HashMap::new();
         let mut args = vec![
             "-T".to_string(),
             "-f".to_string(),
@@ -333,8 +333,13 @@ impl ExifTool {
             if sc.exists() {
                 let name = sc.file_name().map(|n| n.to_string_lossy().to_lowercase());
                 if let Some(name) = name {
-                    by_sidecar.insert(name, img.clone());
-                    args.push(sc.to_string_lossy().into_owned());
+                    by_sidecar
+                        .entry(name)
+                        .or_insert_with(|| {
+                            args.push(sc.to_string_lossy().into_owned());
+                            Vec::new()
+                        })
+                        .push(img.as_path());
                 }
             }
         }
@@ -345,40 +350,46 @@ impl ExifTool {
         let out = self.execute(&args)?;
         for line in out.lines() {
             let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() < 3 {
-                continue;
-            }
-            let Some(img) = by_sidecar.get(&cols[0].to_lowercase()) else {
+            let [file_name, stars, label, ..] = cols.as_slice() else {
                 continue;
             };
-            let stars = cols[1].trim().parse::<i8>().ok().filter(|s| *s != 0);
-            let label = Some(cols[2].trim())
+            let Some(images) = by_sidecar.get(&file_name.to_lowercase()) else {
+                continue;
+            };
+            let stars = stars.trim().parse::<i8>().ok().filter(|s| *s != 0);
+            let label = Some(label.trim())
                 .filter(|l| !l.is_empty() && *l != "-")
                 .map(String::from);
-            let r = Rating { stars, label };
-            if !r.is_empty() {
-                values.ratings.insert(img.clone(), r);
-            }
+            let rating = Rating { stars, label };
             let orientation = cols
                 .get(3)
                 .and_then(|col| col.trim().parse::<u16>().ok())
                 .filter(|o| (1..=8).contains(o));
-            if let Some(orientation) = orientation {
-                values.orientations.insert(img.clone(), orientation);
-            }
-            if let Some(local) = cols
+            let capture_time = cols
                 .get(4)
                 .and_then(|col| XmpCaptureTime::parse(col))
-                .map(|time| time.local)
-            {
-                values.capture_times.insert(img.clone(), local);
-            }
-            if let Some(name) = cols
+                .map(|time| time.local);
+            let preserved_name = cols
                 .get(5)
                 .map(|col| col.trim())
-                .filter(|name| !name.is_empty() && *name != "-")
-            {
-                values.preserved_names.insert(img.clone(), name.to_owned());
+                .filter(|name| !name.is_empty() && *name != "-");
+            for &image in images {
+                if !rating.is_empty() {
+                    values.ratings.insert(image.to_path_buf(), rating.clone());
+                }
+                if let Some(orientation) = orientation {
+                    values.orientations.insert(image.to_path_buf(), orientation);
+                }
+                if let Some(local) = &capture_time {
+                    values
+                        .capture_times
+                        .insert(image.to_path_buf(), local.clone());
+                }
+                if let Some(name) = preserved_name {
+                    values
+                        .preserved_names
+                        .insert(image.to_path_buf(), name.to_owned());
+                }
             }
         }
         Ok(values)
