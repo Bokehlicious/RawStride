@@ -844,8 +844,6 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *A NUL character in the search:* the trigram tokenizer skips it in a stored value, and one in a
   long search word would cut the query short. XMP text cannot hold it. (Review of T453,
   2026-12-05; not run.)
-- *A test of quotes:* `search_treats_quotes_as_literal_text` shows that quotes give no error and
-  no hit, not that a stored `"` is found. (Review of T453.)
 - *Case-sensitive folders not tested:* the index takes a file name's spelling from the disk, so
   two names that differ only in case in a folder with Windows' per-folder case sensitivity
   should stay two images. No test shows it: Windows refused to set the flag on the test's
@@ -865,9 +863,6 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *A folder check beside a change check that fails* (the metadata reader fails or the disk goes):
   the folder check's Missing and found marks are dropped with the change check's (T467's deferred
   marks); the next check of that folder records them. (T469's review.) A task only if seen in use.
-- *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces
-  the keywords and the list fields but adds to `other_languages`, so a record read into twice holds
-  its translations twice. Both callers pass a fresh record. A task only if a caller reuses one.
 - *Path matching per answer over every tab* (T481): each filter-read answer and each succeeded
   write is matched against every file of every tab on the window thread (`Tabs::matching_file`,
   allocation-free for ASCII names since T481's review), so a large catalog tab makes a folder's

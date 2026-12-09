@@ -249,3 +249,8 @@ code leaves them alone.
 - [#13](https://github.com/Bokehlicious/RawStride/issues/13): no unchecked indexing in
   `rawstride-ingest` (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata`
   (`lib.rs`); `editor.rs`'s `const` block is left as it is (2026-12-05).
+- [#18](https://github.com/Bokehlicious/RawStride/issues/18): `rawstride-catalog`'s
+  `ImageLists::read_into` replaces `other_languages` instead of adding to it (T472's independent
+  review; from `known-limits.md`, 2026-12-09).
+- [#19](https://github.com/Bokehlicious/RawStride/issues/19): a `rawstride-catalog` test that a
+  stored `"` or `'` is found by the search (review of T453; from `known-limits.md`, 2026-12-09).
