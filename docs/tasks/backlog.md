@@ -104,6 +104,10 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   columns and the window's rows are one filter; how picks change the other columns' counts; the
   date tree. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q61): taken up after the owner has used the
   catalog for a while, as K6 and K7, and these questions are settled then.
+- **A single moved file suggested by the catalog** (ADR 0030 §3.5, K-Q92, 2026-12-09): a Missing
+  image and a new image with the same name, size and capture time are only suggested as one, never
+  matched silently. Not in K6; needs the owner's questions on how the suggestion is shown and
+  accepted.
 - **Rotate items in the right-click menu** (cold reads of T235–T237, 2026-11-20): ADR 0024 names
   only the Image menu, and the right-click menu's items and order are ADR 0019's (E-Q17). Needs an
   ADR addition if the owner wants them.

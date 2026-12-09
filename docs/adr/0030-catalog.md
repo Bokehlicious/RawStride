@@ -364,11 +364,11 @@ Explorer raises the number of Missing images) OK. K4 is done.
 | # | Question | Answer (as proposed) |
 |---|---|---|
 | K-Q52 | How a catalog tab is opened before K6's Catalog section | A command **Catalog ▸ Search the Catalog**, also an action in the key map (changeable, ADR 0017 U8), Ctrl+Shift+K by default if it is free. It opens a new catalog tab with the shown folder tab's search text and puts the cursor in its search box. No folder-or-catalog switch at the search box; Ctrl+F searches the shown tab. Greyed while the catalog is off or held by another window (K-Q26). The library gets no catalog entry before K6 (owner, 2026-12-07: the command is needed anyway, and the library's section is designed with K6's names). Not in the preview's right-click menu (owner, 2026-12-08, T480): the preview has no menu bar, so the command is reached from the contact sheet's Catalog menu and its key |
-| K-Q53 | A new catalog tab without a condition | It shows no images until the search box, the star and label filter or "Filter…" has a condition; the contact sheet says to type in the search box or open "Filter…" to search the catalog. Every image is K6's All Photos. The tab is named "Catalog", followed by the search text when the box is not empty. Several catalog tabs may be open; like folder tabs they are not restored at start |
+| K-Q53 | A new catalog tab without a condition | **Changed by the owner, 2026-12-09 (K-Q80):** the library's All Photos shows every image. Before, and still for Search the Catalog: It shows no images until the search box, the star and label filter or "Filter…" has a condition; the contact sheet says to type in the search box or open "Filter…" to search the catalog. Every image is K6's All Photos. The tab is named "Catalog", followed by the search text when the box is not empty. Several catalog tabs may be open; like folder tabs they are not restored at start |
 | K-Q54 | Where a catalog tab's values come from | The hit list and every filter value (stars, label, keywords, Exif, IPTC) come from the catalog in one SQL query, not from ExifTool per file. The contact sheet shows the catalog's rating and label. The inspector, the metadata window and the preview read the file as today, one image at a time |
 | K-Q55 | RawStride's own writes in a catalog tab | As in a folder tab (S-Q8, S3-Q8): a rating shows at once, the texts are read again from the file (S2-Q5) before the image may leave the list, and an image that stops matching leaves it. The catalog follows by K4 on its own. So the filter has two evaluations, SQL for the hit list and Rust after a write, and common test cases must give the same hits in both |
 | K-Q56 | Changes while the tab is open | The tab does not follow the catalog live and is not watched (ADR 0026 watches folders). F5 runs the search again, which finds newly indexed and moved images. The tab holds paths, not catalog ids (ids are not stable), each built from the volume key and the drive letter the disk has now (K-Q20) |
-| K-Q57 | Hits on a disk not connected, and Missing images, until K6 | Both are left out of the list; the status line says how many, for example "12 images not shown: their disk is not connected" and the same for missing files, only when the number is not 0. K6's offline mark replaces this |
+| K-Q57 | Hits on a disk not connected, and Missing images, until K6 | **Replaced by K-Q90 and K-Q83 when K6d and K6c are built (owner, 2026-12-09).** Until then: Both are left out of the list; the status line says how many, for example "12 images not shown: their disk is not connected" and the same for missing files, only when the number is not 0. K6's offline mark replaces this |
 | K-Q58 | Sorting, and the folder in each cell | The same sort choice as a folder tab (U14), descending included, done in SQL; equal keys by folder, then file name; an own write moves no image (U14-Q5); images without a capture time last, as in a folder tab. Each cell shows the folder's name under the file name (§3.7), with its parents added only when two hit folders have the same name (as the list Recent, T164); the inspector shows the whole path |
 | K-Q59 | Large hit lists | K5 keeps the tab model (every path and value in memory), not §3.2's page-by-page fetch. Measured on about 250,000 made-up images, all of them hits: if the query and building the tab take over 1 s, or the memory over 300 MB, the owner chooses between a cap (for example "Showing 10,000 of 48,213 images") and fetching page by page |
 | K-Q60 | "Filter…" and value lists in a catalog tab | The same window and fields as a folder tab. "is one of" counts over the whole catalog, Missing images left out, so spelling variants stand out (§3.6) and nothing waits for reads. Values that differ only in case count as one (S4-Q6). A value list of more than 30 values gets a box that narrows it, in both kinds of tab, since the window is the same |
@@ -477,7 +477,55 @@ half-finished solution is built and changed later (owner, 2026-12-09).
 | K-Q71 | Removing missing images from the catalog | Yes: missing images can be removed from the catalog, so "n missing" goes. RawStride asks first, and nothing on a disk changes (owner, 2026-12-09) |
 | K-Q72 | The catalog's thumbnails (**decides K-Q8**) | The catalog saves small thumbnails of its images, about 2.5 GB (§4), on the same disk as the catalog file (owner, 2026-12-09). A size limit and "Empty Cache" are not decided |
 | K-Q73 | The images the catalog could not read | A contact sheet of their own, with a **Could not be read** mark. The files exist, so they are opened, checked and deleted as any image (owner, 2026-12-09) |
-| K-Q74 | How the two contact sheets are opened | Decided when K6, the library's Catalog section, is written (owner, 2026-12-09) |
+| K-Q74 | How the two contact sheets are opened | Decided when K6, the library's Catalog section, is written (owner, 2026-12-09). **Decided 2026-12-09 as K-Q83** (§5.7) |
+
+### 5.7 K6's questions (decided by the owner, 2026-12-09: every proposal approved)
+
+K6 in four parts, in the order K6a, K6c, K6b, K6d (§6).
+
+**K6a: the change check every 15 minutes (K-Q69)**
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q75 | When the check every 15 minutes runs | 15 minutes after the last change check ended, not after it started. It is skipped while a change check runs or the index is paused (K-Q34), and it gives way on the window's disk (K-Q43). Disks that sleep are woken: the cost of a catalog that keeps up |
+| K-Q76 | What the user sees of it | Nothing while it finds nothing. When it finds new or changed images, the status line and the Tasks list show the progress as on Update Catalog (K-Q34) |
+| K-Q77 | K6a's hand check | (1) An image deleted and one added in File Explorer in a catalog folder that is not open: the catalog has them within 15 minutes without Update Catalog; (2) a pause holds; (3) the window as quick as usual while the check runs |
+
+**K6c: the library's Catalog section**
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q78 | What the section holds | A section **Catalog** first in the library, above Folders, shown only while the catalog is on. Rows: **All Photos**, **Last Import**, **Missing** (with the count), **Could Not Be Read** (with the count), then the catalog folders as a tree under each disk, with its label and its letter or "not connected". The tree and the counts are read from the catalog, so they are shown when the disk is not connected |
+| K-Q79 | What a click on a catalog folder opens | On a connected disk, an ordinary **folder tab** on the folder, with everything a folder tab has (edit marks, exports hidden, Delete Rejected, the watcher). On a disk not connected, a catalog tab with the folder's images |
+| K-Q80 | All Photos (**changes K-Q53**) | A catalog tab with no condition, showing every image, newest first. K-Q59's cap of 10,000 hits still holds, so with 250,000 images it lists the newest 10,000 and the status line says how many there are |
+| K-Q81 | Browsing by date | All Photos has rows under it for each **year**, and under each year for each **month**. A row opens a catalog tab of that month's images, through the filter's capture date condition (ADR 0022) |
+| K-Q82 | Last Import | The files of RawStride's latest import into a catalog folder (K-Q38), kept in the catalog so it lasts over a restart (a schema change). New files found by a change check do not count as an import. Only the latest import is kept |
+| K-Q83 | Missing and Could Not Be Read (**decides K-Q74**) | Each row opens a catalog tab of those images, marked **Missing** or **Could not be read**. The Missing tab has **Remove from Catalog…** for the marked images or all of them; it asks first, names the count, and changes nothing on a disk (K-Q71). Ratings and every write are refused there, since the files are gone. Until K6b they are shown without a picture. The Could Not Be Read tab works as any catalog tab (K-Q73) |
+| K-Q84 | When the counts are updated | After each change check and each written batch, not live at every rating |
+| K-Q85 | The catalog off, or held by another window | Off: no section. Held by another window (K-Q26): the section shows one line, "The catalog is in use by another RawStride window." Catalog ▸ Search the Catalog (K-Q52) stays |
+| K-Q86 | K6c's hand check | The section after a restart; a folder on a connected disk and one on a disk not connected; All Photos; a month; Last Import after an import; Missing with Remove from Catalog…; Could Not Be Read; `latency.ps1`. The trial of known limits in a plain form (`reviewing.md` §12) is judged here |
+
+**K6b: the catalog's thumbnails (K-Q72)**
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q87 | Their form and place | JPEG, about 320 px on the long side, about 10 kB each, in a file of their own, `thumbnails.sqlite`, beside the catalog file, not as 250,000 loose files. Made from the file's embedded preview when the image is indexed; the images already in the catalog are filled in the background, at low priority and pausable |
+| K-Q88 | Where they are used | In catalog tabs, in the Missing tab and for images on a disk not connected. Folder tabs keep their own thumbnails as today |
+| K-Q89 | A size limit and Empty Cache | No limit in K6b; the page Catalog shows the size. A thumbnail is removed with its image's row |
+
+**K6d: offline images, Locate Folder and This Volume Moved**
+
+| # | Question | Answer (as proposed) |
+|---|---|---|
+| K-Q90 | Hits on a disk not connected (**replaces K-Q57**) | Shown with an **Offline** mark and the catalog's thumbnail. The preview shows the thumbnail enlarged with a text that the disk is not connected. "Open in {name}", ratings and every write are refused with "Volume not connected" (§3.7) |
+| K-Q91 | Locate Folder… | For a catalog folder shown as "not found", the user picks its new place on the same disk. The catalog moves the rows of the folder and its subfolders without reading them again; a file whose size or mtime differs is read again |
+| K-Q92 | This Volume Moved to… | A disk under a new id (for example formatted and restored) takes over the old disk's rows; a row is kept only where the path and size match, otherwise the image is read again. A single moved file is not suggested in K6 (§3.5's suggestion goes to `backlog.md`) |
+
+Split: Opus throughout (more than one crate, background work); each part its own chain, with cold
+reads and a chain review. Edge cases (`docs/tasks/reviewing.md` §6) are answered per part when its
+tasks are written: one image and a batch, the import, a missing value, a write or a move that fails
+halfway, and what the user sees when it goes wrong. The new names (K-Q9) are checked against the
+glossary with the tasks.
 
 ## 6. Steps
 
@@ -503,6 +551,14 @@ shows the values from before the write). K6 and K7 wait until the owner has used
 while, and are then taken up or left. Since K6 brings the library's Catalog section and offline
 images, K5's questions settle how a catalog tab is opened without that section and what a hit on a
 disk that is not connected shows until K6.
+
+**K6 now, before ADR 0028 (owner, 2026-12-09):** after using K5, the owner found the catalog of
+little use while it is reached only by a search: it must be where the images are browsed every day.
+K6 is taken up at once, before ADR 0028's L1, and takes in §5.6's decisions, in four parts in this
+order, each with the owner's hand check: **K6a** the change check every 15 minutes (K-Q69); **K6c**
+the library's Catalog section, with the contact sheets of Missing images and of images that could
+not be read (K-Q70, K-Q71, K-Q73, K-Q74); **K6b** the catalog's thumbnails (K-Q72); **K6d** offline
+images, Locate Folder and This Volume Moved. K7 still waits until the catalog has been used.
 
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects
