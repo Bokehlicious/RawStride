@@ -1,4 +1,4 @@
-# T489. Search the Catalog's key also from the search box (ADR 0030 K5) — Open
+# T489. Search the Catalog's key also from the search box (ADR 0030 K5) — Done
 
 - **Why:** the owner's hand check of K5 (2026-12-08, point B5): Ctrl+Shift+K does nothing right
   after the user has typed in the command bar's search box; it works from the menu, and from the
@@ -33,6 +33,10 @@
      preview the key map gives the action no chord (`acts_in` is `Sheet`), so nothing changes
      there. Every other action, Search the Catalog moved to a key without Ctrl or Alt, and every
      other text field keep today's rule (nothing while a text field has the keyboard).
+  4. **A held key** (review, 2026-12-09): a key event of point 2 with `repeat: true` is taken out
+     of the input as well, but does not set the field. `open_catalog_search` gives the new tab's
+     search box the keyboard, so without this a held Ctrl+Shift+K opens a new catalog tab at each
+     repeat of the key, from the box and also after a first press in the grid.
 - **Tests to add** (in the `SearchWindow` tests of `main.rs`, through the key as
   `search_catalog_shortcut_opens_in_grid_and_does_nothing_in_preview` does):
   - A word typed in the search box of a folder tab (`type_search`), without `finish_delay` and
@@ -47,6 +51,9 @@
     and its `egui::Event::Text`, in one `draw_frame`) puts it in the box and opens no catalog tab.
   - Ctrl+Shift+K while the side column's camera-data search box has the keyboard opens no catalog
     tab.
+  - Point 4: Ctrl+Shift+K in the search box of a folder tab, then in the next frames the same key
+    with `repeat: true` (three repeats): one catalog tab is opened, not four, and the box's text is
+    unchanged.
 - **Not in this task:** other actions of the key map while a text field has the keyboard (they
   keep today's rule); the menu (it already works).
 - **Rules:** `docs/tasks/README.md`; no new user-visible text.
@@ -58,3 +65,7 @@
 |---|---|---|
 | 2026-12-09 | Open | Added from the owner's hand check of K5 (point B5) |
 | 2026-12-09 | Open | Cold read: the command bar is drawn before the key loop and egui's text field deletes after the cursor on Ctrl+K, so the key is now taken in `ui()` before the box is drawn (points 2–3, a test with the text selected); "the box has the keyboard" defined by its id (point 1), so the camera-data search box keeps today's rule (a test); the preview's path corrected (the key map gives no chord there); how to move the key in a test named; Model Opus |
+| 2026-12-09 | Ready for review | The focused command bar search box dispatches the modified Catalog shortcut after applying a pending edit. Five regression tests passed.<br>Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD f650e6312664d867ecbb29b1630172fe0017885f<br>Tested state: files b4a98bd22fab63e57530de3d55d90ad5923657423de09369e033269ba37cadd5<br>Tested state at end:<br>Tested state: HEAD f650e6312664d867ecbb29b1630172fe0017885f<br>Tested state: files b4a98bd22fab63e57530de3d55d90ad5923657423de09369e033269ba37cadd5<br>Tested state: unchanged during the run |
+| 2026-12-09 | Open | Review, sent back: points 1–3 and the five tests are done as written, and the reviewer's `check.ps1` is all OK (3,859 passed, 138 ignored, 0 failed, no code warnings). Left: (a) a held Ctrl+Shift+K opens a new catalog tab at each key repeat, since the new tab's box gets the keyboard and the repeats are taken as presses: point 4 and its test added; (b) `docs/test-inventory.md`: the total at the top (still 3854, without T489) is not updated, only the crate row. The code so far stays uncommitted; go on from it. |
+| 2026-12-09 | Ready for review | The focused search box consumes Catalog shortcut repeats without opening another tab. The new test covers a first press in the search box and in the contact sheet. The inventory includes all six T489 tests and the updated workspace total of 3860 passed, 138 ignored, 0 failed.<br>Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD f50524f4d846ab71306da7bfaa44b74f132dba53<br>Tested state: files 53888e57fe82d40f2c5060e5ba6b40dec11d1641647e8c38ac1e329b20e5517e<br>Tested state at end:<br>Tested state: HEAD f50524f4d846ab71306da7bfaa44b74f132dba53<br>Tested state: files 53888e57fe82d40f2c5060e5ba6b40dec11d1641647e8c38ac1e329b20e5517e<br>Tested state: unchanged during the run |
+| 2026-12-09 | Done | Review of the second run: point 4 done (a repeated key is taken out but does not act) with its test from the box and from the grid; the inventory's total and crate row updated. The reviewer's `check.ps1`: all OK, 3,860 passed, 138 ignored, 0 failed, no code warnings. No leftovers. CHANGELOG: the Search the Catalog line under Added names the search box. |

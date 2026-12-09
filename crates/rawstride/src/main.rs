@@ -2293,6 +2293,10 @@ struct Loupe {
     scroll_request: Option<usize>,
     /// The search box's text (the shell's, not the tab's; ADR 0022 S3, T342).
     search_edit: String,
+    /// The command bar's search box, used to tell its keyboard focus from other fields'.
+    search_box_id: Option<egui::Id>,
+    /// Search the Catalog's key was taken before the search box could edit its text.
+    search_catalog_key: bool,
     /// When the box's text last changed and is not applied yet.
     search_edited_at: Option<Instant>,
     /// What the box shows; see `SearchTab`.
@@ -4463,6 +4467,42 @@ impl Loupe {
         } else if let Some(edited_at) = self.search_edited_at {
             ctx.request_repaint_after(SEARCH_DELAY - now.duration_since(edited_at));
         }
+    }
+
+    /// Takes the Catalog shortcut before the search box can use it for text editing.
+    fn take_search_catalog_key(&mut self, ctx: &egui::Context) {
+        if self.dialog_open()
+            || !self
+                .search_box_id
+                .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+        {
+            return;
+        }
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let chord = KeyChord {
+                    key: *key,
+                    ctrl: modifiers.ctrl || modifiers.command,
+                    shift: modifiers.shift,
+                    alt: modifiers.alt,
+                };
+                let take = (chord.ctrl || chord.alt)
+                    && self.key_map.action_of(chord, KeyView::Sheet)
+                        == Some(KeyAction::SearchCatalog);
+                self.search_catalog_key |= take && !repeat;
+                !take
+            });
+        });
     }
 
     /// Ctrl+F (S3-Q2, S3-Q13): with an active tab and no dialog open, the preview goes back to
@@ -12553,6 +12593,7 @@ impl Loupe {
                     .hint_text(shell_text(ShellText::SearchHint)),
             )
         });
+        self.search_box_id = Some(response.id);
         if !ui.is_enabled() {
             return;
         }
@@ -13281,6 +13322,13 @@ impl Loupe {
         let mut dialog_consumes_keys = self.import_dialog.is_some() && !self.import_hidden;
         let mut start_import = false;
         let search_took_key = std::mem::take(&mut self.search_took_key);
+        if std::mem::take(&mut self.search_catalog_key) && !self.dialog_open() && !self.in_preview()
+        {
+            if self.search_edited_at.is_some() {
+                self.apply_search_when_due(&ctx, true);
+            }
+            self.key_map_action(&ctx, KeyAction::SearchCatalog, false, false, key_anchor);
+        }
         for (key, ctrl, shift, alt, repeat) in key_actions {
             if let Some(window) = &mut self.capture_window {
                 if key == egui::Key::Escape {
@@ -13397,9 +13445,9 @@ impl Loupe {
                 || ctx.egui_wants_keyboard_input()
                 || (self.library_has_focus && matches!(key, egui::Key::Enter | egui::Key::Space));
             // The key map first (ADR 0017 §2.4, U8-Q1–U8-Q13, T280): every changeable key is
-            // looked up in it, so a key moved away from an action no longer does it. Never while a
-            // text field has the keyboard: a key moved to a letter must not act while the user
-            // types.
+            // looked up in it, so a key moved away from an action no longer does it. The Catalog
+            // shortcut from the search box was handled above. A key moved to a letter must not
+            // act while the user types.
             if let Some(action) = self.key_map.action_of(chord, view) {
                 if !keyboard_taken {
                     let done = self.key_map_action(&ctx, action, in_preview, repeat, key_anchor);
@@ -19138,6 +19186,7 @@ impl eframe::App for Loupe {
             {
                 self.apply_filter_menu_choice(&ctx, choice);
             }
+            self.take_search_catalog_key(&ctx);
             egui::Panel::top("command-bar").show(ui, |ui| {
                 ui.add_enabled_ui(!self.dialog_open(), |ui| {
                     self.draw_command_bar(ui, &mut commands)
@@ -19881,6 +19930,8 @@ fn prepare_loupe(
             next_status: StatusBar::default(),
             scroll_request: None,
             search_edit: String::new(),
+            search_box_id: None,
+            search_catalog_key: false,
             search_edited_at: None,
             search_tab: None,
             search_focus_wanted: false,
@@ -24835,8 +24886,9 @@ mod tests {
                 mod search {
                     use super::{Window, until};
                     use crate::{
-                        Command, DeleteStep, FilterDraft, FilterField, MetaFilter, Row,
-                        SEARCH_DELAY, SortKey, ViewMode, WindowBody, delete_button_text,
+                        CameraAnswer, Command, DeleteStep, FilterDraft, FilterField, KeyAction,
+                        MetaFilter, Row, SEARCH_DELAY, SortKey, ViewMode, WindowBody,
+                        delete_button_text, load_key_map,
                     };
                     use rawstride::meta_filter::Condition;
                     use rawstride::{
@@ -25022,6 +25074,7 @@ mod tests {
                                         if let Some(choice) = choice {
                                             loupe.apply_filter_menu_choice(ctx, choice);
                                         }
+                                        loupe.take_search_catalog_key(ctx);
                                         egui::Panel::top("command-bar").show(ui, |ui| {
                                             ui.add_enabled_ui(!loupe.dialog_open(), |ui| {
                                                 loupe.draw_command_bar(ui, &mut commands);
@@ -25894,6 +25947,182 @@ mod tests {
                         search.wait_for_reply();
                         assert_eq!(search.tab().files, [search.paths[0].clone()]);
                         search.assert_known(0);
+                    }
+
+                    #[test]
+                    fn search_catalog_shortcut_applies_pending_folder_search() {
+                        let Some(mut search) = SearchWindow::new("search-key-pending") else {
+                            return;
+                        };
+                        let folder = search.window.loupe.tabs.active_index();
+                        search.type_search("alder");
+                        assert!(search.window.loupe.search_edited_at.is_some());
+                        assert_eq!(search.tab().meta_filter.search(), "");
+                        search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        assert_eq!(
+                            search.window.loupe.tabs.tabs()[folder].meta_filter.search(),
+                            "alder"
+                        );
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                    }
+
+                    #[test]
+                    fn search_catalog_shortcut_uses_the_delayed_search_with_focus() {
+                        let Some(mut search) = SearchWindow::new("search-key-delayed") else {
+                            return;
+                        };
+                        search.type_search("alder");
+                        search.finish_delay();
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                    }
+
+                    #[test]
+                    fn search_catalog_shortcut_preserves_text_selected_by_ctrl_f() {
+                        let Some(mut search) = SearchWindow::new("search-key-selected") else {
+                            return;
+                        };
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        search.press(egui::Key::F, egui::Modifiers::CTRL);
+                        search.draw_frame(Vec::new());
+                        let loupe = &search.window.loupe;
+                        let search_id = loupe.search_box_id.unwrap();
+                        assert!(
+                            search
+                                .window
+                                .ctx
+                                .memory(|memory| memory.has_focus(search_id))
+                        );
+                        let state =
+                            egui::text_edit::TextEditState::load(&search.window.ctx, search_id)
+                                .unwrap();
+                        assert_eq!(
+                            state.cursor.char_range(),
+                            Some(egui::text::CCursorRange::select_all_str("alder"))
+                        );
+                        search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        assert_eq!(search.window.loupe.search_edit, "alder");
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                    }
+
+                    #[test]
+                    fn held_catalog_shortcut_opens_one_tab_and_preserves_search_text() {
+                        for (name, start_in_grid) in [
+                            ("search-key-held-in-box", false),
+                            ("search-key-held-in-grid", true),
+                        ] {
+                            let Some(mut search) = SearchWindow::new(name) else {
+                                return;
+                            };
+                            search.type_search("alder");
+                            search.finish_delay();
+                            if start_in_grid {
+                                search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                            }
+                            let tab_count = search.window.loupe.tabs.tabs().len();
+
+                            for repeat in [false, true, true, true] {
+                                search.draw_frame(vec![egui::Event::Key {
+                                    key: egui::Key::K,
+                                    physical_key: None,
+                                    pressed: true,
+                                    repeat,
+                                    modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                                }]);
+                                assert_eq!(search.window.loupe.tabs.tabs().len(), tab_count + 1);
+                                assert!(search.tab().catalog.is_some());
+                                assert_eq!(search.tab().meta_filter.search(), "alder");
+                                assert_eq!(search.window.loupe.search_edit, "alder");
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn typing_a_plain_catalog_shortcut_in_the_search_box_edits_text() {
+                        let Some(mut search) = SearchWindow::new("search-key-letter") else {
+                            return;
+                        };
+                        let keys = search.window.dir.0.join("keys.txt");
+                        std::fs::write(&keys, "search_catalog = Y\n").unwrap();
+                        let (key_map, problems) = load_key_map(&keys);
+                        assert!(problems.is_empty(), "{problems:?}");
+                        assert_eq!(
+                            key_map.first_key(KeyAction::SearchCatalog).unwrap().key,
+                            egui::Key::Y
+                        );
+                        search.window.loupe.key_map = key_map;
+                        search.command(Command::Search);
+                        search.draw_frame(Vec::new());
+                        search.draw_frame(vec![
+                            egui::Event::Key {
+                                key: egui::Key::Y,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::Text("y".to_owned()),
+                        ]);
+                        assert_eq!(search.window.loupe.search_edit, "y");
+                        assert!(search.tab().catalog.is_none());
+                    }
+
+                    #[test]
+                    fn search_catalog_shortcut_does_not_act_from_camera_data_search() {
+                        let Some(mut search) = SearchWindow::new("search-key-camera-data") else {
+                            return;
+                        };
+                        if let Err(error) = ExifTool::start() {
+                            eprintln!("Skipped: ExifTool is unavailable: {error}");
+                            return;
+                        }
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        let shell = &mut loupe.settings.shell;
+                        shell.columns_hidden = false;
+                        shell.right_column = ColumnState::Open;
+                        shell.inspector_info = ColumnState::Collapsed;
+                        shell.inspector_metadata = ColumnState::Collapsed;
+                        shell.inspector_camera_data = ColumnState::Open;
+                        let image = crate::inspector_subject(loupe.tabs.active(), None).unwrap();
+                        until(|| {
+                            loupe.follow_inspector(ctx);
+                            loupe.metadata.poll(&mut loupe.metadata_worker);
+                            loupe.metadata.camera_data(&image).is_some()
+                        });
+                        assert!(matches!(
+                            loupe.metadata.camera_data(&image),
+                            Some(CameraAnswer::Read(_))
+                        ));
+
+                        let shapes = search.draw_frame(Vec::new());
+                        // The inspector's hint is below the command bar's identical hint.
+                        let position = shapes
+                            .iter()
+                            .filter_map(|shape| {
+                                super::super::visible_menu_label(
+                                    std::slice::from_ref(shape),
+                                    "Search",
+                                )
+                            })
+                            .max_by(|a, b| a.y.total_cmp(&b.y))
+                            .unwrap();
+                        search.click_at(position);
+                        let focus = search.window.ctx.memory(|memory| memory.focused());
+                        assert!(focus.is_some());
+                        assert_ne!(focus, search.window.loupe.search_box_id);
+                        search.draw_frame(vec![egui::Event::Text("camera".to_owned())]);
+                        assert_eq!(search.window.loupe.inspector_camera_view.search, "camera");
+                        search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+                        assert!(search.tab().catalog.is_none());
                     }
 
                     #[test]

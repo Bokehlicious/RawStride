@@ -24,8 +24,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   moved to another folder (and moved back by Undo) and images deleted to the Recycle Bin.
 - When another program adds, changes or removes images in a folder you have open inside a catalog
   folder, the catalog follows at once, without Update Catalog.
-- Catalog ▸ Search the Catalog (Ctrl+Shift+K) opens a catalog tab that searches every catalog
-  folder as you type, with the search box, the star and label filter, "Filter…", the sort and F5.
+- Catalog ▸ Search the Catalog (Ctrl+Shift+K, also straight from the search box) opens a catalog
+  tab that searches every catalog folder as you type, with the search box, the star and label filter, "Filter…", the sort and F5.
   A catalog tab lists at most the first 10,000 hits in the chosen sort order, and the status line
   says how many were found in all when there are more.
 - In a catalog tab each image shows its folder under its name, the inspector shows the whole

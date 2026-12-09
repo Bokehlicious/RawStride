@@ -496,3 +496,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T485](T485-faster-schema-3-migration.md) | Catalog: a faster schema 3 migration, 25.8 s on 250,000 images (ADR 0030 K5) |
 | [T486](T486-catalog-opens-off-the-window-thread.md) | Catalog: opened off the window thread at start, so a migration does not hold the window (ADR 0030 K5) |
 | [T490](T490-closing-a-tab-without-quadratic-pruning.md) | Closing a tab: the metadata cache pruned through a lookup table, 40,000 paths in under 1 s (ADR 0030 K5) |
+| [T489](T489-search-catalog-key-from-the-search-box.md) | Catalog: Search the Catalog's key also from the search box, a held key opening one tab (ADR 0030 K5) |

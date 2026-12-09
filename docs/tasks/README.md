@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T489](T489-search-catalog-key-from-the-search-box.md) | Search the Catalog's key also from the search box | Open | Opus |
 | [T491](T491-catalog-off-text-cleared-when-it-opens.md) | "The catalog is turned off." cleared when the catalog opens | Open | Opus |
 
 ## Writing a task (owner and reviewer)
