@@ -263,3 +263,13 @@ New ways of working are tried on one task or chain before they become a rule in 
   2. Two or three such issues are kept open; when one is solved, the reviewer proposes the next to
      the owner (more grow stale against the code). Each text is shown to the owner before it is
      published.
+- **Known limits in a plain form** (2026-12-09), tried on `known-limits.md`'s catalog area
+  (ADR 0030 K1–K5). Judged at K6's hand check: if the owner recognised items there, the form moves
+  to §9 and §10 and the other areas are rewritten one at a time between tasks; otherwise struck.
+  1. An item a user can notice starts with a short bold title and "*You notice:*" in one plain
+     sentence; the details and where it came from follow. An area's items are sorted by what the
+     user does.
+  2. An item a user cannot notice goes under "For developers" at the end of `known-limits.md`.
+  3. When the owner reports something odd, the reviewer searches `known-limits.md` first, before
+     it is reproduced or a task is written (§6).
+  4. At a sort, the items are shown to the owner in Swedish.
