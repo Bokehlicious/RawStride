@@ -499,3 +499,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T489](T489-search-catalog-key-from-the-search-box.md) | Catalog: Search the Catalog's key also from the search box, a held key opening one tab (ADR 0030 K5) |
 | [T491](T491-catalog-off-text-cleared-when-it-opens.md) | Catalog: "The catalog is turned off." cleared and every catalog tab searched again when the catalog opens (ADR 0030 K5) |
 | [T492](T492-commit-msg-hook-refuses-tool-attribution.md) | A commit-msg hook refuses tool attribution in a commit message |
+| [T493](T493-rustdoc-warnings-in-the-check.md) | `check.ps1` fails on rustdoc warnings |

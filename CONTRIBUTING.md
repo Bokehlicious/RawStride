@@ -34,7 +34,8 @@ Follow [docs/building.md](docs/building.md). Before you open a pull request, run
 .\tools\check.ps1
 ```
 
-and make sure every step (format, personal data, `cargo audit`, tests, clippy) is OK; without the
+and make sure every step (format, personal data, commit message hooks, `cargo audit`, tests, clippy,
+docs) is OK; without the
 optional cargo-audit that step is reported as `SKIPPED`, which is fine
 ([docs/building.md](docs/building.md)). Say in the pull request which tests you ran, and whether you
 ran the ignored real-file tests (`-Ignored`).

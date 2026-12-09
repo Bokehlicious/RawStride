@@ -8,6 +8,7 @@ $outputPath = Join-Path $repositoryRoot 'test-output.txt'
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 $originalLocation = Get-Location
 $originalVcpkgInstalledDir = $env:VCPKG_INSTALLED_DIR
+$originalRustdocFlags = $env:RUSTDOCFLAGS
 [System.IO.File]::WriteAllText($outputPath, '', $utf8WithoutBom)
 $script:results = @()
 $script:hasFailures = $false
@@ -323,6 +324,12 @@ try {
     Invoke-CheckStep -Name 'cargo test --workspace' -Arguments $testArguments
     Invoke-CheckStep -Name 'cargo clippy --workspace --all-targets' -Arguments @('clippy', '--workspace', '--all-targets')
 
+    # Keep rustdoc warnings from returning after issue #6. Scope the flags to this step
+    # so doctests and the caller keep their original flags.
+    $env:RUSTDOCFLAGS = '-D warnings'
+    Invoke-CheckStep -Name 'cargo doc --workspace --no-deps' -Arguments @('doc', '--workspace', '--no-deps')
+    $env:RUSTDOCFLAGS = $originalRustdocFlags
+
     Write-ReportLine ''
     Write-ReportLine 'Tested state at end:'
     $endState = Get-TestedState (Join-Path $PSScriptRoot 'test-state.ps1')
@@ -344,6 +351,7 @@ catch {
 finally {
     Set-Location $originalLocation
     $env:VCPKG_INSTALLED_DIR = $originalVcpkgInstalledDir
+    $env:RUSTDOCFLAGS = $originalRustdocFlags
 }
 
 if ($script:hasFailures) {

@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T493](T493-rustdoc-warnings-in-the-check.md) | `check.ps1` fails on rustdoc warnings | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

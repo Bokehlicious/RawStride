@@ -131,8 +131,8 @@ Manual tests must document:
 There are two runs of `.\tools\check.ps1` (`AGENTS.md` §5, `docs/building.md`):
 
 - **Ordinary:** `.\tools\check.ps1`: format, personal data, the commit message hooks (the test
-  messages in `tools/git-hooks/test-messages/`), `cargo audit`, the tests that are not ignored, and
-  clippy.
+  messages in `tools/git-hooks/test-messages/`), `cargo audit`, the tests that are not ignored,
+  clippy, and the documentation (`cargo doc`, no rustdoc warnings).
 - **Ignored:** `.\tools\check.ps1 -Ignored`, with `PW_TESTDATA` set for the real-file tests (§4.4).
   It builds with the `opt-checked` profile (`opt-level = 3` with `debug-assertions` and
   `overflow-checks` kept, owner, 2026-12-05) in `target\opt-checked\`, so its first run builds
@@ -237,8 +237,9 @@ Do not create or modify CI workflows as part of a documentation-only task.
 The implemented workflow is `.github/workflows/ci.yml` (`docs/building.md` §4): it runs
 `.\tools\check.ps1` without `-Ignored` on `windows-latest`, started by hand, by a push to `main` or
 `feature/gui-workspace`, or by a pull request to `main`. It has no `PW_TESTDATA`, so the real-file
-tests (§4.4) are ignored there: a green run means formatting, the personal data check,
-`cargo audit`, the tests that need no camera files, and clippy passed. It does not mean that one
+tests (§4.4) are ignored there: a green run means formatting, the personal data check, the commit
+message hooks, `cargo audit`, the tests that need no camera files, clippy and the documentation
+passed. It does not mean that one
 RAW file was decoded or written. Those tests run only on the maintainer's machine with `-Ignored`,
 until free test files are in `tests/fixtures/` (`docs/tasks/plans/public-release.md`, R9).
 
