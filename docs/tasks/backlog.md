@@ -181,7 +181,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   Left by T441: older ORF files (magic 0x5352, or the `OLYMP\0` maker note; no sample files), the
   ORF maker note's small thumbnail (0x0100) and the maker notes' EXIF (lens, serial number).
 - **Linux and macOS ports** (owner, 2026-11-17: only if there is interest now that the repository
-  is public; the owner uses only Windows; the README's "Building" section says so). Keep putting
+  is public; the owner uses only Windows; the README's "Building" section says so). Asked for in
+  issue [#17](https://github.com/Bokehlicious/RawStride/issues/17) (2026-12-09). Keep putting
   Windows code behind `#[cfg(windows)]` with a `not(windows)` branch, as now. The full list is the
   map of 2026-12-02 (T402, ADR 0034 Z1,
   [`docs/analyses/2026-12-02-windows-code-map.md`](../analyses/2026-12-02-windows-code-map.md));
@@ -221,9 +222,9 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     macOS about as much again, mostly packaging. Ongoing
     cost: every later change to files, cards or windows tested on three platforms.
 - **Rustdoc warnings in the check** (owner, 2026-12-04, at T428's review). `check.ps1` does not
-  build the docs, so new warnings are not caught. The existing ones are issue #6 (below). After
-  it, a tool task that adds `cargo doc` with warnings as errors to `tools/check.ps1` (a tooling
-  change, so a task; it lengthens every check run).
+  build the docs, so new warnings are not caught. The existing ones were fixed by issue #6 (closed
+  2026-12-05), so the tool task can be written: it adds `cargo doc` with warnings as errors to
+  `tools/check.ps1` (a tooling change, so a task; it lengthens every check run).
 
 ## Watched
 
@@ -249,9 +250,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 GitHub issues marked `good first issue` (owner, 2026-11-20); no agent task, and a task in the same
 code leaves them alone.
 
-- [#13](https://github.com/Bokehlicious/RawStride/issues/13): the same in `rawstride-ingest`
-  (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata` (`lib.rs`); `editor.rs`'s
-  `const` block is left as it is (2026-12-05).
-- [#15](https://github.com/Bokehlicious/RawStride/issues/15): `rawstride-metadata`'s
-  `read_folder_values` gives a sidecar's values to only one of the images that share it
-  (`IMG_1.NEF` and `IMG_1.ARW` with `IMG_1.xmp`); found at T461's review, published 2026-12-07.
+- [#13](https://github.com/Bokehlicious/RawStride/issues/13): no unchecked indexing in
+  `rawstride-ingest` (`lib.rs`, `template.rs`'s `clean_segment`) and `rawstride-metadata`
+  (`lib.rs`); `editor.rs`'s `const` block is left as it is (2026-12-05).
