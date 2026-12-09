@@ -1,4 +1,4 @@
-# T490. Closing a tab: the metadata cache pruned through a lookup table (ADR 0030 K5) — Open
+# T490. Closing a tab: the metadata cache pruned through a lookup table (ADR 0030 K5) — Done
 
 - **Why:** the owner's hand check of K5 (2026-12-08): closing a tab (Ctrl+W or File ▸ Close Tab)
   freezes the window for 8–12 s with three catalog tabs and one folder tab open, about 30,500
@@ -51,3 +51,5 @@
 |---|---|---|
 | 2026-12-09 | Open | Added from the owner's hand check of K5 (closing a tab) |
 | 2026-12-09 | Open | Cold read: the prune runs `keep` in about seven stores, nothing else on the close path is quadratic, and Ctrl+W and File ▸ Close Tab are the only ways to close a tab (both through `tab_action`); no test can see whether a path is still cached, so `metadata.rs` gets a test-only `keeps_rating` (point 3); the size test's route named (`begin_known` and `prune`, no window); the interface test's helpers named; Model Sonnet |
+| 2026-12-09 | Ready for review | Replaced the per-entry scan with an absolute-path lookup and verified path collection, Ctrl+W, and pruning 40,000 ratings to 30,000 in under one second. All five checks passed, with 3,854 tests passed, 138 ignored and 0 failed. <br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state: HEAD cd1d21ba4d40764b053031d40c861c2162a85c9c`<br>`Tested state: files 1e1fe7fc852a2ce777d02510a4c7ac2de0e5c624d7e96b390d0adcb25268ea88`<br>`Tested state: unchanged during the run` |
+| 2026-12-09 | Done | Review: the diff matches points 1–3 and the three tests; only the named files changed; the paths kept are the same as before (`PathBuf` equality, made absolute as before). The reviewer's `check.ps1`: all OK, 3,854 passed, 138 ignored, 0 failed, no code warnings. The inventory's total also counts the shared-sidecar test of PR #16, which had not been added to it. No leftovers: `Tabs::matching_file`, `Tabs::record_capture` and `retain_added_files` were left out on purpose (Not in this task). CHANGELOG: one Fixed line. |

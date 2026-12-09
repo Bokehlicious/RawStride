@@ -44,6 +44,7 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 ### Fixed
 
 - Updated serde_json to 1.0.157, which fixes a crash on deeply nested JSON (RUSTSEC-2026-0650).
+- Closing a tab no longer holds the window for several seconds when the open tabs hold many images.
 
 ## [0.10.0] - 2026-12-05
 

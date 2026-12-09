@@ -941,6 +941,11 @@ impl MetadataCache {
         }
     }
 
+    #[cfg(test)]
+    pub fn keeps_rating(&self, path: &Path) -> bool {
+        self.ratings.contains(path)
+    }
+
     /// Drops what is kept for images no longer open: their ratings, their orientations, and the
     /// inspector's image. Each shown orientation dropped is a change to `None` (T232): the view
     /// cores keep told values per path, so a folder opened again whose sidecar lost the value

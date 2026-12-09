@@ -299,6 +299,19 @@ const HELD_FRAME_GAP: f32 = 4.0;
 /// system has not yet reported the window out of the preview's full screen (T111).
 const WINDOW_SETTLE_FRAMES: u32 = 30;
 
+fn open_tab_files(tabs: &[Tab], current_dir: &Path) -> HashSet<PathBuf> {
+    tabs.iter()
+        .flat_map(|tab| &tab.files)
+        .map(|path| {
+            if path.is_absolute() {
+                path.clone()
+            } else {
+                current_dir.join(path)
+            }
+        })
+        .collect()
+}
+
 /// The image the metadata window opens for (ADR 0007 I10n, D16, T107), as the metadata cache keys
 /// it (`cwd` resolves a relative path): the active tab's current image when it is shown. With two
 /// or more images marked, in the contact sheet or the preview (ADR 0017 U12c-Q1, T126), the
@@ -7373,21 +7386,8 @@ impl Loupe {
                 return;
             }
         };
-        let open_files: Vec<PathBuf> = self
-            .tabs
-            .tabs()
-            .iter()
-            .flat_map(|tab| &tab.files)
-            .map(|path| {
-                if path.is_absolute() {
-                    path.clone()
-                } else {
-                    current_dir.join(path)
-                }
-            })
-            .collect();
-        self.metadata
-            .prune(|path| open_files.iter().any(|open_path| open_path == path));
+        let open = open_tab_files(self.tabs.tabs(), &current_dir);
+        self.metadata.prune(|path| open.contains(path));
     }
 
     /// The anchor of a zoom: the pointer (physical pixels inside the image area) or the centre.
@@ -23909,10 +23909,11 @@ mod tests {
             placed_tabs, preview_must_leave, relist_tab, reload_enabled, reload_tab, resolve_paths,
         };
         use super::super::{
-            Config, Loupe, LoupeStartup, inspector, load_monitor_profile, prepare_loupe,
+            Config, Loupe, LoupeStartup, inspector, load_monitor_profile, open_tab_files,
+            prepare_loupe,
         };
         use crate::focus_point::CropAnswer;
-        use crate::metadata::{CaptureAnswer, CaptureBatchDone};
+        use crate::metadata::{CaptureAnswer, CaptureBatchDone, MetadataCache};
         use rawstride::{
             CaptureTime, Command, ImportTabs, KeyAction, Relisted, SortFollow, SortKey, SortOrder,
             Tab, Tabs, ViewMode, anchored_offset, folder_changed_text, folder_gone_text,
@@ -24072,6 +24073,114 @@ mod tests {
                 modifiers,
             });
             draw_frame(ctx, loupe, events.into());
+        }
+
+        #[test]
+        fn open_tab_files_makes_relative_paths_absolute() {
+            let cwd = std::env::current_dir().unwrap();
+            let relative = PathBuf::from("first").join("a.jpg");
+            let absolute = cwd.join("second").join("b.jpg");
+            let tabs = [
+                Tab {
+                    files: vec![relative.clone()],
+                    ..Default::default()
+                },
+                Tab {
+                    files: vec![absolute.clone()],
+                    ..Default::default()
+                },
+            ];
+            let open = open_tab_files(&tabs, &cwd);
+            assert!(open.contains(&cwd.join(relative)));
+            assert!(open.contains(&absolute));
+            assert!(!open.contains(&cwd.join("absent.jpg")));
+        }
+
+        #[test]
+        fn ctrl_w_prunes_ratings_for_the_closed_tab() {
+            fn wait_for_ratings(loupe: &mut Loupe, paths: &[PathBuf]) {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    loupe.metadata.poll(&mut loupe.metadata_worker);
+                    assert_eq!(loupe.metadata.read_error(), None);
+                    if loupe.metadata.ratings_ready() {
+                        assert!(paths.iter().all(|path| loupe.metadata.keeps_rating(path)));
+                        return;
+                    }
+                    assert!(Instant::now() < deadline, "metadata reads did not finish");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+
+            let first = folder("prune-first", &[]);
+            let second = folder("prune-second", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, first_paths) = contact_sheet(&ctx, &first);
+            loupe.load_active_tab();
+            wait_for_ratings(&mut loupe, &first_paths);
+
+            let closed = second.join("c.jpg");
+            std::fs::copy(&first_paths[0], &closed).unwrap();
+            loupe.tabs.open_new(second.clone(), vec![closed.clone()], 0);
+            loupe.load_active_tab();
+            wait_for_ratings(&mut loupe, std::slice::from_ref(&closed));
+
+            press(&ctx, &mut loupe, egui::Key::W, egui::Modifiers::CTRL);
+            assert_eq!(loupe.tabs.tabs().len(), 1);
+            assert!(!loupe.metadata.keeps_rating(&closed));
+            assert!(
+                first_paths
+                    .iter()
+                    .all(|path| loupe.metadata.keeps_rating(path))
+            );
+            drop(loupe);
+            remove_folder(&first);
+            remove_folder(&second);
+        }
+
+        #[test]
+        fn pruning_ratings_for_thirty_thousand_open_files_takes_under_a_second() {
+            let cwd = std::env::current_dir().unwrap();
+            let mut metadata = MetadataCache::default();
+            let tabs = [0, 1, 2, 3].map(|index| {
+                let folder = cwd.join(format!("tab-{index}"));
+                let files: Vec<_> = (0..10_000)
+                    .map(|image| folder.join(format!("{image}.jpg")))
+                    .collect();
+                let known = files
+                    .iter()
+                    .cloned()
+                    .map(|path| {
+                        let rating = rawstride_metadata::Rating {
+                            stars: Some(3),
+                            label: None,
+                        };
+                        (path, rating, None, None)
+                    })
+                    .collect();
+                metadata.begin_known(files.clone(), known).unwrap();
+                Tab {
+                    folder: Some(folder),
+                    files,
+                    ..Default::default()
+                }
+            });
+            let (closed, remaining) = tabs.split_last().unwrap();
+            assert!(closed.files.iter().all(|path| metadata.keeps_rating(path)));
+
+            let start = Instant::now();
+            let open = open_tab_files(remaining, &cwd);
+            metadata.prune(|path| open.contains(path));
+            let elapsed = start.elapsed();
+
+            assert!(elapsed < Duration::from_secs(1), "pruning took {elapsed:?}");
+            assert!(closed.files.iter().all(|path| !metadata.keeps_rating(path)));
+            assert!(
+                remaining
+                    .iter()
+                    .flat_map(|tab| &tab.files)
+                    .all(|path| metadata.keeps_rating(path))
+            );
         }
 
         #[test]
