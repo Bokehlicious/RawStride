@@ -110,7 +110,8 @@ and a catalog tab.
   size and mtime; a file whose size or mtime changed, or which is new, is read again; a file gone
   is marked missing. A folder's mtime is not enough, since a file rewritten in place does not change
   it. A **full re-read** is a separate command, for changes the listing cannot see (K-Q4).
-  Decided but not built yet: the same check also every 15 minutes while RawStride runs (K-Q69).
+  No check runs in the background between them; a missing file is noticed when its image is shown
+  or used (K-Q75, K-Q76; K-Q69's check every 15 minutes withdrawn by the owner, 2026-12-09).
 - **RawStride's own writes** (ratings, labels, metadata, rename, move, delete) update the catalog
   through one shared hook after the safe write has answered, so the catalog never runs ahead of
   the file.
@@ -203,7 +204,7 @@ Sizes: the catalog 0.3–0.5 GB; a disk thumbnail cache (K-Q8) about 2.5 GB at 2
 | K-Q10 | Broader terms (a search for `rovfåglar` finding `fiskgjuse`): a synonym list in RawStride? | Later, in RawStride's settings, never written to the files (as proposed) |
 | K-Q11 | The catalog off by default? | Yes: turned on by the owner in Settings (as proposed) |
 | K-Q12 | Priority against the work under way (ADR 0019 E4, 0024 O1, 0027 W1–W9, 0029) | After them; K0 may be run earlier, as it touches nothing in the program (as proposed) |
-| K-Q13 | Watch the catalog roots for changes while RawStride runs, beyond the open folders of ADR 0026? | **Changed by the owner, 2026-12-09 (K-Q69):** the roots are still not watched, but the change check also runs every 15 minutes while RawStride runs. Before: No: the change check at start and on "Update Catalog" is enough. K0: the listing takes about 80 s for all roots, so a check at start is cheap (as proposed) |
+| K-Q13 | Watch the catalog roots for changes while RawStride runs, beyond the open folders of ADR 0026? | **Kept (owner, 2026-12-09, K-Q75):** K-Q69's check every 15 minutes was withdrawn the same day; a missing file is noticed when its image is shown (K-Q76). No: the change check at start and on "Update Catalog" is enough. K0: the listing takes about 80 s for all roots, so a check at start is cheap (as proposed) |
 
 ### 5.1 K1's questions (decided by the owner, 2026-12-05: every proposal approved)
 
@@ -472,7 +473,7 @@ half-finished solution is built and changed later (owner, 2026-12-09).
 
 | # | Question | Answer |
 |---|---|---|
-| K-Q69 | Keeping catalog folders that are not open up to date (**changes K-Q13**) | While RawStride runs, the change check of §3.4, the same as at start, runs by itself every 15 minutes, in the background. The disks are not watched, and the check does not start when the window gets the focus again (owner, 2026-12-09) |
+| K-Q69 | Keeping catalog folders that are not open up to date | **Withdrawn by the owner the same day, 2026-12-09, by K-Q75 and K-Q76 (§5.7):** no check in the background; a missing file is noticed when its image is shown. Before: While RawStride runs, the change check of §3.4, the same as at start, runs by itself every 15 minutes, in the background. The disks are not watched, and the check does not start when the window gets the focus again (owner, 2026-12-09) |
 | K-Q70 | How the missing images are shown | In a contact sheet, with the picture and a **Missing** mark, so the photographer knows them by sight. The pictures are the catalog's thumbnails (K-Q72); an image that went missing before its thumbnail was saved is shown without a picture (owner, 2026-12-09) |
 | K-Q71 | Removing missing images from the catalog | Yes: missing images can be removed from the catalog, so "n missing" goes. RawStride asks first, and nothing on a disk changes (owner, 2026-12-09) |
 | K-Q72 | The catalog's thumbnails (**decides K-Q8**) | The catalog saves small thumbnails of its images, about 2.5 GB (§4), on the same disk as the catalog file (owner, 2026-12-09). A size limit and "Empty Cache" are not decided |
@@ -483,13 +484,18 @@ half-finished solution is built and changed later (owner, 2026-12-09).
 
 K6 in four parts, in the order K6a, K6c, K6b, K6d (§6).
 
-**K6a: the change check every 15 minutes (K-Q69)**
+**K6a: the check when an image is shown (changed by the owner, 2026-12-09)**
+
+The same day, the owner withdrew K-Q69 and the first K-Q75–K-Q77 (a change check every 15
+minutes): the catalog does not search the disks in the background. Instead it notices a missing
+file when the image is shown or used, and the whole catalog is searched only at start and on the
+owner's command.
 
 | # | Question | Answer (as proposed) |
 |---|---|---|
-| K-Q75 | When the check every 15 minutes runs | 15 minutes after the last change check ended, not after it started. It is skipped while a change check runs or the index is paused (K-Q34), and it gives way on the window's disk (K-Q43). Disks that sleep are woken: the cost of a catalog that keeps up |
-| K-Q76 | What the user sees of it | Nothing while it finds nothing. When it finds new or changed images, the status line and the Tasks list show the progress as on Update Catalog (K-Q34) |
-| K-Q77 | K6a's hand check | (1) An image deleted and one added in File Explorer in a catalog folder that is not open: the catalog has them within 15 minutes without Update Catalog; (2) a pause holds; (3) the window as quick as usual while the check runs |
+| K-Q75 | How the catalog keeps up (**withdraws K-Q69**) | No change check in the background while RawStride runs. The change check at each start (K-Q32) stays; it is not seen while it finds nothing. Catalog ▸ Update Catalog stays the command that searches every catalog folder for missing, new and changed images. Open folders and RawStride's own writes are followed as before (K4) |
+| K-Q76 | The check when an image is shown | When a catalog tab shows an image whose disk is connected but whose file is not found (its thumbnail read finds no file), the image gets the **Missing** mark at once and the catalog marks it Missing. The same when "Open in {name}", a rating or another write fails because the file is gone. It costs no extra read: the file is read for the thumbnail anyway. An image on a disk not connected is not Missing; it is offline (K6d) |
+| K-Q77 | K6a's hand check | (1) An image in a catalog tab deleted in File Explorer, then scrolled to or opened: the Missing mark, and the page Catalog's count of Missing images rises; (2) a rating on such an image: refused, and the image marked; (3) an image on a disk removed: not marked Missing |
 
 **K6c: the library's Catalog section**
 
@@ -555,7 +561,7 @@ disk that is not connected shows until K6.
 **K6 now, before ADR 0028 (owner, 2026-12-09):** after using K5, the owner found the catalog of
 little use while it is reached only by a search: it must be where the images are browsed every day.
 K6 is taken up at once, before ADR 0028's L1, and takes in §5.6's decisions, in four parts in this
-order, each with the owner's hand check: **K6a** the change check every 15 minutes (K-Q69); **K6c**
+order, each with the owner's hand check: **K6a** the check when an image is shown (K-Q75–K-Q77; K-Q69 withdrawn the same day); **K6c**
 the library's Catalog section, with the contact sheets of Missing images and of images that could
 not be read (K-Q70, K-Q71, K-Q73, K-Q74); **K6b** the catalog's thumbnails (K-Q72); **K6d** offline
 images, Locate Folder and This Volume Moved. K7 still waits until the catalog has been used.
