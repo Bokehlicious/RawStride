@@ -5,8 +5,8 @@
   existing 25 warnings (pull request #7, 2026-12-05); a step in the check keeps the count at zero
   (owner, 2026-12-04, at T428's review; `backlog.md` until this task).
 - **Crates:** none. **Files:** `tools/check.ps1`, `docs/TESTING.md`, `docs/building.md`,
-  `CONTRIBUTING.md`, `README.md`.
-- **Model:** Sonnet — one script step and one sentence in each of four documents, every value
+  `CONTRIBUTING.md`, `README.md`, `AGENTS.md`.
+- **Model:** Sonnet — one script step and one sentence in each of five documents, every value
   given; no design choice left.
 - **What:**
   1. **`tools/check.ps1`:** a new step `cargo doc --workspace --no-deps`, after the `cargo clippy`
@@ -45,6 +45,9 @@
      - `README.md`, "(formatting, personal data, `cargo audit`, all tests, clippy without
        warnings)": becomes "(formatting, personal data, `cargo audit`, all tests, clippy and
        documentation without warnings)".
+     - `AGENTS.md` §5, "(fmt, personal data, cargo audit, tests, clippy; it writes
+       `test-output.txt`)": becomes "(fmt, personal data, commit message hooks, cargo audit, tests,
+       clippy, docs; it writes `test-output.txt`)". Nothing else in `AGENTS.md` changes.
 - **Tests to add:** no Rust test (the change is in a script). Instead, with the output of each in
   the report:
   1. `.\tools\check.ps1`: all OK, with the new step in the Summary as
@@ -63,8 +66,7 @@
 
   Order: points 2 and 3 first, then point 1 last, so `test-output.txt` is the all-OK run.
 - **Not in this task:** `.github/workflows/ci.yml` (it runs `check.ps1` and so gets the step
-  without a change); `AGENTS.md` §5's list of steps (the owner has locked `AGENTS.md`, 2026-12-09);
-  documenting private items (`--document-private-items`); fixing any rustdoc warning in the code. If
+  without a change); documenting private items (`--document-private-items`); fixing any rustdoc warning in the code. If
   run 1 finds a rustdoc warning that is already in the code, stop and report it instead of fixing
   it.
 - **Rules:** `docs/tasks/README.md`. Do not set `RUSTDOCFLAGS`, `CARGO_TARGET_DIR` or any other
@@ -77,3 +79,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-09 | Open | Added. Cold read: the variable restored by assignment as `VCPKG_INSTALLED_DIR` is (a second `Remove-Item` on an absent variable would print an error); `docs/TESTING.md` §11's CI sentence added to point 2; the README's wording given exactly; the hand test's line placed above `format_bytes` and its Markdown fixed; the order of the three runs given. Accepted as they are: a caller's `CARGO_ENCODED_RUSTDOCFLAGS` would override `-D warnings` (not set on the machines in use); `AGENTS.md` §5's list of steps stays out of date (locked). The doc step builds no new build script: clippy has built them in the same profile. |
+| 2026-12-09 | Open | `AGENTS.md` §5's list of steps added to point 2 (owner): the edit lock on `AGENTS.md` is dropped, and these files are changed only as much as needed. |
