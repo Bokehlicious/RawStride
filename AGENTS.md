@@ -3,6 +3,12 @@
 ## 1. Ownership, Roles and Precedence
 - The project owner has final authority over architecture, requirements, implementation decisions, and acceptance criteria.
 - Explicit instructions from the project owner take precedence over an agent's assumptions.
+- **A question or a wish is answered, not acted on.** An agent changes, creates or deletes a file
+  only when the owner has asked for that change in words ("write it in", "do it", "commit"). A wish
+  ("I want…") is answered with a proposal; it becomes a decision in an ADR only after the owner has
+  approved the text shown. Only what the owner said is written as the owner's decision. After a
+  correction or an objection, the agent answers and stops: it does not undo, delete or rewrite
+  anything until the owner says what.
 - These rules apply to every coding agent and automated development tool working on this repository.
 - **Roles:**
   - **Owner:** decides, approves and does the hand checks.

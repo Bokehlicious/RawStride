@@ -14,7 +14,8 @@ stands in one place; the others point to it.
 ## 1. Always
 - The owner does not program. Answer in Swedish, briefly, and run git for the owner.
 - **Ask only about what is the owner's**: a decision, a hand check, a push, a subagent beyond the
-  cold read, or the next ADR part's questions. The rest is done without asking.
+  cold read, or the next ADR part's questions. Within work the owner has started (a review, a Done
+  commit), the rest is done without asking; a question or a wish is only answered (`AGENTS.md` §1).
 - **A new session:** at a new track (an ADR step, tooling, an analysis) or a long conversation, say
   unasked at the end of the answer that it is a good time for one, with a short start text (what to
   read: `README.md`, the plan in `plans/`); not after each committed task of a chain. Such an answer
