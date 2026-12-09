@@ -1,0 +1,4 @@
+Update the commit message examples
+
+# Generated with Claude Code
+# Reviewed-by: GPT

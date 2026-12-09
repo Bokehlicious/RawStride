@@ -1,0 +1,28 @@
+#!/bin/sh
+
+pattern_file=$(dirname "$0")/attribution-patterns.txt
+if [ ! -r "$pattern_file" ]; then
+    printf 'commit-msg: cannot read %s\n' "$pattern_file" >&2
+    exit 1
+fi
+if ! patterns=$(grep -Ev '^[[:space:]]*(#|$)' "$pattern_file"); then
+    printf 'commit-msg: no usable patterns in %s\n' "$pattern_file" >&2
+    exit 1
+fi
+
+# Git can leave comments and a verbose diff in the file it passes to this hook.
+message=$(awk '
+    { sub(/\r$/, "") }
+    $0 == "# ------------------------ >8 ------------------------" { exit }
+    !/^#/ { print }
+' "$1") || exit 1
+
+printf '%s\n' "$message" | grep -Ei -e "$patterns" >&2
+case $? in
+    0)
+        printf '%s\n' 'commit-msg: tool attribution is not allowed in a commit message (docs/tasks/reviewing.md 2.4)' >&2
+        exit 1
+        ;;
+    1) exit 0 ;;
+    *) exit 1 ;;
+esac

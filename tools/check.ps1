@@ -207,6 +207,74 @@ try {
         $script:hasFailures = $true
     }
 
+    Write-ReportLine ''
+    Write-ReportLine '=== commit message hooks ==='
+    $hookExitCode = 0
+    try {
+        $gitCommand = Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $gitDir = Split-Path $gitCommand.Source -Parent
+        $gitShell = $null
+        while ($gitDir) {
+            $candidate = Join-Path $gitDir 'bin\sh.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $gitShell = $candidate
+                break
+            }
+            $gitDir = Split-Path $gitDir -Parent
+        }
+        if (-not $gitShell) {
+            throw 'Cannot find Git for Windows bin\sh.exe above git.exe.'
+        }
+
+        $messagesDir = 'tools/git-hooks/test-messages'
+        $hasOkMessage = $false
+        $hasRefusedMessage = $false
+        foreach ($message in Get-ChildItem -LiteralPath $messagesDir -File -Force -ErrorAction Stop) {
+            if ($message.Name -clike 'ok-*.txt') {
+                $hasOkMessage = $true
+                $expectedPass = $true
+            }
+            elseif ($message.Name -clike 'refused-*.txt') {
+                $hasRefusedMessage = $true
+                $expectedPass = $false
+            }
+            else {
+                Write-ReportLine "Unexpected commit message test file: $($message.Name)"
+                $hookExitCode = 1
+                continue
+            }
+
+            $messagePath = "$messagesDir/$($message.Name)"
+            Write-ReportLine "> sh tools/git-hooks/commit-msg $messagePath"
+            $hookOutput = & $gitShell 'tools/git-hooks/commit-msg' $messagePath 2>&1
+            $messageExitCode = $LASTEXITCODE
+            foreach ($line in $hookOutput) {
+                Write-ReportLine ([string]$line)
+            }
+            Write-ReportLine "Exit code: $messageExitCode"
+            if (($messageExitCode -eq 0) -ne $expectedPass) {
+                Write-ReportLine "Unexpected commit message hook result: $($message.Name)"
+                $hookExitCode = 1
+            }
+        }
+        if (-not ($hasOkMessage -and $hasRefusedMessage)) {
+            Write-ReportLine "$messagesDir must contain both ok-*.txt and refused-*.txt files."
+            $hookExitCode = 1
+        }
+    }
+    catch {
+        Write-ReportLine $_.Exception.Message
+        $hookExitCode = 1
+    }
+    Write-ReportLine "Exit code: $hookExitCode"
+    $script:results += [pscustomobject]@{
+        Name = 'commit message hooks'
+        Status = if ($hookExitCode -eq 0) { 'OK' } else { 'FAILED' }
+    }
+    if ($hookExitCode -ne 0) {
+        $script:hasFailures = $true
+    }
+
     # Checks Cargo.lock against the RustSec advisory database (fetched over the network). A known
     # vulnerability fails the step; warnings such as unmaintained crates do not. Skipped, without
     # failing the check, when cargo-audit is not installed.

@@ -1,0 +1,5 @@
+Update the scissors fixture
+
+# ------------------------ >8 ------------------------
+diff --git a/example.txt b/example.txt
++Generated with Claude Code

@@ -1,0 +1,1 @@
+Rules: no "Generated with Claude Code" line in a commit message

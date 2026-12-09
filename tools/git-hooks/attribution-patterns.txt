@@ -1,0 +1,12 @@
+# Co-author trailers and trailers that explicitly credit help with the work.
+^[[:space:]]*(co-authored-by|generated-by|assisted-by|co-developed-by):
+# Other -by trailers that credit a tool.
+^[[:space:]]*[a-z-]+-by:.*\b(ai|llm|claude|anthropic|codex|openai|chatgpt|gpt|copilot|gemini)\b
+# Attribution at the start of a line, allowing up to four words before the tool name.
+^[^[:alnum:]]*(generated|created|written|made|built|authored|produced|drafted|assisted)[[:space:]]+(with|by|using)([^[:alnum:]]+[[:alnum:]]+){0,4}[^[:alnum:]]+\b(ai|llm|claude|anthropic|codex|openai|chatgpt|gpt|copilot|gemini)\b
+# Generated-with and generated-by lines also cover tools whose names are unknown.
+^[^[:alnum:]]*generated[[:space:]]+(with|by)\b
+# Tool sites, wherever they appear in the line.
+(anthropic\.com|claude\.com|claude\.ai|openai\.com|chatgpt\.com|cursor\.com|cursor\.sh)
+# The robot emoji, wherever it appears in the line.
+🤖

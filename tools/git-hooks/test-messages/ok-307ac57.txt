@@ -1,0 +1,9 @@
+Rules: a question or a wish is answered, not acted on
+
+AGENTS.md 1: a new rule. An agent changes, creates or deletes a file only when the owner has asked
+for that change in words; a wish is answered with a proposal and becomes an ADR decision only after
+the owner has approved the text shown; only what the owner said is written as the owner's
+decision; after a correction the agent answers and stops. docs/tasks/reviewing.md 1: "the rest is
+done without asking" now holds only within work the owner has started, and points to the rule.
+
+Documents only, so no check.ps1; personal-data search of the staged diff: no hits.

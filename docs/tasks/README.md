@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T492](T492-commit-msg-hook-refuses-tool-attribution.md) | A commit-msg hook refuses tool attribution in a commit message | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

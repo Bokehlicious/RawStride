@@ -1,0 +1,3 @@
+Update the commit message examples
+
+Co-developed-by: Alex Example
