@@ -2351,6 +2351,7 @@ struct Loupe {
     /// `None` when it could not be started, and then every Load and Save answers as stopped.
     template_io: Option<TemplateIo>,
     message: Option<String>,
+    catalog_unavailable_shown: Option<String>,
     /// The moves to subfolders, their undo list and the batch or undo that runs (T174).
     moves: Moves,
     /// Where a delete to the Recycle Bin is (ADR 0018 §2.10, B4, T189); one at a time.
@@ -3598,6 +3599,9 @@ impl Loupe {
             self.catalog_places = None;
             self.catalog_value_lists.clear();
             let result = self.catalog.start_new(&date);
+            if self.catalog.state() == &CatalogState::Open {
+                self.catalog_opened();
+            }
             self.load_catalog_draft(enabled);
             self.refresh_catalog_page();
             self.settings_catalog_recovery = Some(catalog_start_new_result_text(result.as_deref()));
@@ -3613,6 +3617,9 @@ impl Loupe {
         if draft.enabled && !was_open {
             self.catalog_value_lists.clear();
             self.catalog.turn_on();
+            if self.catalog.state() == &CatalogState::Open {
+                self.catalog_opened();
+            }
             if let Some(text) = catalog_state_text(self.catalog.state()) {
                 self.tasks.add_error(&text, ClockTime::now());
                 show_warning(
@@ -3845,6 +3852,7 @@ impl Loupe {
         self.poll_catalog_after_writes(errors);
         if self.catalog.poll_opening() {
             if self.catalog.state() == &CatalogState::Open {
+                self.catalog_opened();
                 self.catalog_places = None;
                 self.catalog.see_volumes(&read_drives());
                 self.start_catalog_index(None, false);
@@ -3885,11 +3893,34 @@ impl Loupe {
 
     fn mark_catalog_query(&mut self) {
         if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut()) {
-            // Invalidate the previous answer even when this change will send no query.
-            search.request = search.request.wrapping_add(1);
-            search.error = None;
-            self.catalog_query_deferred.remove(&search.id);
-            self.catalog_query_dirty.insert(search.id);
+            Self::queue_catalog_query(
+                search,
+                &mut self.catalog_query_deferred,
+                &mut self.catalog_query_dirty,
+            );
+        }
+    }
+
+    fn queue_catalog_query(
+        search: &mut CatalogSearch,
+        deferred: &mut HashMap<u64, (QueryAnswer, SortOrder)>,
+        dirty: &mut HashSet<u64>,
+    ) {
+        // Invalidate the previous answer even when this change will send no query.
+        search.request = search.request.wrapping_add(1);
+        search.error = None;
+        deferred.remove(&search.id);
+        dirty.insert(search.id);
+    }
+
+    fn catalog_opened(&mut self) {
+        self.clear_catalog_unavailable_message();
+        for (_, search) in self.tabs.catalog_tabs_mut() {
+            Self::queue_catalog_query(
+                search,
+                &mut self.catalog_query_deferred,
+                &mut self.catalog_query_dirty,
+            );
         }
     }
 
@@ -3939,6 +3970,15 @@ impl Loupe {
             CatalogState::Off => Some(catalog_search_off_text().to_owned()),
             state => catalog_state_text(state),
         };
+        self.catalog_unavailable_shown = self.message.clone();
+    }
+
+    fn clear_catalog_unavailable_message(&mut self) {
+        if let Some(text) = self.catalog_unavailable_shown.take()
+            && self.message.as_ref() == Some(&text)
+        {
+            self.message = None;
+        }
     }
 
     /// Takes the final conditions for the frame. Only one request per tab can wait for the worker;
@@ -4172,7 +4212,12 @@ impl Loupe {
                 self.tabs
                     .set_catalog_files(index, order, files, (not_connected, missing));
                 if active {
-                    self.load_tab(false);
+                    self.clear_catalog_unavailable_message();
+                    // Keep the status message through a successful refresh of this tab.
+                    let message = self.message.take();
+                    if self.load_tab(false) {
+                        self.message = message;
+                    }
                     self.loupe_follows_visible();
                     self.follow_catalog_metadata_window();
                 }
@@ -19952,6 +19997,7 @@ fn prepare_loupe(
             template_opening: 0,
             template_io,
             message: None,
+            catalog_unavailable_shown: None,
             moves: Moves::default(),
             delete: DeleteStep::Idle,
             delete_folder: None,
@@ -24886,8 +24932,8 @@ mod tests {
                 mod search {
                     use super::{Window, until};
                     use crate::{
-                        CameraAnswer, Command, DeleteStep, FilterDraft, FilterField, KeyAction,
-                        MetaFilter, Row, SEARCH_DELAY, SortKey, ViewMode, WindowBody,
+                        CameraAnswer, CatalogDraft, Command, DeleteStep, FilterDraft, FilterField,
+                        KeyAction, MetaFilter, Row, SEARCH_DELAY, SortKey, ViewMode, WindowBody,
                         delete_button_text, load_key_map,
                     };
                     use rawstride::meta_filter::Condition;
@@ -25263,6 +25309,17 @@ mod tests {
                             );
                             self.wait_for_reply();
                             self.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        }
+
+                        fn turn_catalog_on_in_settings(&mut self) {
+                            let loupe = &mut self.window.loupe;
+                            let stored = loupe.catalog.roots().unwrap();
+                            loupe.save_catalog_page(
+                                CatalogDraft::new(true, &stored),
+                                &stored,
+                                false,
+                            );
+                            assert_eq!(loupe.catalog.state(), &CatalogState::Open);
                         }
                     }
 
@@ -26204,6 +26261,83 @@ mod tests {
                                 .contains(rawstride::catalog_search_off_text())
                         );
                         search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn opening_the_catalog_clears_the_off_status_and_queries_again() {
+                        let Some(mut search) = SearchWindow::new("search-reopen") else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        search.press(egui::Key::F5, egui::Modifiers::NONE);
+                        search.draw_frame(Vec::new());
+                        let off_text = rawstride::catalog_search_off_text();
+                        assert!(search.window.loupe.next_status.line.contains(off_text));
+                        let request = search.search().request;
+
+                        search.turn_catalog_on_in_settings();
+                        assert!(search.window.loupe.message.is_none());
+                        search.draw_frame(Vec::new());
+                        assert!(!search.window.loupe.next_status.line.contains(off_text));
+                        search.wait_for_reply();
+                        assert_eq!(search.search().answered, request + 1);
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                    }
+
+                    #[test]
+                    fn opening_the_catalog_queries_both_active_and_inactive_tabs() {
+                        let Some(mut search) = SearchWindow::new("search-reopen-two-tabs") else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let first = search.window.loupe.tabs.active_index();
+                        let first_request = search.search().request;
+                        search.add_same_search_tab();
+                        let second = search.window.loupe.tabs.active_index();
+                        let second_request = search.search().request;
+                        assert_ne!(first, second);
+
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        search.turn_catalog_on_in_settings();
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+
+                        let tabs = &search.window.loupe.tabs;
+                        assert_eq!(tabs.active_index(), second);
+                        for (index, request) in [(first, first_request), (second, second_request)] {
+                            let tab = &tabs.tabs()[index];
+                            assert_eq!(tab.catalog.as_ref().unwrap().answered, request + 1);
+                            assert_eq!(tab.files, [search.paths[0].clone()]);
+                        }
+                    }
+
+                    #[test]
+                    fn opening_the_catalog_keeps_a_message_written_after_the_off_status() {
+                        let Some(mut search) = SearchWindow::new("search-reopen-keep-message")
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        search.press(egui::Key::F5, egui::Modifiers::NONE);
+                        assert_eq!(
+                            search.window.loupe.message.as_deref(),
+                            Some(rawstride::catalog_search_off_text())
+                        );
+                        search.window.loupe.undo_move();
+                        let undo_text = Some(crate::nothing_to_undo_text());
+                        assert_eq!(search.window.loupe.message.as_deref(), undo_text);
+
+                        search.turn_catalog_on_in_settings();
+                        assert_eq!(search.window.loupe.message.as_deref(), undo_text);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(search.window.loupe.message.as_deref(), undo_text);
                     }
 
                     #[test]

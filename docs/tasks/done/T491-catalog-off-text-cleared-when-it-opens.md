@@ -1,4 +1,4 @@
-# T491. "The catalog is turned off." cleared when the catalog opens (ADR 0030 K5) — Open
+# T491. "The catalog is turned off." cleared when the catalog opens (ADR 0030 K5) — Done
 
 - **Why:** the owner's hand check of K5 (2026-12-08, point E14): the catalog turned off, F5 in a
   catalog tab, the catalog turned on again in Settings, then a filter in the catalog tab: the hits
@@ -57,3 +57,5 @@
 |---|---|---|
 | 2026-12-09 | Open | Added from the owner's hand check of K5 (point E14) |
 | 2026-12-09 | Open | Cold read: Start a New Catalog added as a third place the catalog becomes `Open`; the field's value while `Opening` said; the new query for every tab also clears `error` and the deferred answer, as `mark_catalog_query`; the helper placed inside the active branch of `apply_catalog_answer`; the test's way to turn the catalog on (`save_catalog_page`), the second tab's order of answers and the other message (Undo with nothing to undo) named; Model Opus |
+| 2026-12-09 | Ready for review | Catalog opening clears its unavailable message and schedules a fresh search for every catalog tab. The active answer keeps a newer status message through a successful tab load. Three regression tests added. `tools/check.ps1`: all five steps OK, 3863 passed, 138 ignored, 0 failed. `Mode: ordinary`; `PW_TESTDATA: set`; at start and end, `Tested state: HEAD 87b8c0ee0d9023257015734f2dc7c7d0115e632e` and `Tested state: files cd036043d2ee6e9e5f5e4a92e10c39fb990a9d87962f0485358616951a4116fb`; `Tested state: unchanged during the run`. |
+| 2026-12-09 | Done | Review: points 1–3 and the three tests as written; only the named files changed. Beyond the points, `apply_catalog_answer` now keeps the status message through a successful load of the active catalog tab (before, `load_tab` emptied it at every answer): without it the answer that follows the opening would clear the Undo text of the third test; a catalog tab now keeps a message through a search as a folder tab does. The reviewer's `check.ps1`: all OK, 3,863 passed, 138 ignored, 0 failed, no code warnings. No leftovers. No CHANGELOG line: the catalog is not released yet, and its Added lines describe it. |
