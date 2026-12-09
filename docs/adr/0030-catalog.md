@@ -445,6 +445,22 @@ the limit.
 (from 59.4 s; the index built after the rows, a 256 MB cache during the migration only, the lists
 read in three statements) is accepted; T486 moves it off the window thread.
 
+2026-12-08–09 (owner, K5's hand check, K-Q67): OK, with three faults made into tasks. The first
+start with a schema 2 catalog kept the window usable ("Opening the catalog…" for about 26 s); a
+search over two disks, F5, the cap of 10,000 hits, a rating and a title written in a catalog tab, a
+USB disk removed ("… not shown: their disk is not connected"), the catalog turned off, "Filter…"
+with Rating ≥ 3 and Country is one of, and the value lists with counts (Keywords within about 1 s)
+OK; the narrowing box was seen in a catalog tab only (no folder had over 30 values; the same code
+draws both). `latency.ps1` in a folder tab in the preview: median 5.6 ms with a 10,000-hit catalog
+tab open, 5.2 ms without. Keys reach the window after the search box's Enter. Not done: closing
+RawStride while the catalog opens (it needs a schema 2 catalog, and the owner's is migrated). Faults:
+Ctrl+Shift+K does nothing while the search box has the keyboard (T489); closing a tab freezes the
+window 8–12 s with about 30,500 images in open tabs (T490); "The catalog is turned off." stays in
+the status line after the catalog is turned on again (T491). 39 missing images of one folder were
+traced to a folder deleted in File Explorer and to changes made with the catalog off or by 0.10.0,
+before K4 (the known limit "A move or delete while the catalog is off"); a delete during a read
+could not be reproduced. K5 is done.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.

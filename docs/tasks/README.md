@@ -87,10 +87,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T489](T489-search-catalog-key-from-the-search-box.md) | Search the Catalog's key also from the search box | Open | Opus |
+| [T490](T490-closing-a-tab-without-quadratic-pruning.md) | Closing a tab: the metadata cache pruned through a lookup table | Open | Sonnet |
+| [T491](T491-catalog-off-text-cleared-when-it-opens.md) | "The catalog is turned off." cleared when the catalog opens | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T489 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T492 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
