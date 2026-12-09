@@ -561,192 +561,163 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
-## The catalog's search (ADR 0030 K1)
+## The catalog and its search (ADR 0030 K1–K5)
 
-- About 1,000 or more words of one or two letters give an SQL error (the expression depth
-  limit), where a folder tab searches (review of T453, 2026-12-05; not run).
-- A NUL character: the trigram tokenizer skips it in a stored value, and one in a long search
-  word would cut the query short. XMP text cannot hold it (review of T453; not run).
-- `search_treats_quotes_as_literal_text` shows that quotes give no error and no hit, not that
-  a stored `"` is found (review of T453).
+Trial form (2026-12-09, not yet a rule): each item starts with what a user notices, in plain
+words; the details and where it came from follow. Items a user cannot notice are under "For
+developers" at the end of this file. Sorted by what the user does.
 
-## The catalog's folders (ADR 0030 K2)
+### Searching and filtering in a catalog tab
 
-(T458's independent review, 2026-12-06; every item kept at the backlog sort after K2, owner,
-2026-12-06.)
-
-- *A roots read error in `Off` leaves an editable, empty list:* when the catalog is off and its
-  file cannot be read (only an older schema, and none exists yet), the page Catalog shows the
-  error and "No catalog folders yet.", and the list can be changed once Use the Catalog is
-  ticked. A folder added above a hidden stored folder would then be stored above it (nested
-  catalog folders); one added under a hidden folder makes the batch fail with `NestedRoot`.
-  Taken up with the first schema change of the catalog (grey the list while a roots error is
-  shown).
-- *Disk names and letters refreshed only at opening:* `see_volumes` is called when the Settings
-  window opens, not after Start a New Catalog… or after a Save that turns the catalog on, so a
-  new catalog's disk rows get their label and letter at the next opening or start. A task only if
+- **A search of very many short words fails.** *You notice:* a search with about 1,000 or more
+  words of one or two letters shows an SQL error, where a folder tab searches. *Details:* the
+  expression depth limit. (Review of T453, 2026-12-05; not run.)
+- **Only the first value of some list fields.** *You notice:* a filter on the second value of a
+  Headline, City, Country or Location (or of a Title, Description or Copyright Notice stored as a
+  plain list, not in languages) finds the image in a folder tab but not in a catalog tab.
+  *Details:* the catalog keeps one value of these (K3, `catalog_values.rs`), a folder tab every
+  value. (T472, 2026-12-08.) A task only if seen in use.
+- **Unreadable images have no file type.** *You notice:* a File Type filter in a catalog tab does
+  not find an image the catalog could not read. *Details:* the catalog stores no file type for it;
+  a folder tab takes the type from the path. (T474.) A task only if seen in use.
+- **Capture Date stays old after a capture-time change.** *You notice:* after Adjust Capture
+  Time…, a catalog tab's Capture Date filter still uses the old time until F5. *Details:* a catalog
+  tab keeps the catalog's Exif filter values; a known entry's Exif is not rebuilt from the file.
+  (T475.) A task only if seen in use.
+- **Older images lack the XMP turn and XMP capture time.** *You notice:* images stored in the
+  catalog before schema 3 have neither in a catalog tab until the catalog reads them again.
+  (T475.) A task only if seen in use.
+- **No folder name in the filmstrip.** *You notice:* a catalog tab's contact sheet names each
+  image's folder, its filmstrip does not. (T477.) A task only if seen in use.
+- **No edit marks, and exports are not hidden.** *You notice:* a catalog tab's cells (contact
+  sheet and filmstrip) show no edit marks, and its exports show beside their originals.
+  *Details:* the editor files would be read per folder on the window thread. (T477, owner
+  2026-12-07.) A task only if seen in use.
+- **The value lists in "Filter…" lag behind.** *You notice:* after a keyword or text write in
+  RawStride, Update Catalog or a removed catalog folder, the catalog's value lists in "Filter…"
+  show the change only after the next search, F5, or turning the catalog off and on. *Details:*
+  kept until a query answer, as a catalog tab's hits (K-Q56). (T478.) A task only if seen in use.
+- **"The catalog is turned off." when it is on.** *You notice:* a catalog tab's value list says
+  the catalog is turned off also when it is on but its file could not be opened. *Details:* the
+  text is shown in every state but `Open`. (T478's independent review.) A task only if seen in
+  use.
+- **A picked value shows `(0)` for a moment.** *You notice:* until the catalog's counts come, or
+  after an error, a picked value is listed with the count 0, as in a folder tab before its reads.
+  (T478's independent review.) A task only if seen in use.
+- **"Showing … of … images" lags behind.** *You notice:* the listed and found counts stay as the
+  last search gave them after a refilter in the tab, a rating that takes an image out, a move or
+  delete, or a failed search; during a new search "Searching the catalog…" stands beside the old
+  count. (T483, K-Q59.) A task only if seen in use.
+- **Sort by Rating past 10,000 hits.** *You notice:* in a catalog tab capped at 10,000 hits and
+  sorted by Rating, changed ratings do not bring in the next hits until F5. (T483.) A task only if
   seen in use.
-- *Settings opened again before a batch is answered:* the page's list is read from the catalog,
-  so a folder saved a moment ago is missing until its batch is written; adding it again gives a
-  write error in the Tasks list. Harmless; a task only if seen in use.
-- *A network drive's folder not hand-checked* (K2's hand check, 2026-12-06: no network drive at
-  hand): a `\\server\share` path is refused by a test; a mapped drive letter is refused through
-  `GetDriveTypeW` in `catalog_place`, which no test reaches. Checked by hand when a network drive
-  is at hand.
-- *A narrowed catalog folder is read again* (T458 point 1): a catalog folder replaced by a folder
-  inside it (`A` by `A\x`) is removed before the new one is added, so the images under `A\x` are
-  read again when K3 fills the catalog. Said at K2's hand check.
+- **Very large searches are slow.** *You notice:* a catalog tab with over 250,000 hits takes 1.13 s,
+  over the 1 s limit. *Details:* the count and hits statements read every hit, and the hits
+  statement looks up each hit's normalized name also when it sorts by another field. (T487,
+  accepted by the owner 2026-12-08, ADR 0030 §5.5.) A task only if seen in use.
 
-## The catalog's index (ADR 0030 K3)
+### Rating, moving and deleting in a catalog tab
 
-(T463's review, 2026-12-06.)
+- **An old rating or turn after a quick new search.** *You notice:* a rating or turn just made in
+  a catalog tab shows its old value if the search is changed within a few seconds, before the
+  catalog has stored the write. (T480, owner 2026-12-07.) A task only if seen in use.
+- **A rating or turn after leaving the tab.** *You notice:* if you leave a catalog tab before a
+  rating or turn is written, the new value shows in catalog tabs only after F5. *Details:* the
+  known rating and turn of catalog tabs change only while the written file is in the active tab.
+  (T481.) A task only if seen in use.
+- **A moved or deleted file comes back as unreadable.** *You notice:* right after a move or delete,
+  a search can list the file again, shown as unreadable, until F5. *Details:* a query sent before
+  the move or delete, or answered before the catalog stored it. (T481.) A task only if seen in
+  use.
+- **Undo Move does not bring the file back into the tab.** *You notice:* a file moved back by Undo
+  Move shows in the catalog tab only after F5. (T481, K-Q64.) Accepted by K-Q64.
+- **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
+  with the star filter Rejected, all marked, and Delete. (T481, owner 2026-12-07.) Accepted by the
+  owner.
 
-- *Case-sensitive folders not tested:* the index takes a file name's spelling from the disk, so
-  two names that differ only in case in a folder with Windows' per-folder case sensitivity
-  should stay two images. No test shows it: Windows refused to set the flag on the test's
-  folder. A task only if seen in use.
+### When the catalog is behind the disk
 
-(T464's review, 2026-12-06.)
-
-- *A version 1 catalog turned on from Settings:* while the catalog is off, a catalog made before
-  T460 shows the roots error `OlderSchema` and the page's list is empty, so Save that turns it on
-  (and migrates it) starts no run; its stored folders are checked at the next start or on Update
-  Catalog. Only catalogs made before T460 have it. A task only if seen in use.
-- *The page Catalog's counts on the UI thread:* `refresh_catalog_page` reads `root_counts` (a
-  count over every image row per catalog folder) on the UI thread when the page opens and after
-  each add, remove or Start a New Catalog. K3's hand check (point 1) used a small folder only; a
-  task only if the page is slow with a large catalog.
-- *A failed folder add at Save:* the run for a folder added at Save starts from the draft before
-  its `AddRoot` batch is answered (T464 point 2b). If that batch fails (for example a full disk)
-  while the index's own batches succeed, image records can be left under a folder the catalog
-  does not list, and nothing removes them. A task only if seen in use.
-
-(T465's review, 2026-12-06.)
-
-- *An import's subfolder that exists in another case:* an imported image's folder is stored as
-  the destination's disk spelling joined with the subfolders the import names (T465 point 2). A
-  subfolder below the destination that already exists in another case (the import names
-  `Wedding`, the disk has `wedding`) is stored in the import's spelling, not the disk's, until the
-  next Update Catalog reads the folder. A task only if seen in use.
-
-(T466's review, 2026-12-06.)
-
-- *The window's own reads count only through input:* the window's metadata, sort and filter reads
-  on the disk make the index give way only through the key, click or scroll that started them and
-  the 5 s after (K-Q43). A task only if seen in use.
-
-## The catalog following RawStride's writes (ADR 0030 K4)
-
-(T468's review, 2026-12-07; every item kept at the backlog sort after K4, owner, 2026-12-07.)
-
-- *A move that failed halfway:* files left at the new place are not known (the answer's error is a
-  text), so the catalog keeps the old rows and lacks the new ones until the next change check
-  marks them Missing and reads the new ones. A task only if seen in use.
-- *A path in another case than the disk's* (for example an image opened from the command line):
-  a written file is not read (the index's `exact_local_file` refuses it), and a removed or moved
-  file's row stays, until the next change check reads it or marks it Missing. A task only if seen
+- **Changes made outside RawStride.** *You notice:* a change made in another program reaches a
+  catalog tab only at F5 or a new search; a file deleted outside shows as unreadable until then.
+  (T480, K-Q56.) Accepted by K-Q56.
+- **A move that failed halfway.** *You notice:* the catalog still has the files at the old place,
+  and not the ones that reached the new place, until the next change check marks the old ones
+  Missing and reads the new ones. *Details:* the answer's error is a text, so the files left at the
+  new place are not known. (T468's review, 2026-12-07; kept at the sort after K4.) A task only if
+  seen in use.
+- **An image opened with a path in another case.** *You notice:* for an image opened with a path
+  spelled in another case than the disk's (for example from the command line), a write is not
+  passed to the catalog, and a removed or moved file stays in it, until the next change check.
+  *Details:* the index's `exact_local_file` refuses the path. (T468's review.) A task only if seen
   in use.
-- *Up to 60 s after a disk is plugged in or moved to another letter:* writes on it are not handed
-  to the catalog (the cache of connected catalog folders); the next change check reads them. A
-  task only if seen in use.
-- *A move or delete while the catalog is off, in another window or just before closing:* leaves a
-  Missing row that nothing removes (K7's drift check may). A task only if seen in use.
-
-(T469's review, 2026-12-07.)
-
-- *A folder opened during a long Update Catalog:* its folder check reads the folder's new images
-  between the change check's chunks, and the change check reads them again later (it listed
-  before, and its own reads are not filtered). Costs time only. A task only if seen in use.
-- *A folder check beside a change check that fails* (the metadata reader fails or the disk goes):
-  the folder check's Missing and found marks are dropped with the change check's (T467's deferred
-  marks); the next check of that folder records them. A task only if seen in use.
-- *A folder whose catalog place could not be looked up* (for example briefly unreadable): the
-  refusal is kept in the cache of places for up to 60 s, and changes in that folder start no
-  folder check meanwhile. A task only if seen in use.
-- *A folder with an entry that cannot be read:* `list_folder` fails for the whole folder, so the
-  folder check does nothing there (no marks, no notice) until the next change check, which reports
-  the folder as unreadable. Not covered by a test. A task only if seen in use.
-
-## The catalog's filter values (ADR 0030 K5)
-
-(T472, 2026-12-08.)
-
-- *One value of a plain list:* the catalog keeps one value of Headline, City, Country and
-  Location, and of a Title, Description or Copyright Notice stored as a plain list rather than in
-  languages (K3, `catalog_values.rs`), where a folder tab keeps every value, so a filter row on the
-  second value of such a list finds the image in a folder tab and not in a catalog tab. A task
-  only if seen in use.
-- *Schema 3 refused by an older RawStride:* a catalog at schema 3 is refused by RawStride 0.10.0
-  and before (`NewerSchema`). Accepted: versions move forward only.
-- *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces
-  the keywords and the list fields but adds to `other_languages`, so a record read into twice holds
-  its translations twice. Both callers pass a fresh record. A task only if a caller reuses one.
-- *No file type for an unreadable image* (T474): the catalog stores no file type for an image it
-  could not read, where a folder tab takes the type from the path, so a File Type row does not
-  find such an image in a catalog tab. A task only if seen in use.
-- *A catalog tab's Capture Date after a capture-time write* (T475): a catalog tab keeps the
-  catalog's Exif filter values (a known entry's Exif is not rebuilt from the file), so after a
-  capture-time write its Capture Date filter value stays the catalog's until F5. A task only if
+- **The first minute after a disk is plugged in.** *You notice:* for up to 60 s after a disk is
+  plugged in or gets another letter, writes on it are not passed to the catalog; the next change
+  check reads them. *Details:* the cache of connected catalog folders. (T468's review.) A task only
+  if seen in use.
+- **A move or delete while the catalog cannot follow.** *You notice:* a file moved or deleted while
+  the catalog is off, in another RawStride window, or just before closing stays in the catalog as
+  Missing, and nothing removes it (K7's drift check may). (T468's review.) A task only if seen in
+  use.
+- **A folder that was briefly unreadable.** *You notice:* for up to 60 s, changes in that folder
+  are not followed by the catalog. *Details:* the failed lookup of its catalog place is kept in the
+  cache of places; no folder check starts meanwhile. (T469's review, 2026-12-07.) A task only if
   seen in use.
-- *No XMP turn or XMP capture time before schema 3* (T475): images stored before schema 3 have
-  neither in a catalog tab until the catalog reads them again. A task only if seen in use.
-- *A catalog tab does not follow outside changes* (T480, K-Q56): a change made outside RawStride
-  reaches a catalog tab only at F5 or a new search; a file deleted outside shows as unreadable
-  until then. Accepted by K-Q56.
-- *An old rating or turn after a quick new search* (T480, owner 2026-12-07): a rating or turn
-  written in a catalog tab can show its old value if the search is changed within the few seconds
-  before the catalog has stored the write. A task only if seen in use.
-- *No folder line in the filmstrip* (T477): a catalog tab's cells in the contact sheet name each
-  image's folder, the filmstrip's cells do not. A task only if seen in use.
-- *No edit marks and no hidden exports in a catalog tab* (T477, owner 2026-12-07): the editor
-  files would be read per folder on the window thread, so a catalog tab's cells (contact sheet and
-  filmstrip) show no edit marks and its exports show beside their originals. A task only if seen in
-  use.
-- *A file moved back by Undo Move* (T481, K-Q64): it is not added to a catalog tab and shows
-  there only after F5. Accepted by K-Q64.
-- *No Delete Rejected in a catalog tab* (T481, owner 2026-12-07): the command stays greyed; the
-  same is reached by the star filter Rejected, all marked, and Delete. Accepted by the owner.
-- *A rating or turn answered after the tab was left* (T481): the known rating and turn of catalog
-  tabs change only while the written file is in the active tab; an answer that comes after the
-  user left it shows in catalog tabs only after F5. A task only if seen in use.
-- *A search answered just after a move or delete* (T481): a query sent before the move or delete,
-  or answered before the catalog stored it, may list the moved or deleted file again, shown as
-  unreadable, until F5. A task only if seen in use.
-- *Path matching per answer over every tab* (T481): each filter-read answer and each succeeded
-  write is matched against every file of every tab on the window thread (`Tabs::matching_file`,
-  allocation-free for ASCII names since T481's review), so a large catalog tab makes a folder's
-  filter read cost more per image. K5's hand check found no slowdown (`latency.ps1` in a folder
-  tab: median 5.6 ms with a 10,000-hit catalog tab open, 5.2 ms without). A task only if seen in
-  use.
-- *Kept value lists after a change of the catalog* (T478): the catalog's value lists in
-  "Filter…" are kept until a query answer, F5 or the catalog turned off or on, so RawStride's own
-  keyword and text writes, Update Catalog and a removed catalog folder show in them only then, as
-  a catalog tab's hits (K-Q56). A task only if seen in use.
-- *"The catalog is turned off." when it could not be opened* (T478's independent review): a
-  catalog tab's value list shows that text in every state but `Open`, also when the catalog is on
-  but its file could not be opened. A task only if seen in use.
-- *A picked value shows `(0)` while the counts are read* (T478's independent review): until the
-  catalog's counts come, or after an error, a picked value is listed with the count 0, as in a
-  folder tab before its reads. A task only if seen in use.
-- *"Showing … of … images" until the next answer* (T483, K-Q59): the listed and found counts stay
-  as the last query answer gave them; a refilter in the tab, a rating that takes an image out, a
-  move or delete, a failed query, and a new search still running ("Searching the catalog…" stands
-  beside the old count) do not change them. A task only if seen in use.
-- *The Rating sort past the cap* (T483): ratings changed in a capped catalog tab sorted by Rating
-  do not bring in the next hits past the 10,000 until F5. A task only if seen in use.
-- *A catalog tab over 250,000 hits in 1.13 s* (T487, accepted by the owner 2026-12-08, ADR 0030
-  §5.5): over the 1 s limit; the count and hits statements read every hit, and the hits statement
-  looks up each hit's normalized name also when it sorts by another field. A task only if seen in
-  use.
-- *A second RawStride during the migration* (T486): a second process started while the first
-  migrates the catalog to schema 3 gets `InUse` at once, and its Settings catalog page shows an
-  older-schema error until the migration commits. A task only if seen in use.
-- *A folder moved while the catalog opens* (T486): a folder moved or deleted while `Opening` is
-  found by the change check as missing and new files, not as a move (as with the catalog off). A
-  task only if seen in use.
-- *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
-  frame, and the test then skips its status-line and greyed-command checks (it says so); the
-  shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
+- **A folder with a file that cannot be read.** *You notice:* the catalog does not follow changes
+  in that folder (no marks, no notice) until the next change check, which reports the folder as
+  unreadable. *Details:* `list_folder` fails for the whole folder. Not covered by a test. (T469's
+  review.) A task only if seen in use.
+- **A folder moved while the catalog opens.** *You notice:* a folder moved or deleted while the
+  catalog is opening is recorded as missing files and new files, not as a move (as with the
+  catalog off). (T486.) A task only if seen in use.
+- **An imported subfolder spelled in another case.** *You notice:* when an import names a
+  subfolder (`Wedding`) that already exists on the disk in another case (`wedding`), the catalog
+  shows the import's spelling until the next Update Catalog. (T465's review, 2026-12-06.) A task
+  only if seen in use.
+- **A narrowed catalog folder is read again.** *You notice:* a catalog folder replaced by a folder
+  inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
+  folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
+  check.)
+
+### Settings ▸ Catalog
+
+- **An editable, empty list after a read error.** *You notice:* when the catalog is off and its
+  file cannot be read (only an older schema, and none exists yet), the page shows the error and
+  "No catalog folders yet.", and the list can be changed once Use the Catalog is ticked; a folder
+  added then can be stored above a hidden one, or make the save fail with `NestedRoot`. Taken up
+  with the first schema change of the catalog (grey the list while a roots error is shown).
+  (T458's independent review, 2026-12-06; kept at the sort after K2.) **Draft note:** the code now
+  greys the list while a roots error is shown (`catalog_list_editable`, K-Q40), so this item looks
+  solved; to be confirmed at the sort.
+- **Disk names and letters for a new catalog.** *You notice:* after Start a New Catalog…, or a
+  Save that turns the catalog on, the disk rows get their label and letter only when Settings is
+  opened again or at the next start. *Details:* `see_volumes` is called when the Settings window
+  opens. (T458's independent review.) A task only if seen in use.
+- **Settings opened again before a save is written.** *You notice:* a folder saved a moment ago is
+  missing from the list; adding it again gives a write error in the Tasks list. Harmless.
+  (T458's independent review.) A task only if seen in use.
+- **A slow page with a large catalog.** *You notice:* the Catalog page may be slow to open, and
+  after each add, remove or Start a New Catalog…, with a large catalog. *Details:*
+  `refresh_catalog_page` counts every image per catalog folder (`root_counts`) on the UI thread;
+  K3's hand check used a small folder only. (T464's review, 2026-12-06.) A task only if the page
+  is slow with a large catalog.
+- **A folder on a network drive not checked by hand.** *You notice:* nothing yet; a folder on a
+  network drive should be refused. *Details:* a `\\server\share` path is refused by a test; a
+  mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
+  (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
+  is at hand.
+
+### Starting RawStride and upgrading the catalog
+
+- **A catalog made before T460, turned on from Settings.** *You notice:* the page shows the error
+  `OlderSchema` and an empty list; Save turns the catalog on (and upgrades it) but does not read
+  its folders until the next start or Update Catalog. Only catalogs made before T460. (T464's
+  review, 2026-12-06.) A task only if seen in use.
+- **An older RawStride refuses the catalog.** *You notice:* RawStride 0.10.0 and before refuse a
+  catalog at schema 3 (`NewerSchema`). (T472.) Accepted: versions move forward only.
+- **A second RawStride during the upgrade.** *You notice:* a second RawStride started while the
+  first upgrades the catalog to schema 3 says the catalog is in use (`InUse`), and its Settings
+  catalog page shows an older-schema error until the upgrade is done. (T486.) A task only if seen
+  in use.
 
 ## LibRaw (`pw-libraw`)
 
@@ -857,3 +828,46 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   `run-p6c.ps1` (line 25) stops at once and `build-p6c.cmd` (line 7) resolves afresh. A lock file a
   build writes shows in `git status` and is not committed (it would bring the `glib` alert back).
   The prototypes are history and not built; a task only if one is to be run again.
+
+## For developers
+
+Items a user cannot notice (trial form, 2026-12-09). Read when a task in the area is written.
+
+### The catalog (ADR 0030 K1–K5)
+
+- *A NUL character in the search:* the trigram tokenizer skips it in a stored value, and one in a
+  long search word would cut the query short. XMP text cannot hold it. (Review of T453,
+  2026-12-05; not run.)
+- *A test of quotes:* `search_treats_quotes_as_literal_text` shows that quotes give no error and
+  no hit, not that a stored `"` is found. (Review of T453.)
+- *Case-sensitive folders not tested:* the index takes a file name's spelling from the disk, so
+  two names that differ only in case in a folder with Windows' per-folder case sensitivity
+  should stay two images. No test shows it: Windows refused to set the flag on the test's
+  folder. (T463's review, 2026-12-06.) A task only if seen in use.
+- *A failed folder add at Save:* the run for a folder added at Save starts from the draft before
+  its `AddRoot` batch is answered (T464 point 2b). If that batch fails (for example a full disk)
+  while the index's own batches succeed, image records can be left under a folder the catalog
+  does not list, and nothing removes them. (T464's review, 2026-12-06.) A task only if seen in
+  use.
+- *The window's own reads count only through input:* the window's metadata, sort and filter reads
+  on the disk make the index give way only through the key, click or scroll that started them and
+  the 5 s after (K-Q43). (T466's review, 2026-12-06.) A task only if seen in use.
+- *A folder opened during a long Update Catalog:* its folder check reads the folder's new images
+  between the change check's chunks, and the change check reads them again later (it listed
+  before, and its own reads are not filtered). Costs time only. (T469's review, 2026-12-07.) A
+  task only if seen in use.
+- *A folder check beside a change check that fails* (the metadata reader fails or the disk goes):
+  the folder check's Missing and found marks are dropped with the change check's (T467's deferred
+  marks); the next check of that folder records them. (T469's review.) A task only if seen in use.
+- *`ImageLists::read_into` appends the other languages* (T472's independent review): it replaces
+  the keywords and the list fields but adds to `other_languages`, so a record read into twice holds
+  its translations twice. Both callers pass a fresh record. A task only if a caller reuses one.
+- *Path matching per answer over every tab* (T481): each filter-read answer and each succeeded
+  write is matched against every file of every tab on the window thread (`Tabs::matching_file`,
+  allocation-free for ASCII names since T481's review), so a large catalog tab makes a folder's
+  filter read cost more per image. K5's hand check found no slowdown (`latency.ps1` in a folder
+  tab: median 5.6 ms with a 10,000-hit catalog tab open, 5.2 ms without). A task only if seen in
+  use.
+- *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
+  frame, and the test then skips its status-line and greyed-command checks (it says so); the
+  shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
