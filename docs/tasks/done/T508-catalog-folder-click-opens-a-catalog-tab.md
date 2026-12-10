@@ -1,4 +1,4 @@
-# T508. Catalog: a click on a catalog folder opens a catalog tab on every disk — Open
+# T508. Catalog: a click on a catalog folder opens a catalog tab on every disk — Done
 
 - **Why:** at K6c's hand check (2026-12-10) the owner decided that a click on a catalog folder
   opens a catalog tab of the folder and every folder below it, on a connected disk and on one not
@@ -62,3 +62,5 @@
 | 2026-12-10 | Blocked: waits for T507 | Added from K6c's hand check (owner, 2026-12-10: a click on a catalog folder opens a catalog tab of it and the folders below, on every disk; ADR 0030 K-Q97) |
 | 2026-12-10 | Blocked: waits for T507 | Cold read: the `NotFound` case is already in the `drives.len() == 1` test, which now branches on `exists`; the `open` closure goes (clippy); the new test reads the catalog with Update Catalog and polls the queries; the selection check uses the tab's kind; a folder tab of a connected catalog folder no longer marks the catalog row (accepted, follows from K-Q97). Only `:25989` expects a folder tab. A not-found folder keeps today's folder error (owner, 2026-12-10, written into K-Q97) |
 | 2026-12-10 | Open | T507 Done |
+| 2026-12-10 | Ready for review | Review: the agent left the code and tests but no status or log row of its own (rule 9); it ran at the same time as T509 (different functions). `folder_row` gives a connected folder `CatalogRowAction::Catalog`, `NotFound` keeps `Open`; `selected` unchanged. Tests as the task says: the `open` closure gone and `archived` made `folder(volume_key, …)`; the one-drive case branches on `exists`; the `main.rs` test renamed, asserting the catalog tab's kind and the row selected by it (and not by the folder); the new test finds the image in `Photos\Day` and `Photos`' own. `docs/test-inventory.md`: the reviewer corrected the prerequisites (the two T508 shell tests need a drive with a volume key; T509's settings tests do not). `.\tools\check.ps1` by the reviewer, all OK: 3982 passed, 138 ignored, no clippy warnings. `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state: HEAD 1f9af0e280777102c2f53798f9049fa6c6474a9e`<br>`Tested state: files 8c81cccd86fff0713968c3929e2439fb917722380f9293aa451006e4ee4d227d`<br>`Tested state: unchanged during the run` |
+| 2026-12-10 | Done | Committed. `CHANGELOG.md`: one line under Added. Leftovers: none. K6c awaits the owner's hand check (`plans/`) |

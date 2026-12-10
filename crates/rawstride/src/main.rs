@@ -26092,7 +26092,7 @@ mod tests {
                 use rawstride_metadata::{DeleteError, DeleteRefusal};
 
                 #[test]
-                fn a_connected_catalog_folder_opens_and_selects_a_regular_folder_tab() {
+                fn a_connected_catalog_folder_opens_and_selects_its_catalog_tab() {
                     let mut window = Window::new("library-catalog-connected");
                     let Some(place) = window.photos() else { return };
                     window.open();
@@ -26102,10 +26102,22 @@ mod tests {
                     ));
                     window.wait_for_library_row("Photos");
                     window.click_library_row("Photos");
-                    let tab = window.loupe.tabs.active().unwrap();
-                    assert!(tab.catalog.is_none());
-                    let folder = tab.folder.as_deref().unwrap();
-                    assert_eq!(folder_key(folder), folder_key(&window.dir.0.join("Photos")));
+                    let tab = window
+                        .loupe
+                        .tabs
+                        .active()
+                        .unwrap()
+                        .catalog
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(
+                        tab.kind,
+                        CatalogKind::Folder {
+                            volume_key: place.volume_key,
+                            folder: place.path,
+                            name: "Photos".into(),
+                        }
+                    );
                     let rows = window
                         .loupe
                         .library_catalog_rows
@@ -26113,15 +26125,51 @@ mod tests {
                         .unwrap()
                         .as_ref()
                         .unwrap();
-                    assert!(
-                        window
-                            .loupe
-                            .library_catalog
-                            .visible_rows(rows)
-                            .into_iter()
-                            .any(|(_, row)| row.text == "Photos"
-                                && row.selected(None, Some(&folder_key(folder))))
-                    );
+                    let (_, row) = window
+                        .loupe
+                        .library_catalog
+                        .visible_rows(rows)
+                        .into_iter()
+                        .find(|(_, row)| row.text == "Photos")
+                        .unwrap();
+                    assert!(row.selected(Some(&tab.kind), None));
+                    let folder = folder_key(&window.dir.0.join("Photos"));
+                    assert!(!row.selected(None, Some(&folder)));
+                }
+
+                #[test]
+                fn a_connected_catalog_folder_tab_lists_images_in_the_folder_and_its_descendants() {
+                    let mut window = Window::new("library-catalog-connected-descendants");
+                    let Some(place) = window.photos() else { return };
+                    let child = window.dir.0.join(r"Photos\Day");
+                    std::fs::create_dir(&child).unwrap();
+                    let child_image = child.join("child.jpg");
+                    std::fs::copy(window.dir.0.join("a.jpg"), &child_image).unwrap();
+
+                    window.open();
+                    window.store(&place);
+                    window
+                        .loupe
+                        .run_command(&window.ctx, Command::UpdateCatalog);
+                    window.finish();
+                    window.loupe.library_action(LibraryAction::ToggleCatalogRow(
+                        CatalogRowId::Disk(place.volume_key),
+                    ));
+                    window.wait_for_library_row("Photos");
+                    window.click_library_row("Photos");
+
+                    let expected = [
+                        folder_key(&window.dir.0.join(r"Photos\image.jpg")),
+                        folder_key(&child_image),
+                    ];
+                    until(|| {
+                        window.loupe.send_catalog_queries(&window.ctx);
+                        window.loupe.poll_catalog_queries();
+                        let files = &window.loupe.tabs.active().unwrap().files;
+                        expected
+                            .iter()
+                            .all(|path| files.iter().any(|file| folder_key(file) == *path))
+                    });
                 }
 
                 #[test]

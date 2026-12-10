@@ -55,6 +55,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   capture date condition back and keeps its other filter conditions.
 - The catalog counts a file whose content is not an image (for example a text file named `.jpg`)
   among the images it could not read.
+- A click on a catalog folder in the Catalog section opens a catalog tab of the images in that
+  folder and in every folder below it, on a connected disk as well as on one not connected.
 
 ### Changed
 

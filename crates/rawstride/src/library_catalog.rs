@@ -259,10 +259,8 @@ fn folder_row(
         is_root && matches!(state, RootState::NotFound(_)),
     );
     let action = match state {
-        RootState::Connected(letter) | RootState::NotFound(letter) => {
-            CatalogRowAction::Open(folder_on_letter(*letter, &path))
-        }
-        RootState::NotConnected | RootState::Conflict(_) => {
+        RootState::NotFound(letter) => CatalogRowAction::Open(folder_on_letter(*letter, &path)),
+        RootState::Connected(_) | RootState::NotConnected | RootState::Conflict(_) => {
             CatalogRowAction::Catalog(CatalogKind::Folder {
                 volume_key: volume_key.to_owned(),
                 folder: path.clone(),
@@ -381,10 +379,9 @@ mod tests {
             expansion.toggle(id);
         }
         let catalog = |kind| Some(CatalogRowAction::Catalog(kind));
-        let open = |path| Some(CatalogRowAction::Open(folder_on_letter('E', path)));
-        let archived = |path: &str, name: &str| {
+        let folder = |volume_key: &str, path: &str, name: &str| {
             catalog(CatalogKind::Folder {
-                volume_key: "remote".into(),
+                volume_key: volume_key.into(),
                 folder: path.into(),
                 name: name.into(),
             })
@@ -429,13 +426,21 @@ mod tests {
                     catalog(CatalogKind::Unreadable)
                 ),
                 (0, "Library (on E:)".into(), None),
-                (1, "Photos".into(), open("Photos")),
-                (2, "Empty parent".into(), open(r"Photos\Empty parent")),
-                (3, "Summer".into(), open(r"Photos\Empty parent\Summer")),
-                (1, "Work".into(), open("Work")),
+                (1, "Photos".into(), folder("local", "Photos", "Photos")),
+                (
+                    2,
+                    "Empty parent".into(),
+                    folder("local", r"Photos\Empty parent", "Empty parent"),
+                ),
+                (
+                    3,
+                    "Summer".into(),
+                    folder("local", r"Photos\Empty parent\Summer", "Summer"),
+                ),
+                (1, "Work".into(), folder("local", "Work", "Work")),
                 (0, "Archive (not connected)".into(), None),
-                (1, "Archive".into(), archived("", "Archive")),
-                (2, "Old".into(), archived("Old", "Old")),
+                (1, "Archive".into(), folder("remote", "", "Archive")),
+                (2, "Old".into(), folder("remote", "Old", "Old")),
             ]
         );
         let newer = catalog_rows(
@@ -490,7 +495,7 @@ mod tests {
             let child = &root.children[0];
             assert_eq!(child.text, "Day");
             for (row, path, title) in [(root, "Photos", "Photos"), (child, r"Photos\Day", "Day")] {
-                let expected = if drives.len() == 1 {
+                let expected = if drives.len() == 1 && !exists {
                     CatalogRowAction::Open(folder_on_letter('D', path))
                 } else {
                     CatalogRowAction::Catalog(CatalogKind::Folder {
