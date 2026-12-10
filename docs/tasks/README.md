@@ -91,10 +91,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T504](T504-month-clicked-again-puts-back-its-row.md) | Catalog: a month clicked again puts back its Capture Date row | Open | Opus |
+| [T505](T505-import-into-catalog-folder-fills-last-import.md) | Catalog: a real import into a catalog folder fills Last Import | Open | Opus |
+| [T506](T506-a-file-that-is-not-an-image-could-not-be-read.md) | Catalog: a file whose content is not an image could not be read | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T504 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T507 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
