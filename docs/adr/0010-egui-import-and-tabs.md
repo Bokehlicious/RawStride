@@ -59,7 +59,7 @@
 | Progress and cancel | Files, bytes and current file; cancel stops between chunks and leaves no final-named file | ADR 0005 point 6 |
 | Summary | Copied, already present, failed (with reasons), time and speed, destination folders | – |
 | Open the result | When the copy is complete, **every destination folder that received a copied file** opens **in its own tab** automatically, oldest images first and the newest folder's tab active (owner, 2026-11-16, T163; until then only the folder with the most files opened) (§11, Q2 for cancel and failures), shown as a **contact sheet** (ADR 0011 §2, GR13; added 2026-11-09). **Changed by ADR 0026 §3.4 (step F4, 2026-11-21; until F4 is done, as above):** each folder's tab opens when its first image is copied, verified and given the template, and fills as the import goes on; the first folder's tab is active, the newest becomes active at the end only if the user has not moved (F-Q10). **Changed by the owner, 2026-11-21 (hand check of T260, F-Q10):** a later folder's tab becomes active when it opens, if the user has not moved since the import last made a tab active; no rule at the end | Owner requirement |
-| Settings | Remembered for the running session only. A settings file comes later (§11, Q5) | ADR 0009 decision 3 |
+| Settings | Remembered for the running session only. A settings file comes later (§11, Q5). **Changed by the owner, 2026-12-10 (T509):** the Folder Template and the file-name template are remembered in the settings file between sessions, like "Copy new images only" and the metadata template; the source, destination, backup folder, job and first number stay session-only | ADR 0009 decision 3 |
 
 ### 3.2 Step B
 
@@ -207,7 +207,7 @@ The owner accepted every proposal below as written.
 | **Q2** | Does a cancelled or partly failed import also open a new tab? | Yes for cancelled or partly failed imports that copied at least one file, with the summary saying so; no tab when nothing was copied |
 | **Q3** | Where does drag-and-drop or the command line open a folder? | **Changed by the owner after testing (2026-11-08):** a dropped folder always opens in a new tab (an empty active tab is filled instead; an already open folder is activated). The command line opens in the first tab. The first answer ("in the active tab; Ctrl+drop for a new tab") was dropped: Windows does not report Ctrl reliably while dragging from Explorer, and the owner prefers a new tab |
 | **Q4** | Tab keys | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W, as listed in §3.3. None of them is used by the loupe today |
-| **Q5** | Settings (destination, templates) between sessions | Session only in step A; a settings file is a separate decision |
+| **Q5** | Settings (destination, templates) between sessions | Session only in step A; a settings file is a separate decision. **Owner, 2026-12-10 (T509):** the Folder Template and the file-name template are remembered in the settings file (§3.1 Settings) |
 | **Q6** | Maximum number of tabs | No hard limit; inactive tabs hold only paths, so they cost little memory |
 
 ## 12. Consequences

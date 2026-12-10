@@ -159,6 +159,8 @@ The same behaviour, rebuilt in egui (GR8), accepted by the owner with a real car
   tab as a contact sheet, the newest one active (GR12, GR13; owner, 2026-11-16, T163, ADR 0010
   "Open the result"); no tab opens when nothing was copied.
 - Settings are kept for the session only (ADR 0010 Q5); a settings file is a later decision.
+  Owner, 2026-12-10 (T509): the Folder Template and the file-name template are remembered in the
+  settings file between sessions (ADR 0010 §3.1 Settings).
 - Code: `import.rs` (form and validation), `import_worker.rs`, `import_dialog.rs` (state machine),
   `import_text.rs`, `tabs.rs` (`clear_inside`), drawing in `main.rs`. Tests: the `import*` and `tabs`
   unit tests of `pw-loupe` (see `docs/test-inventory.md`).
