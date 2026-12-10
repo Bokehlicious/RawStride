@@ -504,3 +504,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T495](T495-catalog-missing-on-write.md) | Catalog: a failed write or "Open in" marks a missing image, and an image marked Missing is not written (ADR 0030 K6a) |
 | [T496](T496-catalog-schema-4-last-import.md) | Catalog: schema 4 with Last Import, and removing Missing images (ADR 0030 K6c) |
 | [T497](T497-catalog-scopes-and-library-summary.md) | Catalog: a query's scope, the newest 10,000, and the library's summary (ADR 0030 K6c) |
+| [T498](T498-catalog-last-import-from-the-import.md) | Catalog: an import's files become the catalog's Last Import (ADR 0030 K6c) |

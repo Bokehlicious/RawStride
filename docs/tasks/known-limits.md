@@ -888,3 +888,12 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The cap ranks unreadable images by a stored capture time* (T497's review): the newest 10,000
   are chosen by `capture_time`, which an unreadable image's hit does not show. The index stores
   none for an unreadable file, so only a hand-made record can have one. Not changed.
+- *An import's mark taken by a folder check that then fails* (T498's review): a folder check run
+  between an import's chunks takes the Last Import mark of a file the import has published but
+  not yet read; if the folder check's whole chunk read fails (the metadata reader fails to start
+  or stops), the mark is lost, and the import's own later read of that file sends none, so the
+  file is stored but not in Last Import. A task only if seen in use.
+- *Import numbers left in the index's queue* (T498's review): an imported input whose item is
+  cancelled before reaching it keeps its number in `Queue::imports` until the index stops or the
+  folder is forgotten. A later import of the same file has a higher number, which wins, and the
+  writer refuses an older one. Not changed.

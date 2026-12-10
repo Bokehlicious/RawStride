@@ -1,4 +1,4 @@
-# T499. Catalog tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read — Blocked
+# T499. Catalog tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read — Open
 
 - **Why:** ADR 0030 K6c (K-Q79–K-Q83, K-Q93–K-Q95, §5.7). Each row of the library's Catalog
   section (T500) opens a catalog tab of its own kind. This task makes those tabs and a method that
@@ -119,3 +119,4 @@
 | 2026-12-10 | Blocked | Written from ADR 0030 K-Q79–K-Q83, K-Q93–K-Q95; waits for T498, the owner's approval of the text and the edge cases, the cold read and the chain review (T496–T502) |
 | 2026-12-10 | Blocked | Cold read: No Capture Date is T497's `Scope::Undated`, not a filter row (the filter has no "has no value" for Capture Date); `Tabs::open_catalog` takes the kind, its callers changed by that argument only; the Missing set refilled in `Tab::load_catalog_files`; the search hint near `main.rs:7504` only in `Search` tabs; `open_catalog_kind` allowed as unused outside tests until T500; `Folder` carries its title `name` (a disk's top folder has no last name); "same kind" means an equal kind, as it is; `CatalogKind`'s derives; the came-back file in the Missing tab noted as a known limit |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T498 |
+| 2026-12-10 | Open | T498 is Done |

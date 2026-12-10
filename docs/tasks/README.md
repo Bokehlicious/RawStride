@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T498](T498-catalog-last-import-from-the-import.md) | An import's files become the catalog's Last Import | Open | Opus |
-| [T499](T499-catalog-tab-kinds.md) | Catalog tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read | Blocked: waits for T498 | Opus |
+| [T499](T499-catalog-tab-kinds.md) | Catalog tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read | Open | Opus |
 | [T500](T500-library-catalog-section.md) | The library's Catalog section | Blocked: waits for T499 | Opus |
 | [T501](T501-remove-missing-from-catalog.md) | Remove from Catalog… in the Missing tab | Blocked: waits for T500 | Opus |
 | [T502](T502-missing-in-inspector-and-failed-moves.md) | Missing in the inspector and the metadata window, and after a failed move or delete | Blocked: waits for T501 | Opus |

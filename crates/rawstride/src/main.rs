@@ -2487,6 +2487,8 @@ struct Loupe {
     /// at its first `Placed` while the catalog is open (`import_catalog_place`), and `None` where
     /// `import_tabs` is cleared. `None` also when the destination has no catalog place.
     import_catalog: Option<ImportCatalog>,
+    /// The last number assigned to a catalog import during this session.
+    last_catalog_import: i64,
     /// Whether the running import's destination has been looked up for `import_catalog`, so a
     /// refusal is not tried again at each `Placed` (T465).
     import_catalog_looked: bool,
@@ -2576,6 +2578,7 @@ struct ImportCatalog {
     path: String,
     directory: PathBuf,
     roots: Vec<IndexRoot>,
+    number: Option<i64>,
 }
 
 /// The placed images that lie in a catalog folder, grouped by that folder in the order first
@@ -3683,6 +3686,7 @@ impl Loupe {
         }
         if was_enabled && !draft.enabled {
             self.catalog_value_lists.clear();
+            self.clear_catalog_import_number();
             self.catalog_index.stop();
             for error in self.catalog.turn_off() {
                 self.tasks
@@ -3997,6 +4001,7 @@ impl Loupe {
     }
 
     fn add_catalog_write_error(&mut self, error: CatalogError, remember: bool) {
+        self.clear_catalog_import_number();
         if self.catalog_index_write_error.as_ref() == Some(&error) {
             return;
         }
@@ -6082,11 +6087,37 @@ impl Loupe {
         if self.catalog.state() == &CatalogState::Open
             && let Some(import) = &self.import_catalog
         {
-            for (root, files) in import_catalog_files(import, images) {
-                self.catalog_index.add_files(root, files);
+            let groups = import_catalog_files(import, images);
+            if !groups.is_empty()
+                && let Some(number) = import.number.or_else(|| self.begin_catalog_import())
+            {
+                for (root, files) in groups {
+                    self.catalog_index.add_files(root, files, number);
+                }
             }
         }
         self.import_placed(ctx, images);
+    }
+
+    fn begin_catalog_import(&mut self) -> Option<i64> {
+        let number = self.last_catalog_import.checked_add(1)?;
+        self.last_catalog_import = number;
+        if let Err(error) = self
+            .catalog
+            .write(vec![CatalogChange::BeginImport { number }])
+        {
+            self.add_catalog_write_error(error, self.catalog_index.running());
+            self.catalog_index.stop();
+            return None;
+        }
+        self.import_catalog.as_mut()?.number = Some(number);
+        Some(number)
+    }
+
+    fn clear_catalog_import_number(&mut self) {
+        if let Some(import) = &mut self.import_catalog {
+            import.number = None;
+        }
     }
 
     /// The import has ended or its worker has stopped: no tabs or catalog place kept for it.
@@ -6127,6 +6158,7 @@ impl Loupe {
             path: place.path,
             directory,
             roots,
+            number: None,
         });
     }
 
@@ -20353,6 +20385,7 @@ fn prepare_loupe(
             import_destination: None,
             import_tabs: None,
             import_catalog: None,
+            last_catalog_import: 0,
             import_catalog_looked: false,
         };
         if loupe.settings.catalog {
@@ -28043,6 +28076,153 @@ mod tests {
                             .unwrap()
                             .is_some()
                     }
+
+                    fn last_import(&self, place: &CatalogPlace) -> Vec<String> {
+                        Reader::open(self.loupe.catalog.path().unwrap())
+                            .unwrap()
+                            .query(&rawstride_catalog::Query {
+                                scope: rawstride_catalog::Scope::LastImport,
+                                filter: &Default::default(),
+                                rating: &Default::default(),
+                                sort: rawstride_catalog::SortBy::Name,
+                                descending: false,
+                                connected: std::slice::from_ref(&place.volume_key),
+                                limit: None,
+                            })
+                            .unwrap()
+                            .hits
+                            .into_iter()
+                            .map(|hit| hit.file_name)
+                            .collect()
+                    }
+                }
+
+                #[test]
+                fn last_import_holds_the_files_placed_in_a_catalog_folder() {
+                    let mut window = Window::new("last-import");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let destination = window.dir.0.join("Photos");
+                    let first = destination.join("first.jpg");
+                    let second = destination.join("second.jpg");
+                    window.import(destination, std::slice::from_ref(&first));
+                    window.place_image(&second);
+                    window.loupe.import_shot_placed(&window.ctx, &[second]);
+                    window.loupe.import_ended();
+                    window.finish();
+                    assert_eq!(window.last_import(&place), ["first.jpg", "second.jpg"]);
+                }
+
+                #[test]
+                fn an_import_outside_catalog_folders_leaves_last_import_alone() {
+                    let mut window = Window::new("last-import-outside");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let inside = window.dir.0.join("Photos");
+                    window.import(inside.clone(), &[inside.join("inside.jpg")]);
+                    window.loupe.import_ended();
+                    window.finish();
+                    let outside = window.dir.0.join("Other");
+                    window.import(outside.clone(), &[outside.join("outside.jpg")]);
+                    window.loupe.import_ended();
+                    window.finish();
+                    assert_eq!(window.last_import(&place), ["inside.jpg"]);
+                }
+
+                #[test]
+                fn a_second_catalog_import_replaces_last_import() {
+                    let mut window = Window::new("last-import-replaced");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let destination = window.dir.0.join("Photos");
+                    window.import(destination.clone(), &[destination.join("first.jpg")]);
+                    assert_eq!(
+                        window.loupe.import_catalog.as_ref().unwrap().number,
+                        Some(1)
+                    );
+                    window.loupe.import_ended();
+                    window.finish();
+                    window.import(destination.clone(), &[destination.join("second.jpg")]);
+                    assert_eq!(
+                        window.loupe.import_catalog.as_ref().unwrap().number,
+                        Some(2)
+                    );
+                    window.loupe.import_ended();
+                    window.finish();
+                    assert_eq!(window.last_import(&place), ["second.jpg"]);
+                }
+
+                #[test]
+                fn turning_the_catalog_off_and_on_restarts_last_import_at_the_next_placed() {
+                    let mut window = Window::new("last-import-reenabled");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let destination = window.dir.0.join("Photos");
+                    window.import(destination.clone(), &[destination.join("first.jpg")]);
+                    window.finish();
+                    assert_eq!(window.last_import(&place), ["first.jpg"]);
+
+                    let stored = window.loupe.catalog.roots().unwrap();
+                    let draft = CatalogDraft::new(false, &stored);
+                    window.loupe.save_catalog_page(draft, &stored, true);
+                    assert_eq!(window.loupe.catalog.state(), &CatalogState::Off);
+                    let draft = CatalogDraft::new(true, &stored);
+                    window.loupe.save_catalog_page(draft, &stored, false);
+                    assert_eq!(window.loupe.catalog.state(), &CatalogState::Open);
+                    let second = destination.join("second.jpg");
+                    window.place_image(&second);
+                    window.loupe.import_shot_placed(&window.ctx, &[second]);
+                    window.loupe.import_ended();
+                    window.finish();
+                    assert_eq!(window.last_import(&place), ["second.jpg"]);
+                }
+
+                #[test]
+                fn a_catalog_write_error_restarts_last_import_at_the_next_placed() {
+                    let mut window = Window::new("last-import-error");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    let destination = window.dir.0.join("Photos");
+                    window.import(destination.clone(), &[destination.join("first.jpg")]);
+                    window.finish();
+                    assert_eq!(window.last_import(&place), ["first.jpg"]);
+                    window
+                        .loupe
+                        .catalog
+                        .write(vec![Change::SetMissing {
+                            volume_key: String::new(),
+                            folder: place.path.clone(),
+                            file_name: "first.jpg".into(),
+                            missing: true,
+                        }])
+                        .unwrap();
+                    until(|| {
+                        window.loupe.poll_catalog();
+                        !window.loupe.catalog.has_pending_writes()
+                    });
+                    assert_eq!(window.loupe.import_catalog.as_ref().unwrap().number, None);
+
+                    let second = destination.join("second.jpg");
+                    window.place_image(&second);
+                    window.loupe.import_shot_placed(&window.ctx, &[second]);
+                    window.loupe.import_ended();
+                    until(|| {
+                        window.loupe.poll_catalog();
+                        !window.loupe.catalog_index.running()
+                            && !window.loupe.catalog.has_pending_writes()
+                    });
+                    assert_eq!(window.last_import(&place), ["second.jpg"]);
+                    let errors: Vec<_> = window.loupe.tasks.errors().collect();
+                    assert_eq!(errors.len(), 1);
+                    assert_eq!(
+                        errors[0].text,
+                        catalog_write_error_text(&CatalogError::InvalidRecord("volume_key".into()))
+                    );
                 }
 
                 #[test]
