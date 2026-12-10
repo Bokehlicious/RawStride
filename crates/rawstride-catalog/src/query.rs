@@ -10,6 +10,7 @@ use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
 use crate::{
     CatalogError, ImageRecord, LanguageField, Reader, from_sqlite,
     reader::{read_count, search_condition},
+    schema::path_under_root,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub enum SortBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope<'a> {
     Search,
+    /// The folder and its descendants on this volume, using exact path spelling.
+    /// An empty folder covers the whole volume.
     Folder {
         volume_key: &'a str,
         folder: &'a str,
@@ -506,9 +509,14 @@ impl Conditions {
         let clause = match scope {
             Scope::Search => return,
             Scope::Folder { volume_key, folder } => {
-                self.params
-                    .extend([volume_key, folder].map(|value| SqlValue::Text(value.to_owned())));
-                "v.volume_key = ? AND f.path = ?"
+                self.params.extend(
+                    [volume_key, folder, folder, folder, folder]
+                        .map(|value| SqlValue::Text(value.to_owned())),
+                );
+                // `path_under_root` uses its root four times, as plain `?` in this order.
+                self.clauses
+                    .push(format!("v.volume_key = ? AND {}", path_under_root("?")));
+                return;
             }
             Scope::LastImport => "i.id IN (SELECT image_id FROM last_import)",
             Scope::Undated => UNDATED,

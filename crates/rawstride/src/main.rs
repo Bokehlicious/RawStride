@@ -26825,7 +26825,7 @@ mod tests {
                     }
 
                     #[test]
-                    fn catalog_folder_lists_its_own_images_without_subfolders() {
+                    fn catalog_folder_lists_its_images_and_those_of_the_folders_below() {
                         let Some(mut search) = SearchWindow::with_folders("catalog-folder", true)
                         else {
                             return;
@@ -26836,8 +26836,9 @@ mod tests {
                             folder: record.folder,
                             name: "Photos".into(),
                         });
-                        assert_eq!(search.tab().files.len(), 2);
+                        assert_eq!(search.tab().files.len(), 3);
                         assert!(search.tab().files.contains(&search.paths[0]));
+                        assert!(search.tab().files.contains(&search.paths[1]));
                         assert!(search.tab().files.contains(&search.paths[2]));
                     }
 
@@ -26861,8 +26862,14 @@ mod tests {
                             (
                                 "",
                                 "Archive",
-                                0,
+                                1,
                                 "Archive is on a disk that is not connected.",
+                            ),
+                            (
+                                "empty",
+                                "Empty",
+                                0,
+                                "Empty is on a disk that is not connected.",
                             ),
                         ] {
                             search.open_kind(CatalogKind::Folder {

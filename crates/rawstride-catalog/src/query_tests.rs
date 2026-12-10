@@ -1094,7 +1094,13 @@ fn scopes_apply_before_filters_and_classify_omissions() {
             1,
             3,
         ),
-        (folder, &["broken.raw", "dawn.raw", "undated.raw"], 3, 1, 0),
+        (
+            folder,
+            &["broken.raw", "dawn-child.raw", "dawn.raw", "undated.raw"],
+            4,
+            1,
+            0,
+        ),
         (Scope::LastImport, &["dawn.raw"], 1, 1, 1),
         (Scope::Undated, &["undated.raw"], 1, 1, 1),
         (Scope::Missing, &["gone.raw"], 1, 0, 1),
@@ -1138,7 +1144,7 @@ fn scopes_apply_before_filters_and_classify_omissions() {
             ..query
         })
         .unwrap();
-    assert_eq!(hit_names(&hits), ["dawn.raw"]);
+    assert_eq!(hit_names(&hits), ["dawn-child.raw", "dawn.raw"]);
 
     filter.set_search("ÅSA");
     let hits = reader
@@ -1183,6 +1189,76 @@ fn scopes_apply_before_filters_and_classify_omissions() {
         .unwrap();
     assert_eq!(hit_names(&hits), ["dawn.raw"]);
     assert_eq!(hits.missing, 0);
+}
+
+#[test]
+fn folder_scope_matches_literal_components_on_one_volume() {
+    let directory = TestDir::new("folder-scope");
+    let reader = directory.write(
+        [
+            (VOLUME, "", "root.raw"),
+            (VOLUME, "photos", "photo.raw"),
+            (VOLUME, r"photos\child\grandchild", "descendant.raw"),
+            (VOLUME, "photos2", "sibling.raw"),
+            (VOLUME, "2017_06", "month.raw"),
+            (VOLUME, r"2017_06\child", "month-child.raw"),
+            (VOLUME, "2017x06", "other-month.raw"),
+            (VOLUME, "100%", "percent.raw"),
+            (VOLUME, r"100%\child", "percent-child.raw"),
+            (VOLUME, "100x", "other-percent.raw"),
+            (OTHER_VOLUME, "photos", "other-volume.raw"),
+            (OTHER_VOLUME, r"photos\child", "other-volume-child.raw"),
+        ]
+        .into_iter()
+        .map(|(volume_key, folder, name)| {
+            Change::Upsert(ImageRecord {
+                volume_key: volume_key.into(),
+                folder: folder.into(),
+                ..image(name)
+            })
+        })
+        .collect(),
+    );
+    for (folder, names) in [
+        ("photos", &["descendant.raw", "photo.raw"][..]),
+        ("2017_06", &["month-child.raw", "month.raw"]),
+        ("100%", &["percent-child.raw", "percent.raw"]),
+        (
+            "",
+            &[
+                "descendant.raw",
+                "month-child.raw",
+                "month.raw",
+                "other-month.raw",
+                "other-percent.raw",
+                "percent-child.raw",
+                "percent.raw",
+                "photo.raw",
+                "root.raw",
+                "sibling.raw",
+            ],
+        ),
+    ] {
+        let hits = reader
+            .query(&Query {
+                scope: Scope::Folder {
+                    volume_key: VOLUME,
+                    folder,
+                },
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into(), OTHER_VOLUME.into()],
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(hit_names(&hits), names, "{folder:?}");
+        assert_eq!(
+            (hits.total, hits.missing, hits.not_connected),
+            (u64::try_from(names.len()).unwrap(), 0, 0)
+        );
+    }
 }
 
 #[test]

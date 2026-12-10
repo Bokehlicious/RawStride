@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T507](T507-catalog-folder-scope-holds-the-folders-below.md) | Catalog: a folder's scope holds the folders below it | Open | Opus |
-| [T508](T508-catalog-folder-click-opens-a-catalog-tab.md) | Catalog: a click on a catalog folder opens a catalog tab on every disk | Blocked: waits for T507 | Opus |
+| [T508](T508-catalog-folder-click-opens-a-catalog-tab.md) | Catalog: a click on a catalog folder opens a catalog tab on every disk | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

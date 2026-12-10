@@ -513,3 +513,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T504](T504-month-clicked-again-puts-back-its-row.md) | Catalog: a month clicked again puts back its Capture Date row (ADR 0030 K6c, K-Q81) |
 | [T505](T505-import-into-catalog-folder-fills-last-import.md) | Catalog: a real import into a catalog folder fills Last Import; not a fault, tests kept (ADR 0030 K6c) |
 | [T506](T506-a-file-that-is-not-an-image-could-not-be-read.md) | Catalog: a file whose content is not an image could not be read (ADR 0030 K6c, K-Q73) |
+| [T507](T507-catalog-folder-scope-holds-the-folders-below.md) | Catalog: a folder's scope holds the folders below it (ADR 0030 K6c, K-Q97) |

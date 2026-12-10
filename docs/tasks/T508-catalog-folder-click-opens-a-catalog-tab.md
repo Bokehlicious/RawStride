@@ -1,4 +1,4 @@
-# T508. Catalog: a click on a catalog folder opens a catalog tab on every disk — Blocked: waits for T507
+# T508. Catalog: a click on a catalog folder opens a catalog tab on every disk — Open
 
 - **Why:** at K6c's hand check (2026-12-10) the owner decided that a click on a catalog folder
   opens a catalog tab of the folder and every folder below it, on a connected disk and on one not
@@ -61,3 +61,4 @@
 |---|---|---|
 | 2026-12-10 | Blocked: waits for T507 | Added from K6c's hand check (owner, 2026-12-10: a click on a catalog folder opens a catalog tab of it and the folders below, on every disk; ADR 0030 K-Q97) |
 | 2026-12-10 | Blocked: waits for T507 | Cold read: the `NotFound` case is already in the `drives.len() == 1` test, which now branches on `exists`; the `open` closure goes (clippy); the new test reads the catalog with Update Catalog and polls the queries; the selection check uses the tab's kind; a folder tab of a connected catalog folder no longer marks the catalog row (accepted, follows from K-Q97). Only `:25989` expects a folder tab. A not-found folder keeps today's folder error (owner, 2026-12-10, written into K-Q97) |
+| 2026-12-10 | Open | T507 Done |
