@@ -56,6 +56,7 @@ pub fn run_query(
         .collect();
     let connected = letters.keys().cloned().collect::<Vec<_>>();
     let hits = reader.query(&Query {
+        scope: rawstride_catalog::Scope::Search,
         filter: &request.meta_filter,
         rating: &request.filter,
         sort: request.sort,

@@ -1,12 +1,17 @@
 use std::path::Path;
 
-use rawstride_core::normalized_text;
+use rawstride_core::{
+    dates::{SECONDS_PER_DAY, civil_date},
+    normalized_text,
+};
 use rusqlite::{
     Connection, OptionalExtension, Row, Statement, named_params, params, params_from_iter,
 };
 
 use crate::{
-    CatalogError, ImageRecord, LanguageField, RootCounts, RootRow, StoredStamp, from_sqlite,
+    CatalogError, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow, StoredStamp,
+    from_sqlite,
+    query::{MISSING, UNDATED, UNREADABLE},
     schema::{open_read, path_under_root},
 };
 
@@ -53,6 +58,17 @@ impl Reader {
             })
             .and_then(Iterator::collect)
             .map_err(from_sqlite)
+    }
+
+    /// Reads the library's folders, capture months and status counts in one snapshot.
+    pub fn library(&self) -> Result<LibrarySummary, CatalogError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(from_sqlite)?;
+        let summary = read_library(&transaction).map_err(from_sqlite)?;
+        transaction.commit().map_err(from_sqlite)?;
+        Ok(summary)
     }
 
     /// Reads file stamps under a path in byte order by folder and file name.
@@ -200,6 +216,58 @@ impl Reader {
         transaction.commit().map_err(from_sqlite)?;
         Ok(Some(record))
     }
+}
+
+fn read_library(connection: &Connection) -> rusqlite::Result<LibrarySummary> {
+    let under_root = path_under_root("r.path");
+    let mut statement = connection.prepare(&format!(
+        "SELECT v.volume_key, f.path FROM folders AS f
+         JOIN volumes AS v ON v.id = f.volume_id
+         WHERE EXISTS (SELECT 1 FROM roots AS r WHERE r.volume_id = f.volume_id AND {under_root})
+           AND EXISTS (SELECT 1 FROM images AS i WHERE i.folder_id = f.id)
+         ORDER BY v.volume_key COLLATE BINARY, f.path COLLATE BINARY"
+    ))?;
+    let folders = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+
+    let (undated, missing, unreadable) = connection.query_row(
+        &format!(
+            "SELECT COUNT(CASE WHEN i.missing = 0 AND {UNDATED} THEN 1 END) > 0,
+                    COUNT(CASE WHEN {MISSING} THEN 1 END),
+                    COUNT(CASE WHEN {UNREADABLE} THEN 1 END)
+             FROM images AS i"
+        ),
+        [],
+        |row| Ok((row.get(0)?, read_count(row, 1)?, read_count(row, 2)?)),
+    )?;
+
+    // SQLite integer division truncates toward zero. Round down for days before the epoch.
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT capture_time / ?1 - (capture_time % ?1 < 0) AS day
+         FROM images
+         WHERE missing = 0 AND unreadable = 0 AND capture_time IS NOT NULL
+         ORDER BY day DESC",
+    )?;
+    let mut rows = statement.query([SECONDS_PER_DAY])?;
+    let mut months = Vec::new();
+    while let Some(row) = rows.next()? {
+        let (year, month, _) = civil_date(row.get(0)?);
+        let year =
+            i32::try_from(year).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, year))?;
+        let month = (year, month as u8);
+        if months.last() != Some(&month) {
+            months.push(month);
+        }
+    }
+
+    Ok(LibrarySummary {
+        folders,
+        months,
+        undated,
+        missing,
+        unreadable,
+    })
 }
 
 pub(crate) fn search_condition(text: &str) -> (String, Vec<String>) {

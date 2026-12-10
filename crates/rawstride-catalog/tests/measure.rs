@@ -6,7 +6,8 @@ use std::{
     time::Instant,
 };
 
-use rawstride_catalog::{Change, ImageRecord, Reader, Writer};
+use rawstride_catalog::{Change, ImageRecord, Query, Reader, Scope, SortBy, Writer};
+use rawstride_core::{filter::Filter, rating_filter};
 use rusqlite::Connection;
 
 const IMAGE_COUNT: u64 = 250_000;
@@ -358,6 +359,78 @@ fn catalog_size_and_search_time_with_250000_images() {
             limit_status(median > 1.0)
         );
     }
+
+    drop(reader);
+    measure_library_and_scopes(&path);
+}
+
+fn measure_library_and_scopes(path: &Path) {
+    let connection = Connection::open(path).expect("open the catalog to set up the scoped queries");
+    connection
+        .execute_batch(
+            "BEGIN;
+             INSERT INTO roots (volume_id, path) SELECT id, '' FROM volumes;
+             UPDATE images SET missing = 1 WHERE id % 100 = 1;
+             UPDATE images SET unreadable = 1 WHERE id % 100 = 2;
+             COMMIT;",
+        )
+        .expect("add catalog roots and mark synthetic images");
+    drop(connection);
+    let reader = Reader::open(path).expect("open the catalog for scoped queries");
+    let summary = reader.library().expect("read the library");
+    assert_eq!(summary.folders.len() as i64, FOLDER_COUNT);
+    assert_eq!(summary.missing, IMAGE_COUNT / 100);
+    assert_eq!(summary.unreadable, IMAGE_COUNT / 100);
+    measure_read("Library", || {
+        drop(reader.library().expect("measure the library"));
+    });
+
+    let (volume_key, folder) = summary.folders.first().expect("a folder to measure");
+    let connected = ["volume-1".to_owned(), "volume-2".to_owned()];
+    for (name, scope, expected_total) in [
+        ("All Photos", Scope::Search, IMAGE_COUNT - summary.missing),
+        (
+            "Folder",
+            Scope::Folder { volume_key, folder },
+            IMAGES_PER_FOLDER as u64 - 1,
+        ),
+        ("Missing", Scope::Missing, summary.missing),
+        ("Unreadable", Scope::Unreadable, summary.unreadable),
+    ] {
+        let query = Query {
+            scope,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Capture,
+            descending: true,
+            connected: &connected,
+            limit: Some(10_000),
+        };
+        let hits = reader.query(&query).expect("warm up the scoped query");
+        assert_eq!(hits.total, expected_total);
+        assert_eq!(hits.hits.len() as u64, expected_total.min(10_000));
+        drop(hits);
+        measure_read(name, || {
+            drop(reader.query(&query).expect("measure the scoped query"));
+        });
+    }
+}
+
+fn measure_read(name: &str, mut read: impl FnMut()) {
+    let mut times = [0.0; 5];
+    for seconds in &mut times {
+        let start = Instant::now();
+        read();
+        *seconds = start.elapsed().as_secs_f64();
+    }
+    times.sort_by(f64::total_cmp);
+    let median = times[2];
+    let longest = times[4];
+    println!("{name}: median {median:.3} s, longest {longest:.3} s");
+    println!(
+        "{name} median limit (1.000 s): {}",
+        limit_status(median > 1.0)
+    );
 }
 
 #[test]

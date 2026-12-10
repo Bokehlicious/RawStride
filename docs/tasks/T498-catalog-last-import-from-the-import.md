@@ -1,4 +1,4 @@
-# T498. An import's files become the catalog's Last Import — Blocked
+# T498. An import's files become the catalog's Last Import — Open
 
 - **Why:** ADR 0030 K-Q82 (§5.7): Last Import is the files of RawStride's latest import into a
   catalog folder (K-Q38), kept in the catalog so it lasts over a restart; files a change check
@@ -104,3 +104,4 @@
 | 2026-12-10 | Blocked | Written from ADR 0030 K-Q82 and K-Q38; waits for T497, the owner's approval of the text and the edge cases, the cold read and the chain review (T496–T502) |
 | 2026-12-10 | Blocked | Cold read: `enqueue`'s second drop (the same input in another waiting import) named; the map keyed by the unverified `import_path` at `enqueue`, the newest number wins, emptied at `stop`, `forget_root` and the `Run` reset; the mark added where `poll` makes the `Upsert`s, also when the stamp recheck drops one; the "same stamps, no `Upsert`" case removed (it does not occur: `Work::Files` always reads and upserts); read failures get no mark; the writer's order checked in `catalog_shell.rs`; `BeginImport` kept only when written; tests for two imports of one file and another case added |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T497 |
+| 2026-12-10 | Open | T497 is Done |

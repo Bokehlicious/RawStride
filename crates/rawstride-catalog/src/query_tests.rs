@@ -1,12 +1,14 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use rawstride_core::{
+    dates::{SECONDS_PER_DAY, day_number},
     filter::{Condition, ConditionKind, Field, Filter, Group, Row, Value},
     rating_filter::{self, LabelChoice, LabelFilter, STAR_CONDITIONS, STAR_FILTERS, StarFilter},
 };
 
 use crate::{
-    Change, Hits, ImageRecord, LanguageField, Query, Reader, SortBy, Writer, image_values,
+    Change, Hits, ImageRecord, LanguageField, LibrarySummary, Query, Reader, Scope, SortBy, Writer,
+    image_values,
     query::{VALUE_COUNT_ROWS, VALUES_BY_ID},
 };
 
@@ -175,6 +177,7 @@ fn common_images() -> Vec<ImageRecord> {
 fn search(reader: &Reader, filter: &Filter, rating: &rating_filter::Filter) -> Hits {
     reader
         .query(&Query {
+            scope: Scope::Search,
             filter,
             rating,
             sort: SortBy::Name,
@@ -434,20 +437,19 @@ fn limited_query_values_match_the_read_records_in_name_order() {
         "åsa.raw",
         "ÅSA.RAW",
     ];
-    let descending = [
-        "åsa.raw",
-        "ÅSA.RAW",
-        "wave.raw",
-        "unreadable.raw",
-        "unknown.raw",
-    ];
+    let descending = ["åsa.raw", "unknown.raw", "oak.tif", "coast.jpg", "asa.raw"];
+    let capped_ascending: Vec<_> = ascending
+        .into_iter()
+        .filter(|&name| name != "wave.raw")
+        .collect();
     for (reverse, limit, expected) in [
         (false, 12, ascending.as_slice()),
-        (false, 11, &ascending[..11]),
+        (false, 11, capped_ascending.as_slice()),
         (true, 5, descending.as_slice()),
     ] {
         let got = reader
             .query(&Query {
+                scope: Scope::Search,
                 filter: &Filter::default(),
                 rating: &rating_filter::Filter::default(),
                 sort: SortBy::Name,
@@ -550,6 +552,7 @@ fn query_counts_only_omitted_matches_and_gives_offline_precedence() {
     );
     let got = reader
         .query(&Query {
+            scope: Scope::Search,
             filter: &filter,
             rating: &rating,
             sort: SortBy::Name,
@@ -680,6 +683,7 @@ fn each_sql_sort_orders_keys_in_both_directions_with_fixed_ties() {
         for (descending, expected) in [(false, ascending), (true, descending)] {
             let got = reader
                 .query(&Query {
+                    scope: Scope::Search,
                     filter: &Filter::default(),
                     rating: &rating_filter::Filter::default(),
                     sort,
@@ -811,7 +815,19 @@ fn limited_query_keeps_the_first_hits_even_when_the_sort_key_ties() {
             .collect()
     }
 
-    // Each cut falls within a group with equal primary sort keys.
+    // The capture order decides membership, including at a tie across the cut.
+    let newest = reader
+        .query(&Query {
+            scope: Scope::Search,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Capture,
+            descending: true,
+            connected: &[VOLUME.into(), OTHER_VOLUME.into()],
+            limit: None,
+        })
+        .unwrap();
+    let newest = identities(&newest.hits);
     for (sort, ascending, descending) in [
         (SortBy::Name, 5, 6),
         (SortBy::Capture, 3, 2),
@@ -821,6 +837,7 @@ fn limited_query_keeps_the_first_hits_even_when_the_sort_key_ties() {
     ] {
         for (descending, limit) in [(false, ascending), (true, descending)] {
             let query = Query {
+                scope: Scope::Search,
                 filter: &Filter::default(),
                 rating: &rating_filter::Filter::default(),
                 sort,
@@ -829,6 +846,10 @@ fn limited_query_keeps_the_first_hits_even_when_the_sort_key_ties() {
                 limit: None,
             };
             let all = reader.query(&query).unwrap();
+            let expected: Vec<_> = identities(&all.hits)
+                .into_iter()
+                .filter(|identity| newest[..limit].contains(identity))
+                .collect();
             let limited = reader
                 .query(&Query {
                     limit: Some(limit),
@@ -837,7 +858,7 @@ fn limited_query_keeps_the_first_hits_even_when_the_sort_key_ties() {
                 .unwrap();
             assert_eq!(
                 identities(&limited.hits),
-                identities(&all.hits[..limit]),
+                expected,
                 "{sort:?}, descending {descending}"
             );
         }
@@ -865,6 +886,7 @@ fn limited_query_preserves_values_rating_and_orientation() {
         .collect(),
     );
     let query = Query {
+        scope: Scope::Search,
         filter: &Filter::default(),
         rating: &rating_filter::Filter::default(),
         sort: SortBy::Name,
@@ -916,6 +938,7 @@ fn query_counts_all_matches_and_omissions_at_every_limit() {
     let mut filter = Filter::default();
     filter.set_search("match");
     let query = Query {
+        scope: Scope::Search,
         filter: &filter,
         rating: &rating_filter::Filter::default(),
         sort: SortBy::Name,
@@ -949,6 +972,7 @@ fn a_limit_above_the_hit_count_returns_every_hit() {
         Change::Upsert(image("a.raw")),
     ]);
     let query = Query {
+        scope: Scope::Search,
         filter: &Filter::default(),
         rating: &rating_filter::Filter::default(),
         sort: SortBy::Name,
@@ -971,6 +995,443 @@ fn a_limit_above_the_hit_count_returns_every_hit() {
             assert_eq!(hit.file_name, expected.file_name);
         }
     }
+}
+
+fn mark_missing(record: &ImageRecord) -> Change {
+    Change::SetMissing {
+        volume_key: record.volume_key.clone(),
+        folder: record.folder.clone(),
+        file_name: record.file_name.clone(),
+        missing: true,
+    }
+}
+
+fn scoped_catalog(directory: &TestDir) -> Reader {
+    let dated = ImageRecord {
+        stars: Some(3),
+        label: Some("Purple".into()),
+        ..full_image("dawn.raw", "ÅSA", 10.0, 100)
+    };
+    let missing = image("gone.raw");
+    let offline_missing = ImageRecord {
+        volume_key: OTHER_VOLUME.into(),
+        unreadable: true,
+        ..image("offline-gone.raw")
+    };
+    let mut changes = vec![
+        Change::Upsert(dated.clone()),
+        Change::Upsert(ImageRecord {
+            folder: r"photos\child".into(),
+            ..full_image("dawn-child.raw", "ÅSA", 10.0, 101)
+        }),
+        Change::Upsert(ImageRecord {
+            folder: "Photos".into(),
+            ..full_image("dawn-case.raw", "ÅSA", 10.0, 102)
+        }),
+        Change::Upsert(image("undated.raw")),
+        Change::Upsert(ImageRecord {
+            volume_key: OTHER_VOLUME.into(),
+            ..image("offline-undated.raw")
+        }),
+        Change::Upsert(ImageRecord {
+            unreadable: true,
+            ..full_image("broken.raw", "ÅSA", 10.0, 103)
+        }),
+        Change::Upsert(ImageRecord {
+            volume_key: OTHER_VOLUME.into(),
+            unreadable: true,
+            ..image("offline-broken.raw")
+        }),
+        Change::Upsert(missing.clone()),
+        Change::Upsert(offline_missing.clone()),
+        mark_missing(&missing),
+        mark_missing(&offline_missing),
+        Change::BeginImport { number: 1 },
+    ];
+    for record in [dated, missing, offline_missing] {
+        changes.push(Change::AddToLastImport {
+            number: 1,
+            volume_key: record.volume_key,
+            folder: record.folder,
+            file_name: record.file_name,
+        });
+    }
+    directory.write(changes)
+}
+
+fn hit_names(hits: &Hits) -> Vec<&str> {
+    hits.hits.iter().map(|hit| hit.file_name.as_str()).collect()
+}
+
+#[test]
+fn scopes_apply_before_filters_and_classify_omissions() {
+    let directory = TestDir::new("scopes");
+    let reader = scoped_catalog(&directory);
+    let folder = Scope::Folder {
+        volume_key: VOLUME,
+        folder: "photos",
+    };
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    for (scope, names, total, missing, not_connected) in [
+        (
+            Scope::Search,
+            &[
+                "broken.raw",
+                "dawn-case.raw",
+                "dawn-child.raw",
+                "dawn.raw",
+                "undated.raw",
+            ][..],
+            5,
+            1,
+            3,
+        ),
+        (folder, &["broken.raw", "dawn.raw", "undated.raw"], 3, 1, 0),
+        (Scope::LastImport, &["dawn.raw"], 1, 1, 1),
+        (Scope::Undated, &["undated.raw"], 1, 1, 1),
+        (Scope::Missing, &["gone.raw"], 1, 0, 1),
+        (Scope::Unreadable, &["broken.raw"], 1, 0, 1),
+        (
+            Scope::Folder {
+                volume_key: VOLUME,
+                folder: "Photos",
+            },
+            &["dawn-case.raw"],
+            1,
+            0,
+            0,
+        ),
+        (
+            Scope::Folder {
+                volume_key: OTHER_VOLUME,
+                folder: "photos",
+            },
+            &[],
+            0,
+            0,
+            3,
+        ),
+    ] {
+        let hits = reader.query(&Query { scope, ..query }).unwrap();
+        assert_eq!(hit_names(&hits), names, "{scope:?}");
+        assert_eq!(
+            (hits.total, hits.missing, hits.not_connected),
+            (total, missing, not_connected),
+            "{scope:?}"
+        );
+    }
+
+    let mut filter = Filter::default();
+    filter.set_search("DAWN raw");
+    let hits = reader
+        .query(&Query {
+            scope: folder,
+            filter: &filter,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(hit_names(&hits), ["dawn.raw"]);
+
+    filter.set_search("ÅSA");
+    let hits = reader
+        .query(&Query {
+            scope: Scope::Unreadable,
+            filter: &filter,
+            ..query
+        })
+        .unwrap();
+    assert!(hits.hits.is_empty());
+    filter.set_search("BROKEN");
+    let hits = reader
+        .query(&Query {
+            scope: Scope::Unreadable,
+            filter: &filter,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(hit_names(&hits), ["broken.raw"]);
+    assert_eq!(hits.not_connected, 1);
+    filter.push(Row::new(Field::Title, Condition::Is("åsa".into())).unwrap());
+    let hits = reader
+        .query(&Query {
+            scope: Scope::Unreadable,
+            filter: &filter,
+            ..query
+        })
+        .unwrap();
+    assert_eq!((hits.total, hits.not_connected), (0, 0));
+
+    let rating = rating_filter::Filter {
+        stars: StarFilter::Stars(3),
+        condition: rating_filter::StarCondition::Exactly,
+        label: LabelFilter::only(LabelChoice::Label("Purple")),
+    };
+    let hits = reader
+        .query(&Query {
+            scope: folder,
+            rating: &rating,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(hit_names(&hits), ["dawn.raw"]);
+    assert_eq!(hits.missing, 0);
+}
+
+#[test]
+fn name_sorted_cap_keeps_the_newest_and_fills_from_undated_hits_last() {
+    let directory = TestDir::new("cap-newest");
+    let reader = directory.write(
+        [
+            ("a-undated.raw", None),
+            ("b-oldest.raw", Some(1)),
+            ("c-newest.raw", Some(4)),
+            ("d-older.raw", Some(2)),
+            ("e-newer.raw", Some(3)),
+        ]
+        .into_iter()
+        .map(|(name, capture_time)| {
+            Change::Upsert(ImageRecord {
+                capture_time,
+                ..image(name)
+            })
+        })
+        .collect(),
+    );
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: Some(3),
+    };
+    let hits = reader.query(&query).unwrap();
+    assert_eq!(hits.total, 5);
+    assert_eq!(
+        hit_names(&hits),
+        ["c-newest.raw", "d-older.raw", "e-newer.raw"]
+    );
+    let hits = reader
+        .query(&Query {
+            limit: Some(4),
+            ..query
+        })
+        .unwrap();
+    assert_eq!(hits.total, 5);
+    assert_eq!(
+        hit_names(&hits),
+        ["b-oldest.raw", "c-newest.raw", "d-older.raw", "e-newer.raw"]
+    );
+
+    drop(reader);
+    let reader = directory.write(vec![
+        Change::Remove {
+            volume_key: VOLUME.into(),
+            folder: "photos".into(),
+            file_name: "b-oldest.raw".into(),
+        },
+        Change::Upsert(image("z-undated.raw")),
+    ]);
+    let hits = reader
+        .query(&Query {
+            limit: Some(4),
+            ..query
+        })
+        .unwrap();
+    assert_eq!(hits.total, 5);
+    assert_eq!(
+        hit_names(&hits),
+        [
+            "a-undated.raw",
+            "c-newest.raw",
+            "d-older.raw",
+            "e-newer.raw"
+        ]
+    );
+}
+
+#[test]
+fn library_months_match_capture_date_queries_and_folders_follow_roots() {
+    let directory = TestDir::new("library-months");
+    let missing = ImageRecord {
+        folder: r"photos\A".into(),
+        ..full_image("february.raw", "Snow", 10.0, 31 * SECONDS_PER_DAY)
+    };
+    let reader = directory.write(vec![
+        Change::AddRoot {
+            volume_key: VOLUME.into(),
+            path: "photos".into(),
+            label: None,
+            letter: None,
+        },
+        Change::AddRoot {
+            volume_key: VOLUME.into(),
+            path: "empty".into(),
+            label: None,
+            letter: None,
+        },
+        Change::AddRoot {
+            volume_key: OTHER_VOLUME.into(),
+            path: String::new(),
+            label: None,
+            letter: None,
+        },
+        Change::Upsert(full_image("january-first.raw", "Frost", 10.0, 0)),
+        Change::Upsert(ImageRecord {
+            folder: r"photos\a".into(),
+            ..full_image("january-last.raw", "Frost", 10.0, 31 * SECONDS_PER_DAY - 1)
+        }),
+        Change::Upsert(ImageRecord {
+            volume_key: OTHER_VOLUME.into(),
+            folder: "archive".into(),
+            ..full_image("december-last.raw", "Frost", 10.0, -1)
+        }),
+        Change::Upsert(ImageRecord {
+            volume_key: OTHER_VOLUME.into(),
+            folder: "archive".into(),
+            ..full_image("march-first.raw", "Spring", 10.0, 59 * SECONDS_PER_DAY)
+        }),
+        Change::Upsert(ImageRecord {
+            unreadable: true,
+            ..full_image("broken-february.raw", "Snow", 10.0, 32 * SECONDS_PER_DAY)
+        }),
+        Change::Upsert(missing.clone()),
+        mark_missing(&missing),
+        Change::Upsert(ImageRecord {
+            folder: "photos-old".into(),
+            ..image("outside.raw")
+        }),
+        Change::Upsert(ImageRecord {
+            folder: r"empty\child".into(),
+            ..image("removed.raw")
+        }),
+        Change::Remove {
+            volume_key: VOLUME.into(),
+            folder: r"empty\child".into(),
+            file_name: "removed.raw".into(),
+        },
+    ]);
+    let library = reader.library().unwrap();
+    assert_eq!(
+        library.folders,
+        [
+            (OTHER_VOLUME.into(), "archive".into()),
+            (VOLUME.into(), "photos".into()),
+            (VOLUME.into(), r"photos\A".into()),
+            (VOLUME.into(), r"photos\a".into()),
+        ]
+    );
+    assert_eq!(library.months, [(1970, 3), (1970, 1), (1969, 12)]);
+    for (year, month, expected) in [(1969, 12, 1), (1970, 1, 2), (1970, 2, 0), (1970, 3, 1)] {
+        let first = day_number(year, month, 1).unwrap() * SECONDS_PER_DAY;
+        let end = day_number(year + month / 12, month % 12 + 1, 1).unwrap() * SECONDS_PER_DAY - 1;
+        let mut filter = Filter::default();
+        filter.push(
+            Row::new(
+                Field::CaptureDate,
+                Condition::Between(first as f64, end as f64),
+            )
+            .unwrap(),
+        );
+        let hits = reader
+            .query(&Query {
+                scope: Scope::Search,
+                filter: &filter,
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Capture,
+                descending: true,
+                connected: &[VOLUME.into(), OTHER_VOLUME.into()],
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(hits.total, expected, "{year}-{month}");
+        assert_eq!(
+            library.months.contains(&(year as i32, month as u8)),
+            expected > 0
+        );
+    }
+}
+
+#[test]
+fn library_statuses_agree_with_connected_and_disconnected_scope_counts() {
+    let directory = TestDir::new("library-statuses");
+    let reader = scoped_catalog(&directory);
+    let query = Query {
+        scope: Scope::Undated,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let undated = reader.query(&query).unwrap();
+    let missing = reader
+        .query(&Query {
+            scope: Scope::Missing,
+            ..query
+        })
+        .unwrap();
+    let unreadable = reader
+        .query(&Query {
+            scope: Scope::Unreadable,
+            ..query
+        })
+        .unwrap();
+    let library = reader.library().unwrap();
+    assert_eq!(library.undated, undated.total + undated.not_connected > 0);
+    assert_eq!(library.missing, missing.total + missing.not_connected);
+    assert_eq!(
+        library.unreadable,
+        unreadable.total + unreadable.not_connected
+    );
+
+    let directory = TestDir::new("library-undated");
+    let missing = image("missing-undated.raw");
+    let reader = directory.write(vec![
+        Change::Upsert(missing.clone()),
+        mark_missing(&missing),
+        Change::Upsert(ImageRecord {
+            unreadable: true,
+            ..image("broken-undated.raw")
+        }),
+    ]);
+    let undated = reader.query(&query).unwrap();
+    assert_eq!(undated.total + undated.not_connected, 0);
+    assert!(!reader.library().unwrap().undated);
+    drop(reader);
+    let reader = directory.write(vec![Change::Upsert(ImageRecord {
+        volume_key: OTHER_VOLUME.into(),
+        ..image("offline-undated.raw")
+    })]);
+    let undated = reader.query(&query).unwrap();
+    assert_eq!((undated.total, undated.not_connected), (0, 1));
+    assert!(reader.library().unwrap().undated);
+}
+
+#[test]
+fn empty_catalog_has_an_empty_library_summary() {
+    let directory = TestDir::new("empty-library");
+    let reader = directory.write(Vec::new());
+    assert_eq!(
+        reader.library().unwrap(),
+        LibrarySummary {
+            folders: Vec::new(),
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        }
+    );
 }
 
 #[test]

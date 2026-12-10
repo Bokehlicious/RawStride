@@ -503,3 +503,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T494](T494-catalog-missing-when-shown.md) | Catalog: an image marked Missing in a catalog tab when its thumbnail or preview finds no file (ADR 0030 K6a) |
 | [T495](T495-catalog-missing-on-write.md) | Catalog: a failed write or "Open in" marks a missing image, and an image marked Missing is not written (ADR 0030 K6a) |
 | [T496](T496-catalog-schema-4-last-import.md) | Catalog: schema 4 with Last Import, and removing Missing images (ADR 0030 K6c) |
+| [T497](T497-catalog-scopes-and-library-summary.md) | Catalog: a query's scope, the newest 10,000, and the library's summary (ADR 0030 K6c) |

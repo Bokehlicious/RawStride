@@ -454,6 +454,7 @@ fn catalog_tab_with_250000_hits() {
         .push(Row::new(Field::CaptureDate, Condition::AtLeast(0.0)).expect("a capture date row"));
     let rating = Filter::default();
     let query = Query {
+        scope: rawstride_catalog::Scope::Search,
         filter: &meta_filter,
         rating: &rating,
         sort: SortBy::Capture,

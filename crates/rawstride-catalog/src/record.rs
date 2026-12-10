@@ -179,6 +179,16 @@ pub struct RootCounts {
     pub unreadable: u64,
 }
 
+/// Catalog contents for the library, including images on disconnected volumes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibrarySummary {
+    pub folders: Vec<(String, String)>,
+    pub months: Vec<(i32, u8)>,
+    pub undated: bool,
+    pub missing: u64,
+    pub unreadable: u64,
+}
+
 /// Counts from one committed batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteReport {

@@ -608,13 +608,16 @@ developers" at the end of this file. Sorted by what the user does.
   last search gave them after a refilter in the tab, a rating that takes an image out, a move or
   delete, or a failed search; during a new search "Searching the catalog…" stands beside the old
   count. (T483, K-Q59.) A task only if seen in use.
-- **Sort by Rating past 10,000 hits.** *You notice:* in a catalog tab capped at 10,000 hits and
-  sorted by Rating, changed ratings do not bring in the next hits until F5. (T483.) A task only if
-  seen in use.
+- **The next hits past 10,000 come only with F5.** *You notice:* in a catalog tab capped at 10,000
+  hits (the newest by capture time, whatever the sort, K-Q94), a rating or label that takes images
+  out of the tab's star or label filter does not bring in the next newest hits until F5. (T483;
+  brought up to date by T497.) A task only if seen in use.
 - **Very large searches are slow.** *You notice:* a catalog tab with over 250,000 hits takes 1.13 s,
   over the 1 s limit. *Details:* the count and hits statements read every hit, and the hits
   statement looks up each hit's normalized name also when it sorts by another field. (T487,
-  accepted by the owner 2026-12-08, ADR 0030 §5.5.) A task only if seen in use.
+  accepted by the owner 2026-12-08, ADR 0030 §5.5.) All Photos' query on 250,000 images took
+  1.066 s (T497), measured only sorted by Capture Date, newest first; the other sorts first keep
+  the newest 10,000 and then sort them, which is not measured. A task only if seen in use.
 - **An ö written as two characters.** *You notice:* a text whose ö (or å, ä, é) was saved by
   another program as a letter followed by a separate accent mark is found by a search for "o" but
   not for "ö", in a folder tab and a catalog tab alike. *Details:* `normalized_text` does not
@@ -878,3 +881,10 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
   frame, and the test then skips its status-line and greyed-command checks (it says so); the
   shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
+- *`Hits::not_connected` counts Missing images too* (T497's review): in every scope but `Missing`
+  it counts each image on a disk not connected, Missing or not, so the `Undated` scope's
+  `not_connected` can be 1 while `LibrarySummary::undated` is `false` (a Missing image never is a
+  hit). A task only if seen in use.
+- *The cap ranks unreadable images by a stored capture time* (T497's review): the newest 10,000
+  are chosen by `capture_time`, which an unreadable image's hit does not show. The index stores
+  none for an unreadable file, so only a hand-made record can have one. Not changed.

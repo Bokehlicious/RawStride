@@ -21,8 +21,22 @@ pub enum SortBy {
     Rating,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope<'a> {
+    Search,
+    Folder {
+        volume_key: &'a str,
+        folder: &'a str,
+    },
+    LastImport,
+    Undated,
+    Missing,
+    Unreadable,
+}
+
 #[derive(Debug)]
 pub struct Query<'a> {
+    pub scope: Scope<'a>,
     pub filter: &'a Filter,
     pub rating: &'a rating_filter::Filter,
     pub sort: SortBy,
@@ -293,6 +307,10 @@ pub(crate) const VALUES_BY_ID: &str =
     "SELECT field, text FROM image_values WHERE image_id = ? AND field <> 'file_name'
      ORDER BY field, position";
 
+pub(crate) const UNDATED: &str = "i.unreadable = 0 AND i.capture_time IS NULL";
+pub(crate) const UNREADABLE: &str = "i.unreadable = 1 AND i.missing = 0";
+pub(crate) const MISSING: &str = "i.missing = 1";
+
 fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hits> {
     let connected = if query.connected.is_empty() {
         "0".to_owned()
@@ -308,18 +326,24 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
             .map(SqlValue::Text)
             .collect(),
     };
+    conditions.push_scope(query.scope);
     conditions.push_filter(query.filter);
     conditions.push_rating(query.rating);
     let filter = conditions.clauses.join(" AND ");
     let filter = if filter.is_empty() { "1" } else { &filter };
     const FROM: &str = "FROM images AS i JOIN folders AS f ON f.id = i.folder_id
                         JOIN volumes AS v ON v.id = f.volume_id";
+    let eligible = if query.scope == Scope::Missing {
+        "1"
+    } else {
+        "i.missing = 0"
+    };
     let (not_connected, missing, total) = connection.query_row(
         &format!(
             "SELECT COUNT(CASE WHEN NOT connected THEN 1 END),
-                    COUNT(CASE WHEN connected AND missing THEN 1 END),
-                    COUNT(CASE WHEN connected AND missing = 0 THEN 1 END)
-             FROM (SELECT {connected} AS connected, i.missing {FROM} WHERE {filter})"
+                    COUNT(CASE WHEN connected AND NOT eligible THEN 1 END),
+                    COUNT(CASE WHEN connected AND eligible THEN 1 END)
+             FROM (SELECT {connected} AS connected, {eligible} AS eligible {FROM} WHERE {filter})"
         ),
         params_from_iter(&conditions.params),
         |row| {
@@ -333,29 +357,30 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     let hits_cte = format!(
         "WITH hits AS (
              SELECT i.*, v.volume_key, f.path {FROM}
-             WHERE ({connected}) AND i.missing = 0 AND {filter}
+             WHERE ({connected}) AND {eligible} AND {filter}
          )"
     );
     let order = order_by(query.sort, query.descending);
     let normalized_name = "(SELECT normalized FROM image_values WHERE image_id = h.id
                    AND field = 'file_name' AND position = 0) AS normalized_name";
-    let limit = query.limit.and_then(|limit| i64::try_from(limit).ok());
-    let hits_sql = if let Some(limit) = limit {
+    let select_hits = format!("SELECT h.*, {normalized_name} FROM hits AS h");
+    let cut = query
+        .limit
+        .and_then(|limit| i64::try_from(limit).ok())
+        .filter(|&limit| (limit as u64) < total);
+    let hits_sql = if let Some(limit) = cut {
         conditions.params.push(SqlValue::Integer(limit));
-        let named_hits = format!(
-            "{hits_cte}, named_hits AS (
-             SELECT h.*, {normalized_name} FROM hits AS h
-         )"
-        );
-        let ordered = format!("FROM named_hits AS h ORDER BY {order} LIMIT ?");
-        format!("{named_hits}\n         SELECT h.* {ordered}")
+        if query.sort == SortBy::Capture && query.descending {
+            format!("{hits_cte} {select_hits} ORDER BY {order} LIMIT ?")
+        } else {
+            let newest = order_by(SortBy::Capture, true);
+            format!(
+                "{hits_cte}, kept AS ({select_hits} ORDER BY {newest} LIMIT ?)
+                 SELECT h.* FROM kept AS h ORDER BY {order}"
+            )
+        }
     } else {
-        format!(
-            "{hits_cte}
-         SELECT h.*,
-                {normalized_name}
-         FROM hits AS h ORDER BY {order}"
-        )
+        format!("{hits_cte} {select_hits} ORDER BY {order}")
     };
     let mut statement = connection.prepare(&hits_sql)?;
     let mut rows = statement.query(params_from_iter(&conditions.params))?;
@@ -477,6 +502,22 @@ struct Conditions {
 }
 
 impl Conditions {
+    fn push_scope(&mut self, scope: Scope<'_>) {
+        let clause = match scope {
+            Scope::Search => return,
+            Scope::Folder { volume_key, folder } => {
+                self.params
+                    .extend([volume_key, folder].map(|value| SqlValue::Text(value.to_owned())));
+                "v.volume_key = ? AND f.path = ?"
+            }
+            Scope::LastImport => "i.id IN (SELECT image_id FROM last_import)",
+            Scope::Undated => UNDATED,
+            Scope::Missing => MISSING,
+            Scope::Unreadable => UNREADABLE,
+        };
+        self.clauses.push(clause.into());
+    }
+
     fn push_filter(&mut self, filter: &Filter) {
         let (search, params) = search_condition(filter.search());
         if !search.is_empty() {
@@ -615,7 +656,9 @@ fn order_by(sort: SortBy, descending: bool) -> String {
     let direction = if descending { "DESC" } else { "ASC" };
     let primary = match sort {
         SortBy::Name => format!("normalized_name {direction}"),
-        SortBy::Capture => format!("h.capture_time IS NULL, h.capture_time {direction}"),
+        // SQLite already sorts NULL last for DESC, which also lets it use the capture index.
+        SortBy::Capture if descending => "h.capture_time DESC".into(),
+        SortBy::Capture => "h.capture_time IS NULL, h.capture_time ASC".into(),
         SortBy::Modified => format!("h.mtime {direction}"),
         SortBy::Type => format!(
             "CASE WHEN instr(h.file_name, '.') > 0 THEN
