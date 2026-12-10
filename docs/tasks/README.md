@@ -87,11 +87,17 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| — | No open task | | |
+| [T496](T496-catalog-schema-4-last-import.md) | Catalog: schema 4 with Last Import, and removing Missing images | Open | Opus |
+| [T497](T497-catalog-scopes-and-library-summary.md) | Catalog: a query's scope, the newest 10,000, and the library's summary | Blocked: waits for T496 | Opus |
+| [T498](T498-catalog-last-import-from-the-import.md) | An import's files become the catalog's Last Import | Blocked: waits for T497 | Opus |
+| [T499](T499-catalog-tab-kinds.md) | Catalog tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read | Blocked: waits for T498 | Opus |
+| [T500](T500-library-catalog-section.md) | The library's Catalog section | Blocked: waits for T499 | Opus |
+| [T501](T501-remove-missing-from-catalog.md) | Remove from Catalog… in the Missing tab | Blocked: waits for T500 | Opus |
+| [T502](T502-missing-in-inspector-and-failed-moves.md) | Missing in the inspector and the metadata window, and after a failed move or delete | Blocked: waits for T501 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T496 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T503 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

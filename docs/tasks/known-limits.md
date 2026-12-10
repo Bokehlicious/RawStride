@@ -615,6 +615,11 @@ developers" at the end of this file. Sorted by what the user does.
   over the 1 s limit. *Details:* the count and hits statements read every hit, and the hits
   statement looks up each hit's normalized name also when it sorts by another field. (T487,
   accepted by the owner 2026-12-08, ADR 0030 §5.5.) A task only if seen in use.
+- **An ö written as two characters.** *You notice:* a text whose ö (or å, ä, é) was saved by
+  another program as a letter followed by a separate accent mark is found by a search for "o" but
+  not for "ö", in a folder tab and a catalog tab alike. *Details:* `normalized_text` does not
+  normalise Unicode forms (NFC/NFD). (Chain review of T451–T454, 2026-12-05; moved from the step
+  plan when K5's items were removed, 2026-12-10.) A task only if seen in use.
 
 ### Rating, moving and deleting in a catalog tab
 
