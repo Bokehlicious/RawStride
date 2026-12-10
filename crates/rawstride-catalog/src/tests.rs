@@ -608,11 +608,11 @@ fn image_values(connection: &Connection, file_name: &str) -> Vec<(String, i64, S
 }
 
 #[test]
-fn new_catalog_has_schema_three_filter_values_and_xmp_columns() {
+fn new_catalog_has_filter_values_and_xmp_columns() {
     let directory = TestDir::new("schema-three");
     let connection = open_write(&directory.catalog()).unwrap();
 
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), SCHEMA_VERSION);
     assert!(schema_entry_exists(&connection, "image_values", "table"));
     assert!(schema_entry_exists(
         &connection,
@@ -774,6 +774,61 @@ fn create_schema_two(connection: &Connection) {
 }
 
 #[test]
+fn schema_three_migration_preserves_images_and_starts_without_a_last_import() {
+    let directory = TestDir::new("schema-four-migration");
+    let path = directory.catalog();
+    let mut connection = Connection::open(&path).unwrap();
+    create_schema_two(&connection);
+    migrate_with(&mut connection, &MIGRATIONS[..3], &|transaction, _| {
+        transaction
+            .execute_batch("CREATE INDEX image_values_field ON image_values(field, normalized)")
+            .map_err(from_sqlite)
+    })
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO volumes (id, volume_key) VALUES (10, 'test-volume');
+             INSERT INTO folders (id, volume_id, path) VALUES (20, 10, 'photos');
+             INSERT INTO images (id, folder_id, file_name, size, mtime, missing, orientation)
+                 VALUES (30, 20, 'first.jpg', 10, 100, 1, 6),
+                        (31, 20, 'second.jpg', 11, 101, 0, NULL);
+             INSERT INTO image_values (image_id, field, position, text, normalized)
+                 VALUES (30, 'file_name', 0, 'first.jpg', 'first.jpg'),
+                        (31, 'file_name', 0, 'second.jpg', 'second.jpg');
+             INSERT INTO search (rowid, text) VALUES (30, 'first.jpg'), (31, 'second.jpg');",
+        )
+        .unwrap();
+    let image_rows = |connection: &Connection| {
+        connection
+            .prepare("SELECT * FROM images ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                (0..row.as_ref().column_count())
+                    .map(|column| row.get::<_, Value>(column))
+                    .collect()
+            })
+            .unwrap()
+            .collect::<Result<Vec<Vec<Value>>, _>>()
+            .unwrap()
+    };
+    let before = image_rows(&connection);
+    assert_eq!(before.len(), 2);
+    drop(connection);
+
+    Writer::start(&path).unwrap().close().unwrap();
+    let connection = open_read(&path).unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 4);
+    assert_eq!(image_rows(&connection), before);
+    assert!(last_import_ids(&path).is_empty());
+    let number_rows: i64 = connection
+        .query_row("SELECT count(*) FROM last_import_number", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(number_rows, 0);
+}
+
+#[test]
 fn schema_two_migration_fills_the_same_values_as_upsert() {
     let directory = TestDir::new("schema-two-migration");
     let path = directory.catalog();
@@ -817,7 +872,7 @@ fn schema_two_migration_fills_the_same_values_as_upsert() {
     };
     let writer = Writer::start(&path).unwrap();
     let migrated = open_read(&path).unwrap();
-    assert_eq!(pragma::<i64>(&migrated, "user_version"), 3);
+    assert_eq!(pragma::<i64>(&migrated, "user_version"), SCHEMA_VERSION);
     assert_eq!(
         migrated.query_row(
             "SELECT COUNT(*) FROM images WHERE orientation IS NULL AND xmp_capture_time IS NULL",
@@ -967,7 +1022,7 @@ fn failed_schema_three_fill_rolls_back() {
         }),
         Err(CatalogError::MigrationFailed {
             from: 2,
-            to: 3,
+            to: SCHEMA_VERSION,
             message: error.to_string()
         })
     );
@@ -1010,7 +1065,7 @@ fn schema_one_migrates_with_its_image_intact() {
 
     let writer = Writer::start(&path).unwrap();
     let connection = Connection::open(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), SCHEMA_VERSION);
     assert!(schema_entry_exists(&connection, "image_languages", "table"));
     assert_eq!(
         image_values(&connection, "old.raw"),
@@ -1346,7 +1401,7 @@ fn root_counts_include_missing_and_unreadable_images_and_empty_roots() {
 }
 
 #[test]
-fn reopening_schema_three_preserves_schema_and_data() {
+fn reopening_the_latest_schema_preserves_schema_and_data() {
     let directory = TestDir::new("reopen-schema-three");
     let path = directory.catalog();
     let record = ImageRecord {
@@ -1360,13 +1415,13 @@ fn reopening_schema_three_preserves_schema_and_data() {
     writer.close().unwrap();
     let connection = Connection::open(&path).unwrap();
     let before = schema_rows(&connection);
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), SCHEMA_VERSION);
     let values = image_values(&connection, &record.file_name);
     drop(connection);
 
     let writer = Writer::start(&path).unwrap();
     let connection = Connection::open(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 3);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), SCHEMA_VERSION);
     assert_eq!(schema_rows(&connection), before);
     assert_eq!(image_values(&connection, &record.file_name), values);
     let reader = Reader::open(&path).unwrap();
@@ -1809,6 +1864,280 @@ fn search_image_id(path: &Path, file_name: &str) -> i64 {
             |row| row.get(0),
         )
         .unwrap()
+}
+
+fn last_import_ids(path: &Path) -> Vec<i64> {
+    open_read(path)
+        .unwrap()
+        .prepare("SELECT image_id FROM last_import ORDER BY image_id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn add_to_last_import(number: i64, image: &ImageRecord) -> Change {
+    Change::AddToLastImport {
+        number,
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+    }
+}
+
+fn remove_missing(image: &ImageRecord) -> Change {
+    Change::RemoveMissing {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+    }
+}
+
+#[test]
+fn last_import_persists_and_begin_import_clears_its_images() {
+    let directory = TestDir::new("last-import");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let first = image_record("first.jpg");
+    let second = image_record("second.jpg");
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(first.clone()),
+            Change::Upsert(second.clone()),
+        ],
+    )
+    .unwrap();
+    write_batch(
+        &writer,
+        vec![
+            Change::BeginImport { number: 1 },
+            add_to_last_import(1, &first),
+            add_to_last_import(1, &second),
+            add_to_last_import(1, &first),
+        ],
+    )
+    .unwrap();
+    let first_id = search_image_id(&path, &first.file_name);
+    let second_id = search_image_id(&path, &second.file_name);
+    assert_eq!(last_import_ids(&path), [first_id, second_id]);
+    writer.close().unwrap();
+
+    let writer = Writer::start(&path).unwrap();
+    assert_eq!(last_import_ids(&path), [first_id, second_id]);
+    write_batch(&writer, vec![Change::BeginImport { number: 2 }]).unwrap();
+    assert!(last_import_ids(&path).is_empty());
+    assert_eq!(
+        read_record(&Reader::open(&path).unwrap(), &first),
+        Some(first)
+    );
+}
+
+#[test]
+fn last_import_accepts_only_existing_images_with_the_latest_number() {
+    let directory = TestDir::new("last-import-number");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_record("present.jpg");
+    let unknown = image_record("unknown.jpg");
+    write_batch(
+        &writer,
+        vec![Change::Upsert(image.clone()), add_to_last_import(5, &image)],
+    )
+    .unwrap();
+    assert!(last_import_ids(&path).is_empty());
+
+    write_batch(
+        &writer,
+        vec![
+            Change::BeginImport { number: 5 },
+            add_to_last_import(1, &image),
+            add_to_last_import(5, &unknown),
+        ],
+    )
+    .unwrap();
+    assert!(last_import_ids(&path).is_empty());
+
+    write_batch(&writer, vec![Change::BeginImport { number: 1 }]).unwrap();
+    let number: i64 = open_read(&path)
+        .unwrap()
+        .query_row(
+            "SELECT number FROM last_import_number WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(number, 1);
+    write_batch(&writer, vec![add_to_last_import(1, &image)]).unwrap();
+    assert_eq!(
+        last_import_ids(&path),
+        [search_image_id(&path, &image.file_name)]
+    );
+    write_batch(&writer, vec![Change::BeginImport { number: 1 }]).unwrap();
+    assert!(last_import_ids(&path).is_empty());
+}
+
+#[test]
+fn last_import_and_remove_missing_reject_an_empty_volume_key() {
+    let directory = TestDir::new("last-import-empty-volume");
+    let writer = Writer::start(&directory.catalog()).unwrap();
+    let mut image = image_record("photo.jpg");
+    image.volume_key.clear();
+    for change in [add_to_last_import(1, &image), remove_missing(&image)] {
+        assert!(matches!(
+            write_batch(&writer, vec![change]),
+            Err(CatalogError::InvalidRecord(field)) if field == "volume_key"
+        ));
+    }
+}
+
+#[test]
+fn last_import_can_add_an_image_upserted_earlier_in_the_batch() {
+    let directory = TestDir::new("last-import-batch");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_record("photo.jpg");
+    write_batch(
+        &writer,
+        vec![
+            Change::BeginImport { number: 1 },
+            Change::Upsert(image.clone()),
+            add_to_last_import(1, &image),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        last_import_ids(&path),
+        [search_image_id(&path, &image.file_name)]
+    );
+}
+
+#[test]
+fn removing_an_image_removes_its_last_import_membership() {
+    let directory = TestDir::new("last-import-remove");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_record("photo.jpg");
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(image.clone()),
+            Change::BeginImport { number: 1 },
+            add_to_last_import(1, &image),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        last_import_ids(&path),
+        [search_image_id(&path, &image.file_name)]
+    );
+
+    let report = write_batch(
+        &writer,
+        vec![Change::Remove {
+            volume_key: image.volume_key,
+            folder: image.folder,
+            file_name: image.file_name,
+        }],
+    )
+    .unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(last_import_ids(&path).is_empty());
+}
+
+#[test]
+fn remove_missing_cascades_and_spares_an_image_whose_mark_was_cleared() {
+    let directory = TestDir::new("remove-missing");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let mut image = image_record("photo.jpg");
+    image.other_languages = vec![(LanguageField::Title, "Alternate title".into())];
+    let set_missing = |missing| Change::SetMissing {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+        missing,
+    };
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(image.clone()),
+            Change::BeginImport { number: 1 },
+            add_to_last_import(1, &image),
+            set_missing(true),
+        ],
+    )
+    .unwrap();
+    let id = search_image_id(&path, &image.file_name);
+    let count = |sql| -> i64 {
+        open_read(&path)
+            .unwrap()
+            .query_row(sql, [id], |row| row.get(0))
+            .unwrap()
+    };
+    let values = "SELECT count(*) FROM image_values WHERE image_id = ?1";
+    let languages = "SELECT count(*) FROM image_languages WHERE image_id = ?1";
+    let search = "SELECT count(*) FROM search WHERE rowid = ?1";
+    let value_count = count(values);
+    assert!(value_count > 0);
+    assert_eq!(count(languages), 1);
+    assert_eq!(count(search), 1);
+
+    let report = write_batch(&writer, vec![set_missing(false), remove_missing(&image)]).unwrap();
+    assert_eq!(report.removed, 0);
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &image), Some(image.clone()));
+    assert_eq!(count(values), value_count);
+    assert_eq!(count(languages), 1);
+    assert_eq!(count(search), 1);
+    assert_eq!(last_import_ids(&path), [id]);
+
+    let report = write_batch(&writer, vec![set_missing(true), remove_missing(&image)]).unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(read_record(&reader, &image).is_none());
+    assert_eq!(count(values), 0);
+    assert_eq!(count(languages), 0);
+    assert_eq!(count(search), 0);
+    assert!(last_import_ids(&path).is_empty());
+}
+
+#[test]
+fn a_failed_batch_rolls_back_remove_missing() {
+    let directory = TestDir::new("remove-missing-rollback");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let missing = image_record("missing.jpg");
+    let present = image_record("present.jpg");
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(missing.clone()),
+            Change::Upsert(present.clone()),
+            Change::SetMissing {
+                volume_key: missing.volume_key.clone(),
+                folder: missing.folder.clone(),
+                file_name: missing.file_name.clone(),
+                missing: true,
+            },
+            Change::BeginImport { number: 1 },
+            add_to_last_import(1, &missing),
+        ],
+    )
+    .unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let stored = read_record(&reader, &missing).unwrap();
+    let missing_id = search_image_id(&path, &missing.file_name);
+    let mut invalid = image_record("invalid.jpg");
+    invalid.volume_key.clear();
+    assert!(matches!(
+        write_batch(&writer, vec![remove_missing(&missing), Change::Upsert(invalid)]),
+        Err(CatalogError::InvalidRecord(field)) if field == "volume_key"
+    ));
+    assert_eq!(read_record(&reader, &missing), Some(stored));
+    assert_eq!(read_record(&reader, &present), Some(present));
+    assert_eq!(last_import_ids(&path), [missing_id]);
+    assert_search_ids_match_images(&path);
 }
 
 fn assert_search_ids_match_images(path: &Path) {

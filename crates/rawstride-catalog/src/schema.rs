@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// The latest catalog schema this build supports.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const APPLICATION_ID: i64 = 0x52535443; // RSTC
 const NO_CHECKPOINT_ON_CLOSE: DbConfig = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
@@ -116,6 +116,15 @@ CREATE TABLE image_values (
   normalized TEXT NOT NULL,           -- rawstride_core::normalized_text(text)
   PRIMARY KEY (image_id, field, position)
 ) WITHOUT ROWID;
+",
+    r"
+CREATE TABLE last_import (
+  image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE
+);
+CREATE TABLE last_import_number (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  number INTEGER NOT NULL
+);
 ",
 ];
 

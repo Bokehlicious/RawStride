@@ -1,4 +1,4 @@
-# T497. Catalog: a query's scope, the newest 10,000, and the library's summary — Blocked
+# T497. Catalog: a query's scope, the newest 10,000, and the library's summary — Open
 
 - **Why:** ADR 0030 K6c (K-Q78–K-Q83, K-Q93–K-Q96, §5.7). The library's Catalog section opens
   catalog tabs of one folder, the latest import, the Missing images and the images that could not
@@ -110,3 +110,4 @@
 | 2026-12-10 | Blocked | Written from ADR 0030 K-Q78–K-Q83, K-Q93–K-Q96; waits for T496, the owner's approval of the text and the edge cases, the cold read and the chain review (T496–T502) |
 | 2026-12-10 | Blocked | Cold read: the filter has no "has no value" for Capture Date, so No Capture Date became `Scope::Undated` (readable, no capture time), approved by the owner the same day and written into K-Q95; `Scope` derives `Copy`; the cap's order named as `order_by(SortBy::Capture, true)`; the two existing tests of the old cap named and allowed to change; `read_hits`' hard-coded Missing SQL and the Unreadable scope's filter rows named; the month test connects every volume; `tests/catalog_tab_measure.rs` added (it builds a `Query`) |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T496 |
+| 2026-12-10 | Open | T496 is Done |

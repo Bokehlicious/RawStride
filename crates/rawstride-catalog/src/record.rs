@@ -109,11 +109,25 @@ pub enum Change {
         folder: String,
         file_name: String,
     },
+    RemoveMissing {
+        volume_key: String,
+        folder: String,
+        file_name: String,
+    },
     SetMissing {
         volume_key: String,
         folder: String,
         file_name: String,
         missing: bool,
+    },
+    BeginImport {
+        number: i64,
+    },
+    AddToLastImport {
+        number: i64,
+        volume_key: String,
+        folder: String,
+        file_name: String,
     },
     AddRoot {
         volume_key: String,

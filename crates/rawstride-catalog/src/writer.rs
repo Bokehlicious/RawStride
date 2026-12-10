@@ -168,18 +168,17 @@ fn apply_batch(
                     folder,
                     file_name,
                 } => {
-                    let removed_id: Option<i64> = statements
-                        .remove_image
-                        .query_row([volume_key, folder, file_name], |row| row.get(0))
-                        .optional()
-                        .map_err(from_sqlite)?;
-                    if let Some(id) = removed_id {
-                        statements
-                            .delete_search
-                            .execute([id])
-                            .map_err(from_sqlite)?;
-                        report.removed += 1;
-                    }
+                    report.removed +=
+                        statements.remove_image(&volume_key, &folder, &file_name, false)?;
+                }
+                Change::RemoveMissing {
+                    volume_key,
+                    folder,
+                    file_name,
+                } => {
+                    validate_volume_key(&volume_key)?;
+                    report.removed +=
+                        statements.remove_image(&volume_key, &folder, &file_name, true)?;
                 }
                 Change::AddRoot {
                     volume_key,
@@ -197,6 +196,30 @@ fn apply_batch(
                     report.missing_changed += statements
                         .set_missing
                         .execute(params![volume_key, folder, file_name, missing])
+                        .map_err(from_sqlite)?;
+                }
+                Change::BeginImport { number } => {
+                    transaction
+                        .execute("DELETE FROM last_import", [])
+                        .map_err(from_sqlite)?;
+                    transaction
+                        .execute(
+                            "INSERT INTO last_import_number (id, number) VALUES (1, ?1)
+                             ON CONFLICT (id) DO UPDATE SET number = excluded.number",
+                            [number],
+                        )
+                        .map_err(from_sqlite)?;
+                }
+                Change::AddToLastImport {
+                    number,
+                    volume_key,
+                    folder,
+                    file_name,
+                } => {
+                    validate_volume_key(&volume_key)?;
+                    statements
+                        .add_to_last_import
+                        .execute(params![volume_key, folder, file_name, number])
                         .map_err(from_sqlite)?;
                 }
                 Change::RemoveRoot { volume_key, path } => {
@@ -374,6 +397,7 @@ struct BatchStatements<'connection> {
     insert_value: Statement<'connection>,
     remove_image: Statement<'connection>,
     set_missing: Statement<'connection>,
+    add_to_last_import: Statement<'connection>,
     delete_search: Statement<'connection>,
     insert_search: Statement<'connection>,
 }
@@ -441,7 +465,8 @@ impl<'connection> BatchStatements<'connection> {
             clear_values: connection.prepare("DELETE FROM image_values WHERE image_id = ?1")?,
             insert_value: connection.prepare(INSERT_VALUE)?,
             remove_image: connection.prepare(
-                "DELETE FROM images WHERE file_name = ?3 AND folder_id = (
+                "DELETE FROM images WHERE (NOT ?4 OR missing = 1)
+                 AND file_name = ?3 AND folder_id = (
                      SELECT f.id FROM folders AS f
                      JOIN volumes AS v ON v.id = f.volume_id
                      WHERE v.volume_key = ?1 AND f.path = ?2
@@ -455,9 +480,38 @@ impl<'connection> BatchStatements<'connection> {
                      WHERE v.volume_key = ?1 AND f.path = ?2
                  )",
             )?,
+            add_to_last_import: connection.prepare(
+                "INSERT OR IGNORE INTO last_import (image_id)
+                 SELECT i.id FROM images AS i
+                 JOIN folders AS f ON f.id = i.folder_id
+                 JOIN volumes AS v ON v.id = f.volume_id
+                 WHERE v.volume_key = ?1 AND f.path = ?2 AND i.file_name = ?3
+                   AND (SELECT number FROM last_import_number WHERE id = 1) = ?4",
+            )?,
             delete_search: connection.prepare("DELETE FROM search WHERE rowid = ?1")?,
             insert_search: connection.prepare("INSERT INTO search(rowid, text) VALUES (?1, ?2)")?,
         })
+    }
+
+    fn remove_image(
+        &mut self,
+        volume_key: &str,
+        folder: &str,
+        file_name: &str,
+        only_missing: bool,
+    ) -> Result<usize, CatalogError> {
+        let removed_id: Option<i64> = self
+            .remove_image
+            .query_row(
+                params![volume_key, folder, file_name, only_missing],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(from_sqlite)?;
+        if let Some(id) = removed_id {
+            self.delete_search.execute([id]).map_err(from_sqlite)?;
+        }
+        Ok(usize::from(removed_id.is_some()))
     }
 }
 
