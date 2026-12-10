@@ -629,18 +629,6 @@ developers" at the end of this file. Sorted by what the user does.
   a search can list the file again, shown as unreadable, until F5. *Details:* a query sent before
   the move or delete, or answered before the catalog stored it. (T481.) A task only if seen in
   use.
-- **"Missing" for a moment during a move or delete.** *You notice:* during RawStride's own move
-  or delete, a moved file's cell can show "Missing" until the batch takes it out of the tab.
-  (T494.) A task only if seen in use.
-- **A failed move or delete of a missing image.** *You notice:* moving or deleting an image whose
-  file is gone fails with "not found", but the image is not marked "Missing" and stays in the
-  catalog tab. (T495.) A task only if seen in use.
-- **A missing image counted as a plain failure.** *You notice:* the summary after Apply to All
-  Marked or a template counts an image whose file is gone as failed, without saying it is
-  missing. (T495.) A task only if seen in use.
-- **Writes already on their way.** *You notice:* a rating or other write sent before the image was
-  marked "Missing" is still tried, and fails with its own text in the status line and the Tasks
-  list. (T495.) A task only if seen in use.
 - **Undo Move does not bring the file back into the tab.** *You notice:* a file moved back by Undo
   Move shows in the catalog tab only after F5. (T481, K-Q64.) Accepted by K-Q64.
 - **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
@@ -653,22 +641,6 @@ developers" at the end of this file. Sorted by what the user does.
   catalog tab only at F5 or a new search. A file deleted outside shows "Missing" in its cell and
   in the preview once its thumbnail or preview cannot be read, and is left out after F5. (T480,
   K-Q56; T494.) Accepted by K-Q56.
-- **A deleted image keeps its picture.** *You notice:* an image whose thumbnail or preview was made
-  before its file was deleted keeps its picture, not "Missing", while the tab stays loaded. It is
-  marked when the tab is loaded again (F5, a new search, a switch of tabs), or when a write fails
-  (T495). *Details:* the thumbnail cache and the preview's decoded and prefetched images. (T494.)
-  A task only if seen in use.
-- **Missing marks are not counted until F5.** *You notice:* images just marked "Missing" are not
-  in "… not shown: their file is missing" or in the tab's total until F5. (T494.) A task only if
-  seen in use.
-- **A mark made while the catalog is off is not stored.** *You notice:* the image shows "Missing",
-  but the catalog does not keep it; at the first F5 after the catalog is on, the image is listed,
-  marked and stored again. (T494.) A task only if seen in use.
-- **A mark the catalog could not store.** *You notice:* after a catalog write error in the Tasks
-  list, a marked image is listed again after F5 and is stored only when it is shown again. (T494.)
-  A task only if seen in use.
-- **Missing only in the cell and the preview.** *You notice:* the metadata window and the
-  inspector do not show that an image is Missing. (T494.) A task only if seen in use.
 - **A move that failed halfway.** *You notice:* the catalog still has the files at the old place,
   and not the ones that reached the new place, until the next change check marks the old ones
   Missing and reads the new ones. *Details:* the answer's error is a text, so the files left at the
@@ -724,10 +696,6 @@ developers" at the end of this file. Sorted by what the user does.
 - **Settings opened again before a save is written.** *You notice:* a folder saved a moment ago is
   missing from the list; adding it again gives a write error in the Tasks list. Harmless.
   (T458's independent review.) A task only if seen in use.
-- **A new Missing image is counted later.** *You notice:* an image just marked "Missing" in a
-  catalog tab is counted on the page only after the catalog has stored it and Settings is opened
-  again. *Details:* the page reads its counts when Settings opens. (T494; part of K-Q77's hand
-  check.) A task only if seen in use.
 - **A slow page with a large catalog.** *You notice:* the Catalog page may be slow to open, and
   after each add, remove or Start a New Catalog…, with a large catalog. *Details:*
   `refresh_catalog_page` counts every image per catalog folder (`root_counts`) on the UI thread;

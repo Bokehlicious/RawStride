@@ -426,3 +426,31 @@ again unless seen in use.
 ## All Camera Data (ADR 0023 A2)
 
 - *A file changed by another program while it is shown* (T370, accepted in the chain review 2026-11-29; **Accepted for good, 2026-11-29**, at ADR 0023's end): its All Camera Data rows stay as they were read until the image is shown anew or the folder is reloaded, as the histogram (U7c-Q3). RawStride's own writes are read again at once.
+
+## The catalog and its search (ADR 0030 K6a)
+
+**Accepted for good, 2026-12-10** (owner, at the sort after K6a's hand check): every item below;
+not asked about again unless seen in use.
+
+- **"Missing" for a moment during a move or delete.** *You notice:* during RawStride's own move
+  or delete, a moved file's cell can show "Missing" until the batch takes it out of the tab.
+  (T494.) A task only if seen in use.
+- **Missing marks are not counted until F5.** *You notice:* images just marked "Missing" are not
+  in "… not shown: their file is missing" or in the tab's total until F5. (T494.) A task only if
+  seen in use.
+- **A mark made while the catalog is off is not stored.** *You notice:* the image shows "Missing",
+  but the catalog does not keep it; at the first F5 after the catalog is on, the image is listed,
+  marked and stored again. (T494.) A task only if seen in use.
+- **A mark the catalog could not store.** *You notice:* after a catalog write error in the Tasks
+  list, a marked image is listed again after F5 and is stored only when it is shown again. (T494.)
+  A task only if seen in use.
+- **A new Missing image is counted later.** *You notice:* an image just marked "Missing" in a
+  catalog tab is counted on the page only after the catalog has stored it and Settings is opened
+  again. *Details:* the page reads its counts when Settings opens. (T494; part of K-Q77's hand
+  check.) A task only if seen in use.
+- **A missing image counted as a plain failure.** *You notice:* the summary after Apply to All
+  Marked or a template counts an image whose file is gone as failed, without saying it is
+  missing. (T495.) A task only if seen in use.
+- **Writes already on their way.** *You notice:* a rating or other write sent before the image was
+  marked "Missing" is still tried, and fails with its own text in the status line and the Tasks
+  list. (T495.) A task only if seen in use.
