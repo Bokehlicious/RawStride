@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T503](T503-catalog-section-in-library-style.md) | The library's Catalog section in the library's own row style | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

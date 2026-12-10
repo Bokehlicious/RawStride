@@ -18895,55 +18895,81 @@ fn draw_catalog_rows(
     };
 
     ui.spacing_mut().item_spacing.y = 0.0;
+    let height = ui.spacing().interact_size.y;
+    let triangle_width = ui.spacing().icon_width;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut width = ui.available_width();
+    let rows: Vec<_> = catalog
+        .expansion
+        .visible_rows(rows)
+        .into_iter()
+        .map(|(depth, row)| {
+            let (triangle_x, name_x) = tree_row_layout(depth, TREE_INDENT, triangle_width);
+            let row_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let text_x = icon_and_name_x(name_x, row_rect).1;
+            let galley = ui.painter().layout_no_wrap(
+                row.text.clone(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            );
+            width = tree_row_width(width, text_x + galley.size().x);
+            (row, triangle_x, name_x, galley)
+        })
+        .collect();
+
     let mut has_focus = false;
-    for (depth, row) in catalog.expansion.visible_rows(rows) {
-        ui.push_id(&row.id, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(depth as f32 * TREE_INDENT);
-                let triangle_width = ui.spacing().icon_width;
-                let expanded = catalog.expansion.is_open(&row.id);
-                if row.expandable() {
-                    let (_, rect) = ui.allocate_space(egui::Vec2::splat(triangle_width));
-                    let id = ui.make_persistent_id("triangle");
-                    let triangle = ui.interact(rect, id, egui::Sense::click());
-                    egui::collapsing_header::paint_default_icon(
-                        ui,
-                        if expanded { 1.0 } else { 0.0 },
-                        &triangle,
-                    );
-                    triangle.widget_info(|| {
-                        let state = if expanded {
-                            ColumnState::Open
-                        } else {
-                            ColumnState::Collapsed
-                        };
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            ui.is_enabled(),
-                            library_text(band_symbol(state)),
-                        )
-                    });
-                    has_focus |= library_focus_outline(ui, &triangle, colours, false);
-                    if triangle.clicked() {
-                        actions.push(LibraryAction::ToggleCatalogRow(row.id.clone()));
-                    }
-                } else {
-                    ui.add_space(triangle_width);
-                }
-                let selected = row.selected(catalog.active_kind, catalog.active_folder);
-                let response = ui.selectable_label(selected, &row.text);
-                has_focus |= library_focus_outline(ui, &response, colours, selected);
-                if response.clicked() {
-                    actions.push(match &row.action {
-                        Some(CatalogRowAction::Catalog(kind)) => {
-                            LibraryAction::OpenCatalog(kind.clone())
-                        }
-                        Some(CatalogRowAction::Open(path)) => LibraryAction::Open(path.clone()),
-                        None => LibraryAction::ToggleCatalogRow(row.id.clone()),
-                    });
-                }
-            });
+    for (row, triangle_x, name_x, galley) in rows {
+        let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+        let id = ui.make_persistent_id(("library-catalog", &row.id));
+        let response = ui.interact(rect, id, egui::Sense::click());
+        let selected = row.selected(catalog.active_kind, catalog.active_folder);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &row.text)
         });
+        let triangle = row
+            .expandable()
+            .then(|| tree_triangle(ui, rect, id, triangle_x, triangle_width));
+        let hovered = triangle.as_ref().map_or_else(
+            || response.hovered(),
+            |triangle| response.union(triangle.clone()).hovered(),
+        );
+        paint_folder_row(ui, rect, selected, hovered, colours);
+
+        let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
+        let icon = match &row.id {
+            CatalogRowId::Folder { .. } => Some(LibraryIcon::Folder),
+            CatalogRowId::Disk(_) => Some(LibraryIcon::FixedDrive),
+            _ => None,
+        };
+        if let Some(icon) = icon {
+            let colour = icon_colour(icon, false, selected, colours);
+            ui.painter().extend(icon_shapes(icon, icon_square, colour));
+        }
+        let text_y = rect.center().y - galley.size().y / 2.0;
+        let text_colour = if selected {
+            colours.selection_text
+        } else {
+            colours.text
+        };
+        ui.painter()
+            .galley(egui::pos2(text_x, text_y), galley, text_colour);
+
+        has_focus |= library_focus_outline(ui, &response, colours, selected);
+        if let Some(triangle) = triangle {
+            let expanded = catalog.expansion.is_open(&row.id);
+            paint_tree_triangle(ui, &triangle, expanded, selected, colours);
+            has_focus |= library_focus_outline(ui, &triangle, colours, selected);
+            if triangle.clicked() {
+                actions.push(LibraryAction::ToggleCatalogRow(row.id.clone()));
+            }
+        }
+        if response.clicked() {
+            actions.push(match &row.action {
+                Some(CatalogRowAction::Catalog(kind)) => LibraryAction::OpenCatalog(kind.clone()),
+                Some(CatalogRowAction::Open(path)) => LibraryAction::Open(path.clone()),
+                None => LibraryAction::ToggleCatalogRow(row.id.clone()),
+            });
+        }
     }
     has_focus
 }
@@ -19131,6 +19157,61 @@ fn paint_folder_row(
     }
 }
 
+fn tree_triangle(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    row_id: egui::Id,
+    triangle_x: f32,
+    triangle_width: f32,
+) -> egui::Response {
+    let triangle_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + triangle_x,
+            rect.center().y - triangle_width / 2.0,
+        ),
+        egui::Vec2::splat(triangle_width),
+    );
+    ui.interact(triangle_rect, row_id.with("triangle"), egui::Sense::click())
+}
+
+fn paint_tree_triangle(
+    ui: &mut egui::Ui,
+    triangle: &egui::Response,
+    expanded: bool,
+    selected: bool,
+    colours: &Palette,
+) {
+    let openness = if expanded { 1.0 } else { 0.0 };
+    let original_style = selected.then(|| {
+        let original = ui.style().clone();
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.fg_stroke.color = colours.selection_text;
+        }
+        original
+    });
+    egui::collapsing_header::paint_default_icon(ui, openness, triangle);
+    if let Some(style) = original_style {
+        ui.set_style(style);
+    }
+    triangle.widget_info(|| {
+        let state = if expanded {
+            ColumnState::Open
+        } else {
+            ColumnState::Collapsed
+        };
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            library_text(band_symbol(state)),
+        )
+    });
+}
+
 /// The folder tree's rows (U4-Q2, U17-Q3), each with its folder's or drive's icon before the name
 /// (U19-Q8). A drive without a disk has a dimmed icon and no click action, and a failed expand is
 /// one greyed line without an icon.
@@ -19213,14 +19294,7 @@ fn draw_tree(
             continue;
         }
 
-        let triangle_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                rect.left() + triangle_x,
-                rect.center().y - triangle_width / 2.0,
-            ),
-            egui::Vec2::splat(triangle_width),
-        );
-        let triangle = ui.interact(triangle_rect, id.with("triangle"), egui::Sense::click());
+        let triangle = tree_triangle(ui, rect, id, triangle_x, triangle_width);
         let whole_row = row.union(triangle.clone());
         paint_folder_row(ui, rect, selected, whole_row.hovered(), colours);
         ui.painter()
@@ -19232,35 +19306,7 @@ fn draw_tree(
         };
         ui.painter().galley(name_pos, galley, text_colour);
 
-        let openness = if node.expanded { 1.0 } else { 0.0 };
-        let original_style = selected.then(|| {
-            let original = ui.style().clone();
-            let widgets = &mut ui.visuals_mut().widgets;
-            for state in [
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-            ] {
-                state.fg_stroke.color = colours.selection_text;
-            }
-            original
-        });
-        egui::collapsing_header::paint_default_icon(ui, openness, &triangle);
-        if let Some(style) = original_style {
-            ui.set_style(style);
-        }
-        triangle.widget_info(|| {
-            let state = if node.expanded {
-                ColumnState::Open
-            } else {
-                ColumnState::Collapsed
-            };
-            egui::WidgetInfo::labeled(
-                egui::Role::Button,
-                ui.is_enabled(),
-                library_text(band_symbol(state)),
-            )
-        });
+        paint_tree_triangle(ui, &triangle, node.expanded, selected, colours);
         has_focus |= library_focus_outline(ui, &row, colours, selected);
         has_focus |= library_focus_outline(ui, &triangle, colours, selected);
 
@@ -25218,12 +25264,16 @@ mod tests {
             use crate::{
                 CatalogAnswer, CatalogKind, CatalogLibraryView, CatalogRowId, LibraryAction,
                 TaskAction, catalog_list_editable, draw_library, draw_tasks, folder_key,
+                icon_and_name_x, palette,
             };
+            use rawstride::icons::{LibraryIcon, icon_colour, icon_shapes};
+            use rawstride::library::{Drive, DriveKind, FolderTree, TreeRowKind};
+            use rawstride::library_catalog::catalog_rows;
             use rawstride::{
                 CatalogIndex, CatalogReads, CatalogShell, CatalogState, ColumnState, IndexNotice,
                 IndexRoot, ShellSettings, catalog_error_text, catalog_write_error_text,
             };
-            use rawstride_catalog::{CatalogError, Change};
+            use rawstride_catalog::{CatalogError, Change, LibrarySummary, RootRow};
             use rawstride_metadata::CatalogValues;
             use std::sync::{
                 Arc,
@@ -25452,6 +25502,171 @@ mod tests {
                         modifiers: egui::Modifiers::NONE,
                     },
                 ]
+            }
+
+            fn library_with_catalog_rows(name: &str) -> Window {
+                let mut window = Window::new(name);
+                window.open();
+                let volume_key = "test-offline-volume".to_owned();
+                window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
+                    LibrarySummary {
+                        folders: Vec::new(),
+                        months: vec![(2026, 12)],
+                        undated: false,
+                        missing: 0,
+                        unreadable: 0,
+                    },
+                    vec![RootRow {
+                        volume_key: volume_key.clone(),
+                        label: Some("Archive".into()),
+                        last_letter: Some('Z'),
+                        last_seen: None,
+                        path: "Photos".into(),
+                    }],
+                    &[],
+                    |_| false,
+                )));
+                window
+                    .loupe
+                    .library_catalog
+                    .toggle(CatalogRowId::Disk(volume_key));
+                window
+            }
+
+            fn library_row_text<'a>(
+                shapes: &'a [egui::epaint::ClippedShape],
+                label: &str,
+            ) -> &'a egui::epaint::TextShape {
+                shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("expected library row {label}"))
+            }
+
+            #[test]
+            fn selected_catalog_row_paints_its_full_width_and_selected_text() {
+                let mut window = library_with_catalog_rows("catalog-row-selection");
+                window.click_library_row("All Photos");
+                let shapes = window.library_frame(Vec::new());
+                let colours = palette(window.loupe.settings.shell.theme);
+                let text = library_row_text(&shapes, "All Photos");
+                assert_eq!(text.fallback_color, colours.selection_text);
+                let (fill, clip) = shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(fill)
+                            if fill.fill == colours.selection
+                                && fill.rect.contains_rect(text.visual_bounding_rect()) =>
+                        {
+                            Some((fill.rect, clipped.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .expect("selected row fill");
+                // The scroll area expands its clip slightly beyond the content.
+                assert!(
+                    (fill.left() - clip.left()).abs() <= 5.0,
+                    "{fill:?} vs {clip:?}"
+                );
+                assert!(
+                    (fill.right() - clip.right()).abs() <= 5.0,
+                    "{fill:?} vs {clip:?}"
+                );
+            }
+
+            #[test]
+            fn catalog_row_opens_its_tab_when_clicked_to_the_right_of_its_text() {
+                let mut window = library_with_catalog_rows("catalog-row-click");
+                let shapes = window.library_frame(Vec::new());
+                let text = library_row_text(&shapes, "All Photos").visual_bounding_rect();
+                let pos = egui::pos2(text.right() + 40.0, text.center().y);
+                assert!(!text.contains(pos));
+                for pressed in [true, false] {
+                    window.library_frame(pointer_event(pos, pressed));
+                }
+                let tab = window
+                    .loupe
+                    .tabs
+                    .active()
+                    .unwrap()
+                    .catalog
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(tab.kind, CatalogKind::AllPhotos);
+            }
+
+            #[test]
+            fn catalog_rows_paint_drive_and_folder_icons_and_align_iconless_names() {
+                let mut window = library_with_catalog_rows("catalog-row-icons");
+                let shapes = window.library_frame(Vec::new());
+                let colours = palette(window.loupe.settings.shell.theme);
+                let style = window.ctx.style_of(window.ctx.theme());
+                let height = style.spacing.interact_size.y;
+                let all = library_row_text(&shapes, "All Photos");
+                let disk = library_row_text(&shapes, "Archive (not connected)");
+                let folder = library_row_text(&shapes, "Photos");
+                assert_eq!(all.pos.x, disk.pos.x);
+
+                for (text, icon) in [
+                    (all, None),
+                    (disk, Some(LibraryIcon::FixedDrive)),
+                    (folder, Some(LibraryIcon::Folder)),
+                ] {
+                    let rect = egui::Rect::from_center_size(
+                        egui::pos2(0.0, text.pos.y + text.galley.size().y / 2.0),
+                        egui::vec2(0.0, height),
+                    );
+                    let name_offset = icon_and_name_x(0.0, rect).1;
+                    let square = icon_and_name_x(text.pos.x - name_offset, rect).0;
+                    let expected = icon.map_or_else(Vec::new, |icon| {
+                        icon_shapes(icon, square, icon_colour(icon, false, false, &colours))
+                    });
+                    let painted: Vec<_> = shapes
+                        .iter()
+                        .filter_map(|clipped| {
+                            let bounds = clipped.shape.visual_bounding_rect();
+                            (bounds.is_positive() && square.contains_rect(bounds))
+                                .then_some(clipped.shape.clone())
+                        })
+                        .collect();
+                    assert_eq!(painted, expected, "{}", text.galley.text());
+                }
+            }
+
+            #[test]
+            fn catalog_and_folders_rows_have_the_same_height() {
+                let mut window = library_with_catalog_rows("catalog-row-height");
+                window.loupe.library.tree = FolderTree::from_drives(&[Drive::new(
+                    'F',
+                    DriveKind::Fixed,
+                    Some("Test Drive".into()),
+                )]);
+                let tree_rows = window.loupe.library.tree.visible_rows();
+                let TreeRowKind::Folder(drive) = &tree_rows[0].kind else {
+                    panic!("expected a drive");
+                };
+                let drive_label = drive.text.clone();
+                let shapes = window.library_frame(Vec::new());
+                let colours = palette(window.loupe.settings.shell.theme);
+                let heights = ["All Photos", &drive_label].map(|label| {
+                    let pos = visible_menu_label(&shapes, label).unwrap();
+                    let hovered = window.library_frame(vec![egui::Event::PointerMoved(pos)]);
+                    hovered
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            egui::Shape::Rect(fill)
+                                if fill.fill == colours.hovered && fill.rect.contains(pos) =>
+                            {
+                                Some(fill.rect.height())
+                            }
+                            _ => None,
+                        })
+                        .expect("hovered row fill")
+                });
+                assert_eq!(heights[0], heights[1]);
             }
 
             #[test]

@@ -754,6 +754,11 @@ developers" at the end of this file. Sorted by what the user does.
   open a new tab beside one already open for it, if the disk's name changed in between.
   *Details:* `open_catalog_kind` compares the whole `CatalogKind::Folder`, title included, while
   `CatalogRow::selected` ignores the title. (T500's review.) A task only if seen in use.
+- **Every disk has the fixed drive's icon.** *You notice:* a USB or network disk in the Catalog
+  section shows the same icon as an internal disk, unlike in Folders. *Details:* the catalog does
+  not keep a drive's kind. (T503, owner, 2026-12-10.) A task only if seen in use.
+- **No right-click menu on catalog rows.** *You notice:* a right-click on a row of the Catalog
+  section does nothing; in Folders it offers Add to Favourites. (T503.) A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
