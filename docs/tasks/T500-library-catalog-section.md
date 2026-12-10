@@ -1,4 +1,4 @@
-# T500. The library's Catalog section — Blocked
+# T500. The library's Catalog section — Open
 
 - **Why:** ADR 0030 K6c (K-Q78, K-Q79, K-Q81, K-Q84, K-Q85, K-Q93, K-Q95, §5.7, owner 2026-12-09):
   the catalog must be where the images are browsed every day, not only reached by a search. A
@@ -153,3 +153,4 @@
 | 2026-12-10 | Blocked | Written from ADR 0030 K-Q78–K-Q85, K-Q93, K-Q95; waits for T499, the owner's approval of the text and the edge cases, the cold read and the chain review (T496–T502) |
 | 2026-12-10 | Blocked | Cold read: the summary request gets its own slot in the worker (the one `query` slot stays the tabs'); the worker reads the drives and the catalog folders' states, so no disk is touched on the window's thread; a disk change shows at the next drive read, not at once; a committed shell batch reported by `CatalogShell` (`catalog_shell.rs` added); after Save, once its root write is done; the section's own Refresh and hover text; `library_focus_outline` for the rows; `draw_library` gets the active kind; a folder not found shown on its own row; the existing settings and `band_menu` tests allowed the new key and band; the section is in the grid only and read while the column is hidden |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T499 |
+| 2026-12-10 | Open | T499 is Done |

@@ -89,11 +89,12 @@ use rawstride::{
     preview_only_marked, thumb_button_hover_text,
 };
 use rawstride::{
-    CATALOG_HIT_LIMIT, CatalogAnswer, CatalogQueries, CatalogRequest, CatalogSearch, QueryAnswer,
-    QueryRequest, catalog_files, catalog_missing_hits_text, catalog_search_capped_text,
-    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
-    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
-    catalog_search_updating_text, catalog_searching_text, sort_by,
+    CATALOG_HIT_LIMIT, CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch,
+    QueryAnswer, QueryRequest, catalog_files, catalog_folder_not_connected_text,
+    catalog_missing_hits_text, catalog_search_capped_text, catalog_search_error_text,
+    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
+    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
+    catalog_searching_text, sort_by,
 };
 use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
@@ -4044,6 +4045,7 @@ impl Loupe {
         }
         let search = filter.is_active();
         self.tabs.open_catalog(
+            CatalogKind::Search,
             Filter::default(),
             filter,
             self.settings.shell.sort,
@@ -4055,6 +4057,70 @@ impl Loupe {
         if search {
             self.mark_catalog_query();
         }
+    }
+
+    // T500 calls this from the library's Catalog section.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn open_catalog_kind(&mut self, kind: CatalogKind) {
+        if self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        let existing = self.tabs.tabs().iter().position(|tab| {
+            tab.catalog
+                .as_ref()
+                .is_some_and(|search| search.kind == kind)
+        });
+        if let Some(index) = existing {
+            let switched = index != self.tabs.active_index();
+            if self.tabs.activate(index) {
+                if switched {
+                    self.load_active_tab();
+                }
+                self.refresh_catalog_tab();
+            }
+            return;
+        }
+
+        let mut filter = MetaFilter::default();
+        if let CatalogKind::Month { year, month } = &kind {
+            use rawstride::meta_filter::Condition;
+            use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
+
+            let (year, month) = (i64::from(*year), i64::from(*month));
+            let Some(first) = day_number(year, month, 1) else {
+                return;
+            };
+            let Some(next) = day_number(year + month / 12, month % 12 + 1, 1) else {
+                return;
+            };
+            let condition = Condition::Between(
+                (first * SECONDS_PER_DAY) as f64,
+                (next * SECONDS_PER_DAY - 1) as f64,
+            );
+            let Ok(row) = Row::new(FilterField::CaptureDate, condition) else {
+                return;
+            };
+            filter.set_rows(vec![row]);
+        }
+        if self.in_preview() {
+            self.switch_mode(ViewMode::Grid);
+        }
+        self.tabs.open_catalog(
+            kind,
+            Filter::default(),
+            filter,
+            self.settings.shell.sort,
+            Default::default(),
+            (0, 0),
+        );
+        self.load_active_tab();
+        self.mark_catalog_query();
+    }
+
+    fn refresh_catalog_tab(&mut self) {
+        self.catalog_value_lists.clear();
+        self.mark_catalog_query();
+        self.refilter_active(None);
     }
 
     fn mark_catalog_query(&mut self) {
@@ -4153,14 +4219,14 @@ impl Loupe {
         let dirty = std::mem::take(&mut self.catalog_query_dirty);
         let order = self.settings.shell.sort;
         for id in dirty {
-            let Some((index, tab, number)) =
+            let Some((index, tab, search)) =
                 self.tabs
                     .tabs()
                     .iter()
                     .enumerate()
                     .find_map(|(index, tab)| {
                         let search = tab.catalog.as_ref().filter(|search| search.id == id)?;
-                        Some((index, tab, search.request))
+                        Some((index, tab, search))
                     })
             else {
                 continue;
@@ -4168,7 +4234,11 @@ impl Loupe {
             ctx.request_repaint();
             self.catalog_query_queue
                 .retain(|(request, _)| request.tab != id);
-            if !tab.meta_filter.is_active() && !tab.filter.is_active() {
+            let number = search.request;
+            if search.kind == CatalogKind::Search
+                && !tab.meta_filter.is_active()
+                && !tab.filter.is_active()
+            {
                 self.tabs.set_catalog_files(
                     index,
                     order,
@@ -4190,6 +4260,7 @@ impl Loupe {
             {
                 self.catalog_query_queue.push_back((
                     QueryRequest {
+                        kind: search.kind.clone(),
                         path: path.to_owned(),
                         tab: id,
                         number,
@@ -7533,10 +7604,17 @@ impl Loupe {
         let nothing_shown = if tab.visible.is_empty() {
             if let Some(search) = &tab.catalog {
                 Some(search.error.clone().unwrap_or_else(|| {
-                    if tab.meta_filter.is_active() || tab.filter.is_active() {
-                        catalog_search_no_hits_text().to_owned()
-                    } else {
+                    if let CatalogKind::Folder { name, .. } = &search.kind
+                        && search.folder_disconnected
+                    {
+                        catalog_folder_not_connected_text(name)
+                    } else if search.kind == CatalogKind::Search
+                        && !tab.meta_filter.is_active()
+                        && !tab.filter.is_active()
+                    {
                         catalog_search_hint_text().to_owned()
+                    } else {
+                        catalog_search_no_hits_text().to_owned()
                     }
                 }))
             } else {
@@ -12177,9 +12255,7 @@ impl Loupe {
             Command::ReloadFolder
                 if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) =>
             {
-                self.catalog_value_lists.clear();
-                self.mark_catalog_query();
-                self.refilter_active(None);
+                self.refresh_catalog_tab();
             }
             Command::ReloadFolder => {
                 self.catalog_value_lists.clear();
@@ -25278,12 +25354,13 @@ mod tests {
                         KeyAction, MetaFilter, Row, SEARCH_DELAY, SortKey, ViewMode, WindowBody,
                         delete_button_text, load_key_map,
                     };
-                    use rawstride::meta_filter::Condition;
+                    use rawstride::meta_filter::{Condition, ConditionKind};
                     use rawstride::{
-                        CatalogSearch, CatalogState, CellState, ColumnState, ExternalProgram,
-                        RatingKey, dxo_photolab_profile, stamp_file,
+                        CatalogKind, CatalogSearch, CatalogState, CellState, ColumnState,
+                        ExternalProgram, RatingKey, SortOrder, dxo_photolab_profile, stamp_file,
                     };
-                    use rawstride_catalog::{Change, ImageRecord};
+                    use rawstride_catalog::{Change, ImageRecord, Reader};
+                    use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
                     use rawstride_metadata::ExifTool;
                     use std::path::{Path, PathBuf};
                     use std::time::Instant;
@@ -25582,6 +25659,355 @@ mod tests {
                             assert_eq!(metadata.current_rating(&self.paths[image]).stars, Some(3));
                             assert_eq!(metadata.orientation(&self.paths[image]), Some(6));
                         }
+                    }
+
+                    impl SearchWindow {
+                        fn open_kind(&mut self, kind: CatalogKind) {
+                            self.window.loupe.open_catalog_kind(kind);
+                            self.draw_frame(Vec::new());
+                            self.wait_for_reply();
+                        }
+
+                        fn record(&self, index: usize) -> ImageRecord {
+                            let path = &self.paths[index];
+                            let place = rawstride::catalog_place(path.parent().unwrap()).unwrap();
+                            Reader::open(self.window.loupe.catalog.path().unwrap())
+                                .unwrap()
+                                .image(
+                                    &place.volume_key,
+                                    &place.path,
+                                    path.file_name().unwrap().to_str().unwrap(),
+                                )
+                                .unwrap()
+                                .unwrap()
+                        }
+
+                        fn write_changes(&mut self, changes: Vec<Change>) {
+                            self.window.loupe.catalog.write(changes).unwrap();
+                            self.window.finish();
+                        }
+
+                        fn import_named(&mut self, names: &[&str]) -> Vec<PathBuf> {
+                            let destination = self.window.dir.0.join("Photos");
+                            let images: Vec<_> =
+                                names.iter().map(|name| destination.join(name)).collect();
+                            self.window.import(destination, &images);
+                            self.window.loupe.import_ended();
+                            self.window.finish();
+                            images
+                        }
+
+                        fn sees_text(&mut self, text: &str) -> bool {
+                            super::super::visible_menu_label(&self.draw_frame(Vec::new()), text)
+                                .is_some()
+                        }
+                    }
+
+                    #[test]
+                    fn all_photos_lists_every_connected_image_without_conditions() {
+                        let Some(mut search) = SearchWindow::new("all-photos") else {
+                            return;
+                        };
+                        search.window.loupe.settings.shell.sort = SortOrder {
+                            key: SortKey::Capture,
+                            descending: true,
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert!(!search.tab().meta_filter.is_active());
+                        assert!(!search.tab().filter.is_active());
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        assert_eq!(
+                            search.tab().files,
+                            [0, 2, 1].map(|index| search.paths[index].clone())
+                        );
+                    }
+
+                    #[test]
+                    fn all_photos_caps_the_newest_hits_before_sorting_by_name() {
+                        let Some(mut search) = SearchWindow::new("all-photos-cap") else {
+                            return;
+                        };
+                        let loupe = &mut search.window.loupe;
+                        loupe.catalog_hit_limit = 2;
+                        loupe.settings.shell.sort = SortOrder {
+                            key: SortKey::Capture,
+                            descending: true,
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let [newest, _, second] = search.paths.clone();
+                        assert_eq!(search.tab().files, [newest.clone(), second.clone()]);
+                        let loupe = &mut search.window.loupe;
+                        loupe.set_sort(
+                            &search.window.ctx,
+                            SortOrder {
+                                key: SortKey::Name,
+                                descending: false,
+                            },
+                        );
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [second, newest]);
+                        search.draw_frame(Vec::new());
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .next_status
+                                .line
+                                .contains("Showing 2 of 3 images")
+                        );
+                    }
+
+                    #[test]
+                    fn month_limits_hits_and_opens_filter_with_its_capture_date_row() {
+                        let Some(mut search) = SearchWindow::new("catalog-month") else {
+                            return;
+                        };
+                        let first = day_number(2024, 3, 1).unwrap() * SECONDS_PER_DAY;
+                        let next = day_number(2024, 4, 1).unwrap() * SECONDS_PER_DAY;
+                        search.write_changes(
+                            [first, next, next - 1]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, seconds)| {
+                                    let mut record = search.record(index);
+                                    record.capture_time = Some(seconds);
+                                    Change::Upsert(record)
+                                })
+                                .collect(),
+                        );
+                        search.open_kind(CatalogKind::Month {
+                            year: 2024,
+                            month: 3,
+                        });
+                        assert_eq!(search.tab().files.len(), 2);
+                        assert!(search.tab().files.contains(&search.paths[0]));
+                        assert!(search.tab().files.contains(&search.paths[2]));
+                        search.command(Command::FilterWindow);
+                        let window = search.window.loupe.filter_window.as_ref().unwrap();
+                        let [row] = window.draft.rows() else {
+                            panic!("expected one filter row")
+                        };
+                        assert_eq!(row.field(), FilterField::CaptureDate);
+                        assert_eq!(row.kind(), ConditionKind::Between);
+                        assert_eq!((row.text(), row.text2()), ("2024-03-01", "2024-03-31"));
+                    }
+
+                    #[test]
+                    fn undated_catalog_tab_lists_only_readable_images_without_capture_time() {
+                        let Some(mut search) = SearchWindow::new("catalog-undated") else {
+                            return;
+                        };
+                        let mut undated = search.record(0);
+                        let mut unreadable = search.record(1);
+                        undated.capture_time = None;
+                        unreadable.capture_time = None;
+                        unreadable.unreadable = true;
+                        search.write_changes(vec![
+                            Change::Upsert(undated),
+                            Change::Upsert(unreadable),
+                        ]);
+                        search.open_kind(CatalogKind::Undated);
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert!(search.tab().meta_filter.rows().is_empty());
+                    }
+
+                    #[test]
+                    fn empty_all_photos_shows_no_hits() {
+                        let Some(mut search) = SearchWindow::new("all-photos-empty") else {
+                            return;
+                        };
+                        search.write_changes(
+                            (0..search.paths.len())
+                                .map(|index| {
+                                    let record = search.record(index);
+                                    Change::Remove {
+                                        volume_key: record.volume_key,
+                                        folder: record.folder,
+                                        file_name: record.file_name,
+                                    }
+                                })
+                                .collect(),
+                        );
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert!(search.tab().files.is_empty());
+                        assert!(search.sees_text("No images in the catalog match the search."));
+                        assert!(!search.sees_text(
+                            "Type in the search box, or open Filter…, to search the catalog."
+                        ));
+                    }
+
+                    #[test]
+                    fn catalog_folder_lists_its_own_images_without_subfolders() {
+                        let Some(mut search) = SearchWindow::with_folders("catalog-folder", true)
+                        else {
+                            return;
+                        };
+                        let record = search.record(0);
+                        search.open_kind(CatalogKind::Folder {
+                            volume_key: record.volume_key,
+                            folder: record.folder,
+                            name: "Photos".into(),
+                        });
+                        assert_eq!(search.tab().files.len(), 2);
+                        assert!(search.tab().files.contains(&search.paths[0]));
+                        assert!(search.tab().files.contains(&search.paths[2]));
+                    }
+
+                    #[test]
+                    fn disconnected_catalog_folders_show_the_disk_message_even_without_images() {
+                        let Some(mut search) = SearchWindow::new("catalog-folder-offline") else {
+                            return;
+                        };
+                        let mut offline = search.record(0);
+                        offline.volume_key = "t499-disconnected-test-disk".into();
+                        offline.folder = "photos".into();
+                        let volume_key = offline.volume_key.clone();
+                        search.write_changes(vec![Change::Upsert(offline)]);
+                        for (folder, name, count, text) in [
+                            (
+                                "photos",
+                                "Photos",
+                                1,
+                                "Photos is on a disk that is not connected.",
+                            ),
+                            (
+                                "",
+                                "Archive",
+                                0,
+                                "Archive is on a disk that is not connected.",
+                            ),
+                        ] {
+                            search.open_kind(CatalogKind::Folder {
+                                volume_key: volume_key.clone(),
+                                folder: folder.into(),
+                                name: name.into(),
+                            });
+                            assert!(search.tab().files.is_empty());
+                            assert_eq!(search.search().not_connected, count);
+                            assert!(search.sees_text(text));
+                        }
+                    }
+
+                    #[test]
+                    fn reopening_last_import_refreshes_the_existing_tab() {
+                        let Some(mut search) = SearchWindow::new("catalog-last-import-refresh")
+                        else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::LastImport);
+                        assert!(search.tab().files.is_empty());
+                        let id = search.search().id;
+                        let count = search.window.loupe.tabs.tabs().len();
+                        let images = search.import_named(&["new.jpg"]);
+                        search.open_kind(CatalogKind::LastImport);
+                        assert_eq!(search.search().id, id);
+                        assert_eq!(search.window.loupe.tabs.tabs().len(), count);
+                        assert_eq!(search.tab().files, images);
+                    }
+
+                    #[test]
+                    fn last_import_tab_lists_the_imported_images() {
+                        let Some(mut search) = SearchWindow::new("catalog-last-import") else {
+                            return;
+                        };
+                        let images = search.import_named(&["import-a.jpg", "import-b.jpg"]);
+                        search.open_kind(CatalogKind::LastImport);
+                        assert_eq!(search.tab().files.len(), images.len());
+                        assert!(images.iter().all(|path| search.tab().files.contains(path)));
+                    }
+
+                    #[test]
+                    fn unreadable_catalog_tab_lists_the_unreadable_image() {
+                        let Some(mut search) = SearchWindow::new("catalog-unreadable") else {
+                            return;
+                        };
+                        let mut record = search.record(1);
+                        record.unreadable = true;
+                        search.write_changes(vec![Change::Upsert(record)]);
+                        search.open_kind(CatalogKind::Unreadable);
+                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                    }
+
+                    #[test]
+                    fn missing_catalog_tab_marks_its_cell_and_refuses_a_star_key() {
+                        let Some(mut search) = SearchWindow::new("catalog-missing-kind") else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        let record = search.record(0);
+                        std::fs::remove_file(&path).unwrap();
+                        search.write_changes(vec![Change::SetMissing {
+                            volume_key: record.volume_key,
+                            folder: record.folder,
+                            file_name: record.file_name,
+                            missing: true,
+                        }]);
+                        search.open_kind(CatalogKind::Missing);
+                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        assert!(search.search().missing.contains(&path));
+                        search.wait_for_failed_thumbnail();
+                        assert!(search.draws_missing_cell());
+                        search.press(egui::Key::Num2, egui::Modifiers::NONE);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(
+                            loupe.message.as_deref(),
+                            Some("sample-alder.jpg is marked Missing: its file was not found.")
+                        );
+                        assert!(!loupe.metadata.write_pending(&path));
+                        assert_eq!(loupe.metadata.current_rating(&path).stars, Some(3));
+                        assert_eq!(loupe.catalog_missing_writes, 0);
+                        assert_eq!(search.record(0).stars, Some(3));
+                    }
+
+                    #[test]
+                    fn distinct_months_get_distinct_tabs_and_reopening_keeps_an_edited_filter() {
+                        let Some(mut search) = SearchWindow::new("catalog-reopen-month") else {
+                            return;
+                        };
+                        let march = CatalogKind::Month {
+                            year: 2024,
+                            month: 3,
+                        };
+                        search.open_kind(march.clone());
+                        let first = search.search().id;
+                        let count = search.window.loupe.tabs.tabs().len();
+                        search.window.loupe.set_rows(Vec::new());
+                        search.open_kind(CatalogKind::Month {
+                            year: 2024,
+                            month: 4,
+                        });
+                        assert_ne!(search.search().id, first);
+                        assert_eq!(search.window.loupe.tabs.tabs().len(), count + 1);
+                        search.open_kind(march);
+                        assert_eq!(search.search().id, first);
+                        assert_eq!(search.window.loupe.tabs.tabs().len(), count + 1);
+                        assert!(search.tab().meta_filter.rows().is_empty());
+                        assert_eq!(search.tab().files.len(), 3);
+                    }
+
+                    #[test]
+                    fn searching_all_photos_narrows_hits_and_updates_its_title() {
+                        let Some(mut search) = SearchWindow::new("all-photos-search") else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let id = search.search().id;
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .tabs
+                                .titles()
+                                .contains(&"All Photos: alder".into())
+                        );
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert_eq!(search.search().id, id);
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
                     }
 
                     impl SearchWindow {

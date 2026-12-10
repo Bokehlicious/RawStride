@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use rawstride_metadata::Rating;
 
-use crate::catalog_tab::{CatalogFiles, CatalogSearch, folder_labels};
+use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
 use crate::catalog_text::catalog_tab_title_text;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, TabValues};
@@ -134,7 +134,11 @@ impl Tab {
         catalog.listed = files.listed;
         catalog.found = files.found;
         (catalog.not_connected, catalog.missing_hits) = counts;
+        catalog.folder_disconnected = files.folder_disconnected;
         catalog.missing.clear();
+        if catalog.kind == CatalogKind::Missing {
+            catalog.missing.extend(self.files.iter().cloned());
+        }
         catalog.labels = folder_labels(&self.files);
         self.refilter(
             true,
@@ -267,6 +271,7 @@ impl Tabs {
     /// Opens the query's hits in the active empty tab or in a new tab.
     pub fn open_catalog(
         &mut self,
+        kind: CatalogKind,
         filter: Filter,
         meta_filter: MetaFilter,
         order: SortOrder,
@@ -281,6 +286,7 @@ impl Tabs {
             filter,
             meta_filter,
             catalog: Some(CatalogSearch {
+                kind,
                 id,
                 ..CatalogSearch::default()
             }),
@@ -721,8 +727,8 @@ impl Tabs {
         self.tabs
             .iter()
             .map(|tab| {
-                if tab.catalog.is_some() {
-                    return catalog_tab_title_text(tab.meta_filter.search());
+                if let Some(catalog) = &tab.catalog {
+                    return catalog_tab_title_text(&catalog.kind, tab.meta_filter.search());
                 }
                 tab.folder
                     .as_deref()
@@ -912,6 +918,7 @@ mod tests {
         hits.listed = 1;
         hits.found = 2;
         tabs.open_catalog(
+            CatalogKind::Search,
             Filter::default(),
             MetaFilter::default(),
             order,
@@ -944,7 +951,14 @@ mod tests {
             descending: true,
         };
 
-        tabs.open_catalog(filter, meta.clone(), order, catalog_hits(&paths), (2, 3));
+        tabs.open_catalog(
+            CatalogKind::Search,
+            filter,
+            meta.clone(),
+            order,
+            catalog_hits(&paths),
+            (2, 3),
+        );
         assert_eq!(tabs.tabs().len(), 1);
         assert_eq!(tabs.active_index(), 0);
         let tab = tabs.active_mut().unwrap();
@@ -996,6 +1010,7 @@ mod tests {
         let paths = files("shoot", 1);
         let open = |tabs: &mut Tabs| {
             tabs.open_catalog(
+                CatalogKind::Search,
                 Filter::default(),
                 MetaFilter::default(),
                 order,
@@ -1035,6 +1050,7 @@ mod tests {
             descending: true,
         };
         tabs.open_catalog(
+            CatalogKind::Search,
             Filter::default(),
             MetaFilter::default(),
             order,
@@ -1059,6 +1075,7 @@ mod tests {
         let mut meta = MetaFilter::default();
         meta.set_search("fiskgjuse");
         tabs.open_catalog(
+            CatalogKind::Search,
             Filter::default(),
             meta,
             SortOrder::default(),
@@ -1116,6 +1133,7 @@ mod tests {
         tabs.open_new(parent.clone(), paths.to_vec(), 0);
         for _ in 0..2 {
             tabs.open_catalog(
+                CatalogKind::Search,
                 Filter::default(),
                 MetaFilter::default(),
                 SortOrder::default(),

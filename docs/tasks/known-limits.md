@@ -686,6 +686,12 @@ developers" at the end of this file. Sorted by what the user does.
   inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
   folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
   check.)
+- **A file that came back, in the Missing tab.** *You notice:* a file put back on the disk still
+  shows "Missing" in the Missing tab after F5, although a rating on it is written. *Details:* a
+  write takes it out of the tab's Missing set (T495), but each reload of the Missing tab marks
+  every listed file again until the catalog clears its mark, at the next change check or folder
+  check after that write. (T499, approved with its edge cases 2026-12-10.) A task only if seen in
+  use.
 
 ### Settings ▸ Catalog
 

@@ -7,6 +7,7 @@ use rawstride_catalog::{CatalogError, RootCounts};
 use crate::catalog_index::{IndexNotice, IndexProgress, IndexRoot};
 
 use crate::catalog_shell::CatalogState;
+use crate::catalog_tab::CatalogKind;
 use crate::catalog_volumes::{PlaceRefusal, RootState, folder_on_letter};
 
 #[derive(Clone, Copy, Debug)]
@@ -352,12 +353,51 @@ pub fn catalog_write_error_text(error: &CatalogError) -> String {
     format!("The catalog could not be updated: {detail}.")
 }
 
-pub fn catalog_tab_title_text(search: &str) -> String {
-    if search.split_whitespace().next().is_none() {
-        "Catalog".to_owned()
+pub fn month_name_text(month: u8) -> &'static str {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    MONTHS
+        .get(usize::from(month).wrapping_sub(1))
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn catalog_tab_title_text(kind: &CatalogKind, search: &str) -> String {
+    let search = search.trim();
+    let title = match kind {
+        CatalogKind::Search => "Catalog".to_owned(),
+        CatalogKind::AllPhotos => "All Photos".to_owned(),
+        CatalogKind::Month { year, month } => {
+            let month = month_name_text(*month);
+            format!("{month} {year}")
+        }
+        CatalogKind::Undated => "No Capture Date".to_owned(),
+        CatalogKind::Folder { name, .. } => name.clone(),
+        CatalogKind::LastImport => "Last Import".to_owned(),
+        CatalogKind::Missing => "Missing".to_owned(),
+        CatalogKind::Unreadable => "Could Not Be Read".to_owned(),
+    };
+    if search.is_empty() {
+        title
     } else {
-        format!("Catalog: {}", search.trim())
+        format!("{title}: {search}")
     }
+}
+
+pub fn catalog_folder_not_connected_text(name: &str) -> String {
+    format!("{name} is on a disk that is not connected.")
 }
 
 pub fn catalog_no_folder_text() -> String {
@@ -435,6 +475,54 @@ pub fn catalog_search_failed_text(error: &CatalogError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_tab_titles_include_the_kind_and_optional_search() {
+        for (kind, title) in [
+            (CatalogKind::Search, "Catalog"),
+            (CatalogKind::AllPhotos, "All Photos"),
+            (
+                CatalogKind::Month {
+                    year: 2024,
+                    month: 3,
+                },
+                "March 2024",
+            ),
+            (CatalogKind::Undated, "No Capture Date"),
+            (
+                CatalogKind::Folder {
+                    volume_key: "disk".into(),
+                    folder: String::new(),
+                    name: "Archive Disk".into(),
+                },
+                "Archive Disk",
+            ),
+            (CatalogKind::LastImport, "Last Import"),
+            (CatalogKind::Missing, "Missing"),
+            (CatalogKind::Unreadable, "Could Not Be Read"),
+        ] {
+            assert_eq!(catalog_tab_title_text(&kind, ""), title);
+            assert_eq!(catalog_tab_title_text(&kind, "  "), title);
+            assert_eq!(
+                catalog_tab_title_text(&kind, "  osprey  "),
+                format!("{title}: osprey")
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_month_names_cover_the_first_and_last_month() {
+        assert_eq!(month_name_text(1), "January");
+        assert_eq!(month_name_text(12), "December");
+    }
+
+    #[test]
+    fn catalog_folder_not_connected_text_names_the_folder() {
+        assert_eq!(
+            catalog_folder_not_connected_text("Photos"),
+            "Photos is on a disk that is not connected."
+        );
+    }
 
     #[test]
     fn missing_text_names_the_image_in_the_preview() {

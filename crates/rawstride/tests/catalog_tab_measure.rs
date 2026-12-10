@@ -11,7 +11,7 @@ use std::{
 };
 
 use rawstride::meta_filter::{Condition, Field, Filter as MetaFilter, Row};
-use rawstride::{Filter, SortKey, SortOrder, Tabs, catalog_files};
+use rawstride::{CatalogKind, Filter, SortKey, SortOrder, Tabs, catalog_files};
 use rawstride_catalog::{Change, ImageRecord, Query, Reader, SortBy, Writer};
 
 // From here to `write_made_up_catalog` the made-up images are a copy of
@@ -389,6 +389,7 @@ fn run(
     let start = Instant::now();
     let mut tabs = Tabs::default();
     tabs.open_catalog(
+        CatalogKind::Search,
         Filter::default(),
         meta_filter.clone(),
         SortOrder {

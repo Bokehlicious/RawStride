@@ -106,21 +106,23 @@ pub use catalog_shell::{
     local_date_text,
 };
 pub use catalog_tab::{
-    CatalogFileMetadata, CatalogFiles, CatalogSearch, catalog_files, folder_labels, sort_by,
+    CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, catalog_files, folder_labels,
+    sort_by,
 };
 pub use catalog_text::{
     CatalogText, catalog_conflict_text, catalog_counts_text, catalog_disk_gone_text,
-    catalog_disk_text, catalog_error_text, catalog_file_text, catalog_folder_text,
-    catalog_index_notice_text, catalog_inside_text, catalog_listing_failed_text,
-    catalog_missing_hits_text, catalog_no_folder_text, catalog_opening_text,
-    catalog_place_refusal_text, catalog_progress_text, catalog_reads_failed_text,
-    catalog_replace_text, catalog_root_not_found_text, catalog_search_capped_text,
-    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
-    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
-    catalog_search_updating_text, catalog_searching_text, catalog_start_new_result_text,
-    catalog_state_text, catalog_status_text, catalog_tab_title_text, catalog_text,
-    catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
-    missing_cell_text, missing_image_text, missing_refused_text, missing_skipped_text,
+    catalog_disk_text, catalog_error_text, catalog_file_text, catalog_folder_not_connected_text,
+    catalog_folder_text, catalog_index_notice_text, catalog_inside_text,
+    catalog_listing_failed_text, catalog_missing_hits_text, catalog_no_folder_text,
+    catalog_opening_text, catalog_place_refusal_text, catalog_progress_text,
+    catalog_reads_failed_text, catalog_replace_text, catalog_root_not_found_text,
+    catalog_search_capped_text, catalog_search_error_text, catalog_search_failed_text,
+    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
+    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text,
+    catalog_start_new_result_text, catalog_state_text, catalog_status_text, catalog_tab_title_text,
+    catalog_text, catalog_unreadable_folders_text, catalog_unreadable_text,
+    catalog_write_error_text, missing_cell_text, missing_image_text, missing_refused_text,
+    missing_skipped_text, month_name_text,
 };
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,

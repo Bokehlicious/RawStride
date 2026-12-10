@@ -505,3 +505,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T496](T496-catalog-schema-4-last-import.md) | Catalog: schema 4 with Last Import, and removing Missing images (ADR 0030 K6c) |
 | [T497](T497-catalog-scopes-and-library-summary.md) | Catalog: a query's scope, the newest 10,000, and the library's summary (ADR 0030 K6c) |
 | [T498](T498-catalog-last-import-from-the-import.md) | Catalog: an import's files become the catalog's Last Import (ADR 0030 K6c) |
+| [T499](T499-catalog-tab-kinds.md) | Catalog: tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read (ADR 0030 K6c) |

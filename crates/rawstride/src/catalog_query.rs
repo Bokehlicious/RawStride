@@ -8,9 +8,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use rawstride_catalog::{CatalogError, Query, Reader, SortBy};
+use rawstride_catalog::{CatalogError, Query, Reader, Scope, SortBy};
 
-use crate::catalog_tab::{CatalogFiles, catalog_files};
+use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files};
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
@@ -21,6 +21,7 @@ pub const CATALOG_HIT_LIMIT: usize = 10_000;
 
 #[derive(Debug)]
 pub struct QueryRequest {
+    pub kind: CatalogKind,
     pub path: PathBuf,
     pub tab: u64,
     pub number: u64,
@@ -55,8 +56,9 @@ pub fn run_query(
         })
         .collect();
     let connected = letters.keys().cloned().collect::<Vec<_>>();
+    let scope = request.kind.scope();
     let hits = reader.query(&Query {
-        scope: rawstride_catalog::Scope::Search,
+        scope,
         filter: &request.meta_filter,
         rating: &request.filter,
         sort: request.sort,
@@ -66,6 +68,8 @@ pub fn run_query(
     })?;
     let total = hits.total;
     let mut files = catalog_files(hits.hits, &letters);
+    files.folder_disconnected =
+        matches!(scope, Scope::Folder { volume_key, .. } if !letters.contains_key(volume_key));
     files.listed = files.paths.len() as u64;
     files.found = total - files.not_connected;
     let not_connected = hits.not_connected + files.not_connected;
@@ -320,6 +324,7 @@ mod tests {
 
     fn request(path: PathBuf, tab: u64, number: u64) -> QueryRequest {
         QueryRequest {
+            kind: CatalogKind::Search,
             path,
             tab,
             number,

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rawstride_catalog::{Hit, SortBy};
+use rawstride_catalog::{Hit, Scope, SortBy};
 use rawstride_metadata::Rating;
 
 use crate::catalog_volumes::folder_on_letter;
@@ -9,9 +9,45 @@ use crate::library::list_names;
 use crate::meta_filter::ImageValues;
 use crate::sort::SortKey;
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum CatalogKind {
+    #[default]
+    Search,
+    AllPhotos,
+    Month {
+        year: i32,
+        month: u8,
+    },
+    Undated,
+    Folder {
+        volume_key: String,
+        folder: String,
+        name: String,
+    },
+    LastImport,
+    Missing,
+    Unreadable,
+}
+
+impl CatalogKind {
+    pub fn scope(&self) -> Scope<'_> {
+        match self {
+            Self::Search | Self::AllPhotos | Self::Month { .. } => Scope::Search,
+            Self::Undated => Scope::Undated,
+            Self::Folder {
+                volume_key, folder, ..
+            } => Scope::Folder { volume_key, folder },
+            Self::LastImport => Scope::LastImport,
+            Self::Missing => Scope::Missing,
+            Self::Unreadable => Scope::Unreadable,
+        }
+    }
+}
+
 /// State kept with an open catalog tab.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogSearch {
+    pub kind: CatalogKind,
     pub id: u64,
     pub request: u64,
     pub answered: u64,
@@ -21,6 +57,7 @@ pub struct CatalogSearch {
     pub found: u64,
     pub not_connected: u64,
     pub missing_hits: u64,
+    pub folder_disconnected: bool,
     /// Missing images noticed while showing this tab's current query answer.
     pub missing: HashSet<PathBuf>,
     pub labels: HashMap<PathBuf, String>,
@@ -57,6 +94,8 @@ pub struct CatalogFiles {
     pub found: u64,
     /// Hits whose disk lost its drive letter after the query.
     pub not_connected: u64,
+    /// The folder's volume was disconnected, independently of its hit count.
+    pub folder_disconnected: bool,
 }
 
 pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> CatalogFiles {
@@ -113,6 +152,38 @@ pub fn sort_by(key: SortKey) -> SortBy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_kinds_give_their_query_scopes() {
+        for (kind, scope) in [
+            (CatalogKind::Search, Scope::Search),
+            (CatalogKind::AllPhotos, Scope::Search),
+            (
+                CatalogKind::Month {
+                    year: 2024,
+                    month: 3,
+                },
+                Scope::Search,
+            ),
+            (CatalogKind::Undated, Scope::Undated),
+            (
+                CatalogKind::Folder {
+                    volume_key: "disk".into(),
+                    folder: "photos".into(),
+                    name: "Photos".into(),
+                },
+                Scope::Folder {
+                    volume_key: "disk",
+                    folder: "photos",
+                },
+            ),
+            (CatalogKind::LastImport, Scope::LastImport),
+            (CatalogKind::Missing, Scope::Missing),
+            (CatalogKind::Unreadable, Scope::Unreadable),
+        ] {
+            assert_eq!(kind.scope(), scope);
+        }
+    }
 
     #[cfg(windows)]
     #[test]
