@@ -123,7 +123,7 @@ pub use catalog_text::{
     catalog_start_new_result_text, catalog_state_text, catalog_status_text, catalog_tab_title_text,
     catalog_text, catalog_unreadable_folders_text, catalog_unreadable_text,
     catalog_write_error_text, missing_cell_text, missing_image_text, missing_refused_text,
-    missing_skipped_text, month_name_text,
+    missing_skipped_text, month_name_text, remove_missing_question_text, removed_from_catalog_text,
 };
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,
@@ -259,11 +259,11 @@ pub use shell::{
     SettingsPage, StartWindow, SubmenuKind, TEMPLATE_COLUMN_MIN_WIDTH, TEMPLATE_WINDOW_MIN,
     TEXT_CONTRAST, THEMES, Theme, UNKNOWN_COMMIT, VERSION, Where, apply_text_sizes,
     band_title_font, clamp_column_width, column_width_range, companion_suffixes_field,
-    contrast_ratio, font_definitions, image_area, image_context_entries, key_action_width,
-    label_column_width, menu_items, menu_key, metadata_window_size, non_text_pairs, palette,
-    rect_on_a_screen, restore_marks_defaults, restore_preview_defaults, settings_card,
-    settings_menu_width, settings_window_size, start_window, take_key_press, template_window_size,
-    text_pairs, visuals,
+    contrast_ratio, font_definitions, image_area, image_context_entries,
+    image_context_entries_for_tab, key_action_width, label_column_width, menu_items, menu_key,
+    metadata_window_size, non_text_pairs, palette, rect_on_a_screen, restore_marks_defaults,
+    restore_preview_defaults, settings_card, settings_menu_width, settings_window_size,
+    start_window, take_key_press, template_window_size, text_pairs, visuals,
 };
 pub use shell_text::{
     AboutText, KeyPageGroup, SettingsText, ShellText, UpdateText, about_text, command_text,

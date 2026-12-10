@@ -77,7 +77,8 @@ use rawstride::{
     catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
     folder_on_letter, is_listed, lies_under, local_date_text, local_offset_seconds,
     missing_cell_text, missing_change, missing_image_text, missing_refused_text,
-    missing_skipped_text, plan_own_writes, root_state, volume_matches,
+    missing_skipped_text, plan_own_writes, remove_missing_question_text, removed_from_catalog_text,
+    root_state, volume_matches,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -103,7 +104,7 @@ use rawstride::{
     SettingsText, ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme,
     Where, WindowRect, apply_profile_texts, apply_text_sizes, band_title_font, clamp_column_width,
     column_width_range, command_text, exiftool_message, external_program_limit_text, fallback_text,
-    font_definitions, image_area, image_context_entries, key_action_width, key_text,
+    font_definitions, image_area, image_context_entries_for_tab, key_action_width, key_text,
     label_column_width, mark_colour_name, menu_text, no_images_text, open_error_text, palette,
     path_resolution_error_text, pattern_error_text, prune_error_text, recovery_text,
     rect_on_a_screen, settings_save_error_text, settings_text, shell_text, start_window,
@@ -2097,6 +2098,12 @@ enum ValueLists<'a> {
     Catalog(&'a HashMap<FilterField, CatalogValueList>),
 }
 
+struct RemoveMissingQuestion {
+    tab: u64,
+    changes: Vec<CatalogChange>,
+    focus_cancel: bool,
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
@@ -2120,6 +2127,11 @@ struct Loupe {
     catalog_index_write_error: Option<CatalogError>,
     catalog_places: Option<CatalogPlaces>,
     catalog_root_write_pending: Option<u64>,
+    remove_missing_question: Option<RemoveMissingQuestion>,
+    /// The batch number and the Missing tab that submitted it.
+    remove_missing_pending: Option<(u64, u64)>,
+    /// Shown after catalog queries have been dispatched, including when the catalog was turned off.
+    remove_missing_result: Option<usize>,
     #[cfg(test)]
     catalog_place_builds: usize,
     #[cfg(test)]
@@ -4030,6 +4042,25 @@ impl Loupe {
                 self.catalog_root_write_pending = None;
                 self.catalog_places = None;
             }
+            if let Some((pending, tab)) = self.remove_missing_pending
+                && pending == number
+            {
+                self.remove_missing_pending = None;
+                if let Ok(report) = &result {
+                    if let Some((_, search)) = self
+                        .tabs
+                        .catalog_tabs_mut()
+                        .find(|(_, search)| search.id == tab)
+                    {
+                        Self::queue_catalog_query(
+                            search,
+                            &mut self.catalog_query_deferred,
+                            &mut self.catalog_query_dirty,
+                        );
+                    }
+                    self.remove_missing_result = Some(report.removed);
+                }
+            }
             refresh |= result.is_ok();
         }
         if refresh {
@@ -4050,6 +4081,62 @@ impl Loupe {
             if self.settings_window.is_some() {
                 self.load_catalog_draft(self.settings.catalog);
                 self.refresh_catalog_page();
+            }
+        }
+    }
+
+    fn ask_to_remove_missing(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let Some(search) = &tab.catalog else { return };
+        let indexes = if tab.mode == ViewMode::Grid {
+            let marked = tab.selection.marked_in(&tab.visible);
+            if marked.is_empty() {
+                tab.visible.clone()
+            } else {
+                marked
+            }
+        } else {
+            tab.selection.targets(&tab.visible, tab.current, tab.mode)
+        };
+        let changes: Vec<_> = indexes
+            .into_iter()
+            .filter_map(|index| search.known.get(tab.files.get(index)?))
+            .map(|known| CatalogChange::RemoveMissing {
+                volume_key: known.volume_key.clone(),
+                folder: known.folder.clone(),
+                file_name: known.file_name.clone(),
+            })
+            .collect();
+        if !changes.is_empty() {
+            self.remove_missing_question = Some(RemoveMissingQuestion {
+                tab: search.id,
+                changes,
+                focus_cancel: true,
+            });
+        }
+    }
+
+    fn confirm_remove_missing(&mut self) {
+        let Some(question) = self.remove_missing_question.take() else {
+            return;
+        };
+        if self.catalog.state() != &CatalogState::Open
+            || !self
+                .tabs
+                .active()
+                .and_then(|tab| tab.catalog.as_ref())
+                .is_some_and(|search| search.id == question.tab)
+        {
+            self.catalog_unavailable_message();
+            return;
+        }
+        match self.catalog.write(question.changes) {
+            Ok(number) => self.remove_missing_pending = Some((number, question.tab)),
+            Err(error) => {
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
             }
         }
     }
@@ -4343,6 +4430,10 @@ impl Loupe {
                     self.apply_catalog_answer(answer, order);
                 }
             }
+        }
+        if let Some(count) = self.remove_missing_result.take() {
+            self.message = Some(removed_from_catalog_text(count));
+            ctx.request_repaint();
         }
     }
 
@@ -9267,7 +9358,9 @@ impl Loupe {
     /// dialog, the question of "Open in {name}" above 100 images (T202), or the confirmation of a
     /// delete (T189), the last two also while they wait for another dialog to close.
     fn dialog_open(&self) -> bool {
-        self.other_dialog_open() || matches!(self.delete, DeleteStep::Confirming(_))
+        self.other_dialog_open()
+            || matches!(self.delete, DeleteStep::Confirming(_))
+            || self.remove_missing_question.is_some()
     }
 
     /// Whether a dialog other than the confirmation of a delete is open: the metadata window, the
@@ -11622,6 +11715,38 @@ impl Loupe {
         Ok((prepared, partners))
     }
 
+    fn draw_remove_missing_question(&mut self, ctx: &egui::Context) {
+        if self.other_dialog_open() || self.delete_window_shown() {
+            return;
+        }
+        let Some(question) = &mut self.remove_missing_question else {
+            return;
+        };
+        let modal =
+            egui::Modal::new(egui::Id::unique("remove-missing-confirmation")).show(ctx, |ui| {
+                ui.set_max_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+                ui.label(remove_missing_question_text(question.changes.len()));
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.horizontal(|ui| {
+                    let remove = ui.button(catalog_text(CatalogText::Remove));
+                    let cancel = ui.button(catalog_text(CatalogText::Cancel));
+                    if std::mem::take(&mut question.focus_cancel) {
+                        cancel.request_focus();
+                    }
+                    (remove.clicked(), cancel.clicked())
+                })
+                .inner
+            });
+        let (remove, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            self.remove_missing_question = None;
+            ctx.request_repaint();
+        } else if remove {
+            self.confirm_remove_missing();
+            ctx.request_repaint();
+        }
+    }
+
     /// The confirmation of a delete (T189 point 4), an `egui::Modal` drawn while the step is
     /// `Confirming` and no other dialog is open, and dropped when the active tab is no longer of
     /// the delete's folder: the question, the refused images and the image files that go along,
@@ -12162,6 +12287,17 @@ impl Loupe {
         }
         match command {
             Command::SearchCatalog => self.catalog.state() == &CatalogState::Open,
+            Command::RemoveFromCatalog => {
+                self.catalog.state() == &CatalogState::Open
+                    && self.remove_missing_pending.is_none()
+                    && tab.is_some_and(|tab| {
+                        !tab.visible.is_empty()
+                            && tab
+                                .catalog
+                                .as_ref()
+                                .is_some_and(|search| search.kind == CatalogKind::Missing)
+                    })
+            }
             Command::UpdateCatalog | Command::ReadCatalogAgain => {
                 self.catalog.state() == &CatalogState::Open && !self.catalog_index.counting()
             }
@@ -12291,6 +12427,7 @@ impl Loupe {
                 }
             }
             Command::SearchCatalog => self.open_catalog_search(ctx),
+            Command::RemoveFromCatalog => self.ask_to_remove_missing(),
             Command::ReloadFolder
                 if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) =>
             {
@@ -12879,8 +13016,10 @@ impl Loupe {
     /// also has a View submenu for its commands (ADR 0027 §4.6). Clicked commands go into the
     /// frame's `commands` and the popup closes.
     fn image_context_menu(&self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
-        let in_catalog = self.tabs.active().is_some_and(|tab| tab.catalog.is_some());
-        for entry in image_context_entries(self.in_preview(), in_catalog) {
+        let catalog = self.tabs.active().and_then(|tab| tab.catalog.as_ref());
+        let in_missing = catalog.is_some_and(|search| search.kind == CatalogKind::Missing);
+        for entry in image_context_entries_for_tab(self.in_preview(), catalog.is_some(), in_missing)
+        {
             self.menu_entry(ui, entry, commands);
         }
     }
@@ -13690,6 +13829,7 @@ impl Loupe {
             && !matches!(self.delete, DeleteStep::Confirming(_))
             && !matches!(self.open, OpenStep::Confirming(_))
             && self.capture_summary.is_none()
+            && self.remove_missing_question.is_none()
         {
             if self.in_preview() {
                 self.switch_mode(ViewMode::Grid);
@@ -13806,6 +13946,10 @@ impl Loupe {
                 if key == egui::Key::Escape || (key == egui::Key::Enter && !delete_focused) {
                     self.delete_idle();
                 }
+                continue;
+            }
+            if self.remove_missing_question.is_some() && !self.other_dialog_open() {
+                // The modal handles Escape and focused buttons.
                 continue;
             }
             // The question of "Open in {name}" above 100 images takes every key while it is shown
@@ -19853,6 +19997,7 @@ impl eframe::App for Loupe {
         self.draw_filter_window(&ctx);
         self.draw_capture_window(&ctx);
         self.draw_delete_window(&ctx);
+        self.draw_remove_missing_question(&ctx);
         self.draw_open_window(&ctx);
         self.draw_capture_summary(&ctx);
         if !commands.is_empty() {
@@ -20464,6 +20609,9 @@ fn prepare_loupe(
             catalog_index_write_error: None,
             catalog_places: None,
             catalog_root_write_pending: None,
+            remove_missing_question: None,
+            remove_missing_pending: None,
+            remove_missing_result: None,
             #[cfg(test)]
             catalog_place_builds: 0,
             #[cfg(test)]
@@ -26011,6 +26159,7 @@ mod tests {
                                     loupe.draw_metadata_window(ctx);
                                     loupe.draw_capture_window(ctx);
                                     loupe.draw_delete_window(ctx);
+                                    loupe.draw_remove_missing_question(ctx);
                                 },
                             );
                             for command in commands {
@@ -26416,6 +26565,354 @@ mod tests {
                         assert_eq!(loupe.metadata.current_rating(&path).stars, Some(3));
                         assert_eq!(loupe.catalog_missing_writes, 0);
                         assert_eq!(search.record(0).stars, Some(3));
+                    }
+
+                    fn two_missing(name: &str) -> Option<SearchWindow> {
+                        let mut search = SearchWindow::new(name)?;
+                        let changes = (0..2)
+                            .map(|index| missing_mark(&search, index, true))
+                            .collect();
+                        // Keep one file that has come back since it was marked Missing.
+                        std::fs::remove_file(&search.paths[0]).unwrap();
+                        search.write_changes(changes);
+                        search.open_kind(CatalogKind::Missing);
+                        assert_eq!(search.tab().files.len(), 2);
+                        Some(search)
+                    }
+
+                    fn missing_mark(search: &SearchWindow, index: usize, missing: bool) -> Change {
+                        let record = search.record(index);
+                        Change::SetMissing {
+                            volume_key: record.volume_key,
+                            folder: record.folder,
+                            file_name: record.file_name,
+                            missing,
+                        }
+                    }
+
+                    fn ask_remove(search: &mut SearchWindow, count: usize) {
+                        search.command(Command::RemoveFromCatalog);
+                        assert!(search.window.loupe.dialog_open());
+                        assert_remove_question(search, count);
+                    }
+
+                    fn assert_remove_question(search: &mut SearchWindow, count: usize) {
+                        let text = rawstride::remove_missing_question_text(count);
+                        // The modal measures its size before it first paints.
+                        assert!((0..4).any(|_| search.sees_text(&text)), "{text}");
+                    }
+
+                    fn finish_remove(search: &mut SearchWindow, message: &str) {
+                        search.window.finish();
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.window.loupe.message.as_deref(), Some(message));
+                    }
+
+                    #[test]
+                    fn removing_all_shown_missing_images_updates_the_tab_and_library_and_keeps_files()
+                     {
+                        let Some(mut search) = two_missing("remove-all-missing") else {
+                            return;
+                        };
+                        search.window.wait_for_library_row("Missing (2)");
+                        let folder = search.paths[1].parent().unwrap().to_path_buf();
+                        let listing = || {
+                            let mut entries: Vec<_> = std::fs::read_dir(&folder)
+                                .unwrap()
+                                .map(|entry| {
+                                    let entry = entry.unwrap();
+                                    let bytes = entry
+                                        .file_type()
+                                        .unwrap()
+                                        .is_file()
+                                        .then(|| std::fs::read(entry.path()).unwrap());
+                                    (entry.file_name(), bytes)
+                                })
+                                .collect();
+                            entries.sort();
+                            entries
+                        };
+                        let before = listing();
+                        ask_remove(&mut search, 2);
+                        search.click_label("Remove");
+                        assert!(
+                            !search
+                                .window
+                                .loupe
+                                .command_enabled(Command::RemoveFromCatalog)
+                        );
+                        finish_remove(&mut search, "2 images removed from the catalog.");
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        assert!(
+                            !search
+                                .window
+                                .loupe
+                                .command_enabled(Command::RemoveFromCatalog)
+                        );
+                        search.window.wait_for_library_row("Missing (0)");
+                        assert_eq!(listing(), before);
+                    }
+
+                    #[test]
+                    fn missing_removal_targets_the_grid_mark_or_the_preview_image() {
+                        for (name, preview) in [("remove-marked", false), ("remove-preview", true)]
+                        {
+                            let Some(mut search) = two_missing(name) else {
+                                return;
+                            };
+                            let loupe = &mut search.window.loupe;
+                            let tab = loupe.tabs.active_mut().unwrap();
+                            let current = tab.current;
+                            let path = tab.files[current].clone();
+                            let other = tab
+                                .visible
+                                .iter()
+                                .copied()
+                                .find(|&index| index != current)
+                                .unwrap();
+                            let kept = tab.files[other].clone();
+                            if preview {
+                                tab.selection.all(&tab.visible);
+                                loupe.switch_mode(ViewMode::Loupe);
+                            } else {
+                                tab.selection.ctrl_click(current, other);
+                                tab.selection.ctrl_click(current, other);
+                            }
+                            ask_remove(&mut search, 1);
+                            search.click_label("Remove");
+                            finish_remove(&mut search, "1 image removed from the catalog.");
+                            search.wait_for_reply();
+                            assert_eq!(search.tab().files, [kept]);
+                            assert!(!search.tab().files.contains(&path));
+                        }
+                    }
+
+                    #[test]
+                    fn missing_removal_only_targets_images_shown_by_the_search() {
+                        let Some(mut search) = two_missing("remove-filtered-missing") else {
+                            return;
+                        };
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        ask_remove(&mut search, 1);
+                        search.click_label("Remove");
+                        finish_remove(&mut search, "1 image removed from the catalog.");
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        search.window.wait_for_library_row("Missing (1)");
+                        assert_eq!(search.record(1).file_name, "sample-birch.jpg");
+                    }
+
+                    #[test]
+                    fn cancelling_missing_removal_by_button_or_escape_keeps_the_images() {
+                        let Some(mut search) = two_missing("cancel-remove-missing") else {
+                            return;
+                        };
+                        for escape in [false, true] {
+                            ask_remove(&mut search, 2);
+                            if escape {
+                                search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                            } else {
+                                search.click_label("Cancel");
+                            }
+                            assert!(!search.window.loupe.dialog_open());
+                            assert!(search.window.loupe.remove_missing_pending.is_none());
+                        }
+                        search.open_kind(CatalogKind::Missing);
+                        assert_eq!(search.tab().files.len(), 2);
+                    }
+
+                    #[test]
+                    fn missing_removal_requires_a_missing_tab_and_an_open_catalog_at_both_steps() {
+                        let Some(mut search) = two_missing("remove-missing-off") else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert!(
+                            !search
+                                .window
+                                .loupe
+                                .command_enabled(Command::RemoveFromCatalog)
+                        );
+                        let folder = search.paths[0].parent().unwrap().to_path_buf();
+                        search.window.loupe.open(&folder, true);
+                        assert!(search.tab().catalog.is_none());
+                        assert!(
+                            !search
+                                .window
+                                .loupe
+                                .command_enabled(Command::RemoveFromCatalog)
+                        );
+                        search.open_kind(CatalogKind::Missing);
+                        ask_remove(&mut search, 2);
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        assert!(
+                            !search
+                                .window
+                                .loupe
+                                .command_enabled(Command::RemoveFromCatalog)
+                        );
+                        search.click_label("Remove");
+                        let loupe = &search.window.loupe;
+                        assert!(loupe.remove_missing_pending.is_none());
+                        assert_eq!(
+                            loupe.message.as_deref(),
+                            Some(rawstride::catalog_search_off_text())
+                        );
+                        assert_eq!(search.record(0).file_name, "sample-alder.jpg");
+                        assert_eq!(search.record(1).file_name, "sample-birch.jpg");
+                    }
+
+                    #[test]
+                    fn missing_removal_keeps_its_snapshot_across_a_reload_and_skips_a_cleared_mark()
+                    {
+                        let Some(mut search) = two_missing("remove-missing-cleared") else {
+                            return;
+                        };
+                        ask_remove(&mut search, 2);
+                        search.write_changes(vec![missing_mark(&search, 0, false)]);
+                        search.open_kind(CatalogKind::Missing);
+                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        assert_remove_question(&mut search, 2);
+                        search.click_label("Remove");
+                        finish_remove(&mut search, "1 image removed from the catalog.");
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        assert_eq!(search.record(0).file_name, "sample-alder.jpg");
+                    }
+
+                    #[test]
+                    fn missing_removal_reports_zero_when_all_marks_were_cleared() {
+                        let Some(mut search) = two_missing("remove-all-marks-cleared") else {
+                            return;
+                        };
+                        ask_remove(&mut search, 2);
+                        search.write_changes(
+                            (0..2)
+                                .map(|index| missing_mark(&search, index, false))
+                                .collect(),
+                        );
+                        search.open_kind(CatalogKind::Missing);
+                        assert!(search.tab().files.is_empty());
+                        assert_remove_question(&mut search, 2);
+                        search.click_label("Remove");
+                        finish_remove(&mut search, "No images were removed from the catalog.");
+                        search.wait_for_reply();
+                        assert!(search.tab().files.is_empty());
+                        assert_eq!(search.record(0).file_name, "sample-alder.jpg");
+                        assert_eq!(search.record(1).file_name, "sample-birch.jpg");
+                    }
+
+                    #[test]
+                    fn committing_missing_removal_only_reloads_the_origin_tab_if_it_still_exists() {
+                        for (name, close) in
+                            [("remove-inactive-tab", false), ("remove-closed-tab", true)]
+                        {
+                            let Some(mut search) = two_missing(name) else {
+                                return;
+                            };
+                            search.open_kind(CatalogKind::AllPhotos);
+                            search.open_kind(CatalogKind::Missing);
+                            let missing_id = search.search().id;
+                            ask_remove(&mut search, 2);
+                            search.click_label("Remove");
+                            if close {
+                                search.command(Command::CloseTab);
+                            }
+                            let loupe = &mut search.window.loupe;
+                            let all_photos = loupe
+                                .tabs
+                                .tabs()
+                                .iter()
+                                .position(|tab| {
+                                    tab.catalog
+                                        .as_ref()
+                                        .is_some_and(|search| search.kind == CatalogKind::AllPhotos)
+                                })
+                                .unwrap();
+                            loupe.tabs.activate(all_photos);
+                            loupe.load_active_tab();
+                            let request = search.search().request;
+                            finish_remove(&mut search, "2 images removed from the catalog.");
+                            if close {
+                                search.assert_no_query();
+                            } else {
+                                search.wait_for_reply();
+                                let missing = search
+                                    .window
+                                    .loupe
+                                    .tabs
+                                    .tabs()
+                                    .iter()
+                                    .find(|tab| {
+                                        tab.catalog
+                                            .as_ref()
+                                            .is_some_and(|search| search.id == missing_id)
+                                    })
+                                    .unwrap();
+                                assert!(missing.files.is_empty());
+                            }
+                            assert_eq!(search.search().kind, CatalogKind::AllPhotos);
+                            assert_eq!(search.search().request, request);
+                        }
+                    }
+
+                    #[test]
+                    fn missing_removal_reports_a_commit_drained_when_the_catalog_turns_off() {
+                        let Some(mut search) = two_missing("remove-missing-drained") else {
+                            return;
+                        };
+                        ask_remove(&mut search, 2);
+                        search.click_label("Remove");
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        let request = search.search().request;
+                        finish_remove(&mut search, "2 images removed from the catalog.");
+                        assert_eq!(search.search().request, request + 1);
+                        assert!(search.window.loupe.remove_missing_pending.is_none());
+                    }
+
+                    #[test]
+                    fn a_failed_missing_removal_keeps_the_images_and_reenables_the_command() {
+                        let Some(mut search) = two_missing("remove-missing-failed") else {
+                            return;
+                        };
+                        // Put a rejected change after a valid one to exercise transaction rollback.
+                        let loupe = &mut search.window.loupe;
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        let path = &tab.files[*tab.visible.last().unwrap()];
+                        tab.catalog
+                            .as_mut()
+                            .unwrap()
+                            .known
+                            .get_mut(path)
+                            .unwrap()
+                            .volume_key
+                            .clear();
+                        let request = search.search().request;
+                        ask_remove(&mut search, 2);
+                        search.click_label("Remove");
+                        let loupe = &mut search.window.loupe;
+                        assert!(!loupe.command_enabled(Command::RemoveFromCatalog));
+                        until(|| {
+                            loupe.poll_catalog();
+                            loupe.remove_missing_pending.is_none()
+                        });
+                        assert!(loupe.command_enabled(Command::RemoveFromCatalog));
+                        let error =
+                            rawstride_catalog::CatalogError::InvalidRecord("volume_key".into());
+                        assert!(
+                            loupe
+                                .tasks
+                                .errors()
+                                .any(|entry| entry.text
+                                    == rawstride::catalog_write_error_text(&error))
+                        );
+                        assert_eq!(search.search().request, request);
+                        search.open_kind(CatalogKind::Missing);
+                        assert_eq!(search.tab().files.len(), 2);
                     }
 
                     #[test]

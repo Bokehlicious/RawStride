@@ -507,3 +507,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T498](T498-catalog-last-import-from-the-import.md) | Catalog: an import's files become the catalog's Last Import (ADR 0030 K6c) |
 | [T499](T499-catalog-tab-kinds.md) | Catalog: tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read (ADR 0030 K6c) |
 | [T500](T500-library-catalog-section.md) | Catalog: the library's Catalog section (ADR 0030 K6c) |
+| [T501](T501-remove-missing-from-catalog.md) | Catalog: Remove from Catalog… in the Missing tab (ADR 0030 K6c) |

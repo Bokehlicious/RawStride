@@ -916,6 +916,7 @@ pub enum Command {
     OpenFolder,
     /// Opens the current catalog image's folder with the image selected (ADR 0030 K-Q64).
     GoToFolder,
+    RemoveFromCatalog,
     /// The active tab's folder listed again and every image's rating and metadata read again
     /// (File ▸ Reload Folder, F5 elsewhere than over the left column; ADR 0026 §3.1, F-Q1, T241).
     ReloadFolder,
@@ -1451,6 +1452,8 @@ pub const MENUS: &[Menu] = &[
             MenuEntry::Separator,
             item(Command::UpdateCatalog, None),
             item(Command::ReadCatalogAgain, None),
+            MenuEntry::Separator,
+            item(Command::RemoveFromCatalog, None),
         ],
     },
     Menu {
@@ -1524,6 +1527,14 @@ pub const PREVIEW_VIEW_MENU: &[MenuEntry] = &[
 
 /// The right-click menu entries for the contact sheet or the preview (ADR 0019 E-Q17).
 pub fn image_context_entries(in_preview: bool, in_catalog: bool) -> Vec<MenuEntry> {
+    image_context_entries_for_tab(in_preview, in_catalog, false)
+}
+
+pub fn image_context_entries_for_tab(
+    in_preview: bool,
+    in_catalog: bool,
+    in_missing: bool,
+) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     for &entry in IMAGE_CONTEXT_MENU {
         if entry == MenuEntry::PreviewView {
@@ -1536,6 +1547,9 @@ pub fn image_context_entries(in_preview: bool, in_catalog: bool) -> Vec<MenuEntr
                 entries.push(item(Command::GoToFolder, None));
             }
         }
+    }
+    if in_missing {
+        entries.push(item(Command::RemoveFromCatalog, None));
     }
     entries
 }
@@ -1599,7 +1613,7 @@ mod tests {
     #[test]
     fn the_default_map_gives_every_menu_item_its_old_key() {
         let map = KeyMap::default();
-        let context_items = image_context_entries(true, true)
+        let context_items = image_context_entries_for_tab(true, true, true)
             .into_iter()
             .flat_map(|entry| match entry {
                 MenuEntry::Item(item) => vec![item],
@@ -2219,6 +2233,8 @@ mod tests {
                 MenuEntry::Separator,
                 item(Command::UpdateCatalog, None),
                 item(Command::ReadCatalogAgain, None),
+                MenuEntry::Separator,
+                item(Command::RemoveFromCatalog, None),
             ]
         );
         let items = menu_items();
@@ -2759,6 +2775,20 @@ mod tests {
                 .unwrap();
             catalog.remove(index);
             assert_eq!(catalog, folder);
+        }
+    }
+
+    #[test]
+    fn only_missing_image_menus_end_with_remove_from_catalog() {
+        for in_preview in [false, true] {
+            let mut expected = image_context_entries(in_preview, true);
+            let remove = item(Command::RemoveFromCatalog, None);
+            assert!(!expected.contains(&remove));
+            expected.push(remove);
+            assert_eq!(
+                image_context_entries_for_tab(in_preview, true, true),
+                expected
+            );
         }
     }
 

@@ -315,6 +315,8 @@ Every other property already uses IPTC's English name in both languages.
 | – | Catalog (Settings page) | the Settings page where the catalog is turned on or off and its folders are chosen. Save applies the changes (ADR 0030 §5.2, T458). |
 | – | Catalog (Library section) | the section above Folders, with All Photos and its dates, Last Import, Missing, Could Not Be Read and the catalog folders grouped by disk (ADR 0030 K-Q78, T500). |
 | – | Missing ({count}) | the Library row that shows the number of images marked Missing and opens the Missing tab (ADR 0030 K-Q78, T500). |
+| – | Remove from Catalog… | the Catalog menu and Missing tab image menu command that asks to remove the listed target images from the catalog (ADR 0030 K-Q71 and K-Q83, T501). |
+| – | Remove | the button that confirms removal from the catalog in the Missing tab (ADR 0030 K-Q71 and K-Q83, T501). |
 | – | Could Not Be Read ({count}) | the Library row that shows the number of images the catalog could not read and opens the Could Not Be Read tab (ADR 0030 K-Q78, T500). |
 | – | Use the Catalog | the check box that turns the catalog on or off at Save. Restore Defaults unticks it and keeps the folder list (T458). |
 | – | Catalog Folders | the heading above the chosen folders on the page Catalog (T458). |

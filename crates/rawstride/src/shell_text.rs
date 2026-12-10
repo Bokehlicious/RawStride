@@ -795,6 +795,7 @@ pub fn command_text(command: Command) -> String {
     match command {
         Command::OpenFolder => "Open Folder…".to_owned(),
         Command::GoToFolder => "Go to Folder".to_owned(),
+        Command::RemoveFromCatalog => "Remove from Catalog…".to_owned(),
         Command::ReloadFolder => "Reload Folder".to_owned(),
         Command::Import => "Import…".to_owned(),
         Command::MetadataTemplate => "Metadata Template…".to_owned(),
@@ -1150,6 +1151,7 @@ mod tests {
                 "Search the Catalog",
                 "Update Catalog",
                 "Read Every Image Again…",
+                "Remove from Catalog…",
                 "Check for Updates…",
                 "About RawStride…",
                 "Fit",
@@ -1247,6 +1249,7 @@ mod tests {
             None,
             // Catalog (T464)
             Some("Ctrl+Shift+K"),
+            None,
             None,
             None,
             // Check for Updates… (T432)

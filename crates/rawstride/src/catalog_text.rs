@@ -456,6 +456,21 @@ pub fn catalog_missing_hits_text(count: u64) -> String {
     }
 }
 
+pub fn remove_missing_question_text(count: usize) -> String {
+    let images = if count == 1 { "image" } else { "images" };
+    format!(
+        "Remove {count} missing {images} from the catalog? Nothing on the disk changes. This cannot be undone."
+    )
+}
+
+pub fn removed_from_catalog_text(count: usize) -> String {
+    match count {
+        0 => "No images were removed from the catalog.".to_owned(),
+        1 => "1 image removed from the catalog.".to_owned(),
+        _ => format!("{count} images removed from the catalog."),
+    }
+}
+
 pub fn catalog_search_updating_text() -> &'static str {
     "The catalog is being updated; the search may not find every image."
 }
@@ -910,5 +925,33 @@ mod tests {
         assert!(catalog_start_new_result_text(Err(&error)).contains(
             "The old catalog file could not be renamed: SQLite reported an error: Disk I/O error."
         ));
+    }
+
+    #[test]
+    fn remove_missing_question_names_the_count() {
+        assert_eq!(
+            remove_missing_question_text(1),
+            "Remove 1 missing image from the catalog? Nothing on the disk changes. This cannot be undone."
+        );
+        assert_eq!(
+            remove_missing_question_text(3),
+            "Remove 3 missing images from the catalog? Nothing on the disk changes. This cannot be undone."
+        );
+    }
+
+    #[test]
+    fn remove_missing_result_names_the_committed_count() {
+        assert_eq!(
+            removed_from_catalog_text(0),
+            "No images were removed from the catalog."
+        );
+        assert_eq!(
+            removed_from_catalog_text(1),
+            "1 image removed from the catalog."
+        );
+        assert_eq!(
+            removed_from_catalog_text(3),
+            "3 images removed from the catalog."
+        );
     }
 }

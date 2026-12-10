@@ -87,8 +87,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T501](T501-remove-missing-from-catalog.md) | Remove from Catalog… in the Missing tab | Open | Opus |
-| [T502](T502-missing-in-inspector-and-failed-moves.md) | Missing in the inspector and the metadata window, and after a failed move or delete | Blocked: waits for T501 | Opus |
+| [T502](T502-missing-in-inspector-and-failed-moves.md) | Missing in the inspector and the metadata window, and after a failed move or delete | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

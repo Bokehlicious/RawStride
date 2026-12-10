@@ -45,6 +45,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A Catalog section first in the library, when the catalog is on: All Photos by year and month,
   No Capture Date, Last Import, Missing and Could Not Be Read with their counts, and the catalog
   folders under each disk, also for a disk that is not connected. A click opens the matching tab.
+- Catalog ▸ Remove from Catalog… (also in the right-click menu of the Missing tab) removes missing
+  images from the catalog after a question naming the count: the marked ones, or every image the
+  Missing tab shows. Nothing on the disk changes.
 
 ### Changed
 

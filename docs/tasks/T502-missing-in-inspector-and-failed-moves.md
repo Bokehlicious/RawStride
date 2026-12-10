@@ -1,4 +1,4 @@
-# T502. Missing in the inspector and the metadata window, and after a failed move or delete — Blocked
+# T502. Missing in the inspector and the metadata window, and after a failed move or delete — Open
 
 - **Why:** two known limits of T494 and T495 that the owner gave K6c at the sort after K6a
   (2026-12-10, `plans/adr-0018-0025-steps.md`, "Taken up when a step is written"): the metadata
@@ -82,3 +82,4 @@
 | 2026-12-10 | Blocked | Written from the step plan's K6c leftovers (owner, at the sort after K6a, 2026-12-10); waits for T501, the owner's approval of the text and the edge cases, the cold read and the chain review (T496–T502) |
 | 2026-12-10 | Blocked | Cold read: the inspector's two callers and its subject matched with `matching_file`; the error colour named (`error_fg_color`); the metadata window's two places named, with a check that only reads; the move and delete answers' places named (`follow_moves`, `follow_deletes`); a file already gone at Delete is refused at the prepare (`DeleteRefusal::Missing`), so `delete_prepared` marks it too; `mark_missing` already skips pending, unlisted and marked paths; moves are to Picked and Rejected, so the tests use P; the compare's held side named |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T501 |
+| 2026-12-10 | Open | T501 is Done |
