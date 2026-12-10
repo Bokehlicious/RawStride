@@ -734,6 +734,23 @@ developers" at the end of this file. Sorted by what the user does.
   catalog page shows an older-schema error until the upgrade is done. (T486.) A task only if seen
   in use.
 
+### The library's Catalog section
+
+- **Subfolders sorted with capitals first.** *You notice:* under a catalog folder, "Banana" comes
+  before "apple". *Details:* `library_catalog.rs`'s `FolderChildren` sorts by byte order.
+  (T500's review, 2026-12-10.) A task only if seen in use.
+- **A disk without a name shows its letter twice.** *You notice:* the disk row reads, for example,
+  "D: (on D:)". *Details:* `catalog_library_disk_name` falls back to the letter, and
+  `catalog_disk_text` adds it again. (T500's review.) A point for K6c's hand check.
+- **An old disk name after F5.** *You notice:* after Refresh or F5, the row of a disk that is not
+  connected can keep its old name or letter until the next refresh. *Details:* the summary request
+  is sent at once, and the worker can read `roots()` before `see_volumes`' batch has committed;
+  a `SeeVolume` batch asks for no new summary (K-Q84). (T500's review.) A task only if seen in use.
+- **A second tab for a folder on a disk not connected.** *You notice:* clicking such a folder can
+  open a new tab beside one already open for it, if the disk's name changed in between.
+  *Details:* `open_catalog_kind` compares the whole `CatalogKind::Folder`, title included, while
+  `CatalogRow::selected` ignores the title. (T500's review.) A task only if seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which
@@ -903,3 +920,10 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
   cancelled before reaching it keeps its number in `Queue::imports` until the index stops or the
   folder is forgotten. A later import of the same file has a higher number, which wins, and the
   writer refuses an older one. Not changed.
+- *`CatalogShell::poll` drops the numbered batch reports* (T500's review): it returns only the
+  errors of `poll_with_reports`, which also takes the batches drained by `turn_off`. Only tests
+  call it today; a shell caller of `poll` would leave `catalog_root_write_pending` set and skip the
+  library refresh. Use `poll_with_reports` in the shell.
+- *A doc comment one field off* (T500's review): in `settings.rs`, `ShellSettings`'s comment
+  "The library's sections Folders, Favourites and Recent" now stands above `library_catalog`.
+  Fixed with the next task that touches the field.

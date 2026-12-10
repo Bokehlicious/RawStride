@@ -1,0 +1,506 @@
+//! Rows and actions for the catalog section of the library.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rawstride_catalog::{LibrarySummary, RootRow};
+
+use crate::catalog_tab::CatalogKind;
+use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, root_state};
+use crate::library::{Drive, folder_key};
+use crate::library_text::{
+    CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CatalogRowId {
+    AllPhotos,
+    Year(i32),
+    Month(i32, u8),
+    Undated,
+    LastImport,
+    Missing,
+    Unreadable,
+    Disk(String),
+    Folder { volume_key: String, path: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CatalogRowAction {
+    Catalog(CatalogKind),
+    Open(PathBuf),
+}
+
+#[derive(Debug)]
+pub struct CatalogRow {
+    pub id: CatalogRowId,
+    pub text: String,
+    pub action: Option<CatalogRowAction>,
+    children: Vec<CatalogRow>,
+}
+
+impl CatalogRow {
+    fn new(id: CatalogRowId, text: String, kind: Option<CatalogKind>) -> Self {
+        Self {
+            id,
+            text,
+            action: kind.map(CatalogRowAction::Catalog),
+            children: Vec::new(),
+        }
+    }
+
+    pub fn expandable(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    pub fn selected(&self, kind: Option<&CatalogKind>, active_folder: Option<&str>) -> bool {
+        match (&self.id, kind) {
+            (
+                CatalogRowId::Folder { volume_key, path },
+                Some(CatalogKind::Folder {
+                    volume_key: active_volume,
+                    folder,
+                    ..
+                }),
+            ) => volume_key == active_volume && path == folder,
+            _ => match &self.action {
+                Some(CatalogRowAction::Catalog(row_kind)) => kind == Some(row_kind),
+                Some(CatalogRowAction::Open(path)) => {
+                    active_folder.is_some_and(|active| active == folder_key(path))
+                }
+                None => false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct LibraryCatalog {
+    open: HashSet<CatalogRowId>,
+}
+
+impl LibraryCatalog {
+    pub fn is_open(&self, id: &CatalogRowId) -> bool {
+        self.open.contains(id)
+    }
+
+    pub fn toggle(&mut self, id: CatalogRowId) {
+        if !self.open.remove(&id) {
+            self.open.insert(id);
+        }
+    }
+
+    pub fn visible_rows<'a>(&self, rows: &'a [CatalogRow]) -> Vec<(usize, &'a CatalogRow)> {
+        let mut visible = Vec::new();
+        self.collect_visible(rows, 0, &mut visible);
+        visible
+    }
+
+    fn collect_visible<'a>(
+        &self,
+        rows: &'a [CatalogRow],
+        depth: usize,
+        visible: &mut Vec<(usize, &'a CatalogRow)>,
+    ) {
+        for row in rows {
+            visible.push((depth, row));
+            if self.is_open(&row.id) {
+                self.collect_visible(&row.children, depth + 1, visible);
+            }
+        }
+    }
+}
+
+pub fn catalog_rows(
+    summary: LibrarySummary,
+    roots: Vec<RootRow>,
+    drives: &[Drive],
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<CatalogRow> {
+    use CatalogKind as Kind;
+    use CatalogRowId as Id;
+    use CatalogRowText as Text;
+
+    let mut all = CatalogRow::new(
+        Id::AllPhotos,
+        catalog_row_text(Text::AllPhotos),
+        Some(Kind::AllPhotos),
+    );
+    let mut years = BTreeMap::<i32, BTreeSet<u8>>::new();
+    for (year, month) in summary.months {
+        years.entry(year).or_default().insert(month);
+    }
+    for (year, months) in years.into_iter().rev() {
+        let mut row = CatalogRow::new(Id::Year(year), catalog_row_text(Text::Year(year)), None);
+        row.children = months
+            .into_iter()
+            .rev()
+            .map(|month| {
+                CatalogRow::new(
+                    Id::Month(year, month),
+                    catalog_row_text(Text::Month(month)),
+                    Some(Kind::Month { year, month }),
+                )
+            })
+            .collect();
+        all.children.push(row);
+    }
+    if summary.undated {
+        all.children.push(CatalogRow::new(
+            Id::Undated,
+            catalog_row_text(Text::Undated),
+            Some(Kind::Undated),
+        ));
+    }
+    let mut rows = vec![
+        all,
+        CatalogRow::new(
+            Id::LastImport,
+            catalog_row_text(Text::LastImport),
+            Some(Kind::LastImport),
+        ),
+        CatalogRow::new(
+            Id::Missing,
+            catalog_row_text(Text::Missing(summary.missing)),
+            Some(Kind::Missing),
+        ),
+        CatalogRow::new(
+            Id::Unreadable,
+            catalog_row_text(Text::Unreadable(summary.unreadable)),
+            Some(Kind::Unreadable),
+        ),
+    ];
+
+    let mut disks = HashMap::<String, usize>::new();
+    let mut folders = HashMap::<String, Vec<String>>::new();
+    for (volume, path) in summary.folders {
+        folders.entry(volume).or_default().push(path);
+    }
+    for root in roots {
+        let disk_index = *disks.entry(root.volume_key.clone()).or_insert_with(|| {
+            let disk_state = root_state(&root.volume_key, "", drives, |_| true);
+            let name = disk_name(&root, &disk_state, drives);
+            let index = rows.len();
+            rows.push(CatalogRow::new(
+                Id::Disk(root.volume_key.clone()),
+                catalog_row_text(Text::Disk(&name, &disk_state)),
+                None,
+            ));
+            index
+        });
+        if let Some(disk) = rows.get_mut(disk_index) {
+            let state = root_state(&root.volume_key, &root.path, drives, &exists);
+            let name = disk_name(&root, &state, drives);
+            let mut children = FolderChildren::default();
+            for path in folders.get(&root.volume_key).into_iter().flatten() {
+                if path != &root.path
+                    && lies_under(path, &root.path)
+                    && let Some(relative) = path.strip_prefix(&root.path)
+                {
+                    let mut children = &mut children;
+                    for part in relative.trim_start_matches('\\').split('\\') {
+                        children = children.0.entry(part).or_default();
+                    }
+                }
+            }
+            let children = children.into_rows(&root.volume_key, &root.path, &state);
+            let mut row = folder_row(&root.volume_key, root.path, &state, &name, true);
+            row.children = children;
+            disk.children.push(row);
+        }
+    }
+    rows
+}
+
+fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> String {
+    let letter = match state {
+        RootState::Connected(letter) | RootState::NotFound(letter) => Some(*letter),
+        RootState::NotConnected | RootState::Conflict(_) => None,
+    };
+    let label = letter
+        .and_then(|letter| drives.iter().find(|drive| drive.letter == letter))
+        .and_then(|drive| drive.label.as_deref())
+        .or(root.label.as_deref());
+    catalog_library_disk_name(label, letter.or(root.last_letter), &root.volume_key)
+}
+
+#[derive(Default)]
+struct FolderChildren<'a>(BTreeMap<&'a str, FolderChildren<'a>>);
+
+impl FolderChildren<'_> {
+    fn into_rows(self, volume_key: &str, parent: &str, state: &RootState) -> Vec<CatalogRow> {
+        self.0
+            .into_iter()
+            .map(|(name, children)| {
+                let path = if parent.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{parent}\\{name}")
+                };
+                let children = children.into_rows(volume_key, &path, state);
+                let mut row = folder_row(volume_key, path, state, name, false);
+                row.children = children;
+                row
+            })
+            .collect()
+    }
+}
+
+fn folder_row(
+    volume_key: &str,
+    path: String,
+    state: &RootState,
+    disk_name: &str,
+    is_root: bool,
+) -> CatalogRow {
+    let text = catalog_folder_row_text(
+        &path,
+        disk_name,
+        is_root && matches!(state, RootState::NotFound(_)),
+    );
+    let action = match state {
+        RootState::Connected(letter) | RootState::NotFound(letter) => {
+            CatalogRowAction::Open(folder_on_letter(*letter, &path))
+        }
+        RootState::NotConnected | RootState::Conflict(_) => {
+            CatalogRowAction::Catalog(CatalogKind::Folder {
+                volume_key: volume_key.to_owned(),
+                folder: path.clone(),
+                name: text.clone(),
+            })
+        }
+    };
+    CatalogRow {
+        id: CatalogRowId::Folder {
+            volume_key: volume_key.to_owned(),
+            path,
+        },
+        text,
+        action: Some(action),
+        children: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::DriveKind;
+
+    fn root(volume_key: &str, label: Option<&str>, letter: char, path: &str) -> RootRow {
+        RootRow {
+            volume_key: volume_key.into(),
+            label: label.map(str::to_owned),
+            last_letter: Some(letter),
+            last_seen: None,
+            path: path.into(),
+        }
+    }
+
+    fn drive(volume_key: &str, letter: char) -> Drive {
+        Drive {
+            volume_key: Some(volume_key.into()),
+            ..Drive::new(letter, DriveKind::Fixed, None)
+        }
+    }
+
+    fn folder_id(volume_key: &str, path: &str) -> CatalogRowId {
+        CatalogRowId::Folder {
+            volume_key: volume_key.into(),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn rows_follow_catalog_order_and_keep_expansion_across_answers() {
+        let summary = LibrarySummary {
+            folders: [
+                ("local", r"Photos\Empty parent\Summer"),
+                ("local", "Photos unrelated"),
+                ("local", "Work"),
+                ("remote", "Old"),
+            ]
+            .map(|(volume, path)| (volume.into(), path.into()))
+            .into(),
+            months: vec![(2024, 12), (2025, 1), (2025, 12)],
+            undated: true,
+            missing: 1,
+            unreadable: 0,
+        };
+        let roots = vec![
+            root("local", Some("Library"), 'C', "Photos"),
+            root("local", Some("Library"), 'C', "Work"),
+            root("remote", Some("Archive"), 'Z', ""),
+        ];
+        let drives = [drive("local", 'E')];
+        let rows = catalog_rows(summary.clone(), roots.clone(), &drives, |_| true);
+        let mut expansion = LibraryCatalog::default();
+        let visible = |expansion: &LibraryCatalog, rows: &[CatalogRow]| {
+            expansion
+                .visible_rows(rows)
+                .into_iter()
+                .map(|(depth, row)| (depth, row.text.clone(), row.action.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible(&expansion, &rows),
+            [
+                (
+                    0,
+                    "All Photos".into(),
+                    Some(CatalogRowAction::Catalog(CatalogKind::AllPhotos))
+                ),
+                (
+                    0,
+                    "Last Import".into(),
+                    Some(CatalogRowAction::Catalog(CatalogKind::LastImport))
+                ),
+                (
+                    0,
+                    "Missing (1)".into(),
+                    Some(CatalogRowAction::Catalog(CatalogKind::Missing))
+                ),
+                (
+                    0,
+                    "Could Not Be Read (0)".into(),
+                    Some(CatalogRowAction::Catalog(CatalogKind::Unreadable))
+                ),
+                (0, "Library (on E:)".into(), None),
+                (0, "Archive (not connected)".into(), None),
+            ]
+        );
+        for id in [
+            CatalogRowId::AllPhotos,
+            CatalogRowId::Year(2025),
+            CatalogRowId::Year(2024),
+            CatalogRowId::Disk("local".into()),
+            CatalogRowId::Disk("remote".into()),
+            folder_id("local", "Photos"),
+            folder_id("local", r"Photos\Empty parent"),
+            folder_id("remote", ""),
+        ] {
+            expansion.toggle(id);
+        }
+        let catalog = |kind| Some(CatalogRowAction::Catalog(kind));
+        let open = |path| Some(CatalogRowAction::Open(folder_on_letter('E', path)));
+        let archived = |path: &str, name: &str| {
+            catalog(CatalogKind::Folder {
+                volume_key: "remote".into(),
+                folder: path.into(),
+                name: name.into(),
+            })
+        };
+        let expanded = visible(&expansion, &rows);
+        assert_eq!(
+            expanded,
+            [
+                (0, "All Photos".into(), catalog(CatalogKind::AllPhotos)),
+                (1, "2025".into(), None),
+                (
+                    2,
+                    "December".into(),
+                    catalog(CatalogKind::Month {
+                        year: 2025,
+                        month: 12
+                    })
+                ),
+                (
+                    2,
+                    "January".into(),
+                    catalog(CatalogKind::Month {
+                        year: 2025,
+                        month: 1
+                    })
+                ),
+                (1, "2024".into(), None),
+                (
+                    2,
+                    "December".into(),
+                    catalog(CatalogKind::Month {
+                        year: 2024,
+                        month: 12
+                    })
+                ),
+                (1, "No Capture Date".into(), catalog(CatalogKind::Undated)),
+                (0, "Last Import".into(), catalog(CatalogKind::LastImport)),
+                (0, "Missing (1)".into(), catalog(CatalogKind::Missing)),
+                (
+                    0,
+                    "Could Not Be Read (0)".into(),
+                    catalog(CatalogKind::Unreadable)
+                ),
+                (0, "Library (on E:)".into(), None),
+                (1, "Photos".into(), open("Photos")),
+                (2, "Empty parent".into(), open(r"Photos\Empty parent")),
+                (3, "Summer".into(), open(r"Photos\Empty parent\Summer")),
+                (1, "Work".into(), open("Work")),
+                (0, "Archive (not connected)".into(), None),
+                (1, "Archive".into(), archived("", "Archive")),
+                (2, "Old".into(), archived("Old", "Old")),
+            ]
+        );
+        let newer = catalog_rows(
+            LibrarySummary {
+                undated: false,
+                ..summary
+            },
+            roots,
+            &drives,
+            |_| true,
+        );
+        assert_eq!(
+            visible(&expansion, &newer),
+            expanded
+                .into_iter()
+                .filter(|(_, _, action)| *action != catalog(CatalogKind::Undated))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn folder_actions_and_names_follow_all_four_root_states() {
+        let summary = LibrarySummary {
+            folders: vec![("disk".into(), r"Photos\Day".into())],
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        };
+        let root = root("disk", None, 'D', "Photos");
+        for (drives, exists, disk_text, root_text) in [
+            (vec![drive("disk", 'D')], true, "D: (on D:)", "Photos"),
+            (
+                vec![drive("disk", 'D')],
+                false,
+                "D: (on D:)",
+                "Photos (not found)",
+            ),
+            (vec![], false, "D: (not connected)", "Photos"),
+            (
+                vec![drive("disk", 'D'), drive("disk", 'F')],
+                false,
+                "D: (two disks have this disk's number: D:, F:)",
+                "Photos",
+            ),
+        ] {
+            let rows = catalog_rows(summary.clone(), vec![root.clone()], &drives, |_| exists);
+            let disk = &rows[4];
+            assert_eq!(disk.text, disk_text);
+            let root = &disk.children[0];
+            assert_eq!(root.text, root_text);
+            let child = &root.children[0];
+            assert_eq!(child.text, "Day");
+            for (row, path, title) in [(root, "Photos", "Photos"), (child, r"Photos\Day", "Day")] {
+                let expected = if drives.len() == 1 {
+                    CatalogRowAction::Open(folder_on_letter('D', path))
+                } else {
+                    CatalogRowAction::Catalog(CatalogKind::Folder {
+                        volume_key: "disk".into(),
+                        folder: path.into(),
+                        name: title.into(),
+                    })
+                };
+                assert_eq!(row.action, Some(expected));
+            }
+        }
+    }
+}

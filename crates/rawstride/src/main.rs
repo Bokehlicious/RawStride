@@ -36,6 +36,7 @@ use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{
     Drive, FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
 };
+use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog};
 use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
@@ -2102,6 +2103,9 @@ struct Loupe {
     catalog: CatalogShell,
     catalog_hit_limit: usize,
     catalog_queries: Result<CatalogQueries, CatalogError>,
+    library_catalog: LibraryCatalog,
+    library_catalog_number: u64,
+    library_catalog_rows: Option<Result<Vec<CatalogRow>, CatalogError>>,
     catalog_query_dirty: HashSet<u64>,
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
     catalog_query_running: Option<(u64, u64, SortOrder)>,
@@ -2115,7 +2119,7 @@ struct Loupe {
     catalog_search_error: Option<String>,
     catalog_index_write_error: Option<CatalogError>,
     catalog_places: Option<CatalogPlaces>,
-    catalog_root_write_pending: bool,
+    catalog_root_write_pending: Option<u64>,
     #[cfg(test)]
     catalog_place_builds: usize,
     #[cfg(test)]
@@ -2703,6 +2707,7 @@ impl Loupe {
             self.catalog_places = None;
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog.see_volumes(&self.settings_catalog_drives);
+                self.request_library_catalog();
             }
             self.refresh_catalog_page();
             self.key_wait = None;
@@ -3674,8 +3679,8 @@ impl Loupe {
             let result = if changes.is_empty() {
                 Ok(())
             } else {
-                self.catalog.write(changes).inspect(|()| {
-                    self.catalog_root_write_pending = true;
+                self.catalog.write(changes).map(|number| {
+                    self.catalog_root_write_pending = Some(number);
                 })
             };
             if let Err(error) = result {
@@ -3995,6 +4000,9 @@ impl Loupe {
             self.add_catalog_write_error(error, true);
             return;
         }
+        if matches!(notice, IndexNotice::Finished) {
+            self.request_library_catalog();
+        }
         let now = ClockTime::now();
         for text in catalog_index_notice_text(notice).into_iter().rev() {
             self.tasks.add_error(&text, now);
@@ -4015,8 +4023,19 @@ impl Loupe {
     }
 
     fn poll_catalog(&mut self) {
-        let errors = self.catalog.poll();
-        self.poll_catalog_after_writes(errors);
+        let writes = self.catalog.poll_with_reports();
+        let mut refresh = false;
+        for (number, result) in writes.batches {
+            if self.catalog_root_write_pending == Some(number) {
+                self.catalog_root_write_pending = None;
+                self.catalog_places = None;
+            }
+            refresh |= result.is_ok();
+        }
+        if refresh {
+            self.request_library_catalog();
+        }
+        self.poll_catalog_after_writes(writes.errors);
         if self.catalog.poll_opening() {
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog_opened();
@@ -4059,8 +4078,6 @@ impl Loupe {
         }
     }
 
-    // T500 calls this from the library's Catalog section.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn open_catalog_kind(&mut self, kind: CatalogKind) {
         if self.catalog.state() != &CatalogState::Open {
             return;
@@ -4147,12 +4164,31 @@ impl Loupe {
 
     fn catalog_opened(&mut self) {
         self.clear_catalog_unavailable_message();
+        self.library_catalog_rows = None;
+        self.request_library_catalog();
         for (_, search) in self.tabs.catalog_tabs_mut() {
             Self::queue_catalog_query(
                 search,
                 &mut self.catalog_query_deferred,
                 &mut self.catalog_query_dirty,
             );
+        }
+    }
+
+    fn request_library_catalog(&mut self) {
+        if self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        let Some(path) = self.catalog.path() else {
+            return;
+        };
+        self.library_catalog_number = self.library_catalog_number.wrapping_add(1);
+        match &self.catalog_queries {
+            Ok(queries) => queries.send(CatalogRequest::Library {
+                path: path.to_path_buf(),
+                number: self.library_catalog_number,
+            }),
+            Err(error) => self.library_catalog_rows = Some(Err(error.clone())),
         }
     }
 
@@ -4357,6 +4393,13 @@ impl Loupe {
                 } => {
                     self.record_catalog_values(field, number, result);
                 }
+                CatalogAnswer::Library { number, result } => {
+                    if number == self.library_catalog_number
+                        && self.catalog.state() == &CatalogState::Open
+                    {
+                        self.library_catalog_rows = Some(result);
+                    }
+                }
             }
         }
     }
@@ -4497,10 +4540,6 @@ impl Loupe {
         }
         self.catalog_index.stop_if_catalog_failed(&self.catalog);
         if !self.catalog.has_pending_writes() {
-            // A hook may have read the previous roots while Save was still in the writer queue.
-            if std::mem::take(&mut self.catalog_root_write_pending) {
-                self.catalog_places = None;
-            }
             self.catalog_index_write_error = None;
         }
         for notice in self.catalog_index.poll(&mut self.catalog) {
@@ -12267,13 +12306,17 @@ impl Loupe {
             Command::NextTab => self.tab_action(TabAction::Next),
             Command::PreviousTab => self.tab_action(TabAction::Previous),
             Command::Settings => self.open_settings_window(SettingsPage::General),
-            Command::UpdateCatalog => self.start_catalog_index(None, false),
+            Command::UpdateCatalog => {
+                self.start_catalog_index(None, false);
+                self.request_library_catalog();
+            }
             Command::ReadCatalogAgain => {
                 if catalog_question(
                     catalog_text(CatalogText::ReadAgainQuestion),
                     CatalogText::ReadAgain,
                 ) {
                     self.start_catalog_index(None, true);
+                    self.request_library_catalog();
                 }
             }
             Command::CheckForUpdates => self.update_checks.open_window(start_check),
@@ -13242,6 +13285,13 @@ impl Loupe {
             LibraryAction::Toggle(path) => {
                 self.library.toggle(&path);
             }
+            LibraryAction::OpenCatalog(kind) => {
+                if !self.dialog_open() {
+                    self.open_catalog_kind(kind);
+                }
+            }
+            LibraryAction::ToggleCatalogRow(id) => self.library_catalog.toggle(id),
+            LibraryAction::RefreshCatalog => self.request_library_catalog(),
             LibraryAction::AddFavourite(folder) => {
                 if self.library.favourites.add(folder) {
                     self.save_library();
@@ -13261,10 +13311,12 @@ impl Loupe {
                 self.library.refresh(&drives);
                 self.catalog_places = None;
                 self.catalog.see_volumes(&drives);
+                self.request_library_catalog();
             }
             LibraryAction::ToggleSection(section) => {
                 let shell = &mut self.settings.shell;
                 let state = match section {
+                    LibrarySection::Catalog => &mut shell.library_catalog,
                     LibrarySection::Folders => &mut shell.library_folders,
                     LibrarySection::Favourites => &mut shell.library_favourites,
                     LibrarySection::Recent => &mut shell.library_recent,
@@ -13323,11 +13375,11 @@ impl Loupe {
                 // The library (U4, T135): what was clicked is done after the column is drawn.
                 let mut library_actions = Vec::new();
                 let mut task_actions = Vec::new();
-                let active_folder = self
-                    .tabs
-                    .active()
-                    .and_then(|tab| tab.folder.as_deref())
-                    .map(folder_key);
+                let active = self.tabs.active();
+                let active_folder = active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
+                let active_kind = active
+                    .and_then(|tab| tab.catalog.as_ref())
+                    .map(|tab| &tab.kind);
                 let library = &self.library;
                 let tasks = &self.tasks;
                 let catalog_progress = self.catalog_index.progress();
@@ -13347,7 +13399,13 @@ impl Loupe {
                             ui,
                             library,
                             &shell,
-                            active_folder.as_deref(),
+                            CatalogLibraryView {
+                                state: self.catalog.state(),
+                                rows: self.library_catalog_rows.as_ref(),
+                                expansion: &self.library_catalog,
+                                active_kind,
+                                active_folder: active_folder.as_deref(),
+                            },
                             &refresh_hover,
                             &mut library_actions,
                             &mut self.library_has_focus,
@@ -18249,23 +18307,27 @@ fn column_note(ui: &mut egui::Ui, text: &str) {
 /// A section of the library (U4-Q7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LibrarySection {
+    Catalog,
     Folders,
     Favourites,
     Recent,
 }
 
 /// What was clicked in the library, done after the column is drawn (`Loupe::library_action`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum LibraryAction {
     /// A folder in the tree, a favourite or a recent folder (U4-Q6).
     Open(PathBuf),
+    OpenCatalog(CatalogKind),
     /// A triangle in the tree.
     Toggle(PathBuf),
+    ToggleCatalogRow(CatalogRowId),
     AddFavourite(PathBuf),
     RemoveFavourite(PathBuf),
     ClearRecent,
     /// "Refresh" or F5.
     Refresh,
+    RefreshCatalog,
     ToggleSection(LibrarySection),
 }
 
@@ -18280,6 +18342,7 @@ const LIST_HEIGHT_SHARE: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, Hash)]
 enum BandSection {
+    Catalog,
     Folders,
     Favourites,
     Recent,
@@ -18300,11 +18363,13 @@ enum BandSection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BandItem {
     Refresh,
+    RefreshCatalog,
     ClearRecent,
 }
 
 fn band_menu(section: BandSection) -> &'static [BandItem] {
     match section {
+        BandSection::Catalog => &[BandItem::RefreshCatalog],
         BandSection::Folders => &[BandItem::Refresh],
         BandSection::Recent => &[BandItem::ClearRecent],
         BandSection::Favourites
@@ -18483,6 +18548,9 @@ fn draw_library_band(
                     BandItem::Refresh => ui
                         .button(library_text(LibraryText::Refresh))
                         .on_hover_text(refresh_hover),
+                    BandItem::RefreshCatalog => ui
+                        .button(library_text(LibraryText::Refresh))
+                        .on_hover_text(library_text(LibraryText::CatalogRefreshHover)),
                     BandItem::ClearRecent => ui.button(library_text(LibraryText::ClearRecent)),
                 };
                 if button.clicked() {
@@ -18500,16 +18568,23 @@ fn draw_library_band(
     }
 }
 
-/// The library (ADR 0017 §2.1, U4-Q7, T135): the sections Folders, Favourites and Recent, each
-/// collapsible as `shell` says and in its own scroll area when long. `active` is the
-/// [`folder_key`] of the active tab's folder, highlighted in the tree when it is visible.
+struct CatalogLibraryView<'a> {
+    state: &'a CatalogState,
+    rows: Option<&'a Result<Vec<CatalogRow>, CatalogError>>,
+    expansion: &'a LibraryCatalog,
+    active_kind: Option<&'a CatalogKind>,
+    active_folder: Option<&'a str>,
+}
+
+/// The library's Catalog, Folders, Favourites and Recent sections, each collapsible and in its
+/// own scroll area when long. The active tab is highlighted in the catalog and folder trees.
 /// `refresh_hover` is the Refresh item's hover text with the key map's key (T280). Every text
 /// comes from `library_text.rs`; names and paths are data.
 fn draw_library(
     ui: &mut egui::Ui,
     library: &Library,
     shell: &ShellSettings,
-    active: Option<&str>,
+    catalog: CatalogLibraryView<'_>,
     refresh_hover: &str,
     actions: &mut Vec<LibraryAction>,
     has_focus: &mut bool,
@@ -18517,6 +18592,12 @@ fn draw_library(
     let height = ui.available_height().max(0.0);
     let colours = palette(shell.theme);
     let sections = [
+        (
+            BandSection::Catalog,
+            LibrarySection::Catalog,
+            LibraryText::Catalog,
+            shell.library_catalog,
+        ),
         (
             BandSection::Folders,
             LibrarySection::Folders,
@@ -18537,6 +18618,9 @@ fn draw_library(
         ),
     ];
     for (band, section, title, state) in sections {
+        if section == LibrarySection::Catalog && catalog.state == &CatalogState::Off {
+            continue;
+        }
         let result = draw_library_band(
             ui,
             band,
@@ -18552,6 +18636,7 @@ fn draw_library(
         if let Some(item) = result.item {
             actions.push(match item {
                 BandItem::Refresh => LibraryAction::Refresh,
+                BandItem::RefreshCatalog => LibraryAction::RefreshCatalog,
                 BandItem::ClearRecent => LibraryAction::ClearRecent,
             });
         }
@@ -18562,12 +18647,22 @@ fn draw_library(
             continue;
         }
         *has_focus |= match section {
+            LibrarySection::Catalog => {
+                egui::ScrollArea::both()
+                    .id_salt("library-catalog")
+                    .max_height(height * TREE_HEIGHT_SHARE)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| draw_catalog_rows(ui, &catalog, &colours, actions))
+                    .inner
+            }
             LibrarySection::Folders => {
                 egui::ScrollArea::both()
                     .id_salt("library-tree")
                     .max_height(height * TREE_HEIGHT_SHARE)
                     .auto_shrink([false, true])
-                    .show(ui, |ui| draw_tree(ui, library, active, &colours, actions))
+                    .show(ui, |ui| {
+                        draw_tree(ui, library, catalog.active_folder, &colours, actions)
+                    })
                     .inner
             }
             LibrarySection::Favourites | LibrarySection::Recent => {
@@ -18588,6 +18683,81 @@ fn draw_library(
             }
         };
     }
+}
+
+fn draw_catalog_rows(
+    ui: &mut egui::Ui,
+    catalog: &CatalogLibraryView<'_>,
+    colours: &Palette,
+    actions: &mut Vec<LibraryAction>,
+) -> bool {
+    if catalog.state != &CatalogState::Open {
+        if let Some(text) = catalog_state_text(catalog.state) {
+            ui.label(egui::RichText::new(text).weak());
+        }
+        return false;
+    }
+    let rows = match catalog.rows {
+        Some(Ok(rows)) => rows,
+        Some(Err(error)) => {
+            ui.label(egui::RichText::new(catalog_search_error_text(error)).weak());
+            return false;
+        }
+        None => return false,
+    };
+
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut has_focus = false;
+    for (depth, row) in catalog.expansion.visible_rows(rows) {
+        ui.push_id(&row.id, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(depth as f32 * TREE_INDENT);
+                let triangle_width = ui.spacing().icon_width;
+                let expanded = catalog.expansion.is_open(&row.id);
+                if row.expandable() {
+                    let (_, rect) = ui.allocate_space(egui::Vec2::splat(triangle_width));
+                    let id = ui.make_persistent_id("triangle");
+                    let triangle = ui.interact(rect, id, egui::Sense::click());
+                    egui::collapsing_header::paint_default_icon(
+                        ui,
+                        if expanded { 1.0 } else { 0.0 },
+                        &triangle,
+                    );
+                    triangle.widget_info(|| {
+                        let state = if expanded {
+                            ColumnState::Open
+                        } else {
+                            ColumnState::Collapsed
+                        };
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            library_text(band_symbol(state)),
+                        )
+                    });
+                    has_focus |= library_focus_outline(ui, &triangle, colours, false);
+                    if triangle.clicked() {
+                        actions.push(LibraryAction::ToggleCatalogRow(row.id.clone()));
+                    }
+                } else {
+                    ui.add_space(triangle_width);
+                }
+                let selected = row.selected(catalog.active_kind, catalog.active_folder);
+                let response = ui.selectable_label(selected, &row.text);
+                has_focus |= library_focus_outline(ui, &response, colours, selected);
+                if response.clicked() {
+                    actions.push(match &row.action {
+                        Some(CatalogRowAction::Catalog(kind)) => {
+                            LibraryAction::OpenCatalog(kind.clone())
+                        }
+                        Some(CatalogRowAction::Open(path)) => LibraryAction::Open(path.clone()),
+                        None => LibraryAction::ToggleCatalogRow(row.id.clone()),
+                    });
+                }
+            });
+        });
+    }
+    has_focus
 }
 
 /// What was clicked in the Tasks area, done after the column is drawn (`Loupe::task_action`).
@@ -20279,6 +20449,9 @@ fn prepare_loupe(
             catalog,
             catalog_hit_limit: CATALOG_HIT_LIMIT,
             catalog_queries,
+            library_catalog: LibraryCatalog::default(),
+            library_catalog_number: 0,
+            library_catalog_rows: None,
             catalog_query_dirty: HashSet::new(),
             catalog_query_queue: VecDeque::new(),
             catalog_query_running: None,
@@ -20290,7 +20463,7 @@ fn prepare_loupe(
             disk_use: DiskUse::default(),
             catalog_index_write_error: None,
             catalog_places: None,
-            catalog_root_write_pending: false,
+            catalog_root_write_pending: None,
             #[cfg(test)]
             catalog_place_builds: 0,
             #[cfg(test)]
@@ -20893,6 +21066,7 @@ mod tests {
         use super::{BandItem, BandSection, EditorSection, band_menu};
 
         assert_eq!(band_menu(BandSection::Folders), &[BandItem::Refresh]);
+        assert_eq!(band_menu(BandSection::Catalog), &[BandItem::RefreshCatalog]);
         assert_eq!(band_menu(BandSection::Recent), &[BandItem::ClearRecent]);
         assert!(band_menu(BandSection::Favourites).is_empty());
         assert!(band_menu(BandSection::Tasks).is_empty());
@@ -24834,7 +25008,10 @@ mod tests {
                 Command, Loupe, Path, PathBuf, contact_sheet_with_journal, draw_frame, folder,
                 remove_folder, visible_menu_label,
             };
-            use crate::{TaskAction, catalog_list_editable, draw_tasks};
+            use crate::{
+                CatalogAnswer, CatalogKind, CatalogLibraryView, CatalogRowId, LibraryAction,
+                TaskAction, catalog_list_editable, draw_library, draw_tasks, folder_key,
+            };
             use rawstride::{
                 CatalogIndex, CatalogReads, CatalogShell, CatalogState, ColumnState, IndexNotice,
                 IndexRoot, ShellSettings, catalog_error_text, catalog_write_error_text,
@@ -24877,7 +25054,14 @@ mod tests {
                     }
                     Ok(paths
                         .iter()
-                        .map(|path| (path.clone(), Ok(CatalogValues::default())))
+                        .map(|path| {
+                            let dated = path.file_name().is_some_and(|name| name == "dated.jpg");
+                            let values = CatalogValues {
+                                xmp_capture_time: dated.then(|| "2026:12:09 11:22:33".into()),
+                                ..CatalogValues::default()
+                            };
+                            (path.clone(), Ok(values))
+                        })
                         .collect())
                 }
             }
@@ -24930,6 +25114,75 @@ mod tests {
                 fn open(&mut self) {
                     self.loupe.catalog.turn_on();
                     assert_eq!(self.loupe.catalog.state(), &CatalogState::Open);
+                }
+
+                fn library_frame(
+                    &mut self,
+                    events: Vec<egui::Event>,
+                ) -> Vec<egui::epaint::ClippedShape> {
+                    let mut actions = Vec::new();
+                    let active = self.loupe.tabs.active();
+                    let active_folder =
+                        active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
+                    let active_kind = active
+                        .and_then(|tab| tab.catalog.as_ref())
+                        .map(|tab| &tab.kind);
+                    let mut output = self.ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(350.0, 900.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            draw_library(
+                                ui,
+                                &self.loupe.library,
+                                &self.loupe.settings.shell,
+                                CatalogLibraryView {
+                                    state: self.loupe.catalog.state(),
+                                    rows: self.loupe.library_catalog_rows.as_ref(),
+                                    expansion: &self.loupe.library_catalog,
+                                    active_kind,
+                                    active_folder: active_folder.as_deref(),
+                                },
+                                "",
+                                &mut actions,
+                                &mut false,
+                            )
+                        },
+                    );
+                    for action in actions {
+                        self.loupe.library_action(action);
+                    }
+                    output.textures_delta.clear();
+                    output.shapes
+                }
+
+                fn click_library_row(&mut self, text: &str) {
+                    let first_frame = self.library_frame(Vec::new());
+                    let pos = visible_menu_label(&first_frame, text)
+                        .unwrap_or_else(|| panic!("expected library row {text}"));
+                    for pressed in [true, false] {
+                        self.library_frame(pointer_event(pos, pressed));
+                    }
+                }
+
+                fn wait_for_library_row(&mut self, text: &str) {
+                    until(|| {
+                        self.loupe.poll_catalog();
+                        self.loupe.poll_catalog_queries();
+                        let Some(Ok(rows)) = &self.loupe.library_catalog_rows else {
+                            return false;
+                        };
+                        self.loupe
+                            .library_catalog
+                            .visible_rows(rows)
+                            .into_iter()
+                            .any(|(_, row)| row.text == text)
+                    });
                 }
 
                 fn task_frame(
@@ -24992,6 +25245,127 @@ mod tests {
                         modifiers: egui::Modifiers::NONE,
                     },
                 ]
+            }
+
+            #[test]
+            fn the_catalog_band_precedes_folders_and_shows_the_catalog_state() {
+                let mut window = Window::new("library-catalog-band");
+                let shapes = window.library_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, "CATALOG").is_none());
+                assert!(visible_menu_label(&shapes, "FOLDERS").is_some());
+
+                let path = window.loupe.catalog.path().unwrap().to_path_buf();
+                let mut other = CatalogShell::new(Some(path));
+                other.turn_on();
+                window.loupe.catalog.turn_on();
+                assert_eq!(window.loupe.catalog.state(), &CatalogState::InUse);
+                let shapes = window.library_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, "CATALOG").is_some());
+                assert!(
+                    visible_menu_label(
+                        &shapes,
+                        "The catalog is in use by another RawStride window."
+                    )
+                    .is_some()
+                );
+                assert!(visible_menu_label(&shapes, "All Photos").is_none());
+                assert!(other.turn_off().is_empty());
+
+                window.open();
+                window
+                    .loupe
+                    .catalog
+                    .write(vec![Change::AddRoot {
+                        volume_key: "test-offline-volume".into(),
+                        label: Some("Archive".into()),
+                        letter: Some('Z'),
+                        path: "Photos".into(),
+                    }])
+                    .unwrap();
+                window.loupe.catalog_opened();
+                window.wait_for_library_row("Archive (not connected)");
+                let shapes = window.library_frame(Vec::new());
+                assert!(
+                    visible_menu_label(&shapes, "CATALOG").unwrap().y
+                        < visible_menu_label(&shapes, "FOLDERS").unwrap().y
+                );
+                for label in [
+                    "All Photos",
+                    "Last Import",
+                    "Missing (0)",
+                    "Could Not Be Read (0)",
+                    "Archive (not connected)",
+                ] {
+                    assert!(visible_menu_label(&shapes, label).is_some(), "{label}");
+                }
+
+                window.click_library_row("All Photos");
+                let tab = window
+                    .loupe
+                    .tabs
+                    .active()
+                    .unwrap()
+                    .catalog
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(tab.kind, CatalogKind::AllPhotos);
+                let row = &window
+                    .loupe
+                    .library_catalog_rows
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()[0];
+                assert!(row.selected(Some(&tab.kind), None));
+                window.click_library_row("Archive (not connected)");
+                window.click_library_row("Photos");
+                let tab = window
+                    .loupe
+                    .tabs
+                    .active()
+                    .unwrap()
+                    .catalog
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(
+                    tab.kind,
+                    CatalogKind::Folder {
+                        volume_key: "test-offline-volume".into(),
+                        folder: "Photos".into(),
+                        name: "Photos".into(),
+                    }
+                );
+            }
+
+            #[test]
+            fn opening_and_drive_refresh_request_rows_on_the_worker_without_a_see_volume_repeat() {
+                let mut window = Window::new("library-catalog-worker");
+                window.open();
+                window.loupe.settings.shell.left_column = ColumnState::Collapsed;
+                window.loupe.catalog_opened();
+                assert!(window.loupe.library_catalog_rows.is_none());
+                let first = window.loupe.library_catalog_number;
+                until(|| {
+                    let Some(answer) = window.loupe.catalog_queries.as_ref().unwrap().try_recv()
+                    else {
+                        return false;
+                    };
+                    assert!(
+                        matches!(answer, CatalogAnswer::Library { number, result: Ok(rows) }
+                        if number == first && rows[0].text == "All Photos")
+                    );
+                    true
+                });
+
+                window.loupe.library_action(LibraryAction::Refresh);
+                assert_eq!(window.loupe.library_catalog_number, first + 1);
+                assert!(window.loupe.catalog.has_pending_writes());
+                window.wait_for_library_row("All Photos");
+                until(|| {
+                    window.loupe.poll_catalog();
+                    !window.loupe.catalog.has_pending_writes()
+                });
+                assert_eq!(window.loupe.library_catalog_number, first + 1);
             }
 
             fn until(mut condition: impl FnMut() -> bool) {
@@ -25188,6 +25562,90 @@ mod tests {
                 use rawstride::{CatalogDraft, CatalogPlace, OwnWrite, catalog_place};
                 use rawstride_catalog::Reader;
                 use rawstride_metadata::{DeleteError, DeleteRefusal};
+
+                #[test]
+                fn a_connected_catalog_folder_opens_and_selects_a_regular_folder_tab() {
+                    let mut window = Window::new("library-catalog-connected");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window.loupe.library_action(LibraryAction::ToggleCatalogRow(
+                        CatalogRowId::Disk(place.volume_key.clone()),
+                    ));
+                    window.wait_for_library_row("Photos");
+                    window.click_library_row("Photos");
+                    let tab = window.loupe.tabs.active().unwrap();
+                    assert!(tab.catalog.is_none());
+                    let folder = tab.folder.as_deref().unwrap();
+                    assert_eq!(folder_key(folder), folder_key(&window.dir.0.join("Photos")));
+                    let rows = window
+                        .loupe
+                        .library_catalog_rows
+                        .as_ref()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap();
+                    assert!(
+                        window
+                            .loupe
+                            .library_catalog
+                            .visible_rows(rows)
+                            .into_iter()
+                            .any(|(_, row)| row.text == "Photos"
+                                && row.selected(None, Some(&folder_key(folder))))
+                    );
+                }
+
+                #[test]
+                fn the_catalog_library_refreshes_after_a_missing_mark_and_a_finished_change_check()
+                {
+                    let mut window = Window::new("library-catalog-changes");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window
+                        .loupe
+                        .run_command(&window.ctx, Command::UpdateCatalog);
+                    window.finish();
+                    window.wait_for_library_row("Missing (0)");
+                    window.click_library_row("All Photos");
+
+                    let path = window.dir.0.join(r"Photos\image.jpg");
+                    until(|| {
+                        window.loupe.send_catalog_queries(&window.ctx);
+                        window.loupe.poll_catalog_queries();
+                        window
+                            .loupe
+                            .tabs
+                            .active()
+                            .unwrap()
+                            .files
+                            .iter()
+                            .any(|file| folder_key(file) == folder_key(&path))
+                    });
+                    std::fs::remove_file(&path).unwrap();
+                    assert_eq!(
+                        window.loupe.mark_missing(&path, &mut Default::default()),
+                        Some(true)
+                    );
+                    window.wait_for_library_row("Missing (1)");
+
+                    let dated = window.dir.0.join(r"Photos\dated.jpg");
+                    std::fs::copy(window.dir.0.join("a.jpg"), dated).unwrap();
+                    for id in [CatalogRowId::AllPhotos, CatalogRowId::Year(2026)] {
+                        window
+                            .loupe
+                            .library_action(LibraryAction::ToggleCatalogRow(id));
+                    }
+                    window
+                        .loupe
+                        .run_command(&window.ctx, Command::UpdateCatalog);
+                    window.finish();
+                    window.wait_for_library_row("December");
+                    assert!(
+                        visible_menu_label(&window.library_frame(Vec::new()), "December").is_some()
+                    );
+                }
 
                 #[test]
                 fn startup_shows_catalog_opening_with_no_tab_and_then_starts_the_index() {

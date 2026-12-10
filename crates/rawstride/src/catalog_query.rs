@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -14,6 +14,7 @@ use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files};
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
+use crate::library_catalog::{CatalogRow, catalog_rows};
 use crate::meta_filter::{Field, Filter as MetaFilter};
 
 /// Maximum number of hits listed in a catalog tab (ADR 0030 K-Q59).
@@ -89,6 +90,8 @@ pub enum CatalogRequest {
         path: PathBuf,
         number: u64,
     },
+    /// The library's catalog section; only the newest waiting refresh is kept.
+    Library { path: PathBuf, number: u64 },
 }
 
 /// An answer from the catalog worker.
@@ -99,6 +102,10 @@ pub enum CatalogAnswer {
         field: Field,
         number: u64,
         result: Result<Vec<(String, u64)>, CatalogError>,
+    },
+    Library {
+        number: u64,
+        result: Result<Vec<CatalogRow>, CatalogError>,
     },
 }
 
@@ -113,6 +120,7 @@ struct WaitingCounts {
 struct Pending {
     query: Option<QueryRequest>,
     value_counts: VecDeque<WaitingCounts>,
+    library: Option<(PathBuf, u64)>,
     closed: bool,
 }
 
@@ -123,28 +131,41 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// The waiting query first, then the value counts in the order sent.
+    /// The waiting query first, then value counts in the order sent, then the library.
     fn recv(&self) -> Option<CatalogRequest> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut pending = self
             .changed
             .wait_while(pending, |pending| {
-                !pending.closed && pending.query.is_none() && pending.value_counts.is_empty()
+                !pending.closed
+                    && pending.query.is_none()
+                    && pending.value_counts.is_empty()
+                    && pending.library.is_none()
             })
             .unwrap_or_else(PoisonError::into_inner);
         if pending.closed {
             return None;
         }
-        pending.query.take().map(CatalogRequest::Query).or_else(|| {
-            pending
-                .value_counts
-                .pop_front()
-                .map(|waiting| CatalogRequest::ValueCounts {
-                    field: waiting.field,
-                    path: waiting.path,
-                    number: waiting.number,
-                })
-        })
+        pending
+            .query
+            .take()
+            .map(CatalogRequest::Query)
+            .or_else(|| {
+                pending
+                    .value_counts
+                    .pop_front()
+                    .map(|waiting| CatalogRequest::ValueCounts {
+                        field: waiting.field,
+                        path: waiting.path,
+                        number: waiting.number,
+                    })
+            })
+            .or_else(|| {
+                pending
+                    .library
+                    .take()
+                    .map(|(path, number)| CatalogRequest::Library { path, number })
+            })
     }
 }
 
@@ -169,6 +190,16 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
             field,
             number,
             result: Reader::open(&path).and_then(|reader| reader.value_counts(field)),
+        },
+        CatalogRequest::Library { path, number } => CatalogAnswer::Library {
+            number,
+            result: (|| {
+                let reader = Reader::open(&path)?;
+                let summary = reader.library()?;
+                let roots = reader.roots()?;
+                drop(reader);
+                Ok(catalog_rows(summary, roots, &read_drives(), Path::is_dir))
+            })(),
         },
     }
 }
@@ -221,6 +252,7 @@ impl CatalogQueries {
             .unwrap_or_else(PoisonError::into_inner);
         match request {
             CatalogRequest::Query(request) => pending.query = Some(request),
+            CatalogRequest::Library { path, number } => pending.library = Some((path, number)),
             CatalogRequest::ValueCounts {
                 field,
                 path,
@@ -259,6 +291,7 @@ impl Drop for CatalogQueries {
         pending.closed = true;
         pending.query = None;
         pending.value_counts.clear();
+        pending.library = None;
         self.inbox.changed.notify_one();
     }
 }
@@ -609,6 +642,53 @@ mod tests {
         join_worker(thread);
     }
 
+    #[test]
+    fn library_refresh_coalesces_in_its_own_slot_behind_queries_and_counts() {
+        let dir = TestDir::new();
+        let path = dir.catalog(Vec::new());
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+
+        queries.send(query(path.clone(), 1, 10));
+        active.recv_timeout(TIMEOUT).unwrap();
+        queries.send(CatalogRequest::Library {
+            path: path.clone(),
+            number: 1,
+        });
+        queries.send(CatalogRequest::ValueCounts {
+            field: Field::City,
+            path: path.clone(),
+            number: 2,
+        });
+        queries.send(query(path.clone(), 2, 20));
+        queries.send(CatalogRequest::Library { path, number: 3 });
+
+        assert_eq!(
+            receive(&queries, &release, &woke, 3),
+            [Err(10), Err(20), Ok((Field::City, 2, Vec::new()))]
+        );
+        release.send(()).unwrap();
+        woke.recv_timeout(TIMEOUT).unwrap();
+        let Some(CatalogAnswer::Library { number, result }) = queries.try_recv() else {
+            panic!("expected the library answer");
+        };
+        assert_eq!(number, 3);
+        assert_eq!(result.unwrap()[0].text, "All Photos");
+        for _ in 0..3 {
+            active.recv_timeout(TIMEOUT).unwrap();
+        }
+        assert!(matches!(
+            active.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(queries);
+        drop(release);
+        join_worker(thread);
+    }
+
     type Received = Result<(Field, u64, Vec<(String, u64)>), u64>;
 
     /// Releases the gated worker `count` times and lists its answers: a query by its number,
@@ -633,6 +713,7 @@ mod tests {
                         number,
                         result,
                     } => Ok((field, number, result.unwrap())),
+                    other => panic!("unexpected answer: {other:?}"),
                 }
             })
             .collect()

@@ -43,6 +43,7 @@ mod import_worker;
 mod info_panel;
 mod keymap;
 pub mod library;
+pub mod library_catalog;
 pub mod library_text;
 mod loupe_text;
 pub mod meta_filter;
@@ -102,8 +103,8 @@ pub use catalog_query::{
 };
 pub use catalog_scan::{ListedImage, Listing, Plan, is_fat, list_root, plan, stamp_file};
 pub use catalog_shell::{
-    AddOutcome, CatalogDraft, CatalogShell, CatalogState, DraftRoot, catalog_place_conflict,
-    local_date_text,
+    AddOutcome, CatalogDraft, CatalogShell, CatalogState, CatalogWritePoll, DraftRoot,
+    catalog_place_conflict, local_date_text,
 };
 pub use catalog_tab::{
     CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, catalog_files, folder_labels,

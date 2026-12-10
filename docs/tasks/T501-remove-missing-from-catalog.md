@@ -1,4 +1,4 @@
-# T501. Remove from Catalog… in the Missing tab — Blocked
+# T501. Remove from Catalog… in the Missing tab — Open
 
 - **Why:** ADR 0030 K-Q71, K-Q83 and K-Q96 (§5.6–§5.7): missing images can be removed from the
   catalog, so "Missing ({count})" goes down. RawStride asks first, names the count, and changes
@@ -110,3 +110,4 @@
 | 2026-12-10 | Blocked | Written from ADR 0030 K-Q71, K-Q83, K-Q96; waits for T500, the owner's approval of the text and the edge cases, the cold read and the chain review (T496–T502) |
 | 2026-12-10 | Blocked | Cold read: the command, the Catalog menu and the right-click entries are in `shell.rs` and its name in `shell_text.rs` (both added), with the existing menu tests allowed the new entry; the question an in-app modal like Delete's, in `dialog_open`, with Esc; "marked" defined by the grid's marks and the preview's shown image, "listed" as shown; the batch's `removed` read from T500's committed-batch report (T500 changed to give it); a later write error comes through `poll`; the conditions checked again at Remove; the status line named |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T500 |
+| 2026-12-10 | Open | T500 is Done |

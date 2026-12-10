@@ -191,20 +191,26 @@ struct PendingOpen {
 struct PendingWrite {
     reply: Receiver<Result<WriteReport, CatalogError>>,
     committed: Option<Sender<()>>,
+    number: Option<u64>,
 }
 
 impl PendingWrite {
-    fn error(&self, result: Result<WriteReport, CatalogError>) -> Option<CatalogError> {
-        match result {
-            Ok(_) => {
-                if let Some(committed) = &self.committed {
-                    let _ = committed.send(());
-                }
-                None
-            }
-            Err(error) => Some(error),
+    fn finish(&self, result: Result<WriteReport, CatalogError>, poll: &mut CatalogWritePoll) {
+        if let Err(error) = &result {
+            poll.errors.push(error.clone());
+        } else if let Some(committed) = &self.committed {
+            let _ = committed.send(());
+        }
+        if let Some(number) = self.number {
+            poll.batches.push((number, result));
         }
     }
+}
+
+#[derive(Debug, Default)]
+pub struct CatalogWritePoll {
+    pub errors: Vec<CatalogError>,
+    pub batches: Vec<(u64, Result<WriteReport, CatalogError>)>,
 }
 
 #[derive(Debug)]
@@ -215,6 +221,8 @@ pub struct CatalogShell {
     writer: Option<Writer>,
     recovery: Option<CatalogIdentity>,
     pending: Vec<PendingWrite>,
+    next_write: u64,
+    drained: Vec<(u64, Result<WriteReport, CatalogError>)>,
     state: CatalogState,
 }
 
@@ -227,6 +235,8 @@ impl CatalogShell {
             writer: None,
             recovery: None,
             pending: Vec::new(),
+            next_write: 0,
+            drained: Vec::new(),
             state: CatalogState::Off,
         }
     }
@@ -326,22 +336,24 @@ impl CatalogShell {
             self.finish_opening(opening.reply.recv().ok());
         }
         drop(self.reader.take());
-        let mut errors = Vec::new();
+        let mut poll = CatalogWritePoll::default();
         if let Some(writer) = self.writer.take()
             && let Err(error) = writer.close()
         {
-            errors.push(error);
+            poll.errors.push(error);
         }
         // After the close, each reply is available or its sender has disconnected.
-        errors.extend(self.pending.drain(..).filter_map(
-            |pending| match pending.reply.try_recv() {
-                Ok(result) => pending.error(result),
-                Err(_) => Some(CatalogError::Closed),
-            },
-        ));
+        for pending in self.pending.drain(..) {
+            let result = pending
+                .reply
+                .try_recv()
+                .unwrap_or(Err(CatalogError::Closed));
+            pending.finish(result, &mut poll);
+        }
+        self.drained.extend(poll.batches);
         self.recovery = None;
         self.state = CatalogState::Off;
-        errors
+        poll.errors
     }
 
     pub fn can_start_new(&self) -> bool {
@@ -409,8 +421,11 @@ impl CatalogShell {
         }
     }
 
-    pub fn write(&mut self, changes: Vec<Change>) -> Result<(), CatalogError> {
-        self.submit(changes, None)
+    pub fn write(&mut self, changes: Vec<Change>) -> Result<u64, CatalogError> {
+        let number = self.next_write.wrapping_add(1);
+        self.submit(changes, None, Some(number))?;
+        self.next_write = number;
+        Ok(number)
     }
 
     /// Signals that the writer committed the batch. A failed batch drops the sender.
@@ -419,7 +434,7 @@ impl CatalogShell {
         changes: Vec<Change>,
     ) -> Result<Receiver<()>, CatalogError> {
         let (committed, receipt) = mpsc::channel();
-        self.submit(changes, Some(committed))?;
+        self.submit(changes, Some(committed), None)?;
         Ok(receipt)
     }
 
@@ -427,11 +442,13 @@ impl CatalogShell {
         &mut self,
         changes: Vec<Change>,
         committed: Option<Sender<()>>,
+        number: Option<u64>,
     ) -> Result<(), CatalogError> {
         let writer = self.writer.as_ref().ok_or(CatalogError::Closed)?;
         self.pending.push(PendingWrite {
             reply: writer.write(changes)?,
             committed,
+            number,
         });
         Ok(())
     }
@@ -446,28 +463,45 @@ impl CatalogShell {
     }
 
     pub fn poll(&mut self) -> Vec<CatalogError> {
-        let mut errors = Vec::new();
+        self.poll_with_reports().errors
+    }
+
+    /// Polls writes and reports each numbered batch once, including batches drained at shutdown.
+    pub fn poll_with_reports(&mut self) -> CatalogWritePoll {
+        let mut poll = CatalogWritePoll {
+            batches: std::mem::take(&mut self.drained),
+            ..CatalogWritePoll::default()
+        };
         let mut disconnected = false;
         self.pending
             .retain(|pending| match pending.reply.try_recv() {
                 Ok(result) => {
-                    errors.extend(pending.error(result));
+                    pending.finish(result, &mut poll);
                     false
                 }
                 Err(TryRecvError::Empty) => true,
                 Err(TryRecvError::Disconnected) => {
                     disconnected = true;
+                    if let Some(number) = pending.number {
+                        poll.batches.push((number, Err(CatalogError::Closed)));
+                    }
                     false
                 }
             });
         if disconnected {
-            self.pending.clear();
             drop(self.reader.take());
             drop(self.writer.take());
+            for pending in self.pending.drain(..) {
+                if let Ok(result) = pending.reply.try_recv() {
+                    pending.finish(result, &mut poll);
+                } else if let Some(number) = pending.number {
+                    poll.batches.push((number, Err(CatalogError::Closed)));
+                }
+            }
             self.state = CatalogState::Failed(CatalogError::Closed);
-            errors.push(CatalogError::Closed);
+            poll.errors.push(CatalogError::Closed);
         }
-        errors
+        poll
     }
 
     pub fn see_volumes(&mut self, drives: &[Drive]) {
@@ -497,7 +531,7 @@ impl CatalogShell {
             .collect();
         // If the writer stopped during a batch, that batch's reply is disconnected and poll
         // reports the failure.
-        let _ = self.write(changes);
+        let _ = self.submit(changes, None, None);
     }
 }
 
@@ -548,6 +582,7 @@ mod tests {
         shell.pending.push(PendingWrite {
             reply,
             committed: None,
+            number: None,
         });
         assert_eq!(shell.poll(), [CatalogError::Closed]);
         assert_eq!(shell.state(), &CatalogState::Failed(CatalogError::Closed));
@@ -600,6 +635,62 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("The catalog writer did not answer");
+    }
+
+    #[test]
+    fn poll_reports_each_shell_batch_once_and_excludes_index_batches() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.turn_on();
+        let committed = shell
+            .write(vec![
+                add_root(VOLUME, "Photos", 'E'),
+                Change::RemoveRoot {
+                    volume_key: VOLUME.into(),
+                    path: "Photos".into(),
+                },
+            ])
+            .unwrap();
+        let failed = shell.write(vec![add_root("", "Invalid", 'E')]).unwrap();
+        let receipt = shell.write_with_receipt(Vec::new()).unwrap();
+
+        let mut batches = Vec::new();
+        let mut errors = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while shell.has_pending_writes() {
+            let poll = shell.poll_with_reports();
+            batches.extend(poll.batches);
+            errors.extend(poll.errors);
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(receipt.try_recv(), Ok(()));
+        let [first, second] = batches.as_slice() else {
+            panic!("expected only the two shell batches: {batches:?}");
+        };
+        assert_eq!(first.0, committed);
+        assert_eq!(first.1.as_ref().unwrap().roots_removed, 1);
+        assert!(shell.roots().unwrap().is_empty());
+        let error = CatalogError::InvalidRecord("volume_key".into());
+        assert_eq!(second, &(failed, Err(error.clone())));
+        assert_eq!(errors, [error]);
+        assert!(shell.poll_with_reports().batches.is_empty());
+    }
+
+    #[test]
+    fn poll_reports_a_batch_drained_while_turning_off() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.turn_on();
+        let number = shell.write(vec![add_root(VOLUME, "Photos", 'E')]).unwrap();
+        assert!(shell.turn_off().is_empty());
+        let poll = shell.poll_with_reports();
+        assert!(poll.errors.is_empty());
+        let [(reported, Ok(report))] = poll.batches.as_slice() else {
+            panic!("expected one drained batch: {poll:?}");
+        };
+        assert_eq!((*reported, report.upserted, report.removed), (number, 0, 0));
+        assert!(shell.poll_with_reports().batches.is_empty());
     }
 
     fn wait_for_opening(shell: &mut CatalogShell) {

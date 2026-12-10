@@ -42,6 +42,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - In a catalog tab, a rating, a metadata write or "Open in" that finds an image's file gone marks
   the image Missing. An image already marked Missing is not written: the status line says so, and
   in a batch the other images are written.
+- A Catalog section first in the library, when the catalog is on: All Photos by year and month,
+  No Capture Date, Last Import, Missing and Could Not Be Read with their counts, and the catalog
+  folders under each disk, also for a disk that is not connected. A click opens the matching tab.
 
 ### Changed
 

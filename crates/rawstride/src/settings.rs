@@ -136,6 +136,7 @@ const EDITOR_ITEM_ORDER: &str = "editor_item_order";
 const EDITOR_HIDDEN_SECTIONS: &str = "editor_hidden_sections";
 const EDITOR_HIDDEN_ITEMS: &str = "editor_hidden_items";
 /// The keys of the library's sections (T135, U4-Q7).
+const LIBRARY_CATALOG: &str = "library_catalog";
 const LIBRARY_FOLDERS: &str = "library_folders";
 const LIBRARY_FAVOURITES: &str = "library_favourites";
 const LIBRARY_RECENT: &str = "library_recent";
@@ -262,6 +263,7 @@ pub struct ShellSettings {
     pub editor_rating_label: ColumnState,
     pub editor_licence: ColumnState,
     /// The library's sections Folders, Favourites and Recent (T135, U4-Q7).
+    pub library_catalog: ColumnState,
     pub library_folders: ColumnState,
     pub library_favourites: ColumnState,
     pub library_recent: ColumnState,
@@ -368,6 +370,7 @@ impl Default for ShellSettings {
             editor_rating_label: ColumnState::Open,
             editor_licence: ColumnState::Open,
             // Every section of the library open.
+            library_catalog: ColumnState::Open,
             library_folders: ColumnState::Open,
             library_favourites: ColumnState::Open,
             library_recent: ColumnState::Open,
@@ -664,17 +667,17 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                 ALL => shell.filmstrip_marked = false,
                 _ => problems.push(bad("all or marked")),
             },
-            LIBRARY_FOLDERS | LIBRARY_FAVOURITES | LIBRARY_RECENT | LIBRARY_TASKS => {
-                match parse_column(value) {
-                    Some(state) => match key {
-                        LIBRARY_FOLDERS => shell.library_folders = state,
-                        LIBRARY_FAVOURITES => shell.library_favourites = state,
-                        LIBRARY_RECENT => shell.library_recent = state,
-                        _ => shell.library_tasks = state,
-                    },
-                    None => problems.push(bad("open or collapsed")),
-                }
-            }
+            LIBRARY_CATALOG | LIBRARY_FOLDERS | LIBRARY_FAVOURITES | LIBRARY_RECENT
+            | LIBRARY_TASKS => match parse_column(value) {
+                Some(state) => match key {
+                    LIBRARY_CATALOG => shell.library_catalog = state,
+                    LIBRARY_FOLDERS => shell.library_folders = state,
+                    LIBRARY_FAVOURITES => shell.library_favourites = state,
+                    LIBRARY_RECENT => shell.library_recent = state,
+                    _ => shell.library_tasks = state,
+                },
+                None => problems.push(bad("open or collapsed")),
+            },
             // A value that cannot be read or lies outside its range keeps that value's default
             // (W3-Q7, T317).
             SHARPEN_AMOUNT => match parse_sharpen_amount(value) {
@@ -976,8 +979,9 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.editor_licence)
     ));
     text.push_str(&format!(
-        "{LIBRARY_FOLDERS} = {}\n{LIBRARY_FAVOURITES} = {}\n{LIBRARY_RECENT} = {}\n\
+        "{LIBRARY_CATALOG} = {}\n{LIBRARY_FOLDERS} = {}\n{LIBRARY_FAVOURITES} = {}\n{LIBRARY_RECENT} = {}\n\
          {LIBRARY_TASKS} = {}\n",
+        column_value(shell.library_catalog),
         column_value(shell.library_folders),
         column_value(shell.library_favourites),
         column_value(shell.library_recent),
@@ -1602,7 +1606,9 @@ mod tests {
         let mut settings = Settings::default();
         assert!(!settings.catalog);
         save_settings(&path, &settings).unwrap();
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("catalog"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.lines().any(|line| line.starts_with("catalog = ")));
+        assert!(text.lines().any(|line| line == "library_catalog = open"));
         let (loaded, problems) = load_settings(&path);
         assert!(!loaded.catalog);
         assert!(problems.is_empty(), "{problems:?}");
@@ -1681,7 +1687,7 @@ mod tests {
              preview_hidden = false\nkey_action_width = 220\neditor_content = open\n\
              editor_creator_rights = open\n\
              editor_time_place = open\neditor_assignment = open\n\
-             editor_rating_label = open\neditor_licence = open\nlibrary_folders = open\n\
+             editor_rating_label = open\neditor_licence = open\nlibrary_catalog = open\nlibrary_folders = open\n\
              library_favourites = open\nlibrary_recent = open\nlibrary_tasks = open\n\
              sort = name\n\
              sort_descending = false\npreview_histogram = open\ninspector_histogram = open\n\
@@ -1877,6 +1883,7 @@ mod tests {
             editor_assignment: ColumnState::Collapsed,
             editor_rating_label: ColumnState::Collapsed,
             editor_licence: ColumnState::Collapsed,
+            library_catalog: ColumnState::Collapsed,
             library_folders: ColumnState::Collapsed,
             library_favourites: ColumnState::Collapsed,
             library_recent: ColumnState::Collapsed,
@@ -2393,12 +2400,20 @@ mod tests {
     #[test]
     fn the_library_sections_are_open_by_default_and_round_trip_one_at_a_time() {
         let shell = ShellSettings::default();
+        assert_eq!(shell.library_catalog, ColumnState::Open);
         assert_eq!(shell.library_folders, ColumnState::Open);
         assert_eq!(shell.library_favourites, ColumnState::Open);
         assert_eq!(shell.library_recent, ColumnState::Open);
         let dir = TempDir::new();
         let path = dir.0.join("settings.txt");
         for (key, shell) in [
+            (
+                "library_catalog",
+                ShellSettings {
+                    library_catalog: ColumnState::Collapsed,
+                    ..ShellSettings::default()
+                },
+            ),
             (
                 "library_folders",
                 ShellSettings {
@@ -2436,7 +2451,12 @@ mod tests {
 
     #[test]
     fn a_bad_value_of_each_library_section_key_keeps_open_and_names_the_line() {
-        for key in ["library_folders", "library_favourites", "library_recent"] {
+        for key in [
+            "library_catalog",
+            "library_folders",
+            "library_favourites",
+            "library_recent",
+        ] {
             let (_dir, path) =
                 TempDir::with_file(&format!("# RawStride\ncreate_iim = true\n{key} = closed\n"));
             let (settings, problems) = load_settings(&path);

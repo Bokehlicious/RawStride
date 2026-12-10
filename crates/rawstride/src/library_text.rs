@@ -6,12 +6,16 @@
 
 use std::io;
 
+use crate::catalog_text::{catalog_disk_text, month_name_text};
+use crate::catalog_volumes::RootState;
 use crate::shell::KeyChord;
 use crate::shell_text::key_text;
 
 /// A fixed text of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryText {
+    Catalog,
+    CatalogRefreshHover,
     /// The folder tree's section heading.
     Folders,
     /// The favourites' section heading.
@@ -42,6 +46,8 @@ pub enum LibraryText {
 /// The text of `text`.
 pub fn library_text(text: LibraryText) -> &'static str {
     match text {
+        LibraryText::Catalog => "Catalog",
+        LibraryText::CatalogRefreshHover => "Read the catalog again",
         LibraryText::Folders => "Folders",
         LibraryText::Favourites => "Favorites",
         LibraryText::Recent => "Recent",
@@ -56,6 +62,74 @@ pub fn library_text(text: LibraryText) -> &'static str {
         LibraryText::NoFavourites => "Right-click a folder to add it.",
         LibraryText::NoRecent => "No folders opened yet.",
         LibraryText::FolderNotFound => "Folder not found",
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum CatalogRowText<'a> {
+    AllPhotos,
+    Year(i32),
+    Month(u8),
+    Undated,
+    LastImport,
+    Missing(u64),
+    Unreadable(u64),
+    Disk(&'a str, &'a RootState),
+}
+
+pub(crate) fn catalog_row_text(text: CatalogRowText<'_>) -> String {
+    match text {
+        CatalogRowText::AllPhotos => "All Photos".into(),
+        CatalogRowText::Year(year) => year.to_string(),
+        CatalogRowText::Month(month) => month_name_text(month).into(),
+        CatalogRowText::Undated => "No Capture Date".into(),
+        CatalogRowText::LastImport => "Last Import".into(),
+        CatalogRowText::Missing(count) => {
+            let count = catalog_count_text(count);
+            format!("Missing ({count})")
+        }
+        CatalogRowText::Unreadable(count) => {
+            let count = catalog_count_text(count);
+            format!("Could Not Be Read ({count})")
+        }
+        CatalogRowText::Disk(name, state) => catalog_disk_text(name, state),
+    }
+}
+
+fn catalog_count_text(count: u64) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.bytes().enumerate() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(char::from(digit));
+    }
+    grouped
+}
+
+pub(crate) fn catalog_library_disk_name(
+    label: Option<&str>,
+    letter: Option<char>,
+    volume_key: &str,
+) -> String {
+    match (label.filter(|label| !label.is_empty()), letter) {
+        (Some(label), _) => label.to_owned(),
+        (None, Some(letter)) => format!("{letter}:"),
+        (None, None) => volume_key.to_owned(),
+    }
+}
+
+pub(crate) fn catalog_folder_row_text(path: &str, disk: &str, not_found: bool) -> String {
+    let name = path
+        .rsplit('\\')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(disk);
+    if not_found {
+        format!("{name} (not found)")
+    } else {
+        name.to_owned()
     }
 }
 
@@ -126,6 +200,51 @@ mod tests {
         for (text, expected) in texts {
             assert_eq!(library_text(text), expected, "{text:?}");
         }
+    }
+
+    #[test]
+    fn catalog_library_labels_use_english_months_and_group_counts() {
+        use CatalogRowText as Text;
+
+        assert_eq!(library_text(LibraryText::Catalog), "Catalog");
+        assert_eq!(
+            library_text(LibraryText::CatalogRefreshHover),
+            "Read the catalog again"
+        );
+        for (text, expected) in [
+            (Text::AllPhotos, "All Photos"),
+            (Text::Year(2026), "2026"),
+            (Text::Month(1), "January"),
+            (Text::Month(12), "December"),
+            (Text::Undated, "No Capture Date"),
+            (Text::LastImport, "Last Import"),
+            (Text::Missing(0), "Missing (0)"),
+            (Text::Missing(1), "Missing (1)"),
+            (Text::Missing(1234), "Missing (1,234)"),
+            (Text::Unreadable(0), "Could Not Be Read (0)"),
+            (Text::Unreadable(1), "Could Not Be Read (1)"),
+            (Text::Unreadable(1234), "Could Not Be Read (1,234)"),
+            (
+                Text::Disk("Archive", &RootState::Connected('E')),
+                "Archive (on E:)",
+            ),
+        ] {
+            assert_eq!(catalog_row_text(text), expected);
+        }
+        assert_eq!(
+            catalog_folder_row_text(r"Archive\Photos", "Disk", false),
+            "Photos"
+        );
+        assert_eq!(
+            catalog_folder_row_text(r"Archive\Photos", "Disk", true),
+            "Photos (not found)"
+        );
+        assert_eq!(catalog_folder_row_text("", "Disk", false), "Disk");
+        assert_eq!(
+            catalog_library_disk_name(Some("Disk"), Some('E'), "key"),
+            "Disk"
+        );
+        assert_eq!(catalog_library_disk_name(None, Some('E'), "key"), "E:");
     }
 
     #[test]

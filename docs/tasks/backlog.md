@@ -16,6 +16,13 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Waiting for a decision or an ADR
 
+- **A month clicked again keeps an edited filter** (T500's review, 2026-12-10). A month row in
+  the library's Catalog section opens a catalog tab with a Capture Date row in its filter. If that
+  row is changed or removed and the same month is clicked again, the open tab is made active with
+  the edited filter (T499: the same kind opens the first tab), so it can list other months while
+  the row is shown selected. Decide whether a click on a month should put its Capture Date row
+  back.
+
 - **The catalog's fallback encoding** (ADR 0030 K-Q29, owner, 2026-12-06, T461 review).
   The catalog uses Windows-1252 for legacy metadata that needs a fallback encoding. Decide how the
   catalog will use the encoding chosen in Settings and when existing index rows are read again
