@@ -497,6 +497,14 @@ owner's command.
 | K-Q76 | The check when an image is shown | When a catalog tab shows an image whose disk is connected but whose file is not found (its thumbnail read finds no file), the image gets the **Missing** mark at once and the catalog marks it Missing. The same when "Open in {name}", a rating or another write fails because the file is gone. It costs no extra read: the file is read for the thumbnail anyway. An image on a disk not connected is not Missing; it is offline (K6d) |
 | K-Q77 | K6a's hand check | (1) An image in a catalog tab deleted in File Explorer, then scrolled to or opened: the Missing mark, and the page Catalog's count of Missing images rises; (2) a rating on such an image: refused, and the image marked; (3) an image on a disk removed: not marked Missing |
 
+2026-12-10 (owner, K6a's hand check, K-Q77): OK. (1) Two images listed in a catalog tab opened
+before their files were deleted in File Explorer showed "Missing" in that tab; a new search left
+them out with "2 images not shown: their file is missing", and the page Catalog counted them. A
+first try with RawStride closed during the delete was marked by the change check at start, so it
+did not show K-Q76's check and was done again. (2) A star key on a marked image: refused. (3) An
+image on a disk removed: not marked Missing. A write failing on an image that still shows its
+picture was not tried by hand; T495's tests cover it. K6a is done.
+
 **K6c: the library's Catalog section**
 
 | # | Question | Answer (as proposed) |
