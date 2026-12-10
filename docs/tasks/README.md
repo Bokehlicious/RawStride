@@ -72,6 +72,10 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
     Existing hard-coded texts (for example `UNSUPPORTED_TEXT` and the loupe's texts) stay where they
     are unless the task says to move them. If a text the task needs has no function in a file the
     task names, do not write it in drawing code: stop and ask.
+14. **The interface's own style** (owner, 2026-12-10). A new view, panel or row uses the existing
+    drawing functions and palette of its nearest kind (for example the library's rows, the
+    metadata window's fields); it does not use egui's default widgets where RawStride has its own.
+    The task's **Looks like** line names that kind. If none fits, stop and ask.
 
 ## Status legend
 
@@ -87,10 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T503](T503-catalog-section-in-library-style.md) | The library's Catalog section in the library's own row style | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T503 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T504 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

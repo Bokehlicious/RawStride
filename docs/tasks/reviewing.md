@@ -124,14 +124,18 @@ take up the owner's request.
 4. **Limits and interface tests** (after T435, T436, T445): a comparison with a limit
    says how exact it is (e.g. a tolerance and its value). A test of behaviour in the interface goes
    through the key, the menu or the drawing, not the inner function.
-5. **Chains:** a split step is written as a chain at once, later tasks "Blocked: waits for T<nnn>"
+5. **The interface's own style** (owner, 2026-12-10, after T500): a task that adds or changes a
+   view, panel or row has a **Looks like** line naming the existing part it must look and behave
+   like, and its points name that part's drawing functions (`README.md` rule 14). The cold read
+   checks that the part fits.
+6. **Chains:** a split step is written as a chain at once, later tasks "Blocked: waits for T<nnn>"
    until the one before is Done; the step's row in `plans/` names the whole chain. Write the last
    task's file first: it finds gaps before code is written.
-6. **Codex tasks**: the owner may give a task to Codex. It has the usual `Model:` line
+7. **Codex tasks**: the owner may give a task to Codex. It has the usual `Model:` line
    (the owner picks the Codex model; the task names none). Its Rules forbid `git commit`, `add`,
    `stash`, `reset`, `checkout` and new branches (`README.md`, rule 8) and touching
    `docs/test-inventory.md`.
-7. Then the cold read (§7).
+8. Then the cold read (§7).
 
 ```markdown
 # T195. <Title> — Open
@@ -139,6 +143,7 @@ take up the owner's request.
 - **Why:** …
 - **Crates:** … **Files:** …
 - **Model:** Sonnet | Opus — <the rule that decided it>
+- **Looks like:** <the existing part a new view, panel or row follows, and its drawing function>
 - **What:**
   1. …
 - **Tests to add:** …
@@ -189,6 +194,10 @@ Fields that do not apply are left out.
    twice on the same thing, moves to Opus and the log says so.
 5. **A Codex task** leaves `docs/test-inventory.md` as it is; the reviewer updates the crate's row and
    the total from `test-output.txt` and notes it in the Done row, without remarking on it.
+6. **The interface's own style** (owner, 2026-12-10, after T500): a run that draws something new
+   is compared with the part its **Looks like** line names (selection, hover, click area, icons,
+   row height, colours, spacing), in the drawing code and, where it shows, in a test's shapes. An
+   egui default widget where RawStride has its own is sent back.
 
 ## 9. Done
 When the review approves the task and the checks of its "Done when" are all OK, the reviewer sets it
