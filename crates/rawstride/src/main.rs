@@ -530,6 +530,38 @@ fn set_tab_rows(tabs: &mut Tabs, rows: Vec<Row>) -> bool {
     true
 }
 
+/// The Capture Date row of a month's catalog tab: from the month's first second to its last;
+/// `None` for a date outside the calendar's range.
+fn month_capture_row(year: i32, month: u8) -> Option<Row> {
+    use rawstride::meta_filter::Condition;
+    use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
+
+    let (year, month) = (i64::from(year), i64::from(month));
+    let first = day_number(year, month, 1)?;
+    let next = day_number(year + month / 12, month % 12 + 1, 1)?;
+    let condition = Condition::Between(
+        (first * SECONDS_PER_DAY) as f64,
+        (next * SECONDS_PER_DAY - 1) as f64,
+    );
+    Row::new(FilterField::CaptureDate, condition).ok()
+}
+
+/// The rows with the month's row back (ADR 0030 K-Q81): every Capture Date row removed, the
+/// month's row in the place of the first one removed, or last when there was none; the other
+/// rows kept in their order.
+fn with_month_row(rows: &[Row], month_row: Row) -> Vec<Row> {
+    let place = rows
+        .iter()
+        .position(|row| row.field() == FilterField::CaptureDate);
+    let mut kept: Vec<Row> = rows
+        .iter()
+        .filter(|row| row.field() != FilterField::CaptureDate)
+        .cloned()
+        .collect();
+    kept.insert(place.unwrap_or(kept.len()), month_row);
+    kept
+}
+
 /// The open "Filter…" window (ADR 0022 S4, T344): the rows being edited, the index and folder of
 /// the tab it was opened for, and Escape seen by the key loop (closes as Cancel).
 struct FilterWindowState {
@@ -4181,6 +4213,13 @@ impl Loupe {
                 if switched {
                     self.load_active_tab();
                 }
+                if let CatalogKind::Month { year, month } = &kind
+                    && let Some(row) = month_capture_row(*year, *month)
+                    && let Some(tab) = self.tabs.active_mut()
+                {
+                    let rows = with_month_row(tab.meta_filter.rows(), row);
+                    tab.meta_filter.set_rows(rows);
+                }
                 self.refresh_catalog_tab();
             }
             return;
@@ -4188,21 +4227,7 @@ impl Loupe {
 
         let mut filter = MetaFilter::default();
         if let CatalogKind::Month { year, month } = &kind {
-            use rawstride::meta_filter::Condition;
-            use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
-
-            let (year, month) = (i64::from(*year), i64::from(*month));
-            let Some(first) = day_number(year, month, 1) else {
-                return;
-            };
-            let Some(next) = day_number(year + month / 12, month % 12 + 1, 1) else {
-                return;
-            };
-            let condition = Condition::Between(
-                (first * SECONDS_PER_DAY) as f64,
-                (next * SECONDS_PER_DAY - 1) as f64,
-            );
-            let Ok(row) = Row::new(FilterField::CaptureDate, condition) else {
+            let Some(row) = month_capture_row(*year, *month) else {
                 return;
             };
             filter.set_rows(vec![row]);
@@ -25262,13 +25287,14 @@ mod tests {
                 remove_folder, visible_menu_label,
             };
             use crate::{
-                CatalogAnswer, CatalogKind, CatalogLibraryView, CatalogRowId, LibraryAction,
-                TaskAction, catalog_list_editable, draw_library, draw_tasks, folder_key,
-                icon_and_name_x, palette,
+                CatalogAnswer, CatalogKind, CatalogLibraryView, CatalogRowId, FilterField,
+                LibraryAction, Row, TaskAction, catalog_list_editable, draw_library, draw_tasks,
+                folder_key, icon_and_name_x, palette,
             };
             use rawstride::icons::{LibraryIcon, icon_colour, icon_shapes};
             use rawstride::library::{Drive, DriveKind, FolderTree, TreeRowKind};
             use rawstride::library_catalog::catalog_rows;
+            use rawstride::meta_filter::Condition;
             use rawstride::{
                 CatalogIndex, CatalogReads, CatalogShell, CatalogState, ColumnState, IndexNotice,
                 IndexRoot, ShellSettings, catalog_error_text, catalog_write_error_text,
@@ -25596,6 +25622,86 @@ mod tests {
                     .as_ref()
                     .unwrap();
                 assert_eq!(tab.kind, CatalogKind::AllPhotos);
+            }
+
+            fn library_with_december_shown(name: &str) -> Window {
+                let mut window = library_with_catalog_rows(name);
+                for id in [CatalogRowId::AllPhotos, CatalogRowId::Year(2026)] {
+                    window.loupe.library_catalog.toggle(id);
+                }
+                window
+            }
+
+            fn camera_row() -> Row {
+                Row::new(FilterField::Camera, Condition::Contains("Nikon".into())).unwrap()
+            }
+
+            /// The active tab's catalog id, the number of tabs and the active tab's rows.
+            fn active_catalog_tab(window: &Window) -> (u64, usize, Vec<Row>) {
+                let tab = window.loupe.tabs.active().unwrap();
+                (
+                    tab.catalog.as_ref().unwrap().id,
+                    window.loupe.tabs.tabs().len(),
+                    tab.meta_filter.rows().to_vec(),
+                )
+            }
+
+            #[test]
+            fn a_month_clicked_again_puts_its_row_in_the_place_of_another_capture_date_row() {
+                let mut window = library_with_december_shown("catalog-month-again");
+                window.click_library_row("December");
+                let december = crate::month_capture_row(2026, 12).unwrap();
+                assert_eq!(
+                    window
+                        .loupe
+                        .tabs
+                        .active()
+                        .unwrap()
+                        .catalog
+                        .as_ref()
+                        .unwrap()
+                        .kind,
+                    CatalogKind::Month {
+                        year: 2026,
+                        month: 12
+                    }
+                );
+                let (id, count, rows) = active_catalog_tab(&window);
+                assert_eq!(rows, std::slice::from_ref(&december));
+                let other_month = crate::month_capture_row(2026, 11).unwrap();
+                window.loupe.set_rows(vec![camera_row(), other_month]);
+                window.click_library_row("December");
+                assert_eq!(
+                    active_catalog_tab(&window),
+                    (id, count, vec![camera_row(), december])
+                );
+            }
+
+            #[test]
+            fn a_month_clicked_again_adds_its_removed_row_last() {
+                let mut window = library_with_december_shown("catalog-month-removed");
+                window.click_library_row("December");
+                let (id, count, _) = active_catalog_tab(&window);
+                window.loupe.set_rows(vec![camera_row()]);
+                window.click_library_row("December");
+                assert_eq!(
+                    active_catalog_tab(&window),
+                    (
+                        id,
+                        count,
+                        vec![camera_row(), crate::month_capture_row(2026, 12).unwrap()]
+                    )
+                );
+            }
+
+            #[test]
+            fn all_photos_clicked_again_keeps_an_added_row() {
+                let mut window = library_with_december_shown("catalog-all-photos-again");
+                window.click_library_row("All Photos");
+                let (id, count, _) = active_catalog_tab(&window);
+                window.loupe.set_rows(vec![camera_row()]);
+                window.click_library_row("All Photos");
+                assert_eq!(active_catalog_tab(&window), (id, count, vec![camera_row()]));
             }
 
             #[test]
@@ -27190,7 +27296,7 @@ mod tests {
                     }
 
                     #[test]
-                    fn distinct_months_get_distinct_tabs_and_reopening_keeps_an_edited_filter() {
+                    fn distinct_months_get_distinct_tabs_and_reopening_puts_back_the_month_row() {
                         let Some(mut search) = SearchWindow::new("catalog-reopen-month") else {
                             return;
                         };
@@ -27200,6 +27306,7 @@ mod tests {
                         };
                         search.open_kind(march.clone());
                         let first = search.search().id;
+                        let march_files = search.tab().files.clone();
                         let count = search.window.loupe.tabs.tabs().len();
                         search.window.loupe.set_rows(Vec::new());
                         search.open_kind(CatalogKind::Month {
@@ -27211,8 +27318,17 @@ mod tests {
                         search.open_kind(march);
                         assert_eq!(search.search().id, first);
                         assert_eq!(search.window.loupe.tabs.tabs().len(), count + 1);
-                        assert!(search.tab().meta_filter.rows().is_empty());
-                        assert_eq!(search.tab().files.len(), 3);
+                        assert_eq!(
+                            search.tab().meta_filter.rows(),
+                            [crate::month_capture_row(2024, 3).unwrap()]
+                        );
+                        // An earlier tab's query can still be running: wait for March's own.
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.window.loupe.poll_catalog_queries();
+                            search.search().request == search.search().answered
+                        });
+                        assert_eq!(search.tab().files, march_files);
                     }
 
                     #[test]
