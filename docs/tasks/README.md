@@ -87,7 +87,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T502](T502-missing-in-inspector-and-failed-moves.md) | Missing in the inspector and the metadata window, and after a failed move or delete | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

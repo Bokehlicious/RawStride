@@ -48,6 +48,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Catalog ▸ Remove from Catalog… (also in the right-click menu of the Missing tab) removes missing
   images from the catalog after a question naming the count: the marked ones, or every image the
   Missing tab shows. Nothing on the disk changes.
+- In a catalog tab, the inspector and the metadata window say when an image is marked Missing, and
+  a move or delete that finds an image's file gone marks the image Missing.
 
 ### Changed
 

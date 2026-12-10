@@ -642,6 +642,10 @@ developers" at the end of this file. Sorted by what the user does.
 - **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
   with the star filter Rejected, all marked, and Delete. (T481, owner 2026-12-07.) Accepted by the
   owner.
+- **A deleted file not marked Missing after a tab change.** *You notice:* if you press Delete on an
+  image whose file is already gone and switch tab at once, the image is not marked Missing.
+  *Details:* `delete_prepared` returns before the mark when the delete's tab is no longer active;
+  the catalog's change check finds the file later. (T502's review.) A task only if seen in use.
 
 ### When the catalog is behind the disk
 

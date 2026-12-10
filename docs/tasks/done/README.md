@@ -508,3 +508,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T499](T499-catalog-tab-kinds.md) | Catalog: tabs for All Photos, a month, a folder, Last Import, Missing and Could Not Be Read (ADR 0030 K6c) |
 | [T500](T500-library-catalog-section.md) | Catalog: the library's Catalog section (ADR 0030 K6c) |
 | [T501](T501-remove-missing-from-catalog.md) | Catalog: Remove from Catalog… in the Missing tab (ADR 0030 K6c) |
+| [T502](T502-missing-in-inspector-and-failed-moves.md) | Catalog: Missing in the inspector and the metadata window, and after a failed move or delete (ADR 0030 K6c) |

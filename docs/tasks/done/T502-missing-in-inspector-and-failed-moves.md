@@ -1,4 +1,4 @@
-# T502. Missing in the inspector and the metadata window, and after a failed move or delete — Open
+# T502. Missing in the inspector and the metadata window, and after a failed move or delete — Done
 
 - **Why:** two known limits of T494 and T495 that the owner gave K6c at the sort after K6a
   (2026-12-10, `plans/adr-0018-0025-steps.md`, "Taken up when a step is written"): the metadata
@@ -24,8 +24,12 @@
   2. **The metadata window (`main.rs`).** `MetadataWindow::new` sets `EditorStatus::Idle`. Where
      the window is made, in `open_metadata_window_on` (near `:7699`, reached by M and a
      thumbnail's Metadata… button) and in `leave_metadata_window`'s `WindowLeave::Move` arm (near
-     `:7771`, Save and Next and the arrow keys), when the window's image is marked Missing in the
-     active catalog tab, its status is set to `EditorStatus::Failed(missing_image_text(file))`.
+     `:7771`, Save and Next and the arrow keys), and in `follow_catalog_metadata_window` (near
+     `:4610`, reached from `apply_catalog_answer` when a query answer for the active catalog tab
+     moves the open window to another image, for example a search typed with the window open;
+     it uses the same `metadata_window_for` as the other two), when the window's image is marked
+     Missing in the active catalog tab, its status is set to
+     `EditorStatus::Failed(missing_image_text(file))`.
      The check only reads the `missing` set; it does not use `refused_missing`, which clears marks
      of files that came back. A write is refused as T495 made it. Moving to an image that is not
      marked gives `Idle` as today.
@@ -59,6 +63,9 @@
     grid's column and in the preview's;
   - the metadata window opened with M on a marked image shows the sentence in its status, and
     Save and Next to an image that is not marked clears it;
+  - the metadata window open on an image that is not marked, then a catalog query answer (a
+    changed search text) that makes a marked image current: the window follows it and shows the
+    sentence in its status;
   - Move to Picked (P) of an image deleted after the query: the move fails as today, the image is
     marked, and the catalog stores Missing;
   - Delete of an image deleted after the query (refused at the prepare): the image is marked, and
@@ -83,3 +90,7 @@
 | 2026-12-10 | Blocked | Cold read: the inspector's two callers and its subject matched with `matching_file`; the error colour named (`error_fg_color`); the metadata window's two places named, with a check that only reads; the move and delete answers' places named (`follow_moves`, `follow_deletes`); a file already gone at Delete is refused at the prepare (`DeleteRefusal::Missing`), so `delete_prepared` marks it too; `mark_missing` already skips pending, unlisted and marked paths; moves are to Picked and Rejected, so the tests use P; the compare's held side named |
 | 2026-12-10 | Blocked | The owner approved the text and the edge cases; waits for T501 |
 | 2026-12-10 | Open | T501 is Done |
+| 2026-12-10 | Ready for review | Added Missing to both inspector columns and the metadata window, and marked missing files after failed moves and deletes. Seven new shell tests passed. `tools/check.ps1`: all checks OK (3962 passed, 138 ignored, 0 failed). `Mode: ordinary`; `PW_TESTDATA: set`; `At start: Tested state: HEAD 5a57d961201846d2b6909109ce0f4dea304dbd90`; `Tested state: files 49c1e5e62cae8308e595a818e9c85b352aeaf8d9091ac341bec886867e94adf5`; `At end: Tested state: HEAD 5a57d961201846d2b6909109ce0f4dea304dbd90`; `Tested state: files 49c1e5e62cae8308e595a818e9c85b352aeaf8d9091ac341bec886867e94adf5`; `Tested state: unchanged during the run` |
+| 2026-12-10 | Open | Review: points 1–4 and the seven tests as written; the reviewer's `check.ps1` all OK (3962 passed, 138 ignored, 0 failed; no clippy warnings; same `files` state). Sent back (owner, 2026-12-10): the text missed a third place where the metadata window is made, `follow_catalog_metadata_window` (a catalog query answer moves the open window), which still gives `Idle` on a marked image; point 2 and a test added for it. The rest of the uncommitted change stays and is kept. Noted for Done, to `known-limits.md`: `delete_prepared` returns before the mark when the tab changed during the prepare, so a file already gone is not marked then (the catalog's change check finds it) |
+| 2026-12-10 | Ready for review | The open metadata window now uses the shared Missing status when a catalog query moves it to another image. The new shell test changes the search, applies the catalog reply, and verifies the Missing status. `tools/check.ps1`: all checks OK (3963 passed, 138 ignored, 0 failed). `Mode: ordinary`; `PW_TESTDATA: set`; `At start: Tested state: HEAD 5a57d961201846d2b6909109ce0f4dea304dbd90`; `Tested state: files 6906d41f7dd1e52bda74f1d6f71b07f9307587b832970bd1105c75e0d8809925`; `At end: Tested state: HEAD 5a57d961201846d2b6909109ce0f4dea304dbd90`; `Tested state: files 6906d41f7dd1e52bda74f1d6f71b07f9307587b832970bd1105c75e0d8809925`; `Tested state: unchanged during the run` |
+| 2026-12-10 | Done | Second review: `follow_catalog_metadata_window` uses `metadata_window_for`; the new test changes the search with the window open and sees the Missing sentence. The reviewer's `check.ps1` all OK (3963 passed, 138 ignored, 0 failed; no clippy warnings; `files 6906d41f…`, unchanged during the run). Leftovers: the tab change during the delete's prepare to `known-limits.md` (catalog, "Rating, moving and deleting"); the plan's K6c item under "Taken up when a step is written" removed (the inspector/metadata-window limit was not in `known-limits.md`). Change-log line under Added. K6c done, awaiting the owner's hand check |
