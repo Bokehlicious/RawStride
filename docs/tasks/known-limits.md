@@ -642,10 +642,6 @@ developers" at the end of this file. Sorted by what the user does.
 - **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
   with the star filter Rejected, all marked, and Delete. (T481, owner 2026-12-07.) Accepted by the
   owner.
-- **A deleted file not marked Missing after a tab change.** *You notice:* if you press Delete on an
-  image whose file is already gone and switch tab at once, the image is not marked Missing.
-  *Details:* `delete_prepared` returns before the mark when the delete's tab is no longer active;
-  the catalog's change check finds the file later. (T502's review.) A task only if seen in use.
 
 ### When the catalog is behind the disk
 
@@ -690,12 +686,6 @@ developers" at the end of this file. Sorted by what the user does.
   inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
   folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
   check.)
-- **A file that came back, in the Missing tab.** *You notice:* a file put back on the disk still
-  shows "Missing" in the Missing tab after F5, although a rating on it is written. *Details:* a
-  write takes it out of the tab's Missing set (T495), but each reload of the Missing tab marks
-  every listed file again until the catalog clears its mark, at the next change check or folder
-  check after that write. (T499, approved with its edge cases 2026-12-10.) A task only if seen in
-  use.
 
 ### Settings ▸ Catalog
 
@@ -737,28 +727,6 @@ developers" at the end of this file. Sorted by what the user does.
   first upgrades the catalog to schema 3 says the catalog is in use (`InUse`), and its Settings
   catalog page shows an older-schema error until the upgrade is done. (T486.) A task only if seen
   in use.
-
-### The library's Catalog section
-
-- **Subfolders sorted with capitals first.** *You notice:* under a catalog folder, "Banana" comes
-  before "apple". *Details:* `library_catalog.rs`'s `FolderChildren` sorts by byte order.
-  (T500's review, 2026-12-10.) A task only if seen in use.
-- **A disk without a name shows its letter twice.** *You notice:* the disk row reads, for example,
-  "D: (on D:)". *Details:* `catalog_library_disk_name` falls back to the letter, and
-  `catalog_disk_text` adds it again. (T500's review.) A point for K6c's hand check.
-- **An old disk name after F5.** *You notice:* after Refresh or F5, the row of a disk that is not
-  connected can keep its old name or letter until the next refresh. *Details:* the summary request
-  is sent at once, and the worker can read `roots()` before `see_volumes`' batch has committed;
-  a `SeeVolume` batch asks for no new summary (K-Q84). (T500's review.) A task only if seen in use.
-- **A second tab for a folder on a disk not connected.** *You notice:* clicking such a folder can
-  open a new tab beside one already open for it, if the disk's name changed in between.
-  *Details:* `open_catalog_kind` compares the whole `CatalogKind::Folder`, title included, while
-  `CatalogRow::selected` ignores the title. (T500's review.) A task only if seen in use.
-- **Every disk has the fixed drive's icon.** *You notice:* a USB or network disk in the Catalog
-  section shows the same icon as an internal disk, unlike in Folders. *Details:* the catalog does
-  not keep a drive's kind. (T503, owner, 2026-12-10.) A task only if seen in use.
-- **No right-click menu on catalog rows.** *You notice:* a right-click on a row of the Catalog
-  section does nothing; in Folders it offers Add to Favourites. (T503.) A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
@@ -913,26 +881,3 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
   frame, and the test then skips its status-line and greyed-command checks (it says so); the
   shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
-- *`Hits::not_connected` counts Missing images too* (T497's review): in every scope but `Missing`
-  it counts each image on a disk not connected, Missing or not, so the `Undated` scope's
-  `not_connected` can be 1 while `LibrarySummary::undated` is `false` (a Missing image never is a
-  hit). A task only if seen in use.
-- *The cap ranks unreadable images by a stored capture time* (T497's review): the newest 10,000
-  are chosen by `capture_time`, which an unreadable image's hit does not show. The index stores
-  none for an unreadable file, so only a hand-made record can have one. Not changed.
-- *An import's mark taken by a folder check that then fails* (T498's review): a folder check run
-  between an import's chunks takes the Last Import mark of a file the import has published but
-  not yet read; if the folder check's whole chunk read fails (the metadata reader fails to start
-  or stops), the mark is lost, and the import's own later read of that file sends none, so the
-  file is stored but not in Last Import. A task only if seen in use.
-- *Import numbers left in the index's queue* (T498's review): an imported input whose item is
-  cancelled before reaching it keeps its number in `Queue::imports` until the index stops or the
-  folder is forgotten. A later import of the same file has a higher number, which wins, and the
-  writer refuses an older one. Not changed.
-- *`CatalogShell::poll` drops the numbered batch reports* (T500's review): it returns only the
-  errors of `poll_with_reports`, which also takes the batches drained by `turn_off`. Only tests
-  call it today; a shell caller of `poll` would leave `catalog_root_write_pending` set and skip the
-  library refresh. Use `poll_with_reports` in the shell.
-- *A doc comment one field off* (T500's review): in `settings.rs`, `ShellSettings`'s comment
-  "The library's sections Folders, Favourites and Recent" now stands above `library_catalog`.
-  Fixed with the next task that touches the field.
