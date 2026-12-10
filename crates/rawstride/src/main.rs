@@ -30377,6 +30377,119 @@ mod tests {
                     assert!(!window.loupe.catalog_index.running());
                     assert!(!window.stored(&place.volume_key, &folder, "second.jpg"));
                 }
+
+                // --- A real import into a catalog folder fills Last Import (T505) ---
+
+                impl Window {
+                    /// A real import through the window's own import worker, as `run_import`
+                    /// starts it: from a card `Archive\Card` inside the stored catalog folder
+                    /// `Archive` into the stored catalog folder `Photos`, with the folder template
+                    /// `a/b` and `template`. `import_destination` is set as `run_import` sets it,
+                    /// and the worker's events are polled until the import has ended. Answers the
+                    /// catalog place of `Photos` and the imported images' paths.
+                    fn import_for_real(
+                        &mut self,
+                        template: Option<rawstride_metadata::template_file::TemplateFile>,
+                    ) -> Option<(CatalogPlace, Vec<PathBuf>)> {
+                        let place = self.photos()?;
+                        let archive = self.archive();
+                        self.open();
+                        self.store(&place);
+                        self.store(&archive);
+                        let card = self.dir.0.join(r"Archive\Card\DCIM\100TEST");
+                        std::fs::create_dir_all(&card).unwrap();
+                        for name in ["first.jpg", "second.jpg"] {
+                            std::fs::copy(self.dir.0.join("a.jpg"), card.join(name)).unwrap();
+                        }
+                        let form = crate::ImportForm {
+                            source: self.dir.0.join(r"Archive\Card").display().to_string(),
+                            dest: self.dir.0.join("Photos").display().to_string(),
+                            folder: "a/b".into(),
+                            name: "{name}".into(),
+                            incremental: false,
+                            ..crate::ImportForm::default()
+                        };
+                        let destination = form.dest.clone();
+                        let options = self.loupe.settings.edit_options();
+                        self.loupe
+                            .import_worker
+                            .run(form, options, template)
+                            .unwrap();
+                        let written = destination.trim();
+                        self.loupe.import_destination =
+                            (!written.is_empty()).then(|| PathBuf::from(written));
+                        until(|| {
+                            self.loupe.poll_import_worker(&self.ctx);
+                            self.loupe.import_destination.is_none()
+                        });
+                        self.finish();
+                        let folder = self.dir.0.join(r"Photos\a\b");
+                        let images = ["first.jpg", "second.jpg"].map(|name| folder.join(name));
+                        assert!(images.iter().all(|image| image.is_file()));
+                        Some((place, images.to_vec()))
+                    }
+                }
+
+                /// ExifTool on PATH answers, as the import's template tests require
+                /// (docs/TESTING.md §4.5).
+                fn require_exiftool() {
+                    rawstride_metadata::ExifTool::start()
+                        .and_then(|mut tool| tool.execute(&["-ver".to_string()]).map(|_| ()))
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "ExifTool is required for this test but `exiftool` on PATH does \
+                                 not answer: {error}. Install ExifTool (docs/TESTING.md §4.5)."
+                            )
+                        });
+                }
+
+                #[test]
+                fn a_real_import_into_a_catalog_folder_fills_last_import() {
+                    // The window's own worker has four write processes, so its shots are placed
+                    // through the pool's `place_ready` even without a template (waiting for no
+                    // write); a worker with one process places them at once (`finish_shot`).
+                    for (name, one_process) in [
+                        ("real-import-pooled", false),
+                        ("real-import-one-process", true),
+                    ] {
+                        let mut window = Window::new(name);
+                        if one_process {
+                            window.loupe.import_worker = crate::ImportWorker::start_with_processes(
+                                None,
+                                Arc::new(rawstride_metadata::safe_write::NoImageCheck),
+                                1,
+                            )
+                            .unwrap();
+                        }
+                        let Some((place, _)) = window.import_for_real(None) else {
+                            return;
+                        };
+                        assert_eq!(
+                            window.last_import(&place),
+                            ["first.jpg", "second.jpg"],
+                            "{name}"
+                        );
+                    }
+                }
+
+                /// T505: with a metadata template the shots wait for their writes in the pool
+                /// (`place_ready`), as in the owner's import. Needs ExifTool on PATH.
+                #[test]
+                fn a_real_import_with_a_template_into_a_catalog_folder_fills_last_import() {
+                    require_exiftool();
+                    let mut window = Window::with_journal("real-import-template", true);
+                    let template = rawstride_metadata::template_file::TemplateFile::new(
+                        vec![(
+                            "photoshop:Headline".to_string(),
+                            rawstride_metadata::value::Value::Text("Imported".to_string()),
+                        )],
+                        Vec::new(),
+                    );
+                    let Some((place, _)) = window.import_for_real(Some(template)) else {
+                        return;
+                    };
+                    assert_eq!(window.last_import(&place), ["first.jpg", "second.jpg"]);
+                }
             }
         }
 

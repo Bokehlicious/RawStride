@@ -511,4 +511,5 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T502](T502-missing-in-inspector-and-failed-moves.md) | Catalog: Missing in the inspector and the metadata window, and after a failed move or delete (ADR 0030 K6c) |
 | [T503](T503-catalog-section-in-library-style.md) | Catalog: the library's Catalog section in the library's own row style (ADR 0030 K6c) |
 | [T504](T504-month-clicked-again-puts-back-its-row.md) | Catalog: a month clicked again puts back its Capture Date row (ADR 0030 K6c, K-Q81) |
+| [T505](T505-import-into-catalog-folder-fills-last-import.md) | Catalog: a real import into a catalog folder fills Last Import; not a fault, tests kept (ADR 0030 K6c) |
 | [T506](T506-a-file-that-is-not-an-image-could-not-be-read.md) | Catalog: a file whose content is not an image could not be read (ADR 0030 K6c, K-Q73) |
