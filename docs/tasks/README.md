@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T510](T510-catalog-section-rows-sort-name-tab-icon.md) | Catalog section: folders sorted without case, a disk's letter once, one tab per folder, the disk's own icon | Open | Sonnet |
 | [T511](T511-disk-name-after-refresh.md) | Catalog section: a disk's new name shows after Refresh without a second refresh | Open | Opus |
 | [T512](T512-missing-marks-after-tab-change-and-file-back.md) | Catalog: Missing marked after a tab change, and cleared when the file is back | Open | Opus |
 | [T513](T513-not-connected-count-leaves-out-missing.md) | Catalog: the count of images on disks not connected leaves out Missing images | Open | Sonnet |

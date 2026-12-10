@@ -4205,7 +4205,19 @@ impl Loupe {
         let existing = self.tabs.tabs().iter().position(|tab| {
             tab.catalog
                 .as_ref()
-                .is_some_and(|search| search.kind == kind)
+                .is_some_and(|search| match (&search.kind, &kind) {
+                    (
+                        CatalogKind::Folder {
+                            volume_key, folder, ..
+                        },
+                        CatalogKind::Folder {
+                            volume_key: clicked_volume,
+                            folder: clicked_folder,
+                            ..
+                        },
+                    ) => volume_key == clicked_volume && folder == clicked_folder,
+                    _ => search.kind == kind,
+                })
         });
         if let Some(index) = existing {
             let switched = index != self.tabs.active_index();
@@ -4219,6 +4231,11 @@ impl Loupe {
                 {
                     let rows = with_month_row(tab.meta_filter.rows(), row);
                     tab.meta_filter.set_rows(rows);
+                }
+                if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut())
+                    && search.kind != kind
+                {
+                    search.kind = kind;
                 }
                 self.refresh_catalog_tab();
             }
@@ -18965,7 +18982,7 @@ fn draw_catalog_rows(
         let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
         let icon = match &row.id {
             CatalogRowId::Folder { .. } => Some(LibraryIcon::Folder),
-            CatalogRowId::Disk(_) => Some(LibraryIcon::FixedDrive),
+            CatalogRowId::Disk(_) => Some(row.drive.map_or(LibraryIcon::FixedDrive, icon_of_drive)),
             _ => None,
         };
         if let Some(icon) = icon {
@@ -25744,6 +25761,113 @@ mod tests {
                         })
                         .collect();
                     assert_eq!(painted, expected, "{}", text.galley.text());
+                }
+            }
+
+            #[test]
+            fn catalog_row_paints_the_connected_removable_drive_icon() {
+                let mut window = Window::new("catalog-removable-drive-icon");
+                window.open();
+                let drives = [Drive {
+                    volume_key: Some("test-volume".into()),
+                    ..Drive::new('D', DriveKind::Removable, None)
+                }];
+                window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
+                    LibrarySummary {
+                        folders: Vec::new(),
+                        months: Vec::new(),
+                        undated: false,
+                        missing: 0,
+                        unreadable: 0,
+                    },
+                    vec![RootRow {
+                        volume_key: "test-volume".into(),
+                        label: None,
+                        last_letter: Some('D'),
+                        last_seen: None,
+                        path: String::new(),
+                    }],
+                    &drives,
+                    |_| true,
+                )));
+                let shapes = window.library_frame(Vec::new());
+                let disk = library_row_text(&shapes, "D:");
+                let colours = palette(window.loupe.settings.shell.theme);
+                let style = window.ctx.style_of(window.ctx.theme());
+                let rect = egui::Rect::from_center_size(
+                    egui::pos2(0.0, disk.pos.y + disk.galley.size().y / 2.0),
+                    egui::vec2(0.0, style.spacing.interact_size.y),
+                );
+                let name_offset = icon_and_name_x(0.0, rect).1;
+                let square = icon_and_name_x(disk.pos.x - name_offset, rect).0;
+                let icon = LibraryIcon::RemovableDrive;
+                let expected = icon_shapes(icon, square, icon_colour(icon, false, false, &colours));
+                let painted: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|clipped| {
+                        let bounds = clipped.shape.visual_bounding_rect();
+                        (bounds.is_positive() && square.contains_rect(bounds))
+                            .then_some(clipped.shape.clone())
+                    })
+                    .collect();
+                assert_eq!(painted, expected);
+            }
+
+            #[test]
+            fn clicking_a_renamed_catalog_folder_reuses_its_tab() {
+                let mut window = Window::new("catalog-renamed-folder-tab");
+                window.open();
+                let volume_key = "test-offline-volume";
+                window
+                    .loupe
+                    .library_catalog
+                    .toggle(CatalogRowId::Disk(volume_key.into()));
+                for label in ["Archive", "Photo archive"] {
+                    window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
+                        LibrarySummary {
+                            folders: Vec::new(),
+                            months: Vec::new(),
+                            undated: false,
+                            missing: 0,
+                            unreadable: 0,
+                        },
+                        vec![RootRow {
+                            volume_key: volume_key.into(),
+                            label: Some(label.into()),
+                            last_letter: Some('Z'),
+                            last_seen: None,
+                            path: String::new(),
+                        }],
+                        &[],
+                        |_| false,
+                    )));
+                    window.click_library_row(label);
+                    assert_eq!(
+                        window
+                            .loupe
+                            .tabs
+                            .tabs()
+                            .iter()
+                            .filter(|tab| tab.catalog.is_some())
+                            .count(),
+                        1
+                    );
+                    let search = window
+                        .loupe
+                        .tabs
+                        .active()
+                        .unwrap()
+                        .catalog
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(
+                        search.kind,
+                        CatalogKind::Folder {
+                            volume_key: volume_key.into(),
+                            folder: String::new(),
+                            name: label.into(),
+                        }
+                    );
                 }
             }
 

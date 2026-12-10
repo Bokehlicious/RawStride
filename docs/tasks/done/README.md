@@ -516,3 +516,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T507](T507-catalog-folder-scope-holds-the-folders-below.md) | Catalog: a folder's scope holds the folders below it (ADR 0030 K6c, K-Q97) |
 | [T508](T508-catalog-folder-click-opens-a-catalog-tab.md) | Catalog: a click on a catalog folder opens a catalog tab on every disk (ADR 0030 K6c, K-Q97) |
 | [T509](T509-import-remembers-folder-and-name-templates.md) | Import: the Folder Template and the file-name template are remembered (ADR 0010 §3.1) |
+| [T510](T510-catalog-section-rows-sort-name-tab-icon.md) | Catalog section: folders sorted without case, a disk's letter once, one tab per folder, the disk's own icon (K6c backlog sort) |

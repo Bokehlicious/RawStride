@@ -7,7 +7,7 @@ use rawstride_catalog::{LibrarySummary, RootRow};
 
 use crate::catalog_tab::CatalogKind;
 use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, root_state};
-use crate::library::{Drive, folder_key};
+use crate::library::{Drive, DriveKind, folder_key};
 use crate::library_text::{
     CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
 };
@@ -36,6 +36,7 @@ pub struct CatalogRow {
     pub id: CatalogRowId,
     pub text: String,
     pub action: Option<CatalogRowAction>,
+    pub drive: Option<DriveKind>,
     children: Vec<CatalogRow>,
 }
 
@@ -45,6 +46,7 @@ impl CatalogRow {
             id,
             text,
             action: kind.map(CatalogRowAction::Catalog),
+            drive: None,
             children: Vec::new(),
         }
     }
@@ -179,18 +181,25 @@ pub fn catalog_rows(
     for root in roots {
         let disk_index = *disks.entry(root.volume_key.clone()).or_insert_with(|| {
             let disk_state = root_state(&root.volume_key, "", drives, |_| true);
-            let name = disk_name(&root, &disk_state, drives);
+            let (name, has_label) = disk_name(&root, &disk_state, drives);
             let index = rows.len();
-            rows.push(CatalogRow::new(
+            let mut row = CatalogRow::new(
                 Id::Disk(root.volume_key.clone()),
-                catalog_row_text(Text::Disk(&name, &disk_state)),
+                catalog_row_text(Text::Disk(&name, &disk_state, has_label)),
                 None,
-            ));
+            );
+            if let RootState::Connected(letter) = disk_state {
+                row.drive = drives
+                    .iter()
+                    .find(|drive| drive.letter == letter)
+                    .map(|drive| drive.kind);
+            }
+            rows.push(row);
             index
         });
         if let Some(disk) = rows.get_mut(disk_index) {
             let state = root_state(&root.volume_key, &root.path, drives, &exists);
-            let name = disk_name(&root, &state, drives);
+            let (name, _) = disk_name(&root, &state, drives);
             let mut children = FolderChildren::default();
             for path in folders.get(&root.volume_key).into_iter().flatten() {
                 if path != &root.path
@@ -212,7 +221,7 @@ pub fn catalog_rows(
     rows
 }
 
-fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> String {
+fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> (String, bool) {
     let letter = match state {
         RootState::Connected(letter) | RootState::NotFound(letter) => Some(*letter),
         RootState::NotConnected | RootState::Conflict(_) => None,
@@ -221,7 +230,10 @@ fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> String {
         .and_then(|letter| drives.iter().find(|drive| drive.letter == letter))
         .and_then(|drive| drive.label.as_deref())
         .or(root.label.as_deref());
-    catalog_library_disk_name(label, letter.or(root.last_letter), &root.volume_key)
+    (
+        catalog_library_disk_name(label, letter.or(root.last_letter), &root.volume_key),
+        label.is_some_and(|label| !label.is_empty()),
+    )
 }
 
 #[derive(Default)]
@@ -229,7 +241,8 @@ struct FolderChildren<'a>(BTreeMap<&'a str, FolderChildren<'a>>);
 
 impl FolderChildren<'_> {
     fn into_rows(self, volume_key: &str, parent: &str, state: &RootState) -> Vec<CatalogRow> {
-        self.0
+        let mut rows: Vec<_> = self
+            .0
             .into_iter()
             .map(|(name, children)| {
                 let path = if parent.is_empty() {
@@ -240,9 +253,11 @@ impl FolderChildren<'_> {
                 let children = children.into_rows(volume_key, &path, state);
                 let mut row = folder_row(volume_key, path, state, name, false);
                 row.children = children;
-                row
+                (name, row)
             })
-            .collect()
+            .collect();
+        rows.sort_by_cached_key(|(name, _)| (name.to_lowercase(), name.to_string()));
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 }
 
@@ -275,6 +290,7 @@ fn folder_row(
         },
         text,
         action: Some(action),
+        drive: None,
         children: Vec::new(),
     }
 }
@@ -282,7 +298,6 @@ fn folder_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::DriveKind;
 
     fn root(volume_key: &str, label: Option<&str>, letter: char, path: &str) -> RootRow {
         RootRow {
@@ -462,6 +477,74 @@ mod tests {
     }
 
     #[test]
+    fn subfolders_are_sorted_without_case() {
+        let rows = catalog_rows(
+            LibrarySummary {
+                folders: ["Banana", "apple", "cherry"]
+                    .map(|path| ("disk".into(), path.into()))
+                    .into(),
+                months: Vec::new(),
+                undated: false,
+                missing: 0,
+                unreadable: 0,
+            },
+            vec![root("disk", None, 'D', "")],
+            &[],
+            |_| false,
+        );
+        let names = rows[4].children[0]
+            .children
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["apple", "Banana", "cherry"]);
+    }
+
+    #[test]
+    fn connected_disk_without_a_label_shows_its_letter_and_removable_kind() {
+        let drives = [Drive {
+            volume_key: Some("disk".into()),
+            ..Drive::new('D', DriveKind::Removable, None)
+        }];
+        let rows = catalog_rows(
+            LibrarySummary {
+                folders: Vec::new(),
+                months: Vec::new(),
+                undated: false,
+                missing: 0,
+                unreadable: 0,
+            },
+            vec![root("disk", None, 'D', "")],
+            &drives,
+            |_| true,
+        );
+        assert_eq!(rows[4].text, "D:");
+        assert_eq!(rows[4].drive, Some(DriveKind::Removable));
+    }
+
+    #[test]
+    fn disk_keeps_its_stored_label_when_connected_or_disconnected() {
+        let summary = LibrarySummary {
+            folders: Vec::new(),
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        };
+        let root = root("disk", Some("Label"), 'D', "");
+        let connected = catalog_rows(
+            summary.clone(),
+            vec![root.clone()],
+            &[drive("disk", 'D')],
+            |_| true,
+        );
+        assert_eq!(connected[4].text, "Label (on D:)");
+        let disconnected = catalog_rows(summary, vec![root], &[], |_| false);
+        assert_eq!(disconnected[4].text, "Label (not connected)");
+        assert_eq!(disconnected[4].drive, None);
+    }
+
+    #[test]
     fn folder_actions_and_names_follow_all_four_root_states() {
         let summary = LibrarySummary {
             folders: vec![("disk".into(), r"Photos\Day".into())],
@@ -472,13 +555,8 @@ mod tests {
         };
         let root = root("disk", None, 'D', "Photos");
         for (drives, exists, disk_text, root_text) in [
-            (vec![drive("disk", 'D')], true, "D: (on D:)", "Photos"),
-            (
-                vec![drive("disk", 'D')],
-                false,
-                "D: (on D:)",
-                "Photos (not found)",
-            ),
+            (vec![drive("disk", 'D')], true, "D:", "Photos"),
+            (vec![drive("disk", 'D')], false, "D:", "Photos (not found)"),
             (vec![], false, "D: (not connected)", "Photos"),
             (
                 vec![drive("disk", 'D'), drive("disk", 'F')],

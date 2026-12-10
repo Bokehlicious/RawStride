@@ -1,4 +1,4 @@
-# T510. Catalog section: folders sorted without case, a disk's letter once, one tab per folder, the disk's own icon — Open
+# T510. Catalog section: folders sorted without case, a disk's letter once, one tab per folder, the disk's own icon — Done
 
 - **Why:** the backlog sort after K6c's hand check (owner, 2026-12-10: no known limit stays). Four
   items of `known-limits.md`, "The library's Catalog section": subfolders sorted with capitals
@@ -70,3 +70,5 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-10 | Open | Added from the backlog sort after K6c's hand check (owner, 2026-12-10: no known limit stays). Cold read: `CatalogRowText::Disk` and `catalog_row_text` are in `library_text.rs` (named, `catalog_text.rs` left out, the no-label text is `drive_text`); "a label" is the one `disk_name` uses, drive's or stored; the tab test needs a root at the disk's root, the icon test its own rows with a removable drive; `drive: None` in `CatalogRow::new` and `folder_row`; where the kind is replaced and how the sort keeps the names settled; the Settings page unchanged |
+| 2026-12-10 | Ready for review | Implemented all four Catalog changes and added six regression tests. 3988 passed, 138 ignored, 0 failed.<br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD dfd7054dad35d72158b19fd532ae918be4964a28`<br>`Tested state: files 34262c0c2391a913be3db0ecec2d0c4e7271b1a212fabd36922c989278b50d8e`<br>`Tested state at end:`<br>`Tested state: HEAD dfd7054dad35d72158b19fd532ae918be4964a28`<br>`Tested state: files 34262c0c2391a913be3db0ecec2d0c4e7271b1a212fabd36922c989278b50d8e`<br>`Tested state: unchanged during the run`<br>`Summary:`<br>`cargo fmt --all --check: OK`<br>`personal data: OK`<br>`commit message hooks: OK`<br>`cargo audit: OK`<br>`cargo test --workspace: OK`<br>`cargo clippy --workspace --all-targets: OK`<br>`cargo doc --workspace --no-deps: OK` |
+| 2026-12-10 | Done | Review: the diff matches points 1–4 and every test asked for; only the named files changed; existing tests changed only as allowed. Reviewer's `.\tools\check.ps1`: all OK, 3988 passed, 138 ignored, 0 failed, no clippy warnings; same tested state (HEAD dfd7054, files 34262c0c…). Leftovers: none (the four known limits were removed at the backlog sort). Change log: one line under Fixed |

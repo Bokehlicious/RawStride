@@ -74,7 +74,7 @@ pub(crate) enum CatalogRowText<'a> {
     LastImport,
     Missing(u64),
     Unreadable(u64),
-    Disk(&'a str, &'a RootState),
+    Disk(&'a str, &'a RootState, bool),
 }
 
 pub(crate) fn catalog_row_text(text: CatalogRowText<'_>) -> String {
@@ -92,7 +92,10 @@ pub(crate) fn catalog_row_text(text: CatalogRowText<'_>) -> String {
             let count = catalog_count_text(count);
             format!("Could Not Be Read ({count})")
         }
-        CatalogRowText::Disk(name, state) => catalog_disk_text(name, state),
+        CatalogRowText::Disk(_, RootState::Connected(letter), false) => {
+            drive_text(*letter, None, true)
+        }
+        CatalogRowText::Disk(name, state, _) => catalog_disk_text(name, state),
     }
 }
 
@@ -180,6 +183,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connected_disk_without_a_label_shows_only_its_letter() {
+        assert_eq!(
+            catalog_row_text(CatalogRowText::Disk(
+                "D:",
+                &RootState::Connected('D'),
+                false
+            )),
+            "D:"
+        );
+    }
+
+    #[test]
     fn every_fixed_text_of_the_library() {
         let texts = [
             (LibraryText::Folders, "Folders"),
@@ -225,7 +240,7 @@ mod tests {
             (Text::Unreadable(1), "Could Not Be Read (1)"),
             (Text::Unreadable(1234), "Could Not Be Read (1,234)"),
             (
-                Text::Disk("Archive", &RootState::Connected('E')),
+                Text::Disk("Archive", &RootState::Connected('E'), true),
                 "Archive (on E:)",
             ),
         ] {

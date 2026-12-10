@@ -68,6 +68,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - Updated serde_json to 1.0.157, which fixes a crash on deeply nested JSON (RUSTSEC-2026-0650).
 - Closing a tab no longer holds the window for several seconds when the open tabs hold many images.
+- The library's Catalog section sorts folders without regard to capitals, shows a disk without a
+  name by its letter only once, opens one tab per folder after a disk's name changes, and shows a
+  removable disk with its own icon.
 
 ## [0.10.0] - 2026-12-05
 
