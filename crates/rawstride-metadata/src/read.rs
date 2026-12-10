@@ -203,8 +203,9 @@ impl ExifTool {
         fallback: Fallback,
     ) -> Result<Vec<(PathBuf, Result<MetadataObjects>)>> {
         // ExifTool can emit a SourceFile object even for unreadable files. Ask it to include
-        // the per-file error in the object, for both images and sidecars.
-        let batch = self.read_metadata_batch(images, &["-Error"]);
+        // the per-file error in the object, for both images and sidecars. The MIME type tells
+        // an image from a file whose content is not one (ADR 0030 K-Q73).
+        let batch = self.read_metadata_batch(images, &["-Error", "-MIMEType"]);
         for answer in [&batch.files, &batch.sidecars] {
             if let Err(reason) = answer {
                 return Err(Error::ExifTool(reason.clone()));
@@ -217,6 +218,15 @@ impl ExifTool {
                 .find_map(|object| object.get("ExifTool:Error").and_then(Json::as_str))
             {
                 return Err(Error::ExifTool(format!("{}: {reason}", image.display())));
+            }
+            // Only the image's own object: a sidecar's MIME type is not an image's.
+            if let Some(mime) = file.get("File:MIMEType").and_then(Json::as_str)
+                && !mime.starts_with("image/")
+            {
+                return Err(Error::ExifTool(format!(
+                    "{}: not an image ({mime})",
+                    image.display()
+                )));
             }
             Ok(MetadataObjects {
                 kind,

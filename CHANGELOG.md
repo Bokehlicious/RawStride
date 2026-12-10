@@ -51,6 +51,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Missing tab shows. Nothing on the disk changes.
 - In a catalog tab, the inspector and the metadata window say when an image is marked Missing, and
   a move or delete that finds an image's file gone marks the image Missing.
+- The catalog counts a file whose content is not an image (for example a text file named `.jpg`)
+  among the images it could not read.
 
 ### Changed
 

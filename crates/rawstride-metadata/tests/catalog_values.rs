@@ -13,7 +13,11 @@ use rawstride_metadata::{
 };
 
 const JPEG: &[u8] = include_bytes!("golden/empty.jpg");
-const RAW: &[u8] = include_bytes!("golden/bare.NEF");
+/// A small real image without metadata, kept under its RAW name (`.NEF`, `.ARW`) so the read
+/// treats it as a RAW with a sidecar, while ExifTool reads its content as an image
+/// (`image/jpeg`). `golden/bare.NEF` is text and is now unreadable (ADR 0030 K-Q73).
+const RAW: &[u8] = include_bytes!("golden/empty.jpg");
+const TEXT_RAW: &[u8] = include_bytes!("golden/bare.NEF");
 const SIDECAR: &[u8] = include_bytes!("golden/raw.xmp");
 
 struct TestDir(PathBuf);
@@ -320,6 +324,67 @@ fn empty_jpeg_fails_only_its_catalog_entry() {
             .1
             .is_ok()
     );
+}
+
+/// Asserts that the first image is unreadable as not an image and the second is read with its
+/// rating.
+fn assert_not_an_image_then_rating(tool: &mut ExifTool, images: &[PathBuf], stars: i8) {
+    let batch = tool.read_catalog_values(images).unwrap();
+    assert!(
+        matches!(&batch[0], (path, Err(Error::ExifTool(reason)))
+            if path == &images[0] && reason.contains("not an image")),
+        "{:?}",
+        batch[0]
+    );
+    assert_eq!(batch[1].0, images[1]);
+    assert_eq!(batch[1].1.as_ref().unwrap().rating.stars, Some(stars));
+}
+
+#[test]
+fn text_jpeg_is_not_an_image_and_fails_only_its_catalog_entry() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("text-jpeg");
+    let text = dir.fixture("text.jpg", b"This is not an image.\n");
+    let good = dir.fixture("good.jpg", JPEG);
+    write(&mut tool, &good, &["-XMP-xmp:Rating=3"]);
+    assert_not_an_image_then_rating(&mut tool, &[text, good], 3);
+}
+
+#[test]
+fn text_raw_is_not_an_image_and_fails_only_its_catalog_entry() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("text-raw");
+    let text = dir.fixture("text.ARW", b"This is not an image.\n");
+    let good = dir.fixture("good.ARW", RAW);
+    let sidecar = dir.fixture("good.xmp", SIDECAR);
+    write(&mut tool, &sidecar, &["-XMP-xmp:Rating=4"]);
+    assert_not_an_image_then_rating(&mut tool, &[text, good], 4);
+}
+
+#[test]
+fn bare_nef_text_fixture_is_not_an_image() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("bare-nef");
+    let text = dir.fixture("bare.NEF", TEXT_RAW);
+    let batch = tool
+        .read_catalog_values(std::slice::from_ref(&text))
+        .unwrap();
+    assert!(
+        matches!(&batch[0], (path, Err(Error::ExifTool(reason)))
+            if path == &text && reason.contains("not an image")),
+        "{:?}",
+        batch[0]
+    );
+}
+
+#[test]
+fn raw_sidecar_mime_type_does_not_make_the_raw_unreadable() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("sidecar-mime");
+    let raw = dir.fixture("frame.NEF", RAW);
+    let sidecar = dir.fixture("frame.xmp", SIDECAR);
+    write(&mut tool, &sidecar, &["-XMP-xmp:Rating=2"]);
+    assert_eq!(read(&mut tool, &raw).rating.stars, Some(2));
 }
 
 #[test]

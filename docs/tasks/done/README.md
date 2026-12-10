@@ -510,3 +510,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T501](T501-remove-missing-from-catalog.md) | Catalog: Remove from Catalog… in the Missing tab (ADR 0030 K6c) |
 | [T502](T502-missing-in-inspector-and-failed-moves.md) | Catalog: Missing in the inspector and the metadata window, and after a failed move or delete (ADR 0030 K6c) |
 | [T503](T503-catalog-section-in-library-style.md) | Catalog: the library's Catalog section in the library's own row style (ADR 0030 K6c) |
+| [T506](T506-a-file-that-is-not-an-image-could-not-be-read.md) | Catalog: a file whose content is not an image could not be read (ADR 0030 K6c, K-Q73) |

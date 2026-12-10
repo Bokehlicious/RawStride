@@ -1,4 +1,4 @@
-# T506. Catalog: a file whose content is not an image could not be read — Open
+# T506. Catalog: a file whose content is not an image could not be read — Done
 
 - **Why:** at K6c's hand check (2026-12-10) a text file named `trasig.jpg` in a catalog folder was
   stored as a readable JPEG without values, so Could Not Be Read stayed empty. ExifTool reports no
@@ -56,3 +56,5 @@
 |---|---|---|
 | 2026-12-10 | Open | Added from K6c's hand check (owner, 2026-12-10, option A: a file whose content ExifTool does not take for an image could not be read; ADR 0030 K-Q73) |
 | 2026-12-10 | Open | Cold read: the RAW fixture `golden/bare.NEF` is text (`text/plain`), so the new rule would make the RAW tests' files unreadable; point 4 replaces it with `empty.jpg`'s bytes under the RAW name (checked with ExifTool: `image/jpeg`), one more test for `bare.NEF`. `File:MIMEType` is the key (`-G1`); only `catalog_values.rs` calls `read_metadata_objects_many`. Moved to Opus (a contradiction found) |
+| 2026-12-10 | Ready for review | `read.rs`: `-MIMEType` asked for, the image's own non-`image/` MIME type is an `Err` after `ExifTool:Error`; `RAW` is `empty.jpg`'s bytes; four tests added (`catalog_values.rs` 9 → 13, all pass). `check.ps1`: Mode ordinary, PW_TESTDATA set, Tested state HEAD 9643e24, files 3f50bba5…, unchanged during the run; all steps OK except `cargo test --workspace` (3988 passed, 4 failed, 138 ignored): the failures are in the owner's uncommitted T504 work in `main.rs` and timing under a second concurrent `check.ps1` run; three pass on a rerun, `distinct_months_get_distinct_tabs_and_reopening_puts_back_the_month_row` (being edited) still fails |
+| 2026-12-10 | Done | Review: the check sits in `read_metadata_objects_many` only, on the image's own object, after `ExifTool:Error`; a missing MIME type passes; every extension the viewer lists (`SUPPORTED_EXTENSIONS`) has an `image/` MIME type in ExifTool, so no real image becomes unreadable. The four tests as the task lists them; no RAW test's assertion changed. Reviewer's `check.ps1` on the three tasks' joint tree: all OK, 3976 passed, 0 failed, 138 ignored, no clippy warnings; `Tested state: files f480c3fd…, unchanged during the run`. The earlier failures in the log were T504's test while it was being edited. Nothing left |
