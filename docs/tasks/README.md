@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T509](T509-import-remembers-folder-and-name-templates.md) | Import: the Folder Template and the file-name template are remembered | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

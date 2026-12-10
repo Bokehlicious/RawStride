@@ -24,6 +24,7 @@ use crate::editor::EditorSection;
 use crate::editor_layout::{EditorItem, EditorLayout, section_from_name, section_name};
 use crate::editor_profile::{EditorProfile, NamePattern, PatternError, ProfileTexts};
 use crate::histogram::HistogramScale;
+use crate::import::ImportForm;
 use crate::shell::{
     ColumnState, DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, KEY_ACTION_WIDTH_DEFAULT, Theme,
 };
@@ -85,6 +86,8 @@ const SHOW_CROP: &str = "show_crop";
 /// zoom and position (ADR 0017 §2.2, U6-Q7, U6-Q8, T151).
 const COMPARE_ABOVE_BELOW: &str = "compare_above_below";
 const COMPARE_LOCKED: &str = "compare_locked";
+const IMPORT_FOLDER: &str = "import_folder";
+const IMPORT_NAME: &str = "import_name";
 /// The key of the import dialog's "copy new images only" check box (ADR 0005 choice 6, T158).
 const IMPORT_INCREMENTAL: &str = "import_incremental";
 /// The key of the import's metadata template file, a full path; written only when a template is
@@ -295,6 +298,9 @@ pub struct ShellSettings {
     /// remembered (U6-Q11).
     pub compare_above_below: bool,
     pub compare_locked: bool,
+    /// The import dialog's folder and file-name templates (ADR 0010 §3.1, T509).
+    pub import_folder: String,
+    pub import_name: String,
     /// The import dialog's "copy new images only" check box (ADR 0005 choice 6, T158).
     pub import_incremental: bool,
     /// The import dialog's metadata template file, a full path; `None`: no template (ADR 0017
@@ -335,6 +341,7 @@ pub struct SavedLibrary {
 
 impl Default for ShellSettings {
     fn default() -> Self {
+        let import = ImportForm::default();
         Self {
             theme: Theme::Dark,
             window: None,
@@ -394,6 +401,8 @@ impl Default for ShellSettings {
             // The compare side by side (U6-Q7) and locked (U6-Q8).
             compare_above_below: false,
             compare_locked: true,
+            import_folder: import.folder,
+            import_name: import.name,
             // New images only (owner, 2026-11-16, ADR 0005 choice 6).
             import_incremental: true,
             // No metadata template (T295).
@@ -781,6 +790,9 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     }
                 };
             }
+            // The import dialog validates these editable templates (T509).
+            IMPORT_FOLDER => shell.import_folder = value.to_string(),
+            IMPORT_NAME => shell.import_name = value.to_string(),
             // An empty value is no template and no problem; anything but a full path is one
             // problem and no template (T295).
             IMPORT_TEMPLATE if value.is_empty() => shell.import_template = None,
@@ -1013,8 +1025,8 @@ fn shell_lines(shell: &ShellSettings) -> String {
         shell.compare_above_below, shell.compare_locked
     ));
     text.push_str(&format!(
-        "{IMPORT_INCREMENTAL} = {}\n",
-        shell.import_incremental
+        "{IMPORT_FOLDER} = {}\n{IMPORT_NAME} = {}\n{IMPORT_INCREMENTAL} = {}\n",
+        shell.import_folder, shell.import_name, shell.import_incremental
     ));
     // Only a chosen template that is read back as it is, so a file without one is written as
     // before T295.
@@ -1695,6 +1707,7 @@ mod tests {
              preview_clipping = open\n\
              inspector_camera_data = collapsed\npreview_camera_data = collapsed\n\
              compare_above_below = false\ncompare_locked = true\n\
+             import_folder = {year}/{date} {job}\nimport_name = {name}\n\
              import_incremental = true\n\
              move_to_subfolders = false\ncompanion_suffixes = dop, pp3, on1\n\
              thumbnail_buttons = true\n\
@@ -1904,6 +1917,8 @@ mod tests {
             preview_camera_data: ColumnState::Open,
             compare_above_below: true,
             compare_locked: false,
+            import_folder: "{year}/Sports {job}".to_string(),
+            import_name: "{invalid}".to_string(),
             import_incremental: false,
             import_template: Some(PathBuf::from(r"C:\Templates\News.xmp")),
             move_to_subfolders: true,
@@ -3751,6 +3766,52 @@ mod tests {
     }
 
     // ---------- the import's "copy new images only" (ADR 0005 choice 6, T158) ----------
+
+    #[test]
+    fn import_folder_and_name_have_the_import_form_defaults() {
+        let shell = ShellSettings::default();
+        assert_eq!(shell.import_folder, "{year}/{date} {job}");
+        assert_eq!(shell.import_name, "{name}");
+    }
+
+    #[test]
+    fn import_folder_and_name_are_written_and_read_without_template_validation() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let settings = Settings {
+            shell: ShellSettings {
+                import_folder: "{year}/Sports {job}".to_string(),
+                import_name: "{invalid}".to_string(),
+                ..ShellSettings::default()
+            },
+            ..Settings::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nimport_folder = {year}/Sports {job}\nimport_name = {invalid}\n"));
+        let (loaded, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.shell.import_folder, settings.shell.import_folder);
+        assert_eq!(loaded.shell.import_name, settings.shell.import_name);
+    }
+
+    #[test]
+    fn a_file_without_import_folder_and_name_gives_defaults_and_no_problem() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nimport_incremental = false\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(settings.shell.import_folder, "{year}/{date} {job}");
+        assert_eq!(settings.shell.import_name, "{name}");
+    }
+
+    #[test]
+    fn empty_import_folder_and_name_values_are_kept() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nimport_folder = \nimport_name =\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(settings.shell.import_folder.is_empty());
+        assert!(settings.shell.import_name.is_empty());
+    }
 
     #[test]
     fn import_incremental_defaults_to_on() {

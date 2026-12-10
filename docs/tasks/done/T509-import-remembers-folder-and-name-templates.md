@@ -1,4 +1,4 @@
-# T509. Import: the Folder Template and the file-name template are remembered — Open
+# T509. Import: the Folder Template and the file-name template are remembered — Done
 
 - **Why:** The owner found that the import dialog's Folder Template is back at its default after
   the program is restarted; only "Copy new images only" and the metadata template are kept in the
@@ -41,3 +41,6 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-10 | Open | Added. Cold read: added `on_exit` (quit with the dialog open) to point 4; an empty value kept empty (a valid template, owner's "the last change"); trimmed ends accepted; the new lines placed before `import_incremental`; the two existing tests that must be extended named. |
+| 2026-12-10 | Ready for review | Remembered the folder and file-name templates on dialog close and exit; restored them at startup. Four new settings tests passed. Ordinary check all OK (3982 passed, 138 ignored). `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD 1f9af0e280777102c2f53798f9049fa6c6474a9e`<br>`Tested state: files 8c81cccd86fff0713968c3929e2439fb917722380f9293aa451006e4ee4d227d`<br>`Tested state at end:`<br>`Tested state: HEAD 1f9af0e280777102c2f53798f9049fa6c6474a9e`<br>`Tested state: files 8c81cccd86fff0713968c3929e2439fb917722380f9293aa451006e4ee4d227d`<br>`Tested state: unchanged during the run` |
+| 2026-12-10 | Ready for review | Review: points 1–4 as written (the two lines before `import_incremental`; read as they are, an empty value kept; `close_import`, `on_exit` and the startup `last_form`); the four tests and the two extended ones as the task says (`{invalid}` fails `Template::parse`: unknown variable). The agent's inventory note put T509's settings tests among those needing a drive with a volume key; corrected by the reviewer. `.\tools\check.ps1` by the reviewer, all OK: 3982 passed, 138 ignored, no clippy warnings (same tested state as the agent's run, `files 8c81cccd…`) |
+| 2026-12-10 | Done | Committed. The owner's decision is in ADR 0010 §3.1 and Q5. `CHANGELOG.md`: one line under Changed. Leftovers: none (trimmed ends were accepted in the task's own text) |

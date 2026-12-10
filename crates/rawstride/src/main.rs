@@ -5535,8 +5535,10 @@ impl Loupe {
     fn close_import(&mut self) {
         if let Some(dialog) = self.import_dialog.take() {
             self.last_form = dialog.form().clone();
-            // "Copy new images only" and the template are remembered in the settings (T158,
-            // T295).
+            // Remember the folder and file-name templates, the copy option and the metadata
+            // template (T509, T158, T295).
+            self.settings.shell.import_folder = self.last_form.folder.clone();
+            self.settings.shell.import_name = self.last_form.name.clone();
             self.settings.shell.import_incremental = self.last_form.incremental;
             self.settings.shell.import_template = self.last_form.template.clone();
         }
@@ -20203,9 +20205,10 @@ impl eframe::App for Loupe {
         if let Some(before) = self.window_before {
             self.settings.shell = before.saved(&self.settings.shell);
         }
-        // Quit with the import dialog open: its "copy new images only" and its template are kept
-        // (T158, T295).
+        // Keep the import settings when quitting with the dialog still open (T509, T158, T295).
         if let Some(dialog) = &self.import_dialog {
+            self.settings.shell.import_folder = dialog.form().folder.clone();
+            self.settings.shell.import_name = dialog.form().name.clone();
             self.settings.shell.import_incremental = dialog.form().incremental;
             self.settings.shell.import_template = dialog.form().template.clone();
         }
@@ -20791,6 +20794,8 @@ fn prepare_loupe(
             import_dialog: None,
             tasks: Tasks::new(),
             last_form: ImportForm {
+                folder: settings.shell.import_folder.clone(),
+                name: settings.shell.import_name.clone(),
                 incremental: settings.shell.import_incremental,
                 template: settings.shell.import_template.clone(),
                 ..ImportForm::default()
