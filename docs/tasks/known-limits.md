@@ -791,6 +791,10 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   2026-12-01): a RAF has only a 160 px thumbnail and a 4416 px JPEG, so each contact-sheet
   thumbnail decodes the large JPEG. A task only if a folder with many RAF files is found slow
   (a scaled decode or a cached mid-size preview).
+- *A catalog thumbnail's encode failure is not tested* (review of T515, 2026-12-11):
+  `catalog_thumbnail` maps a failed `Encoder::encode` to `ThumbError::Unreadable`, but no test
+  reaches it, since a valid image cannot easily be made to fail encoding; the encoder's own errors
+  are tested in `rawstride-libjpeg/tests/encode.rs`. A task only if an encode failure is seen.
 
 ## The view core's engine tests (`rawstride-viewcore/tests/engine.rs`)
 

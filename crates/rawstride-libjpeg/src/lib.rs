@@ -6,6 +6,7 @@
 //!   one thread at a time (it is `Send`, not `Sync`).
 //! - [`Decoder::decode`] gives 8-bit RGB at full size or scaled by 1/2, 1/4 or 1/8 (TurboJPEG
 //!   decodes scaled directly, which is faster than decoding and reducing).
+//! - [`Encoder::encode`] compresses 8-bit RGB to JPEG with 4:2:0 chroma subsampling.
 //! - The pixels are the JPEG's own grid. EXIF orientation is **not** applied (ADR 0003 point 4:
 //!   the viewer rotates by the RAW file's tag).
 //! - [`Decoder::icc_profile`] gives the ICC profile in the JPEG's APP2 segments, if any (ADR 0016
@@ -39,10 +40,14 @@ struct TjScalingFactor {
     denom: c_int,
 }
 
-// turbojpeg.h (libjpeg-turbo 3.2): enum TJINIT, TJPARAM, TJPF and TJERR values
+// turbojpeg.h (libjpeg-turbo 3.2.0): enum TJINIT, TJPARAM, TJSAMP, TJPF and TJERR values
+const TJINIT_COMPRESS: c_int = 0;
 const TJINIT_DECOMPRESS: c_int = 1;
+const TJPARAM_QUALITY: c_int = 3;
+const TJPARAM_SUBSAMP: c_int = 4;
 const TJPARAM_JPEGWIDTH: c_int = 5;
 const TJPARAM_JPEGHEIGHT: c_int = 6;
+const TJSAMP_420: c_int = 2;
 const TJPF_RGB: c_int = 0;
 const TJERR_WARNING: c_int = 0;
 /// `TJPARAM_SAVEMARKERS` is entry 25 of `enum TJPARAM` in the `turbojpeg.h` of libjpeg-turbo 3.2.0
@@ -63,6 +68,16 @@ unsafe extern "C" {
     fn tj3Get(handle: Handle, param: c_int) -> c_int;
     fn tj3DecompressHeader(handle: Handle, jpeg_buf: *const u8, jpeg_size: usize) -> c_int;
     fn tj3SetScalingFactor(handle: Handle, factor: TjScalingFactor) -> c_int;
+    fn tj3Compress8(
+        handle: Handle,
+        src_buf: *const u8,
+        width: c_int,
+        pitch: c_int,
+        height: c_int,
+        pixel_format: c_int,
+        jpeg_buf: *mut *mut u8,
+        jpeg_size: *mut usize,
+    ) -> c_int;
     fn tj3Decompress8(
         handle: Handle,
         jpeg_buf: *const u8,
@@ -136,17 +151,17 @@ struct TjBuffer(*mut u8);
 impl Drop for TjBuffer {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: the pointer came from tj3GetICCProfile, which allocates it for the caller to
-            // free with tj3Free; it is freed exactly once, here.
+            // SAFETY: the pointer came from tj3GetICCProfile or tj3Compress8, which allocates it
+            // for the caller to free with tj3Free; it is freed exactly once, here.
             unsafe { tj3Free(self.0.cast::<c_void>()) };
         }
     }
 }
 
-/// The last error of `handle` (a valid TurboJPEG instance).
+/// The last error of a valid TurboJPEG instance, or of initialization when `handle` is null.
 fn error_of(handle: Handle) -> Error {
-    // SAFETY: the handle is valid; TurboJPEG returns a pointer to a NUL-terminated string it
-    // owns (never null for a valid handle; checked anyway).
+    // SAFETY: TurboJPEG accepts a valid handle or null. It returns a pointer to a NUL-terminated
+    // string it owns.
     let p = unsafe { tj3GetErrorStr(handle) };
     if p.is_null() {
         return Error("unknown error".into());
@@ -298,6 +313,99 @@ impl Decoder {
 }
 
 impl Drop for Decoder {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from tj3Init and is destroyed exactly once.
+        unsafe { tj3Destroy(self.handle) };
+    }
+}
+
+/// One TurboJPEG compression instance.
+pub struct Encoder {
+    handle: Handle,
+}
+
+// SAFETY: the compression state belongs to this handle, and `&mut self` ensures only one
+// thread can use it at a time (the type is Send, not Sync).
+unsafe impl Send for Encoder {}
+
+impl fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Encoder")
+    }
+}
+
+impl Encoder {
+    pub fn new() -> Result<Encoder> {
+        // SAFETY: plain constructor; null means failure.
+        let handle = unsafe { tj3Init(TJINIT_COMPRESS) };
+        if handle.is_null() {
+            return Err(error_of(handle));
+        }
+        Ok(Encoder { handle })
+    }
+
+    /// Compresses packed RGB pixels to JPEG with 4:2:0 subsampling and quality in `1..=100`.
+    pub fn encode(&mut self, image: &Rgb8, quality: u8) -> Result<Vec<u8>> {
+        if !(1..=100).contains(&quality) {
+            return Err(Error(format!("invalid JPEG quality {quality}")));
+        }
+        if image.width == 0 || image.height == 0 {
+            return Err(Error("JPEG dimensions must be positive".into()));
+        }
+        let width = c_int::try_from(image.width).map_err(|_| Error("JPEG too large".into()))?;
+        let height = c_int::try_from(image.height).map_err(|_| Error("JPEG too large".into()))?;
+        let pitch = width
+            .checked_mul(3)
+            .ok_or_else(|| Error("JPEG too large".into()))?;
+        let len = (pitch as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| Error("JPEG too large".into()))?;
+        if image.data.len() != len {
+            return Err(Error(
+                "RGB data length does not match JPEG dimensions".into(),
+            ));
+        }
+
+        for (param, value) in [
+            (TJPARAM_QUALITY, c_int::from(quality)),
+            (TJPARAM_SUBSAMP, TJSAMP_420),
+        ] {
+            // SAFETY: valid compression handle; the values are valid for their parameters.
+            if unsafe { tj3Set(self.handle, param, value) } != 0 {
+                return Err(error_of(self.handle));
+            }
+        }
+
+        let mut buf = ptr::null_mut();
+        let mut size = 0;
+        // SAFETY: the input holds exactly height packed RGB rows of pitch bytes. The handle is
+        // valid and buf and size are writable. A null output pointer lets TurboJPEG allocate it.
+        let rc = unsafe {
+            tj3Compress8(
+                self.handle,
+                image.data.as_ptr(),
+                width,
+                pitch,
+                height,
+                TJPF_RGB,
+                &mut buf,
+                &mut size,
+            )
+        };
+        let owned = TjBuffer(buf);
+        if rc != 0 {
+            return Err(error_of(self.handle));
+        }
+        if owned.0.is_null() || size == 0 || size > isize::MAX as usize {
+            return Err(Error("invalid compressed JPEG buffer".into()));
+        }
+        // SAFETY: on success TurboJPEG wrote size bytes in one allocation. The pointer and length
+        // were checked above, and owned keeps the buffer alive until after the copy.
+        Ok(unsafe { std::slice::from_raw_parts(owned.0, size) }.to_vec())
+    }
+}
+
+impl Drop for Encoder {
     fn drop(&mut self) {
         // SAFETY: the handle came from tj3Init and is destroyed exactly once.
         unsafe { tj3Destroy(self.handle) };

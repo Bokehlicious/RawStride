@@ -3,8 +3,13 @@ use std::fs;
 use std::path::Path;
 
 use rawstride_colour::{Profile, TransformCache, jpeg_source_profile};
-use rawstride_libjpeg::{Decoder, Rgb8, Scale};
+use rawstride_libjpeg::{Decoder, Encoder, Rgb8, Scale};
 use rawstride_raw::{ExifColourSpace, Format, ImageInfo, PreviewRef};
+
+/// Maximum long edge of a catalog thumbnail, in pixels.
+pub const CATALOG_THUMBNAIL_EDGE: u32 = 320;
+/// JPEG quality of a catalog thumbnail.
+pub const CATALOG_THUMBNAIL_QUALITY: u8 = 60;
 
 /// Selects the smallest embedded preview whose long edge reaches `cell`, or the largest preview
 /// when none is large enough.
@@ -25,7 +30,7 @@ pub fn choose_preview(info: &ImageInfo, cell: u32) -> Option<&PreviewRef> {
 pub enum ThumbError {
     /// The file has no embedded preview that can be used as a thumbnail.
     NoPreview,
-    /// The file could not be read, inspected or decoded.
+    /// The file could not be read, inspected or decoded, or its thumbnail could not be encoded.
     Unreadable(String),
 }
 
@@ -185,6 +190,41 @@ pub fn thumbnail(
         .and_then(|transform| transform.convert_rgb8(&mut image.data))
         .map_err(|error| ThumbError::Unreadable(error.to_string()))?;
     Ok(orient(image, orientation.unwrap_or(info.orientation)))
+}
+
+/// Produces an oriented sRGB JPEG for the catalog, with a long edge of at most 320 pixels.
+pub fn catalog_thumbnail(
+    path: &Path,
+    orientation: Option<u16>,
+    decoder: &mut Decoder,
+    encoder: &mut Encoder,
+    cache: &TransformCache,
+) -> Result<Vec<u8>, ThumbError> {
+    let mut image = thumbnail(
+        path,
+        CATALOG_THUMBNAIL_EDGE,
+        orientation,
+        decoder,
+        &Profile::srgb(),
+        cache,
+    )?;
+    let (width, height) = rawstride_tiff::fit(image.width, image.height, CATALOG_THUMBNAIL_EDGE);
+    if (width, height) != (image.width, image.height) {
+        let source = rawstride_tiff::Rgb8 {
+            width: image.width,
+            height: image.height,
+            data: image.data,
+        };
+        let small = rawstride_tiff::downscale(&source, width, height);
+        image = Rgb8 {
+            width: small.width,
+            height: small.height,
+            data: small.data,
+        };
+    }
+    encoder
+        .encode(&image, CATALOG_THUMBNAIL_QUALITY)
+        .map_err(|error| ThumbError::Unreadable(error.to_string()))
 }
 
 /// Decodes a TIFF with `rawstride-tiff` under `TIFF_LIMIT` and converts it to `destination`, reduces it
@@ -414,6 +454,132 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("thumbnail failed: {error}"));
         assert_eq!((image.width, image.height), (16, 8));
+    }
+
+    fn catalog_thumbnail_of_grey_jpeg(
+        width: u32,
+        height: u32,
+        grey: u8,
+        orientation: Option<u16>,
+    ) -> Rgb8 {
+        let mut decoder = Decoder::new().unwrap();
+        let mut encoder = Encoder::new().unwrap();
+        let source = Rgb8 {
+            width,
+            height,
+            data: vec![grey; (width * height * 3) as usize],
+        };
+        let bytes = encoder.encode(&source, 90).unwrap();
+        let file = TempFile::new("jpg", &bytes);
+        let jpeg = catalog_thumbnail(
+            file.path(),
+            orientation,
+            &mut decoder,
+            &mut encoder,
+            &TransformCache::default(),
+        )
+        .unwrap();
+        decoder.decode(&jpeg, Scale::Full).unwrap()
+    }
+
+    #[test]
+    fn a_catalog_thumbnail_of_a_large_jpeg_is_reduced_to_320_pixels() {
+        let image = catalog_thumbnail_of_grey_jpeg(1000, 600, 128, None);
+        assert_eq!((image.width, image.height), (320, 192));
+    }
+
+    #[test]
+    fn a_catalog_thumbnail_of_a_small_jpeg_keeps_its_size() {
+        let image = catalog_thumbnail_of_grey_jpeg(200, 100, 128, None);
+        assert_eq!((image.width, image.height), (200, 100));
+    }
+
+    #[test]
+    fn a_catalog_thumbnail_with_orientation_6_is_turned() {
+        let image = catalog_thumbnail_of_grey_jpeg(1000, 600, 128, Some(6));
+        assert_eq!((image.width, image.height), (192, 320));
+    }
+
+    #[test]
+    fn a_catalog_thumbnail_of_a_grey_srgb_jpeg_stays_the_same_grey() {
+        let grey = 110;
+        let image = catalog_thumbnail_of_grey_jpeg(1000, 600, grey, None);
+        assert!(image.data.iter().all(|value| value.abs_diff(grey) <= 8));
+    }
+
+    #[test]
+    fn a_catalog_thumbnail_reports_an_unreadable_file() {
+        let file = TempFile::new("jpg", b"not a JPEG");
+        let result = catalog_thumbnail(
+            file.path(),
+            None,
+            &mut Decoder::new().unwrap(),
+            &mut Encoder::new().unwrap(),
+            &TransformCache::default(),
+        );
+        assert!(matches!(result, Err(ThumbError::Unreadable(_))));
+    }
+
+    #[test]
+    #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+    fn catalog_thumbnails_of_real_files_fit_and_are_under_40_kb() {
+        let directory =
+            PathBuf::from(std::env::var_os("PW_TESTDATA").expect("PW_TESTDATA is not set"));
+        let mut decoder = Decoder::new().unwrap();
+        let mut encoder = Encoder::new().unwrap();
+        let cache = TransformCache::default();
+        let mut total_bytes = 0;
+        let mut count = 0;
+        let mut no_preview = 0;
+        for entry in fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let supported = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    rawstride_raw::SUPPORTED_EXTENSIONS
+                        .iter()
+                        .any(|supported| ext.eq_ignore_ascii_case(supported))
+                });
+            if !supported || !path.is_file() {
+                continue;
+            }
+            let jpeg = match catalog_thumbnail(&path, None, &mut decoder, &mut encoder, &cache) {
+                Ok(jpeg) => jpeg,
+                Err(ThumbError::NoPreview) => {
+                    no_preview += 1;
+                    continue;
+                }
+                Err(error) => panic!("{}: {error}", path.display()),
+            };
+            let image = decoder
+                .decode(&jpeg, Scale::Full)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert!(
+                image.width.max(image.height) <= CATALOG_THUMBNAIL_EDGE,
+                "{}: {}×{}",
+                path.display(),
+                image.width,
+                image.height
+            );
+            assert!(
+                jpeg.len() < 40_000,
+                "{}: {} bytes",
+                path.display(),
+                jpeg.len()
+            );
+            total_bytes += jpeg.len();
+            count += 1;
+        }
+        assert!(
+            count > 0,
+            "no catalog thumbnails made in {}",
+            directory.display()
+        );
+        println!(
+            "{count} catalog thumbnails, {no_preview} files without a preview, mean size {:.1} bytes",
+            total_bytes as f64 / count as f64
+        );
     }
 
     // ---------- an orientation given by the caller (ADR 0024 §2.4) ----------

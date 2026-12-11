@@ -1,4 +1,4 @@
-# T516. The catalog's thumbnails file, `thumbnails.sqlite` — Blocked: waits for T515
+# T516. The catalog's thumbnails file, `thumbnails.sqlite` — Open
 
 - **Why:** ADR 0030 K-Q87, K-Q89, K-Q101 and K-Q102 (owner, 2026-12-09 and 2026-12-11). The
   catalog's thumbnails are kept in a file of their own beside the catalog file, as a cache: a
@@ -112,3 +112,4 @@
 |---|---|---|
 | 2026-12-11 | Blocked | Added (ADR 0030 K6b, chain T515 → T516 → T517 → T518 → T519) |
 | 2026-12-11 | Blocked | Cold read: the attach placed after `open_write` with its own WAL; a cheap check at open instead of `quick_check`; `Reader::open` not failed by the attach; the stamp join (point 2) added. Chain review: no trigger, so a damaged file never fails a catalog delete (point 5); stamp-checked `SetThumbnail`; `thumbnail_stamps` per root; "not attached" an error, not an empty answer; busy timeout; `set_aside` deletes `-wal` and `-shm` |
+| 2026-12-11 | Open | T515 done |

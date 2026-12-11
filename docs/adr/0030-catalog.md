@@ -554,6 +554,12 @@ Decided by the owner before K6b's tasks were written (2026-12-11, every proposal
 | K-Q103 | Empty Cache (**settles K-Q72's open point**) | Not in K6b. The page Catalog shows only the size; the file may be deleted while RawStride is closed, and is then filled again |
 | K-Q104 | K6b's hand check | (1) The Missing tab shows pictures; (2) a new import gets thumbnails; (3) the background fill is seen in the Tasks list and can be paused; (4) a rotated image gets a new thumbnail; (5) the page Catalog shows the size; (6) `latency.ps1` |
 
+Decided by the owner at T515's review (2026-12-11):
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q105 | The JPEG quality of a catalog thumbnail (**settles K-Q87's "about 10 kB"**) | Quality 60. On the 87 images in `PW_TESTDATA`, quality 80 gave a mean of 15.0 kB, 70 gave 12.1 kB and 60 gave 10.3 kB; the size is kept near K-Q87's 10 kB rather than the quality raised (owner, 2026-12-11, T515) |
+
 K-Q88's images on a disk not connected are not listed in a catalog tab until K6d (K-Q93), so in
 K6b the thumbnails are shown in catalog tabs and the Missing tab; K6d's Offline mark (K-Q90) shows
 them for the rest (T515–T519, 2026-12-11).

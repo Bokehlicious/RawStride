@@ -1,4 +1,4 @@
-# T515. A JPEG encoder, and the catalog's thumbnail made from a file — Open
+# T515. A JPEG encoder, and the catalog's thumbnail made from a file — Done
 
 - **Why:** ADR 0030 K-Q87 and K-Q98 (owner, 2026-12-09 and 2026-12-11). The catalog keeps a
   JPEG thumbnail of about 320 px on the long side, about 10 kB, in sRGB and already turned the
@@ -34,7 +34,7 @@
      - **Errors:** any non-zero return is an error with the library's text, as `Decoder` reports
        it (a compress warning is an error too). Every `unsafe` block has a `// SAFETY:` comment.
   2. **The catalog's thumbnail (`rawstride-thumbcache/src/extract.rs`).** A new `pub const
-     CATALOG_THUMBNAIL_EDGE: u32 = 320;`, `pub const CATALOG_THUMBNAIL_QUALITY: u8 = 80;` and
+     CATALOG_THUMBNAIL_EDGE: u32 = 320;`, `pub const CATALOG_THUMBNAIL_QUALITY: u8 = 60;` (80 until the review, K-Q105) and
      `pub fn catalog_thumbnail(path: &Path, orientation: Option<u16>, decoder: &mut Decoder,
      encoder: &mut Encoder, cache: &TransformCache) -> Result<Vec<u8>, ThumbError>`:
      - it calls the existing `thumbnail(path, CATALOG_THUMBNAIL_EDGE, orientation, decoder,
@@ -81,3 +81,5 @@
 | 2026-12-11 | Blocked | Added (ADR 0030 K6b, chain T515 → T516 → T517 → T518 → T519) |
 | 2026-12-11 | Blocked | Cold read: the constants and `tj3Compress8`'s signature taken from the installed `turbojpeg.h`; pitch checked; the buffer freed on failure too; `Send`; the two `Rgb8` types; why a second reduction is needed; test JPEGs made with the encoder; no `NoPreview` fixture (left to T517); an ignored test measures the size on real files; the exports `rawstride` needs (T517, T519) |
 | 2026-12-11 | Open | Chain review (T515–T519, one fresh agent, approved by the owner): a failed thumbnails batch must not stop the index (T517, T518); a read error not stored as "none possible" (T517); every read checks the stamp against the image row, against stale rows and reused ids (T516); no trigger tying catalog deletes to the thumbnails file, WAL and a busy timeout, no `quick_check` at start (T516); the fill waits for each batch before the next query (T518); no `Reader` held while idle (T519); the size refreshed with the fill (T519); K-Q88's part for disks not connected noted as K6d's in ADR 0030 |
+| 2026-12-11 | Ready for review | Both check.ps1 runs: all steps OK. T515's named test passed on Windows (NT 10.0.26300, Intel Core i7-9700K), with the opt-checked profile. Across all 87 supported images in PW_TESTDATA, every thumbnail was at most 320 pixels on its long edge and under 40 kB. No files returned NoPreview. Arithmetic mean: 15043.6 bytes per thumbnail at quality 80.<br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state: HEAD 62724c06c67bc89e9864eaecf9a1dff12a0e264f`<br>`Tested state: files e4100bcff89050afcaf91dffbfff6d932fcb3cf1ef7cec33f34afbb44546a6cf`<br>`Tested state: unchanged during the run`<br>`Mode: ignored`<br>`PW_TESTDATA: set`<br>`Tested state: HEAD 62724c06c67bc89e9864eaecf9a1dff12a0e264f`<br>`Tested state: files e4100bcff89050afcaf91dffbfff6d932fcb3cf1ef7cec33f34afbb44546a6cf`<br>`Tested state: unchanged during the run` |
+| 2026-12-11 | Done | Review: the diff matches the task; check.ps1 all OK (4003 passed, no clippy warnings); the ignored real-file test passed by name. Owner decision K-Q105 (ADR 0030): `CATALOG_THUMBNAIL_QUALITY` lowered from 80 to 60 by the reviewer, measured on the 87 images in PW_TESTDATA (80: 15.0 kB, 70: 12.1 kB, 60: 10.3 kB mean); check.ps1 and the ignored test run again at 60, all OK. Extra code review (§8.3, one fresh agent, approved by the owner): nothing to fix; its notes: the doc comment names 320 rather than the constant (kept), the encode failure to `Unreadable` is not reached by a test (`known-limits.md`, Thumbnails), settings set on every call and no ICC profile in the output (by design, K-Q98). Next: T516 |

@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T515](T515-jpeg-encoder-and-catalog-thumbnail.md) | A JPEG encoder, and the catalog's thumbnail made from a file | Open | Opus |
-| [T516](T516-catalog-thumbnails-file.md) | The catalog's thumbnails file, `thumbnails.sqlite` | Blocked: waits for T515 | Opus |
+| [T516](T516-catalog-thumbnails-file.md) | The catalog's thumbnails file, `thumbnails.sqlite` | Open | Opus |
 | [T517](T517-catalog-thumbnails-when-indexed.md) | A catalog thumbnail made when an image is indexed | Blocked: waits for T516 | Opus |
 | [T518](T518-catalog-thumbnails-background-fill.md) | The catalog's thumbnails filled in the background | Blocked: waits for T517 | Opus |
 | [T519](T519-catalog-thumbnails-shown.md) | The catalog's thumbnails shown, and their size on the page Catalog | Blocked: waits for T518 | Opus |
