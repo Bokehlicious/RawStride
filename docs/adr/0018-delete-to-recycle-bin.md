@@ -2,7 +2,10 @@
 
 - Status: **accepted by the owner (2026-11-17):** every question answered, all proposals approved
   (§3); B-Q14 and B-Q15 answered when B1 was written, B-Q16–B-Q18 when B2–B5 were
-  written (2026-11-17). Nothing is built, installed
+  written (2026-11-17). **One exception added by the owner, 2026-12-11:** RawStride never
+  deletes permanently, except the sources of a move to another drive that cannot go to the Recycle
+  Bin, after the copy is verified and the user has answered Yes to a question each time (ADR 0035
+  FO-Q21, ADR 0021 N-Q21). Deleting images (this ADR) is unchanged. Nothing is built, installed
   or added as a dependency by this ADR. Each step in §4 becomes
   its own task, with its own approval and commit.
 - Date: 2026-11-17

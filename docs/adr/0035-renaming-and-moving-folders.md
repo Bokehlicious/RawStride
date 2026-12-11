@@ -1,0 +1,261 @@
+# ADR 0035: Renaming and moving folders
+
+- Status: **accepted by the owner (2026-12-11):** every question in §4 answered, the proposals
+  approved as written. Before that **proposed** the same day (the owner's wish). Nothing is built,
+  installed or added as a dependency by this ADR. Each step in §5 becomes its own task, with its own
+  approval and commit.
+- **Decided by the owner, 2026-12-11**, beyond the first proposal:
+  - a folder can be moved by **dragging** it in the library (FO-Q4, FO-Q17);
+  - **dragging moves, also to another drive** (FO-Q5): when the owner changes a folder's place in
+    RawStride it is to move the files to another disk, not to back them up (backups are made
+    outside RawStride). No key turns a drag into a copy (FO-Q20); a move to another drive asks
+    first, since it cannot be undone (FO-Q19);
+  - a source that cannot go to the Recycle Bin (a network share, a Recycle Bin turned off, a
+    folder too large for it) is deleted permanently only after a question, once the copy is
+    verified (FO-Q21); the one exception to ADR 0018's rule;
+  - dragging **images** to a folder is added to ADR 0021 (its §7, N-Q20–N-Q24, step N6).
+- Date: 2026-12-11
+- Related:
+  - ADR 0021 (renaming, copying and moving **images**): this ADR does the same for a **folder**,
+    and reuses its folder choice (N-Q11), its move to another drive (N-Q12), its undo (N-Q16) and
+    its card rule (N-Q13); its §7 adds dragging images, with the same rules as §2.4 here;
+  - ADR 0017 U4 (favourites and recent folders), U9b with T169–T174 (the move as a request to the
+    metadata worker, the undo list);
+  - ADR 0018 (the Recycle Bin and the card rule, §2.6);
+  - ADR 0005 (the import's verified copy, `pw_ingest::copy_verified`);
+  - ADR 0007 §9.5 (the write journal, recovered at start);
+  - ADR 0026 (the folder watcher; F-Q4, a tab whose folder is renamed outside RawStride) and
+    `known-limits.md`, "The folder watcher" (the parent of a watched folder cannot be renamed);
+  - ADR 0030 (the catalog: K-Q46, K-Q48 and K6d's Locate Folder…, K-Q91, which moves a folder's
+    rows without reading the images again);
+  - ADR 0029 (editor profiles and the exports linked to an original).
+
+## 1. Context
+
+- Today a folder is renamed or moved in File Explorer. RawStride then sees it only from the
+  outside: an open tab keeps its files and says the folder is gone (F-Q4); a favourite or a recent
+  folder is greyed as "Folder not found"; the catalog sees every image in it as Missing and the
+  same images as new ones at the new place (K-Q48), so they are read again; and with a tab open on
+  a folder inside it, Windows refuses the rename ("Access denied", `known-limits.md`), because
+  RawStride's watch holds the subfolder.
+- Done from inside RawStride, all of this can follow the folder at once: the tabs, the favourites,
+  the recent list and the catalog's rows, and the watches can be ended first so Windows allows it.
+- What exists: T169's `move_group` and `fileops::move_new` (`MoveFileExW` without
+  `MOVEFILE_COPY_ALLOWED`, so only within one drive); the import's verified copy
+  (`copy_verified`); the Recycle Bin (ADR 0018) and the card rule (`pw_ingest::volumes`, ADR 0018
+  §2.6); the folder dialog of File ▸ Open Folder…; the right-click menus of a tree folder, a folder
+  tab, a favourite and a recent folder (U4-Q3); the undo list of U9b; the watcher's `set_folders`
+  and `wait_until_applied` (T247). Not built yet: the catalog's moving of rows (K-Q91, K6d), ADR
+  0021's move to another drive (N4), and any dragging in the library (the shell has none today).
+- **Within one drive**, a folder renamed or moved is **one** operation in Windows: the whole
+  folder changes name at once or not at all, so no journal and no temporary names are needed.
+  **To another drive** it is two: every file is copied, then the originals are removed; that needs
+  a verified copy, a check of free space, progress, and a journal for a crash between the two.
+
+## 2. Decision
+
+### 2.1 The commands
+
+- **"Rename Folder…"** and **"Move Folder To…"** in the right-click menu of a folder in the tree, of
+  a folder tab and of a favourite or recent folder, and in the File menu for the active tab's folder
+  (FO-Q1). No keys: F2 renames images (ADR 0021 N-Q17).
+- **Dragging** a folder in the tree onto another folder in the tree, a favourite or a recent folder
+  moves it there (decided, FO-Q4; §2.4).
+- One folder at a time (the tree has no marking of several folders), with everything in it:
+  images, sidecars, subfolders and files RawStride does not show (FO-Q2).
+
+### 2.2 Renaming
+
+- A window with a name field holding the current name (FO-Q3). The new name is checked before
+  anything happens, and "Rename" is greyed with the reason shown while it is not allowed:
+  - a name Windows does not accept (`\ / : * ? " < > |`, a reserved name such as `CON`, a name
+    ending in a space or a dot) is **refused, not changed silently** (as ADR 0021 N-Q8);
+  - a folder of that name already in the same place is refused;
+  - a change of case only (`summer` → `Summer`) is allowed.
+
+### 2.3 Moving
+
+- **"Move Folder To…"**: the target folder is chosen with the folder dialog; the window also
+  offers the favourites and recent folders (as ADR 0021 N-Q11) (FO-Q4).
+- **Within one drive:** the same single operation as a rename.
+- **To another drive** (decided, FO-Q5): as ADR 0021 N-Q12 for images, for the whole folder:
+  1. free space on the target drive is checked first; too little refuses the move with the sizes;
+  2. every file is copied by the verified copy into a temporary folder beside the target
+     (`.pwpart-<name>`), subfolders included;
+  3. when every file is verified, the temporary folder gets its final name;
+  4. the source folder goes to the Recycle Bin as one item.
+  **When the source cannot go to the Recycle Bin** (decided, FO-Q21): a network share, a drive
+  whose Recycle Bin is turned off (by the user or a policy), or a folder too large for the drive's
+  Recycle Bin (ADR 0018 B-Q6, B-Q14). Then, **after** the copy is verified, a question names the
+  reason: "The copy on D:\Archive is verified. The originals cannot go to the Recycle Bin (too
+  large). Delete them permanently?" **Yes** deletes the source permanently; **No** keeps both, and
+  the status line says that the copy and the original are both there. The question comes every
+  time; there is no "don't ask again". This is the one exception to ADR 0018's rule that RawStride
+  never deletes permanently.
+- Refused for both: a target inside the folder itself; a target that already holds a folder of
+  the same name (no merging, FO-Q6).
+
+### 2.4 Dragging (decided, FO-Q17–FO-Q20)
+
+- A drag starts only after the pointer has moved a few pixels with the button held, so a click
+  still opens the folder as today.
+- While dragging, the folder under the pointer is marked as the target, and a line beside the
+  pointer says what will happen ("Move to Summer", "Move to D:\Archive"). A collapsed folder held
+  under the pointer for about one second opens; near the tree's top or bottom edge the tree
+  scrolls. **Esc** or releasing outside a target cancels.
+- A target that is not allowed (the folder itself or one inside it, a memory card, a folder that
+  already holds one of the same name, the source on a card) is not marked, and the pointer shows
+  that the drop is not allowed (FO-Q18).
+- **Within one drive** the drop moves at once, without a question; the status line says what was
+  moved and Ctrl+Z undoes it. **To another drive** a short question comes first ("Move 'Summer'
+  to D:\Archive? The originals go to the Recycle Bin."), since that move cannot be undone (FO-Q19).
+- A drag always moves; no key turns it into a copy (FO-Q20).
+- The drawing follows the library's own rows (`docs/tasks/README.md` rule 14): the target is
+  marked as a hovered row, not with egui's default drag look.
+
+### 2.5 What is refused before anything happens
+
+- **A memory card** (FO-Q7): moving or renaming a folder on a removable drive or a drive with
+  `DCIM` at its root (ADR 0018 §2.6, ADR 0021 N-Q13).
+- **A drive's root**, and a folder that is the import's destination while an import runs (FO-Q8).
+- **A folder that holds a catalog folder, or lies inside one, on a disk whose catalog check is
+  running** waits until the check is done (FO-Q9).
+
+### 2.6 Doing it
+
+- **As a move (T170, ADR 0021 N-Q14):** a request to the metadata worker, run after every write
+  already sent; ratings still waiting in the shell's queue are sent first; the view cores and the
+  thumbnail work release the files in the folder first (FO-Q10).
+- **The watches** of the folder and of every open folder inside it are ended, and the operation
+  waits for the watcher to confirm (`wait_until_applied`), so Windows allows it (FO-Q10).
+- **Within one drive, one call** renames or moves the folder (`MoveFileExW` without
+  `MOVEFILE_COPY_ALLOWED`, as `move_new`). If Windows refuses, nothing has changed: the watches
+  start again and the reason is shown (§2.8).
+- **To another drive** (§2.3) the copy runs as a task in the Tasks area with its progress; **Stop**
+  removes the temporary folder and leaves the source untouched. A **move journal** beside the write
+  journal (`%LOCALAPPDATA%`, ADR 0007 §9.5) holds the source, the temporary and the final path
+  before the first file is copied, and is removed when the source is in the Recycle Bin, deleted
+  after the question of §2.3, or kept by its answer No (FO-Q12).
+- **After a success, everything RawStride keeps follows to the new path** (FO-Q11):
+  - every open tab on the folder or a folder inside it: its files, marking, current image,
+    ratings, metadata cache and thumbnails follow (as ADR 0021 N-Q15), and its watch starts again
+    on the new path; a tab open on the target folder is listed again;
+  - favourites and recent folders on the folder or inside it, in `settings.txt`;
+  - the catalog: within one drive, the rows of the folder and its subfolders are moved without
+    reading the images again (K-Q91's function, built for this or in K6d, whichever comes first),
+    and a catalog folder renamed itself gets its new path in the catalog's `roots` table. To another
+    drive, or out of or into a catalog folder, the catalog does as K-Q46: the old rows are removed,
+    and the new place is read if it lies in a catalog folder.
+  - Each of these is updated even if another fails; one that fails is shown in the Tasks error
+    list and is repaired the way it is today after a rename in File Explorer (the catalog's check
+    finds Missing and new images; a favourite is greyed and can be removed).
+- **A crash** (FO-Q12):
+  - within one drive, after the rename but before the paths are updated: the same state as a
+    rename in File Explorer today (F-Q4, K-Q48); nothing is lost;
+  - to another drive: at the next start the move journal is read. A temporary folder still there
+    is removed and the source is left as it was. A target with its final name whose source is still
+    there is checked again (every file present with the same size); then the source goes to the
+    Recycle Bin, or the question of §2.3 is asked again where it cannot. If the check fails,
+    nothing is removed and the user is told both paths.
+
+### 2.7 Undo
+
+- **Ctrl+Z** renames or moves the folder back within one drive, in U9b's undo list (20 steps, the
+  session only), as for a same-drive move of images (ADR 0021 N-Q16) (FO-Q13). An undo that Windows
+  refuses (a file is open, the old name has been taken since) is shown and leaves the folder where
+  it is.
+- A move to another drive is not undone (the source is in the Recycle Bin or, after the question
+  of §2.3, deleted; as ADR 0021 N-Q16).
+
+### 2.8 What the user sees when it goes wrong
+
+- A refusal before anything happens (§2.2–§2.5): the window says why and the button is greyed; a
+  drag shows the target as not allowed.
+- Windows refuses the operation: the status line and the Tasks error list say so, in one sentence
+  per cause: a file in the folder is open in another program (Windows does not say which), no
+  permission, the folder no longer exists, the drive is gone, too little free space.
+- A copy to another drive that fails or is stopped: the temporary folder is removed, the source
+  is untouched, and the file that failed is named.
+- Nothing is ever overwritten by these commands, and nothing is removed permanently except after
+  the question of §2.3 (FO-Q21).
+
+### 2.9 Other programs
+
+- **The files' contents are never changed**, also where another program has stored the old folder
+  path: the owner's RAW editor's own database, an exported image's link to its original kept outside
+  the folder (ADR 0029), shortcuts. Whether the owner's RAW editor still finds its edits after a
+  folder is renamed (its edit files lie beside the images and follow them) is checked on the
+  owner's real files before FO1 (level C, as ADR 0021 N-Q4) (FO-Q14).
+
+## 3. Edge cases (`docs/tasks/reviewing.md` §6)
+
+| Case | Answer |
+|---|---|
+| One folder and several | One folder at a time (FO-Q2); its subfolders go with it |
+| The import | Refused on the destination while an import runs (FO-Q8); a finished import's register file in the folder moves with it |
+| A folder with no images RawStride shows | Allowed: the folder is moved as a whole |
+| A failure halfway, one drive | Windows does the operation whole or not at all; after it, each kept path is updated on its own (§2.6) |
+| A failure halfway, another drive | The temporary folder is removed; the source is untouched (§2.8) |
+| A crash | One drive: as a rename in File Explorer today; another drive: the move journal (FO-Q12) |
+| A name typed by the user | Checked before the button is allowed; never changed silently (§2.2) |
+| A drop on the wrong folder | One drive: Ctrl+Z; another drive: the question before anything happens (FO-Q19) |
+| A file open in another program | Windows refuses; the message says a file in the folder is open (§2.8) |
+| A network folder | Allowed; a network share counts as another drive unless it is the same share; a watch that cannot start again falls back as in ADR 0026 F-Q3 |
+
+## 4. Questions (answered by the owner, 2026-12-11: the proposals approved, FO-Q4, FO-Q5 and FO-Q21 decided)
+
+| # | Question | Answer |
+|---|---|---|
+| FO-Q1 | Where the commands are | "Rename Folder…" and "Move Folder To…" in the right-click menus of a tree folder, a folder tab, a favourite and a recent folder, and in the File menu (the active tab's folder); no keys |
+| FO-Q2 | How many folders | One at a time, with its subfolders |
+| FO-Q3 | The rename window | A name field with the current name, checked as it is typed |
+| FO-Q4 | Choosing the target | **Decided (owner, 2026-12-11):** by dragging in the library, and with "Move Folder To…" (the folder dialog plus favourites and recent folders, ADR 0021 N-Q11) |
+| FO-Q5 | Another drive | **Decided (owner, 2026-12-11):** moved, by a verified copy and the source to the Recycle Bin (§2.3) |
+| FO-Q6 | A target with the same name | Refused; no merging |
+| FO-Q7 | Memory cards | Refused (ADR 0018's card rule) |
+| FO-Q8 | A drive's root; a running import | Refused |
+| FO-Q9 | A running catalog check | The command waits until it is done |
+| FO-Q10 | Order | A request to the metadata worker after waiting writes; view cores and watches release the folder first |
+| FO-Q11 | What follows | Open tabs, favourites, recent folders and the catalog's rows follow to the new path |
+| FO-Q12 | A crash | No journal within one drive; a move journal for another drive, finished or rolled back at the next start (§2.6) |
+| FO-Q13 | Undo | Ctrl+Z within one drive, in U9b's list; none for another drive |
+| FO-Q14 | The owner's RAW editor | Checked on real files before FO1 |
+| FO-Q15 | "New Folder…" | Not in this ADR (§6) |
+| FO-Q16 | Where in the plan | After ADR 0021 N6 (the move to another drive, the folder choice, undo, the card rule and dragging are built there) and after ADR 0030 K6d (Locate Folder… builds the moving of catalog rows); placed in `plans/adr-0018-0025-steps.md` after N6 |
+| FO-Q17 | How a drag works | **Approved (owner, 2026-12-11):** as §2.4: starts after a few pixels, the target marked, a line saying what will happen, a closed folder opens after about a second, the tree scrolls at its edges, Esc cancels |
+| FO-Q18 | A target not allowed | **Approved (owner, 2026-12-11):** not marked; the pointer shows that the drop is not allowed |
+| FO-Q19 | A question before the move | **Approved (owner, 2026-12-11):** none within one drive (Ctrl+Z undoes); a short question for another drive |
+| FO-Q20 | Copying by dragging | **Approved (owner, 2026-12-11):** none; a drag always moves |
+| FO-Q21 | A source that cannot go to the Recycle Bin | **Decided (owner, 2026-12-11):** after the copy is verified, a question every time; Yes deletes the source permanently, No keeps both (§2.3). Before: the move refused |
+
+## 5. Steps
+
+Each step ends with `.\tools\check.ps1`. The check of FO-Q14 comes before FO1.
+
+| Step | Content |
+|---|---|
+| **FO1** | The file part in `pw-metadata` beside `relocate.rs`, within one drive: the name check (§2.2), the refusals (§2.3, §2.5, the card rule), the rename or move of one folder in one call, its undo, and the reasons Windows gives; tests on temporary folders |
+| **FO2** | The move to another drive: the free-space check, the verified copy of a folder tree into the temporary folder, the final name, the source to the Recycle Bin or, after the question, deleted (FO-Q21), Stop, the move journal and its recovery at start (§2.3, §2.6); built on ADR 0021 N4's verified copy and move |
+| **FO3** | The catalog: moving a folder's rows and a catalog folder's own path without reading the images again (K-Q91's function, if K6d has not built it), in one transaction; K-Q46 for another drive |
+| **FO4** | The shell: the menu items and the windows; dragging in the tree (§2.4, sharing ADR 0021 N6's drag and drop look); the request to the metadata worker; the watches ended and started again; tabs, favourites, recent folders and the catalog following; Ctrl+Z; the question for another drive; progress and Stop in Tasks; the status line and Tasks errors; texts and glossary; independent code review; the owner's hand check |
+
+## 6. Not included
+
+- Copying a folder, by a command or by dragging (FO-Q20; copies are made outside RawStride).
+- Deleting a folder (it would go through ADR 0018's Recycle Bin, as a wish of its own).
+- "New Folder…" (FO-Q15).
+- Dragging to or from other programs (File Explorer into RawStride, or out of it).
+- Merging two folders.
+- Renaming several folders with a template.
+- Changing paths stored by other programs (§2.9).
+
+## 7. Consequences
+
+- Folders can be tidied and moved to another disk from RawStride without the catalog reading
+  every image again on the same disk, and without tabs, favourites and recent folders being left
+  on a path that no longer exists.
+- The tree's right-click menu gets its first commands that change the disk, and the library its
+  first dragging.
+- A move journal beside the write journal and ADR 0021's rename journal, with its own recovery
+  at start.
+- No new dependency: `MoveFileExW`, the verified copy and the Recycle Bin are already used.

@@ -3,6 +3,9 @@
 - Status: **accepted by the owner (2026-11-17):** every question answered, all proposals approved
   (§3). Nothing is built, installed or added as a dependency by this ADR. Each step in §4 becomes
   its own task, with its own approval and commit.
+- **Amended by the owner, 2026-12-11:** images can be moved by dragging them to a folder, also to
+  another drive (§7, N-Q20–N-Q24, step N6), decided with ADR 0035 (renaming and moving folders);
+  N-Q12's refusal on a drive without a Recycle Bin is replaced by a question (N-Q21).
 - Date: 2026-11-17
 - Related:
   - ADR 0017 §2.6 and U9b with T169–T174 (companion files, the move as a request to the metadata
@@ -90,7 +93,9 @@ One ADR in two parts, renaming (§2.2–§2.4) and copying or moving (§2.5), wi
 - **Move on the same drive:** T169's `move_group` (all or nothing per shot).
 - **Move to another drive** (N-Q12): first the verified copy; when every file of the shot is
   verified, the source files go to the Recycle Bin (ADR 0018), never removed permanently. On a
-  drive without a Recycle Bin the move is refused and copying is offered.
+  drive without a Recycle Bin the move is refused and copying is offered. **Replaced by the owner,
+  2026-12-11 (§7, N-Q21):** there a question asks, after the copy is verified, whether to delete
+  the sources permanently.
 - **Memory cards** (N-Q13): copying from a card is allowed (nothing on the card changes); renaming
   on a card or moving from it is refused, with the card rule of ADR 0018 §2.6 (a removable drive or
   a drive with `DCIM` at its root).
@@ -153,6 +158,7 @@ editor after a rename (N-Q4) comes before N1.
 | **N3** | The shell for renaming: the window (one name or a template, the plan), F2 and the menu item, the tabs and caches following the new paths, the undo; texts and glossary; independent code review; the owner's hand check |
 | **N4** | Copy and move in `pw-metadata` and `pw-ingest`: the verified copy of a shot, the move on one drive and across drives (copy, then the Recycle Bin), the plan with a template and its collisions, the card rule |
 | **N5** | The shell for copying and moving: the window with the folder choice, the menu items, the tabs of the source and target folders, the undo of a same-drive move; texts and glossary; the owner's hand check |
+| **N6** | Dragging images to a folder (§7, added 2026-12-11): the drag from the contact sheet and the filmstrip, the drop targets in the library, the question for another drive, a collision opening "Move To…"'s window; texts and glossary; the owner's hand check |
 
 ## 5. Not included
 
@@ -160,7 +166,6 @@ editor after a rename (N-Q4) comes before N1.
 - Rewriting file names inside companion files (N-Q4).
 - Find and replace in file names.
 - New template variables (rating, label, IPTC fields).
-- Drag and drop between folders.
 - Copying to several targets at once.
 - Videos (ADR 0005 choice 5).
 
@@ -171,3 +176,18 @@ editor after a rename (N-Q4) comes before N1.
 - A crash during a rename is repaired at the next start; nothing is ever overwritten or removed
   permanently.
 - The rename journal is a second journal beside the write journal, with its own recovery at start.
+
+## 7. Amendment: dragging images to a folder (owner, 2026-12-11)
+
+Decided by the owner with ADR 0035: images are moved by dragging, also to another drive. When the
+owner changes where images lie in RawStride it is to move them, not to back them up (backups are
+made outside RawStride), so a drag always moves. "Drag and drop between folders" is taken out of
+§5. The drag looks and behaves as ADR 0035 §2.4's drag of a folder.
+
+| # | Question | Answer (owner, 2026-12-11) |
+|---|---|---|
+| N-Q20 | Which images, from where, to where | Dragged from the contact sheet or the filmstrip: a marked image takes every marked image with it, an unmarked one goes alone (as N-Q2). Dropped on a folder in the library's tree, a favourite or a recent folder. Each image goes as a shot with its companion files (N-Q3, T169) |
+| N-Q21 | Another drive | Moved, as N-Q12 (the verified copy, then the sources to the Recycle Bin). Where the sources cannot go to the Recycle Bin (a network share, a Recycle Bin turned off, files too large for it), N-Q12's refusal is replaced, for "Move To…" and for a drag: after the copy is verified, a question every time ("The copy on D:\Archive is verified. The originals cannot go to the Recycle Bin (too large). Delete them permanently?"); Yes deletes the sources permanently, No keeps both (ADR 0035 FO-Q21). A short question comes first ("Move 3 images to D:\Archive? The originals go to the Recycle Bin."), since it cannot be undone; within one drive there is none, and Ctrl+Z undoes (N-Q16) |
+| N-Q22 | A name taken in the target folder | Nothing is moved silently: "Move To…"'s window opens with the plan and the collisions in red (N-Q7, N-Q8) |
+| N-Q23 | Memory cards and copying | Moving from a card by dragging is refused (N-Q13). A drag never copies; copying stays "Copy To…" (N-Q17) |
+| N-Q24 | The step | A new step N6 after N5 (§4) |
