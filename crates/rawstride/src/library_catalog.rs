@@ -173,7 +173,9 @@ pub fn catalog_rows(
         ),
     ];
 
+    let first_disk = rows.len();
     let mut disks = HashMap::<String, usize>::new();
+    let mut disk_sort_keys = HashMap::new();
     let mut folders = HashMap::<String, Vec<String>>::new();
     for (volume, path) in summary.folders {
         folders.entry(volume).or_default().push(path);
@@ -188,12 +190,19 @@ pub fn catalog_rows(
                 catalog_row_text(Text::Disk(&name, &disk_state, has_label)),
                 None,
             );
-            if let RootState::Connected(letter) = disk_state {
+            let letter = if let RootState::Connected(letter) = disk_state {
                 row.drive = drives
                     .iter()
                     .find(|drive| drive.letter == letter)
                     .map(|drive| drive.kind);
-            }
+                Some(letter)
+            } else {
+                root.last_letter
+            };
+            disk_sort_keys.insert(
+                root.volume_key.clone(),
+                (letter.is_none(), letter, name.to_lowercase(), name),
+            );
             rows.push(row);
             index
         });
@@ -217,6 +226,14 @@ pub fn catalog_rows(
             row.children = children;
             disk.children.push(row);
         }
+    }
+    if let Some(disk_rows) = rows.get_mut(first_disk..) {
+        disk_rows.sort_by_key(|row| match &row.id {
+            Id::Disk(volume_key) => disk_sort_keys
+                .get_key_value(volume_key)
+                .map(|(volume_key, key)| (key, volume_key)),
+            _ => None,
+        });
     }
     rows
 }
@@ -321,6 +338,101 @@ mod tests {
             volume_key: volume_key.into(),
             path: path.into(),
         }
+    }
+
+    fn assert_disk_order(roots: Vec<RootRow>, drives: &[Drive], expected: &[&str]) {
+        use CatalogRowId as Id;
+
+        let summary = LibrarySummary {
+            folders: Vec::new(),
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        };
+        let rows = catalog_rows(summary, roots, drives, |_| false);
+        let ids = rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        let expected = [Id::AllPhotos, Id::LastImport, Id::Missing, Id::Unreadable]
+            .into_iter()
+            .chain(expected.iter().map(|key| Id::Disk((*key).into())))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn disks_follow_letter_order_after_the_catalog_summary_rows() {
+        assert_disk_order(
+            vec![
+                root("a", None, 'F', "Photos"),
+                root("b", None, 'E', ""),
+                root("c", None, 'D', ""),
+            ],
+            &[drive("a", 'F'), drive("b", 'E'), drive("c", 'D')],
+            &["c", "b", "a"],
+        );
+    }
+
+    #[test]
+    fn disconnected_disk_sorts_by_its_last_letter() {
+        assert_disk_order(
+            vec![
+                root("a", None, 'E', ""),
+                root("b", None, 'F', ""),
+                root("c", None, 'D', ""),
+            ],
+            &[drive("b", 'F'), drive("c", 'D')],
+            &["c", "a", "b"],
+        );
+    }
+
+    #[test]
+    fn connected_disk_sorts_by_its_current_letter() {
+        assert_disk_order(
+            vec![root("a", None, 'C', "Photos"), root("b", None, 'D', "")],
+            &[drive("a", 'E'), drive("b", 'D')],
+            &["b", "a"],
+        );
+    }
+
+    #[test]
+    fn disk_with_conflicting_letters_sorts_by_its_last_letter() {
+        assert_disk_order(
+            vec![root("a", None, 'E', ""), root("b", None, 'D', "")],
+            &[drive("a", 'B'), drive("a", 'C'), drive("b", 'D')],
+            &["b", "a"],
+        );
+    }
+
+    #[test]
+    fn disks_without_letters_sort_last_by_name_then_volume_key() {
+        let without_letter = |key, name| RootRow {
+            last_letter: None,
+            ..root(key, Some(name), 'D', "")
+        };
+        assert_disk_order(
+            vec![
+                without_letter("a", "Zebra"),
+                without_letter("c", "apple"),
+                without_letter("b", "apple"),
+                root("d", None, 'D', ""),
+            ],
+            &[],
+            &["d", "b", "c", "a"],
+        );
+    }
+
+    #[test]
+    fn disks_with_the_same_letter_sort_by_undecorated_name_then_volume_key() {
+        assert_disk_order(
+            vec![
+                root("a", Some("Zebra"), 'D', ""),
+                root("d", Some("apple"), 'D', ""),
+                root("c", Some("Apple"), 'D', ""),
+                root("b", Some("Apple"), 'D', ""),
+            ],
+            &[drive("b", 'D')],
+            &["b", "c", "d", "a"],
+        );
     }
 
     #[test]

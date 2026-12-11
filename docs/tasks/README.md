@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T522](T522-catalog-disks-in-drive-letter-order.md) | The catalog's disks are listed in drive-letter order | Open | Sonnet |
 | [T523](T523-start-new-catalog-test-waits-for-readers.md) | The test of Start a New Catalog waits for the window's catalog readers | Open | Opus |
 
 ## Writing a task (owner and reviewer)

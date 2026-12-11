@@ -528,3 +528,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T519](T519-catalog-thumbnails-shown.md) | Catalog: the catalog's thumbnails shown, and their size on the page Catalog (ADR 0030 K6b) |
 | [T520](T520-missing-image-found-again-and-thumbnails-size.md) | Catalog: a Missing image whose file is back loses its mark, and the thumbnails' size follows (ADR 0030 K-Q106) |
 | [T521](T521-thumbnails-file-remade-only-when-damaged.md) | Catalog: the thumbnails file is made again only when it is damaged (ADR 0030 K-Q102) |
+| [T522](T522-catalog-disks-in-drive-letter-order.md) | Catalog: the catalog's disks are listed in drive-letter order (ADR 0030 K-Q107) |

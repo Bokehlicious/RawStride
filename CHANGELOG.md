@@ -66,6 +66,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Turning on the catalog upgrades its database to schema 4 and preserves existing folders and images.
 - The import dialog remembers its Folder Template and File Name Template after RawStride is
   restarted, as it does "Copy new images only" and the metadata template.
+- The library's Catalog section lists the disks in drive-letter order, as the Folders tree does; a
+  disk that is not connected takes its place by the letter it last had.
 
 ### Fixed
 
