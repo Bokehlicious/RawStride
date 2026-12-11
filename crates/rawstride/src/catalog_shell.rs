@@ -504,9 +504,9 @@ impl CatalogShell {
         poll
     }
 
-    pub fn see_volumes(&mut self, drives: &[Drive]) {
+    pub fn see_volumes(&mut self, drives: &[Drive]) -> Option<u64> {
         if self.state != CatalogState::Open {
-            return;
+            return None;
         }
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
@@ -518,7 +518,7 @@ impl CatalogShell {
                 shared.insert(key);
             }
         }
-        let changes = drives
+        let changes: Vec<_> = drives
             .iter()
             .filter_map(|drive| {
                 let key = drive.volume_key.as_deref()?;
@@ -529,9 +529,12 @@ impl CatalogShell {
                 })
             })
             .collect();
+        if changes.is_empty() {
+            return None;
+        }
         // If the writer stopped during a batch, that batch's reply is disconnected and poll
         // reports the failure.
-        let _ = self.submit(changes, None, None);
+        self.write(changes).ok()
     }
 }
 
@@ -1083,6 +1086,35 @@ mod tests {
         assert!(shell.turn_off().is_empty());
         assert_eq!(shell.roots().unwrap(), roots);
         assert_eq!(shell.write(Vec::new()), Err(CatalogError::Closed));
+    }
+
+    #[test]
+    fn seeing_volumes_reports_the_number_of_a_nonempty_batch() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.turn_on();
+
+        let drive = Drive::new('F', DriveKind::Fixed, Some("Disk F".into()));
+        assert_eq!(shell.see_volumes(std::slice::from_ref(&drive)), None);
+        assert!(!shell.has_pending_writes());
+
+        let number = shell
+            .see_volumes(&[Drive {
+                volume_key: Some(VOLUME.into()),
+                ..drive
+            }])
+            .unwrap();
+        assert!(shell.has_pending_writes());
+        let mut batches = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while shell.has_pending_writes() {
+            let poll = shell.poll_with_reports();
+            assert!(poll.errors.is_empty());
+            batches.extend(poll.batches);
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(batches.as_slice(), [(reported, Ok(_))] if *reported == number));
     }
 
     #[test]

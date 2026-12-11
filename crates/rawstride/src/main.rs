@@ -2159,6 +2159,7 @@ struct Loupe {
     catalog_index_write_error: Option<CatalogError>,
     catalog_places: Option<CatalogPlaces>,
     catalog_root_write_pending: Option<u64>,
+    catalog_volumes_write_pending: Option<u64>,
     remove_missing_question: Option<RemoveMissingQuestion>,
     /// The batch number and the Missing tab that submitted it.
     remove_missing_pending: Option<(u64, u64)>,
@@ -2750,7 +2751,8 @@ impl Loupe {
             self.settings_catalog_drives = read_drives();
             self.catalog_places = None;
             if self.catalog.state() == &CatalogState::Open {
-                self.catalog.see_volumes(&self.settings_catalog_drives);
+                self.catalog_volumes_write_pending =
+                    self.catalog.see_volumes(&self.settings_catalog_drives);
                 self.request_library_catalog();
             }
             self.refresh_catalog_page();
@@ -4075,6 +4077,10 @@ impl Loupe {
                 self.catalog_root_write_pending = None;
                 self.catalog_places = None;
             }
+            if self.catalog_volumes_write_pending == Some(number) {
+                self.catalog_volumes_write_pending = None;
+                self.catalog_places = None;
+            }
             if let Some((pending, tab)) = self.remove_missing_pending
                 && pending == number
             {
@@ -4104,7 +4110,7 @@ impl Loupe {
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog_opened();
                 self.catalog_places = None;
-                self.catalog.see_volumes(&read_drives());
+                self.catalog_volumes_write_pending = self.catalog.see_volumes(&read_drives());
                 self.start_catalog_index(None, false);
             }
             if let Some(text) = catalog_state_text(self.catalog.state()) {
@@ -13536,7 +13542,7 @@ impl Loupe {
                 let drives = read_drives();
                 self.library.refresh(&drives);
                 self.catalog_places = None;
-                self.catalog.see_volumes(&drives);
+                self.catalog_volumes_write_pending = self.catalog.see_volumes(&drives);
                 self.request_library_catalog();
             }
             LibraryAction::ToggleSection(section) => {
@@ -20759,6 +20765,7 @@ fn prepare_loupe(
             catalog_index_write_error: None,
             catalog_places: None,
             catalog_root_write_pending: None,
+            catalog_volumes_write_pending: None,
             remove_missing_question: None,
             remove_missing_pending: None,
             remove_missing_result: None,
@@ -25314,7 +25321,7 @@ mod tests {
                 folder_key, icon_and_name_x, palette,
             };
             use rawstride::icons::{LibraryIcon, icon_colour, icon_shapes};
-            use rawstride::library::{Drive, DriveKind, FolderTree, TreeRowKind};
+            use rawstride::library::{Drive, DriveKind, FolderTree, TreeRowKind, read_drives};
             use rawstride::library_catalog::catalog_rows;
             use rawstride::meta_filter::Condition;
             use rawstride::{
@@ -25995,7 +26002,7 @@ mod tests {
             }
 
             #[test]
-            fn opening_and_drive_refresh_request_rows_on_the_worker_without_a_see_volume_repeat() {
+            fn opening_and_drive_refresh_request_rows_again_after_the_see_volume_batch() {
                 let mut window = Window::new("library-catalog-worker");
                 window.open();
                 window.loupe.settings.shell.left_column = ColumnState::Collapsed;
@@ -26014,6 +26021,10 @@ mod tests {
                     true
                 });
 
+                if !read_drives().iter().any(|drive| drive.volume_key.is_some()) {
+                    eprintln!("Skipped: no drive with a volume key");
+                    return;
+                }
                 window.loupe.library_action(LibraryAction::Refresh);
                 assert_eq!(window.loupe.library_catalog_number, first + 1);
                 assert!(window.loupe.catalog.has_pending_writes());
@@ -26022,7 +26033,26 @@ mod tests {
                     window.loupe.poll_catalog();
                     !window.loupe.catalog.has_pending_writes()
                 });
-                assert_eq!(window.loupe.library_catalog_number, first + 1);
+                assert_eq!(window.loupe.library_catalog_number, first + 2);
+            }
+
+            #[test]
+            fn drive_refresh_clears_catalog_places_again_after_the_see_volume_batch() {
+                if !read_drives().iter().any(|drive| drive.volume_key.is_some()) {
+                    eprintln!("Skipped: no drive with a volume key");
+                    return;
+                }
+                let mut window = Window::new("library-catalog-places-after-refresh");
+                window.open();
+
+                window.loupe.library_action(LibraryAction::Refresh);
+                assert!(window.loupe.catalog.has_pending_writes());
+                assert!(window.loupe.catalog_places().is_some());
+                until(|| {
+                    window.loupe.poll_catalog();
+                    !window.loupe.catalog.has_pending_writes()
+                });
+                assert!(window.loupe.catalog_places.is_none());
             }
 
             fn until(mut condition: impl FnMut() -> bool) {

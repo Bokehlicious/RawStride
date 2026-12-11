@@ -517,3 +517,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T508](T508-catalog-folder-click-opens-a-catalog-tab.md) | Catalog: a click on a catalog folder opens a catalog tab on every disk (ADR 0030 K6c, K-Q97) |
 | [T509](T509-import-remembers-folder-and-name-templates.md) | Import: the Folder Template and the file-name template are remembered (ADR 0010 §3.1) |
 | [T510](T510-catalog-section-rows-sort-name-tab-icon.md) | Catalog section: folders sorted without case, a disk's letter once, one tab per folder, the disk's own icon (K6c backlog sort) |
+| [T511](T511-disk-name-after-refresh.md) | Catalog section: a disk's new name shows after Refresh without a second refresh (K6c backlog sort) |

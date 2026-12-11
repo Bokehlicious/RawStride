@@ -71,6 +71,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The library's Catalog section sorts folders without regard to capitals, shows a disk without a
   name by its letter only once, opens one tab per folder after a disk's name changes, and shows a
   removable disk with its own icon.
+- After Refresh, the library's Catalog section shows a disk's new name or letter without a second
+  refresh.
 
 ## [0.10.0] - 2026-12-05
 
