@@ -1,4 +1,4 @@
-# T518. The catalog's thumbnails filled in the background — Blocked: waits for T517
+# T518. The catalog's thumbnails filled in the background — Open
 
 - **Why:** ADR 0030 K-Q87, K-Q99, K-Q101, K-Q102 and K-Q104 (3) (owner, 2026-12-09 and
   2026-12-11). T517 makes a thumbnail when an image is indexed. The images already in the catalog
@@ -94,3 +94,4 @@
 |---|---|---|
 | 2026-12-11 | Blocked | Added (ADR 0030 K6b, chain T515 → T516 → T517 → T518 → T519) |
 | 2026-12-11 | Blocked | Cold read: a fill is a third kind of work, always last; slots given back between chunks; counts and pause of its own, not cleared by `add_written`; `Finished`, `running()` and `counting()` mean indexing only; no ExifTool reader; no `DiskGone` for a fill; the failure reaches the index through T517's `thumbnail_errors` (`main.rs`, `lib.rs` added). Chain review: each batch's receipt waited for before the next query; `total` from `count_needing_thumbnails`; Update Catalog fills again |
+| 2026-12-11 | Open | T517 done |

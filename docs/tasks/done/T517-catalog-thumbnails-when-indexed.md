@@ -1,4 +1,4 @@
-# T517. A catalog thumbnail made when an image is indexed — Open
+# T517. A catalog thumbnail made when an image is indexed — Done
 
 - **Why:** ADR 0030 K-Q87, K-Q98, K-Q99, K-Q101 and K-Q104 (2) and (4) (owner, 2026-12-09 and
   2026-12-11). An image gets its catalog thumbnail when it is indexed: the first index, an import,
@@ -81,3 +81,4 @@
 | 2026-12-11 | Blocked | Added (ADR 0030 K6b, chain T515 → T516 → T517 → T518 → T519) |
 | 2026-12-11 | Blocked | Cold read: the record and path found in `process`; stamps read once per item through a `Reader`; writes go through `poll`, so a `Batch::Thumbnails` after the records batch; written files have no stamp plan; how a rotation changes the orientation; `ready()` before each thumbnail; test JPEGs made with the encoder. Chain review: a failed thumbnails batch no longer stops the index (`catalog_shell.rs`, `main.rs` added); a file gone or changed after its thumbnail stores nothing (a removed disk is not "none possible" for good) |
 | 2026-12-11 | Open | T516 done |
+| 2026-12-11 | Done | Review: the run stopped without a log row; `check.ps1` failed on one existing test, `a_paused_catalog_index_only_needs_polling_for_pending_writes` (`main.rs`), which paused the index during a read and waited for it to finish without resuming. Point 3's `ready()` before each thumbnail now holds a paused index there, as asked. The owner approved (2026-12-11) one line in that test resuming the index before its `finish()`; its assertions are unchanged. Otherwise the diff matches the task, the ten tests are there. check.ps1 all OK (4026 passed, no clippy warnings); the reviewer updated `docs/test-inventory.md`'s heading line. Two notes to `known-limits.md` (For developers, the catalog's thumbnails): no word when the decoder or encoder cannot start; the shell's leaving out of a thumbnails error is untested (T518). No change log line: nothing is shown before T519 |

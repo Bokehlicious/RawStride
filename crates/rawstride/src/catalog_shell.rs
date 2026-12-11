@@ -197,7 +197,10 @@ struct PendingWrite {
 impl PendingWrite {
     fn finish(&self, result: Result<WriteReport, CatalogError>, poll: &mut CatalogWritePoll) {
         if let Err(error) = &result {
-            poll.errors.push(error.clone());
+            match error {
+                CatalogError::Thumbnails(_) => poll.thumbnail_errors.push(error.clone()),
+                _ => poll.errors.push(error.clone()),
+            }
         } else if let Some(committed) = &self.committed {
             let _ = committed.send(());
         }
@@ -210,6 +213,7 @@ impl PendingWrite {
 #[derive(Debug, Default)]
 pub struct CatalogWritePoll {
     pub errors: Vec<CatalogError>,
+    pub thumbnail_errors: Vec<CatalogError>,
     pub batches: Vec<(u64, Result<WriteReport, CatalogError>)>,
 }
 

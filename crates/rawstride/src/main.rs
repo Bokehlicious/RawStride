@@ -4703,6 +4703,7 @@ impl Loupe {
     }
 
     fn poll_catalog_after_writes(&mut self, errors: Vec<CatalogError>) {
+        // The catalog poll reports thumbnail failures separately from image writes.
         let write_failed = !errors.is_empty();
         for error in errors {
             self.add_catalog_write_error(error, self.catalog_index.running());
@@ -30072,6 +30073,8 @@ mod tests {
                     });
                     assert!(!window.loupe.catalog_needs_poll());
                     window.reads.blocked.store(false, Relaxed);
+                    // A paused index waits before each catalog thumbnail (T517).
+                    window.loupe.task_action(TaskAction::ResumeCatalog);
                     window.finish();
                 }
 

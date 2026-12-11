@@ -13,9 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rawstride_catalog::{CatalogError, Change, ImageRecord, LanguageField, Reader};
+use rawstride_colour::TransformCache;
 use rawstride_metadata::{
     CatalogValues, MetadataWorker, WorkerEvent, sidecar_path, supports_sidecar,
 };
+use rawstride_thumbcache::{Decoder, Encoder, ThumbError, catalog_thumbnail};
 
 use crate::catalog_scan::{self, ListedImage};
 use crate::catalog_shell::{CatalogShell, CatalogState};
@@ -355,12 +357,15 @@ struct Disk {
     active: bool,
 }
 
+type RecordBatch = Vec<(PathBuf, ListedImage, ImageRecord, Option<i64>)>;
+
 enum Batch {
     Marks {
         folder: Option<String>,
         marks: Vec<Mark>,
     },
-    Records(Vec<(PathBuf, ListedImage, ImageRecord, Option<i64>)>),
+    Records(RecordBatch),
+    Thumbnails(Vec<Change>),
 }
 
 enum Mark {
@@ -439,6 +444,8 @@ struct PendingBatch {
     batch: Batch,
     flights: Vec<InFlight>,
     counted: Option<Arc<CountedWork>>,
+    // Both batches take one channel slot so the disk can keep working while the UI polls.
+    following: Option<Batch>,
 }
 
 type FlightKey = (String, PathBuf);
@@ -515,7 +522,12 @@ struct Shared {
     volume_check: Arc<VolumeCheck>,
     notices: Sender<Message>,
     batches: SyncSender<PendingBatch>,
+    #[cfg(test)]
+    after_thumbnail: Mutex<Option<Arc<AfterThumbnail>>>,
 }
+
+#[cfg(test)]
+type AfterThumbnail = dyn Fn(&Path) + Send + Sync;
 
 impl Shared {
     fn counting(&self) -> bool {
@@ -653,6 +665,7 @@ struct IndexWrite {
     receipt: Receiver<()>,
     images: Vec<(InFlight, bool)>,
     _counted: Option<Arc<CountedWork>>,
+    following: Option<PendingBatch>,
 }
 
 struct Run {
@@ -663,6 +676,7 @@ struct Run {
     started: Vec<(String, String)>,
     items: HashMap<(String, String), Vec<Weak<ItemState>>>,
     writes: VecDeque<IndexWrite>,
+    thumbnails: VecDeque<PendingBatch>,
     unreadable: BTreeMap<PathBuf, ItemId>,
 }
 
@@ -684,6 +698,8 @@ impl Run {
                 volume_check,
                 notices: notice_tx,
                 batches: batch_tx,
+                #[cfg(test)]
+                after_thumbnail: Mutex::default(),
             }),
             notices,
             batches,
@@ -691,6 +707,7 @@ impl Run {
             started: Vec::new(),
             items: HashMap::new(),
             writes: VecDeque::new(),
+            thumbnails: VecDeque::new(),
             unreadable: BTreeMap::new(),
         }
     }
@@ -704,6 +721,7 @@ impl Run {
             if let Some(write) = self.writes.pop_front()
                 && result.is_ok()
             {
+                self.thumbnails.extend(write.following);
                 for (flight, unreadable) in write.images {
                     let path = &flight.key.1;
                     if unreadable {
@@ -1096,14 +1114,18 @@ impl CatalogIndex {
             .iter()
             .all(|disk| !disk.active && lock(&disk.queue).waiting.is_empty());
         while catalog.pending_writes() < 2 {
-            let Ok(PendingBatch {
+            let Some(PendingBatch {
                 id,
                 root,
                 gone,
                 batch,
                 flights,
                 counted,
-            }) = run.batches.try_recv()
+                following,
+            }) = run
+                .thumbnails
+                .pop_front()
+                .or_else(|| run.batches.try_recv().ok())
             else {
                 if disks_finished && run.writes.is_empty() {
                     let paths: Vec<_> = std::mem::take(&mut run.unreadable)
@@ -1125,7 +1147,9 @@ impl CatalogIndex {
             }
             #[cfg(test)]
             let is_upsert = matches!(batch, Batch::Records(_));
+            let is_thumbnail = matches!(batch, Batch::Thumbnails(_));
             let mut images = Vec::new();
+            let mut following = following;
             let changes = match batch {
                 Batch::Marks { folder, marks } => {
                     if folder.as_ref().is_some_and(|folder| {
@@ -1140,6 +1164,7 @@ impl CatalogIndex {
                 }
                 Batch::Records(records) => {
                     let mut changes = Vec::new();
+                    let mut written_records = HashMap::<_, HashSet<_>>::new();
                     for ((path, stamp, record, number), flight) in records.into_iter().zip(flights)
                     {
                         let mark = number.map(|number| Change::AddToLastImport {
@@ -1149,13 +1174,33 @@ impl CatalogIndex {
                             file_name: record.file_name.clone(),
                         });
                         if local_stamp(&path, &stamp.folder).as_ref() == Some(&stamp) {
+                            if following.is_some() {
+                                written_records
+                                    .entry(stamp.folder)
+                                    .or_default()
+                                    .insert(stamp.file_name);
+                            }
                             images.push((flight, record.unreadable));
                             changes.push(Change::Upsert(record));
                         }
                         changes.extend(mark);
                     }
+                    if let Some(Batch::Thumbnails(thumbnails)) = &mut following {
+                        thumbnails.retain(|change| match change {
+                            Change::SetThumbnail {
+                                folder, file_name, ..
+                            } => written_records
+                                .get(folder)
+                                .is_some_and(|names| names.contains(file_name)),
+                            _ => false,
+                        });
+                        if thumbnails.is_empty() {
+                            following = None;
+                        }
+                    }
                     changes
                 }
+                Batch::Thumbnails(changes) => changes,
             };
             if changes.is_empty() || !can_write(&id, &root, &run.shared, &gone, &mut notices) {
                 continue;
@@ -1163,14 +1208,27 @@ impl CatalogIndex {
             #[cfg(test)]
             let size = images.len();
             let result = catalog.write_with_receipt(changes).map(|receipt| {
+                let following = following.map(|batch| PendingBatch {
+                    id: id.clone(),
+                    root,
+                    gone,
+                    batch,
+                    flights: Vec::new(),
+                    counted: None,
+                    following: None,
+                });
                 run.writes.push_back(IndexWrite {
                     id,
                     receipt,
                     images,
                     _counted: counted,
+                    following,
                 });
             });
             if let Err(error) = result {
+                if is_thumbnail {
+                    continue;
+                }
                 notices.push(IndexNotice::WriteFailed(error));
                 self.stop();
                 break;
@@ -1313,15 +1371,50 @@ enum ReadFailure {
     Start(String),
 }
 
+struct ThumbnailMaker {
+    decoder: Decoder,
+    encoder: Encoder,
+    cache: TransformCache,
+}
+
+impl ThumbnailMaker {
+    fn new() -> Option<Self> {
+        Some(Self {
+            decoder: Decoder::new().ok()?,
+            encoder: Encoder::new().ok()?,
+            cache: TransformCache::default(),
+        })
+    }
+
+    fn make(&mut self, path: &Path, orientation: Option<u16>) -> Result<Vec<u8>, ThumbError> {
+        catalog_thumbnail(
+            path,
+            orientation,
+            &mut self.decoder,
+            &mut self.encoder,
+            &self.cache,
+        )
+    }
+}
+
+fn stored_thumbnail(
+    result: Result<Vec<u8>, ThumbError>,
+    stamp_unchanged: bool,
+) -> Option<Option<Vec<u8>>> {
+    stamp_unchanged.then(|| result.ok())
+}
+
 impl DiskThread {
     fn run(&self) {
         let mut reader = None;
+        let mut thumbnail_maker = ThumbnailMaker::new();
         // A later root can discover that the disk went away. Keep all mark observations
         // until the disk's counted queue has drained successfully.
         let mut deferred = Vec::new();
         while let Some(item) = self.next_item(&mut deferred) {
             let success = !self.gone.load(Relaxed)
-                && (!self.ready(&item) || self.process(&item, &mut reader, &mut deferred));
+                && (!self.ready(&item)
+                    || self.process(&item, &mut reader, &mut deferred, &mut thumbnail_maker));
             self.shared.discard(&item.id, false);
             if !success || self.gone.load(Relaxed) {
                 self.shared.discard_queue(&self.queue);
@@ -1355,6 +1448,7 @@ impl DiskThread {
                         folder: folder.clone(),
                         marks,
                     },
+                    None,
                 )
             {
                 return;
@@ -1393,6 +1487,7 @@ impl DiskThread {
         count: usize,
         reader: &mut Option<Box<dyn CatalogReads>>,
         deferred: &mut Vec<DeferredMarks>,
+        thumbnail_maker: &mut Option<ThumbnailMaker>,
     ) {
         // Limit this turn to the amount of work already waiting at the chunk boundary.
         for _ in 0..count {
@@ -1402,7 +1497,7 @@ impl DiskThread {
             };
             let Some(item) = item else { break };
             if self.ready(&item) {
-                self.process(&item, reader, deferred);
+                self.process(&item, reader, deferred, thumbnail_maker);
             }
             if self.gone.load(Relaxed) || self.shared.stop.load(Relaxed) {
                 break;
@@ -1536,9 +1631,9 @@ impl DiskThread {
             .send(Message::Notice(item.id.clone(), notice));
     }
 
-    fn send(&self, id: &ItemId, root: &IndexRoot, batch: Batch) -> bool {
+    fn send(&self, id: &ItemId, root: &IndexRoot, batch: Batch, following: Option<Batch>) -> bool {
         let flights = match &batch {
-            Batch::Marks { .. } => Vec::new(),
+            Batch::Marks { .. } | Batch::Thumbnails(_) => Vec::new(),
             Batch::Records(records) => records
                 .iter()
                 .map(|(path, stamp, _, _)| {
@@ -1558,6 +1653,7 @@ impl DiskThread {
             batch,
             flights,
             counted: lock(&id.counted).upgrade(),
+            following,
         };
         while !self.shared.stop.load(Relaxed)
             && !id.forgotten.load(Relaxed)
@@ -1575,6 +1671,22 @@ impl DiskThread {
         false
     }
 
+    fn send_records(
+        &self,
+        item: &Item,
+        records: &mut RecordBatch,
+        thumbnails: &mut Vec<Change>,
+    ) -> bool {
+        let following =
+            (!thumbnails.is_empty()).then(|| Batch::Thumbnails(std::mem::take(thumbnails)));
+        self.send(
+            &item.id,
+            &item.root,
+            Batch::Records(std::mem::take(records)),
+            following,
+        )
+    }
+
     fn disk_gone(&self, id: &ItemId, root: &IndexRoot) {
         if let Some((id, notice)) = self.shared.disk_loss(&self.gone, id, root) {
             let _ = self.shared.notices.send(Message::Notice(id, notice));
@@ -1586,9 +1698,10 @@ impl DiskThread {
         item: &Item,
         reader: &mut Option<Box<dyn CatalogReads>>,
         deferred: &mut Vec<DeferredMarks>,
+        thumbnail_maker: &mut Option<ThumbnailMaker>,
     ) -> bool {
         if !item.id.quiet {
-            self.read_waiting_quiet(self.waiting_quiet(), reader, deferred);
+            self.read_waiting_quiet(self.waiting_quiet(), reader, deferred, thumbnail_maker);
         }
         if self.cancelled(item) {
             return true;
@@ -1695,6 +1808,14 @@ impl DiskThread {
         }
 
         let mut records = Vec::with_capacity(WRITE_BATCH);
+        let mut thumbnails = Vec::new();
+        let thumbnail_stamps = if folders.is_empty() || thumbnail_maker.is_none() {
+            None
+        } else {
+            Reader::open(&self.path)
+                .and_then(|reader| reader.thumbnail_stamps(&item.root.volume_key, &item.root.path))
+                .ok()
+        };
         let written = matches!(item.work, Work::Files(FileInputs::Written(_)));
         let mut keep_disk = true;
         'folders: for (folder, images) in &folders {
@@ -1705,15 +1826,11 @@ impl DiskThread {
                         // Publish the reads from the preceding chunks before a quiet
                         // read checks whether its current stamp is already in flight.
                         if !records.is_empty()
-                            && !self.send(
-                                &item.id,
-                                &item.root,
-                                Batch::Records(std::mem::take(&mut records)),
-                            )
+                            && !self.send_records(item, &mut records, &mut thumbnails)
                         {
                             return !self.gone.load(Relaxed);
                         }
-                        self.read_waiting_quiet(quiet, reader, deferred);
+                        self.read_waiting_quiet(quiet, reader, deferred, thumbnail_maker);
                     }
                     let mut queue = lock(&self.queue);
                     if self.cancelled(item) {
@@ -1817,13 +1934,40 @@ impl DiskThread {
                             .max();
                         let summary = summaries.remove(path).flatten();
                         let record = image_record(item, path, stamp, summary.as_ref(), result.ok());
+                        if !record.unreadable
+                            && let (Some(stamps), Some(maker)) =
+                                (&thumbnail_stamps, thumbnail_maker.as_mut())
+                            && stamps.get(&(record.folder.clone(), record.file_name.clone()))
+                                != Some(&(record.size, record.mtime_ns, record.orientation))
+                        {
+                            if !self.ready(item) || self.cancelled(item) {
+                                return !self.gone.load(Relaxed);
+                            }
+                            let result = maker.make(path, record.orientation);
+                            #[cfg(test)]
+                            {
+                                let after_thumbnail = lock(&self.shared.after_thumbnail).clone();
+                                if let Some(after_thumbnail) = after_thumbnail {
+                                    after_thumbnail(path);
+                                }
+                            }
+                            let unchanged =
+                                local_stamp(path, &stamp.folder).as_ref() == Some(stamp);
+                            if let Some(jpeg) = stored_thumbnail(result, unchanged) {
+                                thumbnails.push(Change::SetThumbnail {
+                                    volume_key: record.volume_key.clone(),
+                                    folder: record.folder.clone(),
+                                    file_name: record.file_name.clone(),
+                                    size: record.size,
+                                    mtime: record.mtime_ns,
+                                    orientation: record.orientation,
+                                    jpeg,
+                                });
+                            }
+                        }
                         records.push((path.clone(), stamp.clone(), record, number));
                         if records.len() == WRITE_BATCH
-                            && !self.send(
-                                &item.id,
-                                &item.root,
-                                Batch::Records(std::mem::take(&mut records)),
-                            )
+                            && !self.send_records(item, &mut records, &mut thumbnails)
                         {
                             return !self.gone.load(Relaxed);
                         }
@@ -1835,7 +1979,7 @@ impl DiskThread {
             }
         }
         if !records.is_empty() {
-            self.send(&item.id, &item.root, Batch::Records(records));
+            self.send_records(item, &mut records, &mut thumbnails);
         }
         if keep_disk && !marks.is_empty() {
             deferred.push(DeferredMarks {
@@ -2280,6 +2424,7 @@ mod tests {
     use super::*;
     use crate::catalog_volumes::relative_path;
     use rawstride_metadata::{LanguageTexts, Rating};
+    use rawstride_thumbcache::Rgb8;
     use std::fs::{self, File};
     use std::sync::atomic::AtomicUsize;
 
@@ -2439,6 +2584,38 @@ mod tests {
             path
         }
 
+        fn put_jpeg(root: &IndexRoot, name: &str, grey: u8) -> PathBuf {
+            let path = Self::path(root, name);
+            let image = Rgb8 {
+                width: 16,
+                height: 8,
+                data: vec![grey; 16 * 8 * 3],
+            };
+            fs::write(&path, Encoder::new().unwrap().encode(&image, 90).unwrap()).unwrap();
+            path
+        }
+
+        fn thumbnail(&self, root: &IndexRoot, name: &str) -> Option<Vec<u8>> {
+            self.reader()
+                .thumbnail(&root.volume_key, &root.path, name)
+                .unwrap()
+        }
+
+        fn thumbnail_stamp(&self, root: &IndexRoot, name: &str) -> Option<(i64, i64, Option<u16>)> {
+            self.reader()
+                .thumbnail_stamps(&root.volume_key, &root.path)
+                .unwrap()
+                .get(&(root.path.clone(), name.into()))
+                .copied()
+        }
+
+        fn scan_with_thumbnail_hook(&mut self, root: &IndexRoot, hook: Arc<AfterThumbnail>) {
+            self.index.pause();
+            self.index.start(vec![root.clone()], false);
+            *lock(&self.index.run.as_ref().unwrap().shared.after_thumbnail) = Some(hook);
+            self.index.resume();
+        }
+
         fn written(&mut self, root: &IndexRoot, path: &Path) {
             self.index
                 .add_written(root.clone(), vec![(root.path.clone(), path.to_owned())]);
@@ -2550,6 +2727,265 @@ mod tests {
         let file = File::options().write(true).open(path).unwrap();
         let old = file.metadata().unwrap().modified().unwrap();
         file.set_modified(old + Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn first_index_stores_thumbnails_only_for_readable_images() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 60);
+        Fixture::put_jpeg(&root, "second.jpg", 120);
+        let unreadable = Fixture::put_jpeg(&root, "unreadable.jpg", 180);
+        fixture.fake.set(move |paths| {
+            let mut reads = answers(paths);
+            for (path, result) in &mut reads {
+                if *path == unreadable {
+                    *result = Err("Unreadable in the metadata tool".into());
+                }
+            }
+            Ok(reads)
+        });
+
+        assert!(matches!(
+            fixture.scan(&root, false).as_slice(),
+            [IndexNotice::Unreadable { paths }, IndexNotice::Finished]
+                if paths == &[Fixture::path(&root, "unreadable.jpg")]
+        ));
+        for name in ["first.jpg", "second.jpg"] {
+            let record = fixture.image(&root, name).unwrap();
+            assert_eq!(
+                fixture.thumbnail_stamp(&root, name),
+                Some((record.size, record.mtime_ns, record.orientation))
+            );
+            let jpeg = fixture.thumbnail(&root, name).unwrap();
+            let dimensions = Decoder::new().unwrap().header(&jpeg).unwrap();
+            assert_eq!(dimensions, (8, 16));
+        }
+        assert!(fixture.image(&root, "unreadable.jpg").unwrap().unreadable);
+        assert_eq!(fixture.thumbnail_stamp(&root, "unreadable.jpg"), None);
+        assert_eq!(fixture.index.upsert_batches, [3]);
+    }
+
+    #[test]
+    fn imported_image_gets_a_thumbnail() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put_jpeg(&root, "import.jpg", 80);
+        fixture.begin_import(1);
+        fixture.import(&root, vec![path], 1);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "import.jpg").is_some());
+        assert_eq!(
+            fixture.last_import(&root),
+            [(root.path, "import.jpg".into())]
+        );
+    }
+
+    #[test]
+    fn unchanged_check_and_written_read_keep_the_existing_thumbnail() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put_jpeg(&root, "unchanged.jpg", 60);
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        fixture.fake.calls();
+        let record = fixture.image(&root, "unchanged.jpg").unwrap();
+        // A distinguishable stored value detects an overwrite even if encoding is deterministic.
+        let jpeg = Some(vec![1, 2, 3]);
+        fixture
+            .catalog
+            .write(vec![Change::SetThumbnail {
+                volume_key: record.volume_key,
+                folder: record.folder,
+                file_name: record.file_name,
+                size: record.size,
+                mtime: record.mtime_ns,
+                orientation: record.orientation,
+                jpeg: jpeg.clone(),
+            }])
+            .unwrap();
+        fixture.finish();
+
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        assert!(fixture.fake.calls().is_empty());
+        assert_eq!(fixture.thumbnail(&root, "unchanged.jpg"), jpeg);
+        fixture.written(&root, &path);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls(), [vec![path]]);
+        assert_eq!(fixture.thumbnail(&root, "unchanged.jpg"), jpeg);
+    }
+
+    #[test]
+    fn changed_file_gets_a_new_thumbnail_in_a_folder_check() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put_jpeg(&root, "changed.jpg", 60);
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        let before = fixture.thumbnail_stamp(&root, "changed.jpg").unwrap();
+        let jpeg = fixture.thumbnail(&root, "changed.jpg").unwrap();
+
+        Fixture::put_jpeg(&root, "changed.jpg", 180);
+        touch(&path);
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        let after = fixture.thumbnail_stamp(&root, "changed.jpg").unwrap();
+        assert_ne!(before.1, after.1);
+        assert_ne!(fixture.thumbnail(&root, "changed.jpg").unwrap(), jpeg);
+    }
+
+    #[test]
+    fn written_orientation_change_gets_a_new_thumbnail() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put_jpeg(&root, "rotated.jpg", 60);
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        let (size, mtime, orientation) = fixture.thumbnail_stamp(&root, "rotated.jpg").unwrap();
+        assert_eq!(orientation, Some(6));
+        let jpeg = fixture.thumbnail(&root, "rotated.jpg").unwrap();
+
+        fixture.fake.set(|paths| {
+            let mut reads = answers(paths);
+            for (_, result) in &mut reads {
+                result.as_mut().unwrap().orientation = Some(1);
+            }
+            Ok(reads)
+        });
+        fixture.written(&root, &path);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(
+            fixture.thumbnail_stamp(&root, "rotated.jpg"),
+            Some((size, mtime, Some(1)))
+        );
+        let rotated = fixture.thumbnail(&root, "rotated.jpg").unwrap();
+        assert_ne!(rotated, jpeg);
+        let dimensions = Decoder::new().unwrap().header(&rotated).unwrap();
+        assert_eq!(dimensions, (16, 8));
+    }
+
+    #[test]
+    fn undecodable_preview_keeps_a_stamp_without_a_jpeg() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "text.jpg");
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        let record = fixture.image(&root, "text.jpg").unwrap();
+        assert_eq!(
+            fixture.thumbnail_stamp(&root, "text.jpg"),
+            Some((record.size, record.mtime_ns, record.orientation))
+        );
+        assert_eq!(fixture.thumbnail(&root, "text.jpg"), None);
+    }
+
+    #[test]
+    fn thumbnail_result_is_stored_only_for_an_unchanged_stamp() {
+        for (result, expected) in [
+            (Ok(vec![1]), Some(vec![1])),
+            (Err(ThumbError::NoPreview), None),
+            (Err(ThumbError::Unreadable("read failed".into())), None),
+        ] {
+            assert_eq!(stored_thumbnail(result.clone(), true), Some(expected));
+            assert_eq!(stored_thumbnail(result, false), None);
+        }
+    }
+
+    #[test]
+    fn file_deleted_by_the_metadata_read_has_no_thumbnail() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put_jpeg(&root, "deleted.jpg", 60);
+        fixture.fake.set(move |paths| {
+            fs::remove_file(&path).unwrap();
+            Ok(answers(paths))
+        });
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        assert!(fixture.image(&root, "deleted.jpg").is_none());
+        assert_eq!(fixture.thumbnail_stamp(&root, "deleted.jpg"), None);
+    }
+
+    #[test]
+    fn refused_thumbnail_batch_leaves_image_rows_and_no_catalog_write_error() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 60);
+        Fixture::put_jpeg(&root, "second.jpg", 120);
+        let (started, making) = mpsc::channel();
+        let released = Arc::new(AtomicBool::new(false));
+        let release = released.clone();
+        fixture.scan_with_thumbnail_hook(
+            &root,
+            Arc::new(move |_| {
+                if !release.load(Relaxed) {
+                    started.send(()).unwrap();
+                    until(|| release.load(Relaxed));
+                }
+            }),
+        );
+        making.recv_timeout(LIMIT).unwrap();
+        // The disk has read the stamps. Reopen with an unavailable cache before submitting writes.
+        let cache = rawstride_catalog::thumbnails_path(fixture.catalog.path().unwrap());
+        assert!(fixture.catalog.turn_off().is_empty());
+        fs::remove_file(&cache).unwrap();
+        fs::create_dir(&cache).unwrap();
+        fixture.catalog.turn_on();
+        assert_eq!(fixture.catalog.state(), &CatalogState::Open);
+        released.store(true, Relaxed);
+
+        let mut thumbnail_errors = Vec::new();
+        let mut notices = Vec::new();
+        until(|| {
+            let poll = fixture.catalog.poll_with_reports();
+            assert!(poll.errors.is_empty());
+            if !poll.thumbnail_errors.is_empty() {
+                assert!(fixture.index.running());
+                thumbnail_errors.extend(poll.thumbnail_errors);
+            }
+            notices.extend(fixture.index.poll(&mut fixture.catalog));
+            !fixture.index.running() && !fixture.catalog.has_pending_writes()
+        });
+        assert!(matches!(
+            thumbnail_errors.as_slice(),
+            [CatalogError::Thumbnails(_)]
+        ));
+        assert_eq!(notices, [IndexNotice::Finished]);
+        assert_eq!(fixture.reader().image_count().unwrap(), 2);
+        assert_eq!(fixture.index.upsert_batches, [2]);
+    }
+
+    #[test]
+    fn pausing_during_a_thumbnail_holds_the_next_one_until_resume() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 60);
+        Fixture::put_jpeg(&root, "second.jpg", 120);
+        let (made, making) = mpsc::channel();
+        let released = Arc::new(AtomicBool::new(false));
+        let release = released.clone();
+        fixture.scan_with_thumbnail_hook(
+            &root,
+            Arc::new(move |path| {
+                made.send(path.to_owned()).unwrap();
+                until(|| release.load(Relaxed));
+            }),
+        );
+        assert_eq!(
+            making.recv_timeout(LIMIT).unwrap(),
+            Fixture::path(&root, "first.jpg")
+        );
+        fixture.index.pause();
+        assert!(fixture.index.paused());
+        released.store(true, Relaxed);
+        assert_eq!(
+            making.recv_timeout(10 * WAIT),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+
+        fixture.index.resume();
+        assert_eq!(
+            making.recv_timeout(LIMIT).unwrap(),
+            Fixture::path(&root, "second.jpg")
+        );
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+        assert!(fixture.thumbnail(&root, "second.jpg").is_some());
     }
 
     fn rename_case(path: &Path, name: &str) -> PathBuf {

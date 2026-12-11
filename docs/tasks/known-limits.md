@@ -906,3 +906,10 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
   writes nothing to `main.images` first. No test shows the lock is taken at that statement; one
   writer per catalog (`open_lock`) makes a race unlikely. A task only if a batch is seen failing
   as busy.
+- *No thumbnails, and no word of it, when the JPEG decoder or encoder cannot start* (T517's
+  review, 2026-12-11): a disk thread whose `Decoder::new` or `Encoder::new` fails indexes its
+  images without thumbnails and says nothing. A task only if a catalog is seen without thumbnails.
+- *A refused thumbnails batch is tested in `catalog_index.rs` only* (T517's review): the test
+  shows the error lands in `CatalogWritePoll::thumbnail_errors` and the index goes on;
+  `poll_catalog_after_writes` in `main.rs` leaving it out of the write errors has no test of its
+  own. T518 reports these errors and can test it there.
