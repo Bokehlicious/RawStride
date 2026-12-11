@@ -27245,7 +27245,7 @@ mod tests {
                             1 | 2
                         ));
                         until(|| {
-                            assert!(loupe.catalog.poll().is_empty());
+                            assert!(loupe.catalog.poll_with_reports().errors.is_empty());
                             !loupe.catalog.has_pending_writes()
                         });
                         assert_eq!(loupe.catalog.root_counts().unwrap()[0].missing, 1);

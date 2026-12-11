@@ -77,6 +77,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Delete checks it, and a file put back on its disk is no longer listed as Missing after F5.
 - The catalog's count of images not shown because their disk is not connected no longer includes
   Missing images, which the Missing tab counts.
+- An imported image stays in Last Import when a check of its folder that runs during the import
+  cannot read it.
 
 ## [0.10.0] - 2026-12-05
 

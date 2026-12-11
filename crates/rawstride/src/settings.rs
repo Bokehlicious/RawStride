@@ -265,7 +265,7 @@ pub struct ShellSettings {
     pub editor_assignment: ColumnState,
     pub editor_rating_label: ColumnState,
     pub editor_licence: ColumnState,
-    /// The library's sections Folders, Favourites and Recent (T135, U4-Q7).
+    /// The library's sections Catalog, Folders, Favourites and Recent (T135, U4-Q7; Catalog: ADR 0030 K6c).
     pub library_catalog: ColumnState,
     pub library_folders: ColumnState,
     pub library_favourites: ColumnState,

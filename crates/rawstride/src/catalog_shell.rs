@@ -462,6 +462,8 @@ impl CatalogShell {
         self.pending.len()
     }
 
+    /// Polls only for errors in tests. The shell uses [`Self::poll_with_reports`].
+    #[cfg(test)]
     pub fn poll(&mut self) -> Vec<CatalogError> {
         self.poll_with_reports().errors
     }

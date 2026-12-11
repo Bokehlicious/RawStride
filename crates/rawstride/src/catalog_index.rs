@@ -1798,12 +1798,12 @@ impl DiskThread {
                 }
                 let mut summaries: HashMap<_, _> = paths.iter().zip(summaries).collect();
                 for (path, stamp) in chunk {
-                    let imports = if !written {
-                        lock(&self.queue).active_imports.remove(path)
-                    } else {
-                        None
-                    };
                     if let Some(result) = results.remove(path) {
+                        let imports = if !written {
+                            lock(&self.queue).active_imports.remove(path)
+                        } else {
+                            None
+                        };
                         let number = imports
                             .into_iter()
                             .flatten()
@@ -4465,6 +4465,63 @@ mod tests {
                 [(root.path, "import.jpg".into())]
             );
         }
+    }
+
+    #[test]
+    fn a_failed_folder_check_leaves_marks_for_the_running_import() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("Photos", "one");
+        let subfolder = fixture.root(r"Photos\later", "one");
+        let a = Fixture::put(&root, "a.jpg");
+        let b = Fixture::put(&subfolder, "b.jpg");
+        let c = Fixture::put(&subfolder, "c.jpg");
+        let subfolder_dir = b.parent().unwrap().to_owned();
+        let subfolder_reads = AtomicUsize::new(0);
+        fixture.fake.set(move |paths| {
+            // Fail the folder check's batch and both retries. A successful retry
+            // of c would turn the preceding failure of b into an unreadable record.
+            if paths.iter().any(|path| path.starts_with(&subfolder_dir))
+                && subfolder_reads.fetch_add(1, Relaxed) < 3
+            {
+                return Err("broken tool".into());
+            }
+            Ok(answers(paths))
+        });
+        fixture.begin_import(1);
+        fixture.block();
+        fixture.index.add_files(
+            root.clone(),
+            vec![
+                (root.path.clone(), a.clone()),
+                (subfolder.path.clone(), b.clone()),
+                (subfolder.path.clone(), c.clone()),
+            ],
+            1,
+        );
+        fixture.wait_for_reads(1);
+        fixture
+            .index
+            .check_folder(root.clone(), subfolder.path.clone());
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(
+            fixture.fake.calls(),
+            [
+                vec![a],
+                vec![b.clone(), c.clone()],
+                vec![b.clone()],
+                vec![c.clone()],
+                vec![b, c],
+            ]
+        );
+        assert_eq!(
+            fixture.last_import(&root),
+            [
+                (root.path.clone(), "a.jpg".into()),
+                (subfolder.path.clone(), "b.jpg".into()),
+                (subfolder.path, "c.jpg".into()),
+            ]
+        );
     }
 
     #[test]
