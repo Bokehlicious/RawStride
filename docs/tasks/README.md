@@ -91,10 +91,15 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T515](T515-jpeg-encoder-and-catalog-thumbnail.md) | A JPEG encoder, and the catalog's thumbnail made from a file | Open | Opus |
+| [T516](T516-catalog-thumbnails-file.md) | The catalog's thumbnails file, `thumbnails.sqlite` | Blocked: waits for T515 | Opus |
+| [T517](T517-catalog-thumbnails-when-indexed.md) | A catalog thumbnail made when an image is indexed | Blocked: waits for T516 | Opus |
+| [T518](T518-catalog-thumbnails-background-fill.md) | The catalog's thumbnails filled in the background | Blocked: waits for T517 | Opus |
+| [T519](T519-catalog-thumbnails-shown.md) | The catalog's thumbnails shown, and their size on the page Catalog | Blocked: waits for T518 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T515 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T520 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

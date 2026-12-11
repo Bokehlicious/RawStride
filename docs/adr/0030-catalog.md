@@ -476,7 +476,7 @@ half-finished solution is built and changed later (owner, 2026-12-09).
 | K-Q69 | Keeping catalog folders that are not open up to date | **Withdrawn by the owner the same day, 2026-12-09, by K-Q75 and K-Q76 (§5.7):** no check in the background; a missing file is noticed when its image is shown. Before: While RawStride runs, the change check of §3.4, the same as at start, runs by itself every 15 minutes, in the background. The disks are not watched, and the check does not start when the window gets the focus again (owner, 2026-12-09) |
 | K-Q70 | How the missing images are shown | In a contact sheet, with the picture and a **Missing** mark, so the photographer knows them by sight. The pictures are the catalog's thumbnails (K-Q72); an image that went missing before its thumbnail was saved is shown without a picture (owner, 2026-12-09) |
 | K-Q71 | Removing missing images from the catalog | Yes: missing images can be removed from the catalog, so "n missing" goes. RawStride asks first, and nothing on a disk changes (owner, 2026-12-09) |
-| K-Q72 | The catalog's thumbnails (**decides K-Q8**) | The catalog saves small thumbnails of its images, about 2.5 GB (§4), on the same disk as the catalog file (owner, 2026-12-09). A size limit and "Empty Cache" are not decided |
+| K-Q72 | The catalog's thumbnails (**decides K-Q8**) | The catalog saves small thumbnails of its images, about 2.5 GB (§4), on the same disk as the catalog file (owner, 2026-12-09). A size limit and "Empty Cache" are not decided. **Settled by K-Q89 and K-Q103 (owner, 2026-12-11): neither in K6b** |
 | K-Q73 | The images the catalog could not read | A contact sheet of their own, with a **Could not be read** mark. The files exist, so they are opened, checked and deleted as any image (owner, 2026-12-09). **Which files (owner, 2026-12-10, at K6c's hand check, T506):** besides a file ExifTool reports an error for, a file whose content ExifTool does not take for an image (its MIME type is not `image/…`, for example a text file named `.jpg`) could not be read |
 | K-Q74 | How the two contact sheets are opened | Decided when K6, the library's Catalog section, is written (owner, 2026-12-09). **Decided 2026-12-09 as K-Q83** (§5.7) |
 
@@ -541,6 +541,22 @@ Decided by the owner at K6c's hand check (2026-12-10):
 | K-Q87 | Their form and place | JPEG, about 320 px on the long side, about 10 kB each, in a file of their own, `thumbnails.sqlite`, beside the catalog file, not as 250,000 loose files. Made from the file's embedded preview when the image is indexed; the images already in the catalog are filled in the background, at low priority and pausable |
 | K-Q88 | Where they are used | In catalog tabs, in the Missing tab and for images on a disk not connected. Folder tabs keep their own thumbnails as today |
 | K-Q89 | A size limit and Empty Cache | No limit in K6b; the page Catalog shows the size. A thumbnail is removed with its image's row |
+
+Decided by the owner before K6b's tasks were written (2026-12-11, every proposal approved):
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q98 | Colour and orientation | A thumbnail is stored in sRGB and already turned the right way up (the file's orientation, or the XMP orientation that ADR 0024 §2.4 puts first); it is converted to the monitor's profile when shown, as a folder tab's thumbnails are. A rotation made in RawStride makes the thumbnail again |
+| K-Q99 | When a thumbnail is made | When an image is indexed: the first index, an import, a file read again because it changed, and a write of RawStride's own that changes the picture (a rotation). The images already in the catalog are filled in the background after the change check at start, only on connected disks, at low priority and pausable, with their progress in the Tasks list |
+| K-Q100 | A catalog tab, the disk connected | The stored thumbnail is shown at once; the file is then read as today and its sharper thumbnail replaces it. This keeps K-Q76's check of a missing file and is sharp up to the largest cell (480 px) |
+| K-Q101 | No thumbnail can be made | A file without an embedded preview that can be used, or whose read fails: no thumbnail is stored, and the image is marked so the background fill does not try again and again; it is tried again when the file changes (its size or mtime). An image that could not be read (K-Q73) gets none |
+| K-Q102 | `thumbnails.sqlite` missing, damaged or the disk full | It is a cache, not the truth: a missing or damaged file is made again empty and filled again. A full disk stops the fill with a line in the Tasks list; the catalog itself is not affected. Turning the catalog off keeps the file, as the catalog file (K-Q25) |
+| K-Q103 | Empty Cache (**settles K-Q72's open point**) | Not in K6b. The page Catalog shows only the size; the file may be deleted while RawStride is closed, and is then filled again |
+| K-Q104 | K6b's hand check | (1) The Missing tab shows pictures; (2) a new import gets thumbnails; (3) the background fill is seen in the Tasks list and can be paused; (4) a rotated image gets a new thumbnail; (5) the page Catalog shows the size; (6) `latency.ps1` |
+
+K-Q88's images on a disk not connected are not listed in a catalog tab until K6d (K-Q93), so in
+K6b the thumbnails are shown in catalog tabs and the Missing tab; K6d's Offline mark (K-Q90) shows
+them for the rest (T515–T519, 2026-12-11).
 
 **K6d: offline images, Locate Folder and This Volume Moved**
 
