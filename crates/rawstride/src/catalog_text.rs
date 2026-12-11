@@ -59,7 +59,15 @@ pub fn catalog_progress_text(progress: &IndexProgress) -> String {
         total,
         disks,
         paused,
+        thumbnails,
     } = progress;
+    if *thumbnails {
+        return if *paused {
+            format!("Making the catalog's thumbnails: paused at {done} of {total} images.")
+        } else {
+            format!("Making the catalog's thumbnails: {done} of {total} images.")
+        };
+    }
     match (paused, total, disks.is_empty()) {
         (true, 0, _) => "Updating the catalog: paused.".into(),
         (true, _, _) => format!("Updating the catalog: paused at {done} of {total} images."),
@@ -81,8 +89,16 @@ pub fn catalog_status_text(progress: &IndexProgress) -> String {
         done,
         total,
         paused,
+        thumbnails,
         ..
     } = progress;
+    if *thumbnails {
+        return if *paused {
+            "Thumbnails: paused".into()
+        } else {
+            format!("Thumbnails: {done} of {total}")
+        };
+    }
     match (paused, total) {
         (true, _) => "Catalog: paused".into(),
         (false, 0) => "Catalog: listing".into(),
@@ -183,6 +199,7 @@ pub fn catalog_index_notice_text(notice: IndexNotice) -> Vec<String> {
         IndexNotice::ReadsFailed { root, error } => catalog_reads_failed_text(&root, &error),
         IndexNotice::Unreadable { paths } => return catalog_unreadable_text(&paths),
         IndexNotice::WriteFailed(error) => catalog_write_error_text(&error),
+        IndexNotice::ThumbnailsFailed { error } => catalog_thumbnails_failed_text(&error),
         IndexNotice::Finished => return Vec::new(),
     };
     vec![text]
@@ -351,6 +368,17 @@ pub fn catalog_write_error_text(error: &CatalogError) -> String {
     let detail = error.to_string();
     let detail = detail.trim_end_matches('.');
     format!("The catalog could not be updated: {detail}.")
+}
+
+pub fn catalog_thumbnails_failed_text(error: &CatalogError) -> String {
+    let detail = match error {
+        CatalogError::Thumbnails(detail) => detail.clone(),
+        error => error.to_string(),
+    };
+    let detail = detail.trim_end_matches('.');
+    format!(
+        "The catalog's thumbnails could not be saved: {detail}. The catalog itself is not affected."
+    )
 }
 
 pub fn month_name_text(month: u8) -> &'static str {
@@ -640,6 +668,7 @@ mod tests {
             total: 0,
             disks: Vec::new(),
             paused: false,
+            thumbnails: false,
         };
         assert_eq!(
             catalog_progress_text(&progress),
@@ -677,6 +706,35 @@ mod tests {
             );
             assert_eq!(catalog_status_text(&progress), "Catalog: paused");
         }
+    }
+
+    #[test]
+    fn catalog_thumbnail_progress_and_failure_text() {
+        let mut progress = IndexProgress {
+            done: 2,
+            total: 17,
+            disks: vec!["Archive".into()],
+            paused: false,
+            thumbnails: true,
+        };
+        assert_eq!(
+            catalog_progress_text(&progress),
+            "Making the catalog's thumbnails: 2 of 17 images."
+        );
+        assert_eq!(catalog_status_text(&progress), "Thumbnails: 2 of 17");
+        progress.paused = true;
+        assert_eq!(
+            catalog_progress_text(&progress),
+            "Making the catalog's thumbnails: paused at 2 of 17 images."
+        );
+        assert_eq!(catalog_status_text(&progress), "Thumbnails: paused");
+        let error = CatalogError::Thumbnails("Access denied".into());
+        assert_eq!(
+            catalog_index_notice_text(IndexNotice::ThumbnailsFailed { error }),
+            [
+                "The catalog's thumbnails could not be saved: Access denied. The catalog itself is not affected."
+            ]
+        );
     }
 
     #[test]

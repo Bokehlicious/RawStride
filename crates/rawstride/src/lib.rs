@@ -121,9 +121,10 @@ pub use catalog_text::{
     catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
     catalog_search_off_text, catalog_search_updating_text, catalog_searching_text,
     catalog_start_new_result_text, catalog_state_text, catalog_status_text, catalog_tab_title_text,
-    catalog_text, catalog_unreadable_folders_text, catalog_unreadable_text,
-    catalog_write_error_text, missing_cell_text, missing_image_text, missing_refused_text,
-    missing_skipped_text, month_name_text, remove_missing_question_text, removed_from_catalog_text,
+    catalog_text, catalog_thumbnails_failed_text, catalog_unreadable_folders_text,
+    catalog_unreadable_text, catalog_write_error_text, missing_cell_text, missing_image_text,
+    missing_refused_text, missing_skipped_text, month_name_text, remove_missing_question_text,
+    removed_from_catalog_text,
 };
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,

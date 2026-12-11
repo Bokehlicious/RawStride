@@ -1,4 +1,4 @@
-# T519. The catalog's thumbnails shown, and their size on the page Catalog — Blocked: waits for T518
+# T519. The catalog's thumbnails shown, and their size on the page Catalog — Open
 
 - **Why:** ADR 0030 K-Q88, K-Q89, K-Q100 and K-Q104 (1) and (5) (owner, 2026-12-09 and
   2026-12-11). T516 stores the catalog's thumbnails in `thumbnails.sqlite`, T517 and T518 fill it.
@@ -93,3 +93,4 @@
 |---|---|---|
 | 2026-12-11 | Blocked | Added (ADR 0030 K6b, chain T515 → T516 → T517 → T518 → T519) |
 | 2026-12-11 | Blocked | Cold read: `Decoder` through T515's re-export; both request places (contact sheet and filmstrip); a map of its own with `thumb_textures`' lifecycle; `paint_cell` changed, since a failed or Missing cell draws text instead of a picture today; where the monitor profile comes from. Chain review: no `Reader` held while idle; the reader started after the catalog opens; the size includes `-wal` and follows the fill; `latency.ps1` at the hand check |
+| 2026-12-11 | Open | T518 done |

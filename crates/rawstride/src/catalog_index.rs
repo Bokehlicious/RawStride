@@ -210,6 +210,9 @@ pub enum IndexNotice {
         paths: Vec<PathBuf>,
     },
     WriteFailed(CatalogError),
+    ThumbnailsFailed {
+        error: CatalogError,
+    },
     Finished,
 }
 
@@ -219,6 +222,7 @@ pub struct IndexProgress {
     pub total: u64,
     pub disks: Vec<String>,
     pub paused: bool,
+    pub thumbnails: bool,
 }
 
 // Each item has a unique shared identity that stays with its in-flight messages.
@@ -228,8 +232,10 @@ type ItemId = Arc<ItemState>;
 #[derive(Default)]
 struct ItemState {
     forgotten: AtomicBool,
+    skip_fill: AtomicBool,
     remaining: Mutex<u64>,
     quiet: bool,
+    fill: bool,
     counted: Mutex<Weak<CountedWork>>,
 }
 
@@ -241,17 +247,20 @@ struct Counts {
 }
 
 // The item, its deferred marks and all of its outstanding batches share this
-// lifetime. Notices and unreadable results only keep the item identity.
+// lifetime. Quiet work holds the disk's indexing token without adding counts.
+// Notices and unreadable results only keep the item identity.
 struct CountedWork {
-    counts: Arc<Mutex<Counts>>,
+    counts: Option<Arc<Mutex<Counts>>>,
     paused: Arc<AtomicBool>,
     volume: String,
     id: ItemId,
+    _indexing: Option<Arc<()>>,
 }
 
 impl CountedWork {
     fn finish(&self) {
-        let mut counts = lock(&self.counts);
+        let Some(counts) = &self.counts else { return };
+        let mut counts = lock(counts);
         if let Some(items) = counts.active.get_mut(&self.volume) {
             items.retain(|(id, _)| !Arc::ptr_eq(id, &self.id));
             if items.is_empty() {
@@ -281,6 +290,7 @@ enum Work {
     Root { full: bool },
     Folder { folder: String },
     Files(FileInputs),
+    Fill,
 }
 
 type FileInput = (String, PathBuf);
@@ -312,6 +322,7 @@ fn verified_import_path(root: &IndexRoot, folder: &str, source: &Path) -> Option
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Item>,
+    indexing: Arc<()>,
     active_path: Option<String>,
     active_root: Option<String>,
     active_files: HashSet<PathBuf>,
@@ -325,6 +336,12 @@ struct Queue {
 }
 
 impl Queue {
+    fn ready_item(&self, fill_paused: bool) -> Option<&Item> {
+        self.waiting.front().filter(|item| {
+            !item.id.fill || (!fill_paused && Arc::strong_count(&self.indexing) == 1)
+        })
+    }
+
     fn clear_active(&mut self) {
         self.active_path = None;
         self.active_root = None;
@@ -365,7 +382,7 @@ enum Batch {
         marks: Vec<Mark>,
     },
     Records(RecordBatch),
-    Thumbnails(Vec<Change>),
+    Thumbnails(Vec<Change>, Option<Sender<()>>),
 }
 
 enum Mark {
@@ -500,7 +517,7 @@ fn can_write(
         return false;
     }
     if local_dir(&folder_on_letter(root.letter, &root.path)).is_err() {
-        if !id.quiet {
+        if !id.quiet && !id.fill {
             notices.push(IndexNotice::RootNotFound { root: root.clone() });
         }
         return false;
@@ -510,14 +527,19 @@ fn can_write(
 
 enum Message {
     Notice(ItemId, IndexNotice),
+    FillRoot(ItemId, IndexRoot),
+    FillFailed(ItemId, CatalogError),
     Ended(String),
 }
 
 struct Shared {
     stop: AtomicBool,
     paused: Arc<AtomicBool>,
+    fill_paused: Arc<AtomicBool>,
     yielding: Arc<Mutex<HashMap<char, Instant>>>,
     counts: Arc<Mutex<Counts>>,
+    fill_counts: Arc<Mutex<Counts>>,
+    waiting_disks: Mutex<HashSet<String>>,
     flights: Arc<FlightTable>,
     volume_check: Arc<VolumeCheck>,
     notices: Sender<Message>,
@@ -534,28 +556,41 @@ impl Shared {
         !lock(&self.counts).active.is_empty()
     }
 
-    fn count(&self, id: &ItemId, root: &IndexRoot) -> Option<Arc<CountedWork>> {
-        if id.quiet {
-            return None;
+    fn counts_for(&self, id: &ItemState) -> &Arc<Mutex<Counts>> {
+        if id.fill {
+            &self.fill_counts
+        } else {
+            &self.counts
         }
-        let mut counts = lock(&self.counts);
-        if counts.active.is_empty() {
-            counts.done = 0;
-            counts.total = 0;
+    }
+
+    fn track(&self, id: &ItemId, root: &IndexRoot, queue: &Queue) -> Arc<CountedWork> {
+        let counters = self.counts_for(id);
+        if !id.quiet {
+            let mut counts = lock(counters);
+            if counts.active.is_empty() {
+                counts.done = 0;
+                counts.total = 0;
+            }
+            counts
+                .active
+                .entry(root.volume_key.clone())
+                .or_default()
+                .push((id.clone(), root.clone()));
         }
-        counts
-            .active
-            .entry(root.volume_key.clone())
-            .or_default()
-            .push((id.clone(), root.clone()));
         let counted = Arc::new(CountedWork {
-            counts: self.counts.clone(),
-            paused: self.paused.clone(),
+            counts: (!id.quiet).then(|| counters.clone()),
+            paused: if id.fill {
+                self.fill_paused.clone()
+            } else {
+                self.paused.clone()
+            },
             volume: root.volume_key.clone(),
             id: id.clone(),
+            _indexing: (!id.fill).then(|| queue.indexing.clone()),
         });
         *lock(&id.counted) = Arc::downgrade(&counted);
-        Some(counted)
+        counted
     }
 
     fn disk_loss(
@@ -567,7 +602,7 @@ impl Shared {
         if gone.swap(true, Relaxed) {
             return None;
         }
-        let (id, root) = if id.quiet {
+        let (id, root) = if id.quiet || id.fill {
             lock(&self.counts)
                 .active
                 .get(&root.volume_key)?
@@ -607,7 +642,7 @@ impl Shared {
         let mut remaining = lock(&id.remaining);
         if !id.forgotten.load(Relaxed) {
             *remaining += amount;
-            lock(&self.counts).total += amount;
+            lock(self.counts_for(id)).total += amount;
         }
     }
 
@@ -618,7 +653,7 @@ impl Shared {
         let mut remaining = lock(&id.remaining);
         let amount = amount.min(*remaining);
         *remaining -= amount;
-        lock(&self.counts).done += amount;
+        lock(self.counts_for(id)).done += amount;
     }
 
     fn discard(&self, id: &ItemState, forget: bool) {
@@ -627,7 +662,7 @@ impl Shared {
             id.forgotten.store(true, Relaxed);
         }
         if !id.quiet {
-            lock(&self.counts).total -= std::mem::take(&mut *remaining);
+            lock(self.counts_for(id)).total -= std::mem::take(&mut *remaining);
         }
         if forget {
             let counted = lock(&id.counted).upgrade();
@@ -644,7 +679,7 @@ impl Shared {
         let mut remaining = lock(&id.remaining);
         let amount = amount.min(*remaining);
         *remaining -= amount;
-        lock(&self.counts).total -= amount;
+        lock(self.counts_for(id)).total -= amount;
     }
 
     fn discard_queue(&self, queue: &Mutex<Queue>) {
@@ -666,6 +701,7 @@ struct IndexWrite {
     images: Vec<(InFlight, bool)>,
     _counted: Option<Arc<CountedWork>>,
     following: Option<PendingBatch>,
+    fill_reply: Option<Sender<()>>,
 }
 
 struct Run {
@@ -678,6 +714,8 @@ struct Run {
     writes: VecDeque<IndexWrite>,
     thumbnails: VecDeque<PendingBatch>,
     unreadable: BTreeMap<PathBuf, ItemId>,
+    fill_roots: Vec<(ItemId, IndexRoot)>,
+    indexing: bool,
 }
 
 impl Run {
@@ -692,8 +730,11 @@ impl Run {
             shared: Arc::new(Shared {
                 stop: AtomicBool::new(false),
                 paused,
+                fill_paused: Arc::default(),
                 yielding,
                 counts: Arc::default(),
+                fill_counts: Arc::default(),
+                waiting_disks: Mutex::default(),
                 flights: Arc::default(),
                 volume_check,
                 notices: notice_tx,
@@ -709,6 +750,8 @@ impl Run {
             writes: VecDeque::new(),
             thumbnails: VecDeque::new(),
             unreadable: BTreeMap::new(),
+            fill_roots: Vec::new(),
+            indexing: false,
         }
     }
 
@@ -718,25 +761,36 @@ impl Run {
             if result == Err(TryRecvError::Empty) {
                 break;
             }
-            if let Some(write) = self.writes.pop_front()
-                && result.is_ok()
-            {
-                self.thumbnails.extend(write.following);
-                for (flight, unreadable) in write.images {
-                    let path = &flight.key.1;
-                    if unreadable {
-                        if !write.id.quiet || self.shared.counting() {
-                            self.unreadable.insert(path.clone(), write.id.clone());
-                        }
-                    } else {
-                        self.unreadable.remove(path);
+            let Some(write) = self.writes.pop_front() else {
+                break;
+            };
+            if result.is_err() {
+                write.id.skip_fill.store(true, Relaxed);
+                continue;
+            }
+            if let Some(reply) = write.fill_reply {
+                let _ = reply.send(());
+            }
+            self.thumbnails.extend(write.following);
+            for (flight, unreadable) in write.images {
+                let path = &flight.key.1;
+                if unreadable {
+                    if !write.id.quiet || self.shared.counting() {
+                        self.unreadable.insert(path.clone(), write.id.clone());
                     }
+                } else {
+                    self.unreadable.remove(path);
                 }
             }
         }
     }
 
-    fn enqueue(&mut self, root: IndexRoot, mut work: Work) {
+    fn enqueue(&mut self, root: IndexRoot, work: Work) {
+        self.enqueue_with_total(root, work, 0);
+    }
+
+    fn enqueue_with_total(&mut self, root: IndexRoot, mut work: Work, total: u64) {
+        let fill = matches!(work, Work::Fill);
         let quiet = matches!(
             work,
             Work::Folder { .. } | Work::Files(FileInputs::Written(_))
@@ -779,7 +833,7 @@ impl Run {
                         && match &item.work {
                             Work::Root { .. } => true,
                             Work::Folder { folder: waiting } => waiting == folder,
-                            Work::Files(_) => false,
+                            Work::Files(_) | Work::Fill => false,
                         }
                 }) {
                     return;
@@ -835,26 +889,36 @@ impl Run {
                     }
                 }
             }
+            Work::Fill => {}
         }
         let id = Arc::new(ItemState {
             quiet,
+            fill,
             ..ItemState::default()
         });
-        let counted = self.shared.count(&id, &root);
+        let counted = self.shared.track(&id, &root, &queue);
         if let Work::Files(FileInputs::Imported { files, .. }) = &work {
             self.shared.add(&id, files.len() as u64);
         }
+        self.shared.add(&id, total);
+        self.indexing |= !fill;
         let items = self
             .items
             .entry((root.volume_key.clone(), root.path.clone()))
             .or_default();
         items.retain(|id| id.strong_count() != 0);
+        if matches!(work, Work::Root { .. }) {
+            // A previous check can still have a fill request waiting in the UI.
+            for previous in items.iter().filter_map(Weak::upgrade) {
+                previous.skip_fill.store(true, Relaxed);
+            }
+        }
         items.push(Arc::downgrade(&id));
         let item = Item {
             id,
             root,
             work,
-            counted,
+            counted: Some(counted),
         };
         if quiet {
             let position = queue
@@ -863,8 +927,64 @@ impl Run {
                 .take_while(|item| item.id.quiet)
                 .count();
             queue.waiting.insert(position, item);
-        } else {
+        } else if fill {
             queue.waiting.push_back(item);
+        } else {
+            let position = queue
+                .waiting
+                .iter()
+                .position(|item| item.id.fill)
+                .unwrap_or(queue.waiting.len());
+            queue.waiting.insert(position, item);
+        }
+    }
+
+    fn indexing_drained(&self) -> bool {
+        self.disks
+            .iter()
+            .all(|disk| Arc::strong_count(&lock(&disk.queue).indexing) == 1)
+    }
+
+    fn queue_fills(&mut self, path: &Path) -> Result<(), CatalogError> {
+        let mut roots = std::mem::take(&mut self.fill_roots);
+        for (id, root) in roots.drain(..) {
+            if id.forgotten.load(Relaxed) || id.skip_fill.load(Relaxed) {
+                continue;
+            }
+            if lock(&id.counted).strong_count() != 0 {
+                // Get the total after the root's image and thumbnail writes have drained.
+                self.fill_roots.push((id, root));
+                continue;
+            }
+            if !(self.shared.volume_check)(&root)
+                || local_dir(&folder_on_letter(root.letter, &root.path)).is_err()
+            {
+                continue;
+            }
+            let total = Reader::open(path)
+                .and_then(|reader| reader.count_needing_thumbnails(&root.volume_key, &root.path))?;
+            if total != 0 {
+                self.enqueue_with_total(root, Work::Fill, total);
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_fills_for(&self, matches: impl Fn(&str, &str) -> bool) {
+        let ids = self
+            .items
+            .iter()
+            .filter(|((volume, path), _)| matches(volume, path))
+            .flat_map(|(_, ids)| ids)
+            .filter_map(Weak::upgrade)
+            .filter(|id| id.fill);
+        for id in ids {
+            self.shared.discard(&id, true);
+        }
+        for disk in &self.disks {
+            lock(&disk.queue)
+                .waiting
+                .retain(|item| !item.id.fill || !item.id.forgotten.load(Relaxed));
         }
     }
 }
@@ -879,6 +999,7 @@ pub struct CatalogIndex {
     live: Arc<Mutex<HashSet<String>>>,
     forgotten: HashSet<(String, String)>,
     run: Option<Run>,
+    fill_failed: bool,
     #[cfg(test)]
     upsert_batches: Vec<usize>,
 }
@@ -905,12 +1026,14 @@ impl CatalogIndex {
             live: Arc::default(),
             forgotten: HashSet::new(),
             run: None,
+            fill_failed: false,
             #[cfg(test)]
             upsert_batches: Vec::new(),
         }
     }
 
     pub fn start(&mut self, roots: Vec<IndexRoot>, full: bool) {
+        self.fill_failed = false;
         let Some(path) = &self.catalog_path else {
             return;
         };
@@ -924,6 +1047,11 @@ impl CatalogIndex {
                 self.yielding.clone(),
             )
         });
+        let restarting: HashSet<_> = roots
+            .iter()
+            .map(|root| (root.volume_key.as_str(), root.path.as_str()))
+            .collect();
+        run.stop_fills_for(|volume, path| restarting.contains(&(volume, path)));
         for root in roots {
             self.forgotten
                 .remove(&(root.volume_key.clone(), root.path.clone()));
@@ -948,7 +1076,7 @@ impl CatalogIndex {
             return;
         }
         if !self.counting() {
-            self.resume();
+            self.paused.store(false, Relaxed);
         }
         self.enqueue(
             root,
@@ -970,7 +1098,7 @@ impl CatalogIndex {
             return;
         }
         if !self.counting() {
-            self.resume();
+            self.paused.store(false, Relaxed);
         }
         self.enqueue(root, Work::Folder { folder });
     }
@@ -991,7 +1119,7 @@ impl CatalogIndex {
     }
 
     pub fn running(&self) -> bool {
-        self.run.is_some()
+        self.run.as_ref().is_some_and(|run| run.indexing)
     }
 
     pub fn counting(&self) -> bool {
@@ -1000,7 +1128,15 @@ impl CatalogIndex {
 
     pub fn progress(&self) -> Option<IndexProgress> {
         let run = self.run.as_ref()?;
-        let counts = lock(&run.shared.counts);
+        let indexing = lock(&run.shared.counts);
+        let thumbnails = indexing.active.is_empty();
+        let fills;
+        let counts = if thumbnails {
+            fills = lock(&run.shared.fill_counts);
+            &*fills
+        } else {
+            &*indexing
+        };
         if counts.active.is_empty() {
             return None;
         }
@@ -1014,25 +1150,54 @@ impl CatalogIndex {
                 .filter(|(key, _)| live.contains(key) && counts.active.contains_key(key))
                 .map(|(_, label)| label.clone())
                 .collect(),
-            paused: self.paused(),
+            paused: if thumbnails {
+                run.shared.fill_paused.load(Relaxed)
+            } else {
+                self.paused.load(Relaxed)
+            },
+            thumbnails,
         })
     }
 
     pub fn pause(&mut self) {
         if let Some(run) = &self.run {
             let counts = lock(&run.shared.counts);
+            let fills = lock(&run.shared.fill_counts);
             self.paused.store(!counts.active.is_empty(), Relaxed);
+            run.shared
+                .fill_paused
+                .store(!fills.active.is_empty(), Relaxed);
         } else {
             self.paused.store(true, Relaxed);
         }
     }
 
     pub fn resume(&mut self) {
+        self.resume_indexing();
+        if let Some(run) = &self.run {
+            run.shared.fill_paused.store(false, Relaxed);
+        }
+    }
+
+    pub fn resume_indexing(&mut self) {
         self.paused.store(false, Relaxed);
     }
 
     pub fn paused(&self) -> bool {
         self.paused.load(Relaxed)
+            || self
+                .run
+                .as_ref()
+                .is_some_and(|run| !run.shared.counting() && run.shared.fill_paused.load(Relaxed))
+    }
+
+    pub fn needs_poll(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| {
+            (run.indexing && !self.paused.load(Relaxed))
+                || (!run.shared.fill_paused.load(Relaxed)
+                    && ((!run.indexing && run.disks.iter().any(|disk| disk.active))
+                        || !lock(&run.shared.fill_counts).active.is_empty()))
+        })
     }
 
     /// Delay new reads on each drive until its deadline, including across index runs.
@@ -1050,6 +1215,7 @@ impl CatalogIndex {
     pub fn stop(&mut self) {
         // A stopped disk thread can still be unwinding while a new run starts.
         self.paused = Arc::default();
+        self.fill_failed = false;
         if let Some(run) = self.run.take() {
             run.shared.stop.store(true, Relaxed);
             for disk in run.disks {
@@ -1061,11 +1227,26 @@ impl CatalogIndex {
         }
     }
 
+    pub fn stop_fill(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.fill_roots.clear();
+            run.stop_fills_for(|_, _| true);
+        }
+    }
+
+    pub fn thumbnail_failed(&mut self, error: CatalogError) -> Option<IndexNotice> {
+        if std::mem::replace(&mut self.fill_failed, true) {
+            return None;
+        }
+        self.stop_fill();
+        Some(IndexNotice::ThumbnailsFailed { error })
+    }
+
     pub fn forget_root(&mut self, volume_key: &str, path: &str) {
         let key = (volume_key.to_owned(), path.to_owned());
         self.forgotten.insert(key.clone());
         if !self.counting() {
-            self.resume();
+            self.paused.store(false, Relaxed);
         }
         let Some(run) = &mut self.run else { return };
         if let Some(ids) = run.items.remove(&key) {
@@ -1095,24 +1276,45 @@ impl CatalogIndex {
             return Vec::new();
         };
         let mut notices = Vec::new();
+        let mut fill_error = None;
+        run.collect_writes();
+        // Check before draining messages so the last indexing notices precede Finished.
+        let finished = run.indexing && run.indexing_drained();
         while let Ok(message) = run.notices.try_recv() {
             match message {
                 Message::Notice(id, notice) if !id.forgotten.load(Relaxed) => notices.push(notice),
                 Message::Ended(key) => {
-                    if let Some(disk) = run.disks.iter_mut().find(|disk| disk.key == key) {
+                    if let Some(position) = run.disks.iter().position(|disk| disk.key == key) {
+                        let mut disk = run.disks.remove(position);
                         disk.active = false;
+                        run.disks.push(disk);
                     }
                     run.started.retain(|(volume, _)| *volume != key);
                 }
-                Message::Notice(..) => {}
+                Message::FillRoot(id, root) if !self.fill_failed => {
+                    run.fill_roots.push((id, root));
+                }
+                Message::FillFailed(id, error) if !id.forgotten.load(Relaxed) => {
+                    fill_error.get_or_insert(error);
+                }
+                Message::Notice(..) | Message::FillRoot(..) | Message::FillFailed(..) => {}
             }
         }
-        run.collect_writes();
-        start_disks(run, path, &self.reads, &self.live);
-        let disks_finished = run
-            .disks
-            .iter()
-            .all(|disk| !disk.active && lock(&disk.queue).waiting.is_empty());
+        if finished {
+            let paths: Vec<_> = std::mem::take(&mut run.unreadable)
+                .into_iter()
+                .filter_map(|(path, id)| (!id.forgotten.load(Relaxed)).then_some(path))
+                .collect();
+            if !paths.is_empty() {
+                notices.push(IndexNotice::Unreadable { paths });
+            }
+            notices.push(IndexNotice::Finished);
+            run.indexing = false;
+        }
+        if !self.fill_failed && fill_error.is_none() {
+            fill_error = run.queue_fills(path).err();
+        }
+        let mut write_failed = false;
         while catalog.pending_writes() < 2 {
             let Some(PendingBatch {
                 id,
@@ -1127,29 +1329,20 @@ impl CatalogIndex {
                 .pop_front()
                 .or_else(|| run.batches.try_recv().ok())
             else {
-                if disks_finished && run.writes.is_empty() {
-                    let paths: Vec<_> = std::mem::take(&mut run.unreadable)
-                        .into_iter()
-                        .filter_map(|(path, id)| (!id.forgotten.load(Relaxed)).then_some(path))
-                        .collect();
-                    if !paths.is_empty() {
-                        notices.push(IndexNotice::Unreadable { paths });
-                    }
-                    notices.push(IndexNotice::Finished);
-                    self.run = None;
-                }
                 break;
             };
             if id.forgotten.load(Relaxed)
+                || (id.fill && fill_error.is_some())
                 || !can_write(&id, &root, &run.shared, &gone, &mut notices)
             {
                 continue;
             }
             #[cfg(test)]
             let is_upsert = matches!(batch, Batch::Records(_));
-            let is_thumbnail = matches!(batch, Batch::Thumbnails(_));
+            let is_thumbnail = matches!(batch, Batch::Thumbnails(..));
             let mut images = Vec::new();
             let mut following = following;
+            let mut fill_reply = None;
             let changes = match batch {
                 Batch::Marks { folder, marks } => {
                     if folder.as_ref().is_some_and(|folder| {
@@ -1185,7 +1378,7 @@ impl CatalogIndex {
                         }
                         changes.extend(mark);
                     }
-                    if let Some(Batch::Thumbnails(thumbnails)) = &mut following {
+                    if let Some(Batch::Thumbnails(thumbnails, _)) = &mut following {
                         thumbnails.retain(|change| match change {
                             Change::SetThumbnail {
                                 folder, file_name, ..
@@ -1200,7 +1393,10 @@ impl CatalogIndex {
                     }
                     changes
                 }
-                Batch::Thumbnails(changes) => changes,
+                Batch::Thumbnails(changes, reply) => {
+                    fill_reply = reply;
+                    changes
+                }
             };
             if changes.is_empty() || !can_write(&id, &root, &run.shared, &gone, &mut notices) {
                 continue;
@@ -1214,7 +1410,7 @@ impl CatalogIndex {
                     gone,
                     batch,
                     flights: Vec::new(),
-                    counted: None,
+                    counted: counted.clone(),
                     following: None,
                 });
                 run.writes.push_back(IndexWrite {
@@ -1223,19 +1419,42 @@ impl CatalogIndex {
                     images,
                     _counted: counted,
                     following,
+                    fill_reply,
                 });
             });
             if let Err(error) = result {
                 if is_thumbnail {
+                    fill_error.get_or_insert(error);
                     continue;
                 }
                 notices.push(IndexNotice::WriteFailed(error));
-                self.stop();
+                write_failed = true;
                 break;
             }
             #[cfg(test)]
             if is_upsert {
                 self.upsert_batches.push(size);
+            }
+        }
+        if write_failed {
+            self.stop();
+        } else {
+            if fill_error.is_none() {
+                start_disks(run, path, &self.reads, &self.live);
+            }
+            if !run.indexing
+                && run.writes.is_empty()
+                && run
+                    .disks
+                    .iter()
+                    .all(|disk| !disk.active && lock(&disk.queue).waiting.is_empty())
+            {
+                self.run = None;
+            }
+            if let Some(error) = fill_error
+                && let Some(notice) = self.thumbnail_failed(error)
+            {
+                notices.push(notice);
             }
         }
         notices
@@ -1284,25 +1503,34 @@ fn start_disks(
     reads: &Arc<ReadsFactory>,
     live: &Arc<Mutex<HashSet<String>>>,
 ) {
-    for disk in &mut run.disks {
-        if disk.active {
-            continue;
-        }
-        let next = {
+    let fill_paused = run.shared.fill_paused.load(Relaxed);
+    let mut candidates: Vec<_> = run
+        .disks
+        .iter_mut()
+        .filter(|disk| !disk.active)
+        .filter_map(|disk| {
             let queue = lock(&disk.queue);
-            queue
+            let next = queue.ready_item(fill_paused)?;
+            let display = queue
                 .waiting
                 .iter()
-                .find(|item| !item.id.quiet)
-                .or_else(|| queue.waiting.front())
-                .map(|item| (item.id.clone(), item.root.clone()))
-        };
-        let Some((id, root)) = next else {
-            continue;
-        };
+                .find(|item| !item.id.quiet && !item.id.fill)
+                .unwrap_or(next);
+            let candidate = (next.id.fill, display.id.clone(), display.root.clone());
+            drop(queue);
+            Some((disk, candidate))
+        })
+        .collect();
+    candidates.sort_by_key(|(_, (fill, _, _))| *fill);
+    *lock(&run.shared.waiting_disks) = candidates
+        .iter()
+        .map(|(disk, _)| disk.key.clone())
+        .collect();
+    for (disk, (fill, id, root)) in candidates {
         let Some(slot) = Slot::reserve(live, &disk.key) else {
             continue;
         };
+        lock(&run.shared.waiting_disks).remove(&disk.key);
         let context = DiskThread {
             path: path.to_owned(),
             queue: disk.queue.clone(),
@@ -1321,7 +1549,10 @@ fn start_disks(
             });
         if let Err(error) = result {
             run.shared.discard_queue(&disk.queue);
-            if !id.quiet {
+            if fill {
+                let error = CatalogError::Thumbnails(error.to_string());
+                let _ = run.shared.notices.send(Message::FillFailed(id, error));
+            } else if !id.quiet {
                 let notice = IndexNotice::ReadsFailed {
                     root,
                     error: error.to_string(),
@@ -1412,6 +1643,25 @@ impl DiskThread {
         // until the disk's counted queue has drained successfully.
         let mut deferred = Vec::new();
         while let Some(item) = self.next_item(&mut deferred) {
+            if item.id.fill {
+                if self.fill(&item, thumbnail_maker.as_mut()) && !self.cancelled(&item) {
+                    let give_slot = !lock(&self.shared.waiting_disks).is_empty();
+                    let mut queue = lock(&self.queue);
+                    if !self.cancelled(&item) {
+                        queue.waiting.push_back(item);
+                    }
+                    if give_slot {
+                        break;
+                    }
+                } else {
+                    self.shared.discard(&item.id, false);
+                }
+                if self.gone.load(Relaxed) {
+                    self.shared.discard_queue(&self.queue);
+                    break;
+                }
+                continue;
+            }
             let success = !self.gone.load(Relaxed)
                 && (!self.ready(&item)
                     || self.process(&item, &mut reader, &mut deferred, &mut thumbnail_maker));
@@ -1459,13 +1709,19 @@ impl DiskThread {
     fn next_item(&self, deferred: &mut Vec<DeferredMarks>) -> Option<Item> {
         let mut queue = lock(&self.queue);
         queue.clear_active();
-        if !deferred.is_empty() && queue.waiting.iter().all(|item| item.id.quiet) {
+        if !deferred.is_empty()
+            && queue
+                .waiting
+                .iter()
+                .all(|item| item.id.quiet || item.id.fill)
+        {
             drop(queue);
             for marks in deferred.drain(..) {
                 self.flush_marks(marks);
             }
             queue = lock(&self.queue);
         }
+        queue.ready_item(self.shared.fill_paused.load(Relaxed))?;
         let item = queue.waiting.pop_front()?;
         queue.active_path = Some(item.root.path.clone());
         if matches!(item.work, Work::Root { .. }) {
@@ -1609,12 +1865,18 @@ impl DiskThread {
     fn ready(&self, item: &Item) -> bool {
         let letter = item.root.letter.to_ascii_uppercase();
         while !self.cancelled(item) && !self.gone.load(Relaxed) {
-            if !self.shared.paused.load(Relaxed)
+            if item.id.fill && self.fill_interrupted() {
+                return false;
+            }
+            if (item.id.fill || !self.shared.paused.load(Relaxed))
                 && !lock(&self.shared.yielding)
                     .get(&letter)
                     .is_some_and(|&end| Instant::now() < end)
             {
                 return !self.cancelled(item) && !self.gone.load(Relaxed);
+            }
+            if item.id.fill && !lock(&self.shared.waiting_disks).is_empty() {
+                return false;
             }
             thread::sleep(WAIT);
         }
@@ -1633,7 +1895,7 @@ impl DiskThread {
 
     fn send(&self, id: &ItemId, root: &IndexRoot, batch: Batch, following: Option<Batch>) -> bool {
         let flights = match &batch {
-            Batch::Marks { .. } | Batch::Thumbnails(_) => Vec::new(),
+            Batch::Marks { .. } | Batch::Thumbnails(..) => Vec::new(),
             Batch::Records(records) => records
                 .iter()
                 .map(|(path, stamp, _, _)| {
@@ -1678,7 +1940,7 @@ impl DiskThread {
         thumbnails: &mut Vec<Change>,
     ) -> bool {
         let following =
-            (!thumbnails.is_empty()).then(|| Batch::Thumbnails(std::mem::take(thumbnails)));
+            (!thumbnails.is_empty()).then(|| Batch::Thumbnails(std::mem::take(thumbnails), None));
         self.send(
             &item.id,
             &item.root,
@@ -1690,6 +1952,124 @@ impl DiskThread {
     fn disk_gone(&self, id: &ItemId, root: &IndexRoot) {
         if let Some((id, notice)) = self.shared.disk_loss(&self.gone, id, root) {
             let _ = self.shared.notices.send(Message::Notice(id, notice));
+        }
+    }
+
+    fn fill_interrupted(&self) -> bool {
+        self.shared.fill_paused.load(Relaxed)
+            || lock(&self.queue)
+                .waiting
+                .front()
+                .is_some_and(|item| !item.id.fill)
+    }
+
+    fn fill_connected(&self, item: &Item) -> bool {
+        if !(self.shared.volume_check)(&item.root) {
+            self.disk_gone(&item.id, &item.root);
+        }
+        !self.gone.load(Relaxed) && !self.cancelled(item)
+    }
+
+    // Return true to put the fill back at the end of the queue for another chunk.
+    fn fill(&self, item: &Item, maker: Option<&mut ThumbnailMaker>) -> bool {
+        if !self.fill_connected(item) {
+            return false;
+        }
+        if !self.ready(item) {
+            return self.fill_connected(item);
+        }
+        let Some(maker) = maker else {
+            self.fill_failed(
+                item,
+                CatalogError::Thumbnails("The thumbnail encoder or decoder could not start".into()),
+            );
+            return false;
+        };
+        let root = &item.root;
+        let images = Reader::open(&self.path).and_then(|reader| {
+            reader.images_needing_thumbnails(&root.volume_key, &root.path, READ_CHUNK)
+        });
+        let images = match images {
+            Ok(images) => images,
+            Err(error) => {
+                if self.fill_connected(item) {
+                    self.fill_failed(item, error);
+                }
+                return false;
+            }
+        };
+        let mut changes = Vec::new();
+        let mut interrupted = false;
+        for (folder, file_name, size, mtime, orientation) in images {
+            if !self.ready(item) || !self.fill_connected(item) {
+                interrupted = true;
+                break;
+            }
+            let path = folder_on_letter(root.letter, &folder).join(&file_name);
+            let Some(stamp) = local_stamp(&path, &folder) else {
+                continue;
+            };
+            if (stamp.size, stamp.mtime_ns) != (size, mtime) {
+                continue;
+            }
+            let result = maker.make(&path, orientation);
+            #[cfg(test)]
+            self.after_thumbnail(&path);
+            let unchanged = local_stamp(&path, &folder).as_ref() == Some(&stamp);
+            if let Some(jpeg) = stored_thumbnail(result, unchanged) {
+                changes.push(Change::SetThumbnail {
+                    volume_key: root.volume_key.clone(),
+                    folder,
+                    file_name,
+                    size,
+                    mtime,
+                    orientation,
+                    jpeg,
+                });
+            }
+        }
+        if !self.fill_connected(item) {
+            return false;
+        }
+        if changes.is_empty() {
+            // A whole chunk can have gone stale since the change check. Leave those
+            // images for the next check instead of repeatedly querying the same rows.
+            return interrupted;
+        }
+        let amount = changes.len() as u64;
+        let (reply, receipt) = mpsc::channel();
+        if self.send(
+            &item.id,
+            root,
+            Batch::Thumbnails(changes, Some(reply)),
+            None,
+        ) {
+            while !self.cancelled(item) && !self.gone.load(Relaxed) {
+                match receipt.recv_timeout(WAIT) {
+                    Ok(()) => {
+                        self.shared.read(&item.id, amount);
+                        return true;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+        false
+    }
+
+    fn fill_failed(&self, item: &Item, error: CatalogError) {
+        let _ = self
+            .shared
+            .notices
+            .send(Message::FillFailed(item.id.clone(), error));
+    }
+
+    #[cfg(test)]
+    fn after_thumbnail(&self, path: &Path) {
+        let hook = lock(&self.shared.after_thumbnail).clone();
+        if let Some(hook) = hook {
+            hook(path);
         }
     }
 
@@ -1733,6 +2113,7 @@ impl DiskThread {
         let mut folders = BTreeMap::<_, Vec<_>>::new();
         let marks;
         match &item.work {
+            Work::Fill => return true,
             Work::Root { .. } | Work::Folder { .. } => {
                 let plan = self.plan(item, &root_dir);
                 if self.cancelled(item) {
@@ -1945,12 +2326,7 @@ impl DiskThread {
                             }
                             let result = maker.make(path, record.orientation);
                             #[cfg(test)]
-                            {
-                                let after_thumbnail = lock(&self.shared.after_thumbnail).clone();
-                                if let Some(after_thumbnail) = after_thumbnail {
-                                    after_thumbnail(path);
-                                }
-                            }
+                            self.after_thumbnail(path);
                             let unchanged =
                                 local_stamp(path, &stamp.folder).as_ref() == Some(stamp);
                             if let Some(jpeg) = stored_thumbnail(result, unchanged) {
@@ -1993,6 +2369,12 @@ impl DiskThread {
                 _counted: item.counted.clone(),
             });
         }
+        if keep_disk && matches!(item.work, Work::Root { .. }) && !self.cancelled(item) {
+            let _ = self
+                .shared
+                .notices
+                .send(Message::FillRoot(item.id.clone(), item.root.clone()));
+        }
         (keep_disk || item.id.quiet) && !self.gone.load(Relaxed)
     }
 
@@ -2024,7 +2406,7 @@ impl DiskThread {
                     false,
                 )
             }
-            Work::Files(_) => return None,
+            Work::Files(_) | Work::Fill => return None,
         };
         let listing = match listed {
             Ok(listing) => listing,
@@ -2727,6 +3109,418 @@ mod tests {
         let file = File::options().write(true).open(path).unwrap();
         let old = file.metadata().unwrap().modified().unwrap();
         file.set_modified(old + Duration::from_secs(5)).unwrap();
+    }
+
+    impl Fixture {
+        fn seed_without_thumbnails(&mut self, root: &IndexRoot, files: &[(&str, bool, bool)]) {
+            let item = Item {
+                id: Arc::default(),
+                root: root.clone(),
+                work: Work::Root { full: false },
+                counted: None,
+            };
+            let mut changes = Vec::new();
+            for &(name, missing, unreadable) in files {
+                let path = Self::path(root, name);
+                let stamp = local_stamp(&path, &root.path).unwrap();
+                let mut record = image_record(&item, &path, &stamp, None, Some(values()));
+                record.unreadable = unreadable;
+                changes.push(Change::Upsert(record));
+                if missing {
+                    changes.push(Change::SetMissing {
+                        volume_key: root.volume_key.clone(),
+                        folder: root.path.clone(),
+                        file_name: name.into(),
+                        missing,
+                    });
+                }
+            }
+            self.catalog.write(changes).unwrap();
+            until(|| {
+                assert!(self.catalog.poll().is_empty());
+                !self.catalog.has_pending_writes()
+            });
+        }
+
+        fn poll_fill(&mut self, notices: &mut Vec<IndexNotice>) {
+            let writes = self.catalog.poll_with_reports();
+            assert!(writes.errors.is_empty());
+            for error in writes.thumbnail_errors {
+                notices.extend(self.index.thumbnail_failed(error));
+            }
+            notices.extend(self.index.poll(&mut self.catalog));
+        }
+
+        fn finish_fill(&mut self, notices: &mut Vec<IndexNotice>) {
+            until(|| {
+                self.poll_fill(notices);
+                !self.index.needs_poll() && !self.catalog.has_pending_writes()
+            });
+        }
+
+        fn fill_hook(&mut self, roots: Vec<IndexRoot>, hook: Arc<AfterThumbnail>) {
+            self.index.pause();
+            self.index.start(roots, false);
+            *lock(&self.index.run.as_ref().unwrap().shared.after_thumbnail) = Some(hook);
+            self.index.resume();
+        }
+
+        fn wait_for_fill_event<T>(
+            &mut self,
+            events: &Receiver<T>,
+            notices: &mut Vec<IndexNotice>,
+        ) -> T {
+            let mut event = None;
+            until(|| {
+                self.poll_fill(notices);
+                event = events.try_recv().ok();
+                event.is_some()
+            });
+            event.unwrap()
+        }
+    }
+
+    fn gate_thumbnail(path: PathBuf) -> (Arc<AfterThumbnail>, Receiver<PathBuf>, Arc<AtomicBool>) {
+        let (made, making) = mpsc::channel();
+        let released = Arc::new(AtomicBool::new(false));
+        let release = released.clone();
+        let hook = Arc::new(move |made_path: &Path| {
+            let _ = made.send(made_path.to_owned());
+            if made_path == path {
+                until(|| release.load(Relaxed));
+            }
+        });
+        (hook, making, released)
+    }
+
+    #[test]
+    fn unchanged_root_finishes_indexing_before_filling_its_thumbnail() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let path = Fixture::put_jpeg(&root, "old.jpg", 80);
+        Fixture::put_jpeg(&root, "unreadable.jpg", 80);
+        let missing = Fixture::put_jpeg(&root, "missing.jpg", 80);
+        fixture.seed_without_thumbnails(
+            &root,
+            &[
+                ("old.jpg", false, false),
+                ("unreadable.jpg", false, true),
+                ("missing.jpg", true, false),
+            ],
+        );
+        fs::remove_file(missing).unwrap();
+        let (hook, making, released) = gate_thumbnail(path.clone());
+        fixture.fill_hook(vec![root.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), path);
+        notices.extend(fixture.finish());
+        assert_eq!(notices, [IndexNotice::Finished]);
+        let progress = fixture.index.progress().unwrap();
+        assert!(progress.thumbnails);
+        assert_eq!((progress.done, progress.total), (0, 1));
+        assert!(!fixture.index.running());
+        assert!(!fixture.index.counting());
+        assert!(fixture.thumbnail(&root, "old.jpg").is_none());
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished]);
+        let jpeg = fixture.thumbnail(&root, "old.jpg").unwrap();
+        assert_eq!(Decoder::new().unwrap().header(&jpeg).unwrap(), (8, 16));
+        assert!(fixture.thumbnail_stamp(&root, "unreadable.jpg").is_none());
+        assert!(fixture.thumbnail_stamp(&root, "missing.jpg").is_none());
+        assert!(fixture.fake.calls().is_empty());
+        assert_eq!(fixture.fake.starts.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn import_is_indexed_before_a_fill_continues_on_its_disk() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        let second = Fixture::put_jpeg(&root, "second.jpg", 80);
+        fixture.seed_without_thumbnails(
+            &root,
+            &[("first.jpg", false, false), ("second.jpg", false, false)],
+        );
+        let (hook, making, released) = gate_thumbnail(first.clone());
+        fixture.fill_hook(vec![root.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        notices.extend(fixture.finish());
+        let imported = Fixture::put_jpeg(&root, "import.jpg", 80);
+        fixture.begin_import(1);
+        fixture.import(&root, vec![imported.clone()], 1);
+        released.store(true, Relaxed);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), imported);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), second);
+        assert_eq!(fixture.fake.calls(), [vec![imported]]);
+        assert!(fixture.image(&root, "import.jpg").is_some());
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "second.jpg").is_some());
+    }
+
+    #[test]
+    fn another_disks_change_check_gets_a_slot_between_fill_chunks() {
+        let mut fixture = Fixture::new();
+        let one = fixture.root("one", "one");
+        let two = fixture.root("two", "two");
+        let three = fixture.root("three", "three");
+        let names: Vec<_> = (0..=READ_CHUNK).map(|i| format!("{i:02}.jpg")).collect();
+        for root in [&one, &two] {
+            for name in &names {
+                Fixture::put_jpeg(root, name, 80);
+            }
+            let missing: Vec<_> = names
+                .iter()
+                .map(|name| (name.as_str(), false, false))
+                .collect();
+            fixture.seed_without_thumbnails(root, &missing);
+        }
+        let third_image = Fixture::put_jpeg(&three, "third.jpg", 80);
+        let first_name = names.first().unwrap().clone();
+        let last_name = names.last().unwrap();
+        let chunk_end = last_name.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let release = released.clone();
+        let (events, received) = mpsc::channel();
+        fixture.fill_hook(
+            vec![one.clone(), two.clone()],
+            Arc::new(move |path| {
+                let name = path.file_name().unwrap();
+                if name == first_name.as_str() {
+                    let _ = events.send(path.to_owned());
+                    until(|| release.load(Relaxed));
+                } else if name == chunk_end.as_str() || name == "third.jpg" {
+                    let _ = events.send(path.to_owned());
+                }
+            }),
+        );
+        let mut notices = Vec::new();
+        let first = fixture.wait_for_fill_event(&received, &mut notices);
+        let second = fixture.wait_for_fill_event(&received, &mut notices);
+        notices.extend(fixture.finish());
+        assert_ne!(first, second);
+        assert_eq!(lock(&fixture.index.live).len(), 2);
+        fixture.index.enqueue(three, Work::Root { full: false });
+        released.store(true, Relaxed);
+        let next = fixture.wait_for_fill_event(&received, &mut notices);
+        if next != third_image {
+            assert_eq!(
+                fixture.wait_for_fill_event(&received, &mut notices),
+                third_image
+            );
+        }
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        for root in [one, two] {
+            assert!(fixture.thumbnail(&root, last_name).is_some());
+        }
+    }
+
+    #[test]
+    fn pausing_fill_survives_a_written_read_and_resume_finishes() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        let second = Fixture::put_jpeg(&root, "second.jpg", 80);
+        let written = Fixture::put_jpeg(&root, "written.jpg", 80);
+        fixture.seed_without_thumbnails(
+            &root,
+            &[
+                ("first.jpg", false, false),
+                ("second.jpg", false, false),
+                ("written.jpg", false, false),
+            ],
+        );
+        let (hook, making, released) = gate_thumbnail(first.clone());
+        fixture.fill_hook(vec![root.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        fixture.index.pause();
+        fixture.written(&root, &written);
+        released.store(true, Relaxed);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), written);
+        until(|| {
+            fixture.poll_fill(&mut notices);
+            !fixture.index.running()
+        });
+        assert!(fixture.index.progress().unwrap().paused);
+        assert!(fixture.thumbnail(&root, "second.jpg").is_none());
+        assert!(making.try_recv().is_err());
+        fixture.index.resume();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), second);
+        fixture.finish_fill(&mut notices);
+        assert!(fixture.thumbnail(&root, "second.jpg").is_some());
+    }
+
+    #[test]
+    fn update_catalog_replaces_a_live_fill_after_the_change_check() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        let second = Fixture::put_jpeg(&root, "second.jpg", 80);
+        fixture.seed_without_thumbnails(
+            &root,
+            &[("first.jpg", false, false), ("second.jpg", false, false)],
+        );
+        let (hook, making, released) = gate_thumbnail(first.clone());
+        fixture.fill_hook(vec![root.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        notices.extend(fixture.finish());
+        assert!(!fixture.index.running());
+        assert!(!fixture.index.counting());
+        fixture.index.start(vec![root.clone()], false);
+        assert!(fixture.index.counting());
+        assert!(!fixture.index.progress().unwrap().thumbnails);
+        released.store(true, Relaxed);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), second);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+        assert!(fixture.thumbnail(&root, "second.jpg").is_some());
+    }
+
+    #[test]
+    fn checking_an_added_root_keeps_another_roots_fill() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let added = fixture.root("added", "one");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        let second = Fixture::put_jpeg(&root, "second.jpg", 80);
+        let new = Fixture::put_jpeg(&added, "new.jpg", 80);
+        fixture.seed_without_thumbnails(
+            &root,
+            &[("first.jpg", false, false), ("second.jpg", false, false)],
+        );
+        let (hook, making, released) = gate_thumbnail(first.clone());
+        fixture.fill_hook(vec![root.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        notices.extend(fixture.finish());
+        fixture.index.start(vec![added.clone()], false);
+        released.store(true, Relaxed);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), new);
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), second);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+        assert!(fixture.thumbnail(&root, "second.jpg").is_some());
+        assert!(fixture.thumbnail(&added, "new.jpg").is_some());
+    }
+
+    #[test]
+    fn disconnected_roots_are_not_filled_and_a_removed_fill_disk_is_silent() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let disconnected = fixture.root("offline", "two");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        Fixture::put_jpeg(&disconnected, "offline.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        fixture.seed_without_thumbnails(&disconnected, &[("offline.jpg", false, false)]);
+        let connected = Arc::new(AtomicBool::new(true));
+        let online = connected.clone();
+        fixture.index.volume_check =
+            Arc::new(move |root| root.volume_key == "one" && online.load(Relaxed));
+        let (hook, making, released) = gate_thumbnail(first.clone());
+        fixture.fill_hook(vec![root.clone(), disconnected.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        connected.store(false, Relaxed);
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(
+            notices,
+            [
+                IndexNotice::DiskGone {
+                    root: disconnected.clone()
+                },
+                IndexNotice::Finished
+            ]
+        );
+        assert!(
+            fixture
+                .thumbnail_stamp(&disconnected, "offline.jpg")
+                .is_none()
+        );
+        assert!(fixture.thumbnail_stamp(&root, "first.jpg").is_none());
+        connected.store(true, Relaxed);
+        fixture.index.start(vec![root.clone()], false);
+        fixture.finish_fill(&mut Vec::new());
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+    }
+
+    #[test]
+    fn fill_saves_none_possible_and_does_not_retry_it() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let text = Fixture::put(&root, "text.jpg");
+        fixture.seed_without_thumbnails(&root, &[("text.jpg", false, false)]);
+        let (made, making) = mpsc::channel();
+        fixture.fill_hook(
+            vec![root.clone()],
+            Arc::new(move |path| {
+                let _ = made.send(path.to_owned());
+            }),
+        );
+        fixture.finish_fill(&mut Vec::new());
+        assert_eq!(making.try_recv().unwrap(), text);
+        assert!(fixture.thumbnail_stamp(&root, "text.jpg").is_some());
+        assert!(fixture.thumbnail(&root, "text.jpg").is_none());
+        let (made, making) = mpsc::channel();
+        fixture.fill_hook(
+            vec![root],
+            Arc::new(move |path| {
+                let _ = made.send(path.to_owned());
+            }),
+        );
+        fixture.finish_fill(&mut Vec::new());
+        assert!(making.try_recv().is_err());
+    }
+
+    #[test]
+    fn refused_fill_batch_reports_one_failure_and_indexing_continues() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        let (hook, making, released) = gate_thumbnail(first.clone());
+        fixture.fill_hook(vec![root.clone()], hook);
+        let mut notices = Vec::new();
+        assert_eq!(fixture.wait_for_fill_event(&making, &mut notices), first);
+        let cache = rawstride_catalog::thumbnails_path(fixture.catalog.path().unwrap());
+        assert!(fixture.catalog.turn_off().is_empty());
+        fs::remove_file(&cache).unwrap();
+        fs::create_dir(&cache).unwrap();
+        fixture.catalog.turn_on();
+        assert_eq!(fixture.catalog.state(), &CatalogState::Open);
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert!(matches!(
+            notices.as_slice(),
+            [
+                IndexNotice::Finished,
+                IndexNotice::ThumbnailsFailed {
+                    error: CatalogError::Thumbnails(_)
+                }
+            ]
+        ));
+        assert_eq!(fixture.reader().image_count().unwrap(), 1);
+        fixture.begin_import(1);
+        let imported = Fixture::put_jpeg(&root, "import.jpg", 80);
+        fixture.import(&root, vec![imported], 1);
+        fixture.finish_fill(&mut notices);
+        assert!(matches!(
+            notices.as_slice(),
+            [
+                IndexNotice::Finished,
+                IndexNotice::ThumbnailsFailed { .. },
+                IndexNotice::Finished
+            ]
+        ));
+        assert_eq!(fixture.reader().image_count().unwrap(), 2);
     }
 
     #[test]

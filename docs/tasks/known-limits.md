@@ -906,10 +906,21 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
   writes nothing to `main.images` first. No test shows the lock is taken at that statement; one
   writer per catalog (`open_lock`) makes a race unlikely. A task only if a batch is seen failing
   as busy.
-- *No thumbnails, and no word of it, when the JPEG decoder or encoder cannot start* (T517's
-  review, 2026-12-11): a disk thread whose `Decoder::new` or `Encoder::new` fails indexes its
-  images without thumbnails and says nothing. A task only if a catalog is seen without thumbnails.
-- *A refused thumbnails batch is tested in `catalog_index.rs` only* (T517's review): the test
-  shows the error lands in `CatalogWritePoll::thumbnail_errors` and the index goes on;
-  `poll_catalog_after_writes` in `main.rs` leaving it out of the write errors has no test of its
-  own. T518 reports these errors and can test it there.
+- *No word while indexing when the JPEG decoder or encoder cannot start* (T517's review,
+  2026-12-11): a disk thread whose `Decoder::new` or `Encoder::new` fails indexes its images
+  without thumbnails and says nothing; the fill that follows (T518) reports it once as
+  `ThumbnailsFailed`. A task only if a catalog is seen without thumbnails and without that notice.
+- *The shell's handling of a refused thumbnails batch has no test of its own* (T517's and T518's
+  reviews): the tests in `catalog_index.rs` show the error lands in
+  `CatalogWritePoll::thumbnail_errors`, `thumbnail_failed` gives one notice and the index goes
+  on; `poll_catalog` in `main.rs` passing it to `thumbnail_failed` and not to the write errors is
+  not tested through the shell. A task only if a thumbnails failure is seen as a catalog write
+  error.
+- *A fill ends its root when a whole chunk is stale* (T518's review): when all `READ_CHUNK`
+  images the reader returns have changed on disk since the change check, `fill` ends that root's
+  fill instead of asking again, so the same rows are not read over and over; the rest of the
+  root is filled at the next start or Update Catalog. A task only if thumbnails are seen missing
+  after a start.
+- *The fill's total is counted on the UI thread* (T518's review): `queue_fills` opens a `Reader`
+  and runs `count_needing_thumbnails` in `CatalogIndex::poll`, once per root after its change
+  check. A task only if a frame is seen to stall when a change check ends on a large catalog.

@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T518](T518-catalog-thumbnails-background-fill.md) | The catalog's thumbnails filled in the background | Open | Opus |
-| [T519](T519-catalog-thumbnails-shown.md) | The catalog's thumbnails shown, and their size on the page Catalog | Blocked: waits for T518 | Opus |
+| [T519](T519-catalog-thumbnails-shown.md) | The catalog's thumbnails shown, and their size on the page Catalog | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

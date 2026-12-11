@@ -3783,7 +3783,7 @@ impl Loupe {
             }
         }
         if !self.catalog_index.counting() {
-            self.catalog_index.resume();
+            self.catalog_index.resume_indexing();
             if !self.catalog.has_pending_writes() {
                 self.catalog_index_write_error = None;
             }
@@ -4103,6 +4103,11 @@ impl Loupe {
 
     fn poll_catalog(&mut self) {
         let writes = self.catalog.poll_with_reports();
+        for error in writes.thumbnail_errors {
+            if let Some(notice) = self.catalog_index.thumbnail_failed(error) {
+                self.add_catalog_index_notice(notice);
+            }
+        }
         let mut refresh = false;
         for (number, result) in writes.batches {
             if self.catalog_root_write_pending == Some(number) {
@@ -4703,7 +4708,6 @@ impl Loupe {
     }
 
     fn poll_catalog_after_writes(&mut self, errors: Vec<CatalogError>) {
-        // The catalog poll reports thumbnail failures separately from image writes.
         let write_failed = !errors.is_empty();
         for error in errors {
             self.add_catalog_write_error(error, self.catalog_index.running());
@@ -4721,8 +4725,7 @@ impl Loupe {
     }
 
     fn catalog_needs_poll(&self) -> bool {
-        self.catalog.has_pending_writes()
-            || (self.catalog_index.running() && !self.catalog_index.paused())
+        self.catalog.has_pending_writes() || self.catalog_index.needs_poll()
     }
 
     fn draw_settings_card(
