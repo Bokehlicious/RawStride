@@ -92,10 +92,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status | Model |
 |---|---|---|---|
 | [T522](T522-catalog-disks-in-drive-letter-order.md) | The catalog's disks are listed in drive-letter order | Open | Sonnet |
+| [T523](T523-start-new-catalog-test-waits-for-readers.md) | The test of Start a New Catalog waits for the window's catalog readers | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T523 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T524 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
