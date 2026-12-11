@@ -46,13 +46,15 @@ pub fn thumbnails_path(catalog: &Path) -> PathBuf {
 }
 
 fn remove_thumbnail_files(path: &Path) -> io::Result<()> {
+    // The WAL can contain committed thumbnails while the main file is still in use.
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
     let mut result = Ok(());
-    for file in [
-        path.to_path_buf(),
-        with_suffix(path, "-wal"),
-        with_suffix(path, "-shm"),
-    ] {
-        if let Err(error) = fs::remove_file(file)
+    for suffix in ["-wal", "-shm"] {
+        if let Err(error) = fs::remove_file(with_suffix(path, suffix))
             && error.kind() != io::ErrorKind::NotFound
         {
             result = Err(error);

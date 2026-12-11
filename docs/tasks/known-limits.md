@@ -737,6 +737,11 @@ developers" at the end of this file. Sorted by what the user does.
   first upgrades the catalog to schema 3 says the catalog is in use (`InUse`), and its Settings
   catalog page shows an older-schema error until the upgrade is done. (T486.) A task only if seen
   in use.
+- **A thumbnails file in use at start.** *You notice:* when another program holds
+  `thumbnails.sqlite` as RawStride starts, the catalog makes and keeps no thumbnails until the
+  next start; the Tasks list shows the thumbnails' usual failure line once per run of the fill, without
+  saying that the file is in use. *Details:* the writer keeps the file and does not try again within the session
+  (K-Q102, T521, 2026-12-11). A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
@@ -891,3 +896,10 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
   frame, and the test then skips its status-line and greyed-command checks (it says so); the
   shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
+- *A test that fails now and then:* `catalog_search_releases_the_reader_for_starting_a_new_catalog`
+  (`main.rs`) sometimes finds `can_start_new()` false. It failed once in T518's run, in the
+  reviewer's run of T519 and in a repeated run of T521, and passed on the next run each time.
+  Probable cause, not shown: the test turns the catalog off through `CatalogShell` only, so the
+  `Loupe`'s own catalog readers (the search, the index, the library's counts) can still hold the
+  catalog file when it is opened again. Not caused by T521, which does not touch the `rawstride`
+  crate. (T521's review, 2026-12-11.) Proposed to the owner as a task.

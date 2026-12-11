@@ -85,6 +85,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - In a catalog tab, an image marked Missing whose file is back loses the mark as soon as its
   thumbnail is shown, without F5. Settings ▸ Catalog shows the thumbnails' new size after an
   import, a rotation or Remove from Catalog… without being opened again.
+- The catalog's thumbnails are made again only when their file is damaged, not when another
+  program has the file open as RawStride starts.
 
 ## [0.10.0] - 2026-12-05
 

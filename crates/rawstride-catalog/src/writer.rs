@@ -19,8 +19,8 @@ use crate::{
     CatalogError, CatalogIdentity, Change, ImageRecord, LanguageField, WriteReport, from_sqlite,
     remove_thumbnail_files,
     schema::{
-        attach_thumbnails, check_thumbnails, detach_thumbnails, is_thumbnail_name, open_write,
-        path_under_root, thumbnails_error,
+        ThumbsOpenError, attach_thumbnails_classified, check_thumbnails_classified,
+        detach_thumbnails, is_thumbnail_name, open_write, path_under_root, thumbnails_error,
     },
     thumbnails_path,
 };
@@ -154,12 +154,10 @@ impl ThumbnailCache {
                 "The catalog uses the thumbnail cache file name",
             ))
         } else {
-            match attach_thumbnails(connection, &path, false) {
-                Ok(()) => Self::configure(connection).or_else(|_| {
-                    detach_thumbnails(connection)?;
-                    Self::rebuild(connection, &path)
-                }),
-                Err(_) => Self::rebuild(connection, &path),
+            match Self::attach_and_configure(connection, &path) {
+                Ok(()) => Ok(()),
+                Err(ThumbsOpenError::Damaged(_)) => Self::rebuild(connection, &path),
+                Err(ThumbsOpenError::Unavailable(error)) => Err(error),
             }
         };
         Self {
@@ -169,26 +167,32 @@ impl ThumbnailCache {
         }
     }
 
-    fn configure(connection: &Connection) -> Result<(), CatalogError> {
-        check_thumbnails(connection, true)?;
+    fn attach_and_configure(connection: &Connection, path: &Path) -> Result<(), ThumbsOpenError> {
+        attach_thumbnails_classified(connection, path, false)?;
+        Self::configure(connection).or_else(|error| {
+            detach_thumbnails(connection).map_err(ThumbsOpenError::Unavailable)?;
+            Err(error)
+        })
+    }
+
+    fn configure(connection: &Connection) -> Result<(), ThumbsOpenError> {
+        check_thumbnails_classified(connection, true)?;
         let mode: String = connection
             .query_row("PRAGMA thumbs.journal_mode = WAL", [], |row| row.get(0))
-            .map_err(thumbnails_error)?;
+            .map_err(ThumbsOpenError::unavailable)?;
         if mode != "wal" {
-            return Err(thumbnails_error(format!("Unexpected journal mode {mode}")));
+            return Err(ThumbsOpenError::damaged(format!(
+                "Unexpected journal mode {mode}"
+            )));
         }
         connection
             .execute_batch("PRAGMA thumbs.synchronous = NORMAL")
-            .map_err(thumbnails_error)
+            .map_err(ThumbsOpenError::unavailable)
     }
 
     fn rebuild(connection: &Connection, path: &Path) -> Result<(), CatalogError> {
         remove_thumbnail_files(path).map_err(thumbnails_error)?;
-        attach_thumbnails(connection, path, false)?;
-        Self::configure(connection).or_else(|error| {
-            detach_thumbnails(connection)?;
-            Err(error)
-        })
+        Self::attach_and_configure(connection, path).map_err(ThumbsOpenError::into_catalog_error)
     }
 
     fn write_error(&mut self, error: rusqlite::Error) -> CatalogError {

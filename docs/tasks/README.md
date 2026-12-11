@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T521](T521-thumbnails-file-remade-only-when-damaged.md) | The thumbnails file is made again only when it is damaged | Open | Opus |
 | [T522](T522-catalog-disks-in-drive-letter-order.md) | The catalog's disks are listed in drive-letter order | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)

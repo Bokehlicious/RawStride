@@ -1,8 +1,9 @@
 use std::{fmt::Write as _, path::Path};
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Row, Rows, Transaction, TransactionBehavior,
-    config::DbConfig, fallible_streaming_iterator::FallibleStreamingIterator,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Rows, Transaction,
+    TransactionBehavior, config::DbConfig, fallible_streaming_iterator::FallibleStreamingIterator,
+    ffi::SQLITE_ERROR,
 };
 
 use crate::{
@@ -26,28 +27,63 @@ pub(crate) fn is_thumbnail_name(path: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(THUMBNAILS_NAME))
 }
 
+pub(crate) enum ThumbsOpenError {
+    Damaged(CatalogError),
+    Unavailable(CatalogError),
+}
+
+impl ThumbsOpenError {
+    pub(crate) fn damaged(error: impl ToString) -> Self {
+        Self::Damaged(thumbnails_error(error))
+    }
+
+    pub(crate) fn unavailable(error: impl ToString) -> Self {
+        Self::Unavailable(thumbnails_error(error))
+    }
+
+    pub(crate) fn into_catalog_error(self) -> CatalogError {
+        match self {
+            Self::Damaged(error) | Self::Unavailable(error) => error,
+        }
+    }
+}
+
 pub(crate) fn attach_thumbnails(
     connection: &Connection,
     path: &Path,
     read_only: bool,
 ) -> Result<(), CatalogError> {
-    let path = std::path::absolute(path).map_err(thumbnails_error)?;
+    attach_thumbnails_classified(connection, path, read_only)
+        .map_err(ThumbsOpenError::into_catalog_error)
+}
+
+pub(crate) fn attach_thumbnails_classified(
+    connection: &Connection,
+    path: &Path,
+    read_only: bool,
+) -> Result<(), ThumbsOpenError> {
+    let path = std::path::absolute(path).map_err(ThumbsOpenError::unavailable)?;
     let path = path
         .to_str()
-        .ok_or_else(|| thumbnails_error("Path is not UTF-8"))?;
+        .ok_or_else(|| ThumbsOpenError::unavailable("Path is not UTF-8"))?;
     let mut uri = String::from("file:");
     // Encode separators too, so Windows network and verbatim paths have no URI authority.
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             uri.push(char::from(byte));
         } else {
-            write!(uri, "%{byte:02X}").map_err(thumbnails_error)?;
+            write!(uri, "%{byte:02X}").map_err(ThumbsOpenError::unavailable)?;
         }
     }
     uri.push_str(if read_only { "?mode=ro" } else { "?mode=rwc" });
     connection
         .execute("ATTACH DATABASE ?1 AS thumbs", [uri])
-        .map_err(thumbnails_error)?;
+        .map_err(|error| match error.sqlite_error_code() {
+            Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) => {
+                ThumbsOpenError::damaged(error)
+            }
+            _ => ThumbsOpenError::unavailable(error),
+        })?;
     Ok(())
 }
 
@@ -58,9 +94,16 @@ pub(crate) fn detach_thumbnails(connection: &Connection) -> Result<(), CatalogEr
 }
 
 pub(crate) fn check_thumbnails(connection: &Connection, create: bool) -> Result<(), CatalogError> {
+    check_thumbnails_classified(connection, create).map_err(ThumbsOpenError::into_catalog_error)
+}
+
+pub(crate) fn check_thumbnails_classified(
+    connection: &Connection,
+    create: bool,
+) -> Result<(), ThumbsOpenError> {
     let version: i64 = connection
         .query_row("PRAGMA thumbs.user_version", [], |row| row.get(0))
-        .map_err(thumbnails_error)?;
+        .map_err(ThumbsOpenError::unavailable)?;
     if create && version == 0 {
         let empty: bool = connection
             .query_row(
@@ -68,7 +111,7 @@ pub(crate) fn check_thumbnails(connection: &Connection, create: bool) -> Result<
                 [],
                 |row| row.get(0),
             )
-            .map_err(thumbnails_error)?;
+            .map_err(ThumbsOpenError::unavailable)?;
         if empty {
             connection
                 .execute_batch(&format!(
@@ -85,13 +128,13 @@ pub(crate) fn check_thumbnails(connection: &Connection, create: bool) -> Result<
                 ))
                 .map_err(|error| {
                     let _ = connection.execute_batch("ROLLBACK");
-                    thumbnails_error(error)
+                    ThumbsOpenError::unavailable(error)
                 })?;
             return Ok(());
         }
     }
     if version != THUMBNAILS_VERSION {
-        return Err(thumbnails_error(format!(
+        return Err(ThumbsOpenError::damaged(format!(
             "Unexpected schema version {version}"
         )));
     }
@@ -102,13 +145,25 @@ pub(crate) fn check_thumbnails(connection: &Connection, create: bool) -> Result<
             |_| Ok(()),
         )
         .optional()
-        .map_err(thumbnails_error)?;
+        .map_err(ThumbsOpenError::unavailable)?;
     if table.is_none() {
-        return Err(thumbnails_error("The thumbnails table is missing"));
+        return Err(ThumbsOpenError::damaged("The thumbnails table is missing"));
     }
     connection
         .prepare("SELECT image_id, size, mtime, orientation, jpeg FROM thumbs.thumbnails LIMIT 0")
-        .map_err(thumbnails_error)?;
+        .map_err(|error| match &error {
+            rusqlite::Error::SqliteFailure(code, _)
+            | rusqlite::Error::SqlInputError { error: code, .. }
+                if code.extended_code == SQLITE_ERROR
+                    || matches!(
+                        code.code,
+                        ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt
+                    ) =>
+            {
+                ThumbsOpenError::damaged(error)
+            }
+            _ => ThumbsOpenError::unavailable(error),
+        })?;
     Ok(())
 }
 

@@ -1061,6 +1061,60 @@ fn writer_rebuilds_thumbnails_after_a_statement_hits_a_corrupt_page() {
 }
 
 #[test]
+fn writer_keeps_a_busy_thumbnail_file_and_allows_catalog_writes() {
+    let temp = TestDir::new("thumbs-busy");
+    let path = temp.catalog();
+    let image = image_record("picture.jpg");
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+    write_batch(&writer, vec![set_thumbnail(&image, Some(b"old"))]).unwrap();
+    writer.close().unwrap();
+
+    let holder = Connection::open(thumbnails_path(&path)).unwrap();
+    holder
+        .execute_batch(
+            "PRAGMA locking_mode = EXCLUSIVE;
+             CREATE TABLE holder_write (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+    let writer = Writer::start(&path).unwrap();
+    let other = image_record("other.jpg");
+    write_batch(&writer, vec![Change::Upsert(other.clone())]).unwrap();
+    let error = write_batch(&writer, vec![set_thumbnail(&image, Some(b"new"))]).unwrap_err();
+    assert!(
+        matches!(&error, CatalogError::Thumbnails(message)
+            if message.contains("busy") || message.contains("locked")),
+        "{error:?}"
+    );
+    writer.close().unwrap();
+    drop(holder);
+
+    let _writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &other), Some(other));
+    assert_eq!(read_thumbnail(&reader, &image), Some(b"old".to_vec()));
+}
+
+#[cfg(windows)]
+#[test]
+fn removing_thumbnail_files_keeps_the_wal_when_the_main_file_is_held() {
+    let temp = TestDir::new("thumbs-held-main");
+    let cache = thumbnails_path(&temp.catalog());
+    let holder = Connection::open(&cache).unwrap();
+    holder
+        .execute_batch("CREATE TABLE thumbnails (id INTEGER PRIMARY KEY);")
+        .unwrap();
+
+    // Keep the sidecar independently removable by holding the main file in rollback mode.
+    let wal = with_suffix(&cache, "-wal");
+    fs::write(&wal, b"cache WAL").unwrap();
+    assert!(crate::remove_thumbnail_files(&cache).is_err());
+    assert!(cache.is_file());
+    assert_eq!(fs::read(&wal).unwrap(), b"cache WAL");
+    drop(holder);
+}
+
+#[test]
 fn unavailable_thumbnail_file_does_not_block_catalog_writes() {
     let temp = TestDir::new("thumbs-unavailable");
     let path = temp.catalog();
