@@ -27354,6 +27354,16 @@ mod tests {
                             });
                         }
 
+                        fn wait_for_library_answer(&mut self) {
+                            let loupe = &mut self.window.loupe;
+                            loupe.library_catalog_rows = None;
+                            loupe.request_library_catalog();
+                            until(|| {
+                                loupe.poll_catalog_queries();
+                                loupe.library_catalog_rows.is_some()
+                            });
+                        }
+
                         fn assert_no_query(&self) {
                             assert!(self.window.loupe.catalog_query_running.is_none());
                             assert!(self.window.loupe.catalog_query_queue.is_empty());
@@ -30716,13 +30726,19 @@ mod tests {
                         };
                         search.open_from_folder("alder");
                         search.wait_for_reply();
+                        // The library reader can still be active after the search reply.
+                        search.wait_for_library_answer();
                         let catalog = &mut search.window.loupe.catalog;
                         let path = catalog.path().unwrap().to_owned();
                         assert!(catalog.turn_off().is_empty());
                         // Start a New Catalog is available when reopening a damaged catalog.
                         std::fs::write(&path, b"damaged catalog").unwrap();
                         catalog.turn_on();
-                        assert!(catalog.can_start_new());
+                        assert!(
+                            catalog.can_start_new(),
+                            "Catalog state: {:?}",
+                            catalog.state()
+                        );
                         assert!(catalog.start_new("2026-12-08").unwrap().is_file());
                         assert_eq!(catalog.state(), &CatalogState::Open);
                     }
