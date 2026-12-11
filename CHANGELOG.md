@@ -11,6 +11,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Added
 
+#### Catalog: setting up and reading
+
 - The first part of a catalog across folders, off by default: Settings ▸ Catalog turns it on and
   chooses the catalog folders, refuses a folder inside another, offers to replace the folders
   under a new one, and can set a damaged catalog file aside and start a new, empty catalog.
@@ -24,10 +26,20 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   moved to another folder (and moved back by Undo) and images deleted to the Recycle Bin.
 - When another program adds, changes or removes images in a folder you have open inside a catalog
   folder, the catalog follows at once, without Update Catalog.
+- The catalog counts a file whose content is not an image (for example a text file named `.jpg`)
+  among the images it could not read.
+- The catalog keeps a small thumbnail of each image and makes it again only when its file is
+  damaged. A catalog tab shows it at once, before the file's own thumbnail is ready, and the
+  Missing tab shows it under the word "Missing"; Settings ▸ Catalog shows how much space the
+  thumbnails take.
+
+#### Catalog tabs and search
+
 - Catalog ▸ Search the Catalog (Ctrl+Shift+K, also straight from the search box) opens a catalog
-  tab that searches every catalog folder as you type, with the search box, the star and label filter, "Filter…", the sort and F5.
-  A catalog tab lists at most the 10,000 newest hits by capture time, in the chosen sort order, and the status line
-  says how many were found in all when there are more.
+  tab that searches every catalog folder as you type, with the search box, the star and label
+  filter, "Filter…", the sort and F5. A catalog tab lists at most the 10,000 newest hits by
+  capture time, in the chosen sort order, and the status line says how many were found in all
+  when there are more.
 - In a catalog tab each image shows its folder under its name, the inspector shows the whole
   folder path, and Go to Folder in the right-click menu opens the image's folder.
 - A catalog tab works like a folder tab for ratings, labels, metadata, Move to Picked, the reject
@@ -36,59 +48,44 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - In a catalog tab, the "is one of" lists of Filter… count each value over the whole catalog, so
   spelling variants stand out; in every tab, a list of more than 30 values gets a box that
   narrows it.
-- In a catalog tab, an image whose file was deleted outside RawStride shows "Missing" in its cell
-  and in the preview when its thumbnail or preview cannot be read, and the catalog records it as
-  missing.
-- In a catalog tab, a rating, a metadata write or "Open in" that finds an image's file gone marks
-  the image Missing. An image already marked Missing is not written: the status line says so, and
-  in a batch the other images are written.
+
+#### The library's Catalog section
+
 - A Catalog section first in the library, when the catalog is on: All Photos by year and month,
   No Capture Date, Last Import, Missing and Could Not Be Read with their counts, and the catalog
   folders under each disk, also for a disk that is not connected. Its rows look and work like the
   folder tree's, with disk and folder icons; a click anywhere on a row opens the matching tab.
+- The Catalog section lists the disks in drive-letter order, as the Folders tree does, a disk
+  that is not connected by the letter it last had, and a removable disk with its own icon. It
+  sorts folders without regard to capitals, and Refresh shows a disk's new name or letter.
+- A click on a catalog folder in the Catalog section opens a catalog tab of the images in that
+  folder and in every folder below it, on a connected disk as well as on one not connected.
+- A month clicked again in the Catalog section lists that month again: its tab gets the month's
+  capture date condition back and keeps its other filter conditions.
+
+#### Missing images
+
+- In a catalog tab, an image whose file was deleted outside RawStride shows "Missing" in its cell
+  and in the preview when its thumbnail or preview cannot be read, and the catalog records it as
+  missing.
+- In a catalog tab, a rating, a metadata write, "Open in", a move or a delete that finds an
+  image's file gone marks the image Missing. An image already marked Missing is not written: the
+  status line says so, and in a batch the other images are written.
+- In a catalog tab, the inspector and the metadata window say when an image is marked Missing. An
+  image whose file is back loses the mark as soon as its thumbnail is shown, or after F5.
 - Catalog ▸ Remove from Catalog… (also in the right-click menu of the Missing tab) removes missing
   images from the catalog after a question naming the count: the marked ones, or every image the
   Missing tab shows. Nothing on the disk changes.
-- In a catalog tab, the inspector and the metadata window say when an image is marked Missing, and
-  a move or delete that finds an image's file gone marks the image Missing.
-- A month clicked again in the Catalog section lists that month again: its tab gets the month's
-  capture date condition back and keeps its other filter conditions.
-- The catalog counts a file whose content is not an image (for example a text file named `.jpg`)
-  among the images it could not read.
-- A click on a catalog folder in the Catalog section opens a catalog tab of the images in that
-  folder and in every folder below it, on a connected disk as well as on one not connected.
-- The catalog keeps a small thumbnail of each image. A catalog tab shows it at once, before the
-  file's own thumbnail is ready, and the Missing tab shows it under the word "Missing";
-  Settings ▸ Catalog shows how much space the thumbnails take.
 
 ### Changed
 
-- Turning on the catalog upgrades its database to schema 4 and preserves existing folders and images.
 - The import dialog remembers its Folder Template and File Name Template after RawStride is
   restarted, as it does "Copy new images only" and the metadata template.
-- The library's Catalog section lists the disks in drive-letter order, as the Folders tree does; a
-  disk that is not connected takes its place by the letter it last had.
 
 ### Fixed
 
 - Updated serde_json to 1.0.157, which fixes a crash on deeply nested JSON (RUSTSEC-2026-0650).
 - Closing a tab no longer holds the window for several seconds when the open tabs hold many images.
-- The library's Catalog section sorts folders without regard to capitals, shows a disk without a
-  name by its letter only once, opens one tab per folder after a disk's name changes, and shows a
-  removable disk with its own icon.
-- After Refresh, the library's Catalog section shows a disk's new name or letter without a second
-  refresh.
-- An image whose file is gone is marked Missing in the catalog even if you change tabs while
-  Delete checks it, and a file put back on its disk is no longer listed as Missing after F5.
-- The catalog's count of images not shown because their disk is not connected no longer includes
-  Missing images, which the Missing tab counts.
-- An imported image stays in Last Import when a check of its folder that runs during the import
-  cannot read it.
-- In a catalog tab, an image marked Missing whose file is back loses the mark as soon as its
-  thumbnail is shown, without F5. Settings ▸ Catalog shows the thumbnails' new size after an
-  import, a rotation or Remove from Catalog… without being opened again.
-- The catalog's thumbnails are made again only when their file is damaged, not when another
-  program has the file open as RawStride starts.
 
 ## [0.10.0] - 2026-12-05
 

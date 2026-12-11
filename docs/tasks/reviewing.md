@@ -212,6 +212,8 @@ Done and commits; the owner approved this commit in advance: do not ask.
 4. **The change log** (ADR 0031 RL-Q3): if the task changes what a user sees or gets (a
    feature, a fix, a file format, a requirement on the PC), one line for users, in English, under
    `## [Unreleased]` in `CHANGELOG.md` ("Keep a Changelog" groups Added, Changed, Fixed, Removed).
+   A long group is split into `####` areas, and a new line goes under its area. A change to a
+   feature not yet released goes into that feature's Added line, not under Changed or Fixed.
    Tests, tools, CI and documents get none. At a release the section is renamed (`docs/distribution.md`, "Making a
    release").
 5. **The next task is opened without asking**: the chain's next task is set Open in the
