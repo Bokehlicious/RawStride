@@ -575,6 +575,7 @@ Decided by the owner at the backlog sort after K6b's hand check (2026-12-11):
 | # | Question | Answer |
 |---|---|---|
 | K-Q106 | A Missing image whose file is back (**with K-Q76**) | When a catalog tab reads the file of an image marked Missing (its thumbnail is made), the file is not missing: the mark goes from every catalog tab and the catalog marks the image found again, as a write on it does today. It costs no extra read (owner, 2026-12-11; T520) |
+| K-Q107 | The order of the disks in the library's Catalog section | The disks are listed in drive-letter order, as in the Folders tree. A disk that is connected, or whose folder was not found, has the letter it is mounted on. A disk that is not connected has its last known letter. A disk that never had a letter comes last, ordered by its name. Two disks with the same letter are ordered by name, then by volume key. The reader's order of the roots (by volume key) and the folders under a disk are not changed (owner, 2026-12-11; T522) |
 
 **K6d: offline images, Locate Folder and This Volume Moved**
 
