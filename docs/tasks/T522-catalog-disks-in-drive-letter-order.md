@@ -12,20 +12,29 @@
      are returned, order the disk rows (`CatalogRowId::Disk`) and leave the rows before them
      (All Photos, Last Import, Missing, Unreadable) where they are.
   2. The sort key of a disk, in this order:
-     1. the letter of its `RootState::Connected(letter)` or `NotFound(letter)`;
+     1. the letter of its disk state when that is `RootState::Connected(letter)` (the disk state
+        is made with `root_state(&root.volume_key, "", drives, |_| true)`, so `NotFound` does not
+        occur at disk level; a folder that is not found does not move its disk);
      2. otherwise the root's `last_letter` (also for `NotConnected` and `Conflict`, as `disk_name`
-        already does for the letter it shows);
+        already does for the letter it shows). A connected disk's current letter wins over its
+        `last_letter`;
      3. a disk with no letter at all comes after every disk that has one.
-  3. Ties (the same letter, or both without a letter) are ordered by the disk row's name
-     (`text`'s name, compared without regard to case, as the folder rows are), then by volume key.
-     Keep the key in the disk's own data (do not parse it back out of the row text).
+  3. Ties (the same letter, or both without a letter) are ordered by the disk's name, the first
+     element `disk_name` returns for its first root (not the row's `text`, which carries the
+     "(on E:)" or "(not connected)" decoration), compared as
+     `(name.to_lowercase(), name)` as the folder rows are, then by volume key.
+     `CatalogRow` has no field for the key: collect `(volume_key → (letter, name))` in the loop
+     that makes the disk rows, and sort the disk rows by it, looking each row up through its
+     `CatalogRowId::Disk(volume_key)`. Do not parse the letter or name back out of the row text.
   4. Do not change `Reader::roots()`, `catalog_shell.rs` (the Settings list stays in volume-key
      order), the order of the folders under a disk, or `FolderTree`.
 - **Tests to add** (in `library_catalog.rs`'s tests, through `catalog_rows`):
   - Three disks whose volume keys sort in the opposite order to their letters come out in letter
     order.
   - A disk that is not connected is placed by its `last_letter`, between connected disks.
-  - A disk whose folder was not found is placed by its letter.
+  - A connected disk whose current letter differs from its stored `last_letter` is placed by the
+    current letter.
+  - A disk whose key is on two letters (`Conflict`) is placed by its `last_letter`.
   - A disk with no letter (not connected, `last_letter` `None`) comes last; two such disks are
     ordered by name, then by volume key.
   - Two disks with the same letter are ordered by name, then by volume key.
@@ -39,3 +48,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-11 | Open | Added (owner's decision K-Q107) |
+| 2026-12-11 | Open | Cold read (reviewer, against `library_catalog.rs`, `catalog_volumes.rs`, `library_text.rs`): doable with the named files; one file of code, no other file needs to change; other tests that call `catalog_rows` (`main.rs`) have one disk and are unaffected, and `rows_follow_catalog_order…` (local on E before remote last Z) still holds. Fixed in the text: (1) the tie-break said "`text`'s name" while forbidding the row text: now `disk_name`'s name; (2) the disk state is made with `|_| true`, so `NotFound` never occurs at disk level: the rule and the test for it are replaced by a connected disk's letter beating `last_letter` and a `Conflict` test; (3) where the key is kept is now named. No new text for the user, so no glossary or text-module change |
