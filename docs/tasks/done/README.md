@@ -525,3 +525,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T516](T516-catalog-thumbnails-file.md) | Catalog: the thumbnails file, `thumbnails.sqlite` (ADR 0030 K6b) |
 | [T517](T517-catalog-thumbnails-when-indexed.md) | Catalog: a catalog thumbnail made when an image is indexed (ADR 0030 K6b) |
 | [T518](T518-catalog-thumbnails-background-fill.md) | Catalog: the catalog's thumbnails filled in the background (ADR 0030 K6b) |
+| [T519](T519-catalog-thumbnails-shown.md) | Catalog: the catalog's thumbnails shown, and their size on the page Catalog (ADR 0030 K6b) |

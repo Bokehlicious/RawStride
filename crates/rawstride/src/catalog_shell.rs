@@ -8,9 +8,11 @@ use std::thread::{self, JoinHandle};
 
 use rawstride_catalog::{
     CatalogError, CatalogIdentity, Change, Reader, RootCounts, RootRow, WriteReport, Writer,
-    set_aside,
+    set_aside, thumbnails_path,
 };
+use rawstride_colour::Profile;
 
+use crate::catalog_thumbs::CatalogThumbnails;
 use crate::catalog_volumes::{CatalogPlace, Nesting, RootState, lies_under, nesting, root_state};
 use crate::library::Drive;
 
@@ -221,6 +223,7 @@ pub struct CatalogWritePoll {
 pub struct CatalogShell {
     path: Option<PathBuf>,
     opening: Option<PendingOpen>,
+    thumbnails: Option<CatalogThumbnails>,
     reader: Option<Reader>,
     writer: Option<Writer>,
     recovery: Option<CatalogIdentity>,
@@ -235,6 +238,7 @@ impl CatalogShell {
         Self {
             path,
             opening: None,
+            thumbnails: None,
             reader: None,
             writer: None,
             recovery: None,
@@ -335,6 +339,9 @@ impl CatalogShell {
     }
 
     pub fn turn_off(&mut self) -> Vec<CatalogError> {
+        // Join the display reader before releasing the writer lock. The next open or recovery
+        // must be able to work with the catalog files without a batch from this session.
+        drop(self.thumbnails.take());
         if let Some(opening) = self.opening.take() {
             let _ = opening.thread.join();
             self.finish_opening(opening.reply.recv().ok());
@@ -376,6 +383,7 @@ impl CatalogShell {
         if !self.can_start_new() {
             return Err(CatalogError::Closed);
         }
+        drop(self.thumbnails.take());
         let path = self.path.as_deref().ok_or(CatalogError::Closed)?;
         let identity = self.recovery.as_ref().ok_or(CatalogError::Closed)?;
         let backup = set_aside(path, date, identity)?;
@@ -392,13 +400,25 @@ impl CatalogShell {
         self.path.as_deref()
     }
 
+    pub fn start_thumbnail_reader(&mut self, profile: Profile, generation: u64) {
+        if self.state == CatalogState::Open
+            && self.thumbnails.is_none()
+            && let Some(path) = self.path.clone()
+        {
+            self.thumbnails = CatalogThumbnails::start(path, profile, generation).ok();
+        }
+    }
+
+    pub fn thumbnail_reader(&self) -> Option<&CatalogThumbnails> {
+        self.thumbnails.as_ref()
+    }
+
     pub fn file_size(&self) -> Option<u64> {
-        let path = self.path()?;
-        let main = fs::metadata(path).ok()?.len();
-        let mut wal = path.as_os_str().to_os_string();
-        wal.push("-wal");
-        let wal = fs::metadata(wal).map_or(0, |metadata| metadata.len());
-        Some(main.saturating_add(wal))
+        sqlite_file_size(self.path()?)
+    }
+
+    pub fn thumbnails_size(&self) -> Option<u64> {
+        sqlite_file_size(&thumbnails_path(self.path()?))
     }
 
     pub fn roots(&self) -> Result<Vec<RootRow>, CatalogError> {
@@ -495,6 +515,7 @@ impl CatalogShell {
                 }
             });
         if disconnected {
+            drop(self.thumbnails.take());
             drop(self.reader.take());
             drop(self.writer.take());
             for pending in self.pending.drain(..) {
@@ -544,6 +565,14 @@ impl CatalogShell {
     }
 }
 
+fn sqlite_file_size(path: &Path) -> Option<u64> {
+    let main = fs::metadata(path).ok()?.len();
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let wal = fs::metadata(wal).map_or(0, |metadata| metadata.len());
+    Some(main.saturating_add(wal))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -562,6 +591,42 @@ mod tests {
     const RECOVERY_DATE: &str = "2026-12-06";
     const DAMAGED_BYTES: &[u8] = b"\x00\x9b\x0f\xd3\x42";
     const VOLUME: &str = "photos-volume";
+
+    #[test]
+    fn thumbnails_size_counts_the_file_and_its_wal() {
+        let dir = TempDir::new();
+        let path = dir.catalog_path();
+        let shell = CatalogShell::new(Some(path.clone()));
+        assert_eq!(shell.thumbnails_size(), None);
+        fs::write(thumbnails_path(&path), [0; 31]).unwrap();
+        assert_eq!(shell.thumbnails_size(), Some(31));
+        fs::write(dir.0.join("thumbnails.sqlite-wal"), [0; 13]).unwrap();
+        assert_eq!(shell.thumbnails_size(), Some(44));
+    }
+
+    #[test]
+    fn turning_off_the_shell_stops_the_thumbnail_reader() {
+        let dir = TempDir::new();
+        let path = dir.catalog_path();
+        let mut shell = CatalogShell::new(Some(path.clone()));
+        shell.turn_on();
+        shell.start_thumbnail_reader(Profile::srgb(), 1);
+        let reader = shell.thumbnail_reader().unwrap();
+        reader.request(
+            1,
+            vec![crate::CatalogThumbnailRequest {
+                index: 0,
+                volume_key: VOLUME.into(),
+                folder: "photos".into(),
+                file_name: "picture.jpg".into(),
+            }],
+            &egui::Context::default(),
+        );
+
+        assert!(shell.turn_off().is_empty());
+        assert!(shell.thumbnail_reader().is_none());
+        fs::rename(&path, dir.0.join("renamed.sqlite")).unwrap();
+    }
 
     #[test]
     fn a_disconnected_catalog_write_reports_one_failure_and_invalidates_the_index() {

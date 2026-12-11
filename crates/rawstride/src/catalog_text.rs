@@ -271,6 +271,16 @@ pub fn catalog_file_text(path: &Path, size: Option<u64>) -> String {
     }
 }
 
+pub fn catalog_thumbnails_text(size: Option<u64>) -> String {
+    match size {
+        Some(bytes) => {
+            let mb = bytes as f64 / 1_048_576.0;
+            format!("Thumbnails: {mb:.1} MB")
+        }
+        None => "Thumbnails: none yet".into(),
+    }
+}
+
 pub fn catalog_place_refusal_text(folder: &Path, refusal: &PlaceRefusal) -> String {
     let folder = folder.display();
     match refusal {
@@ -518,6 +528,15 @@ pub fn catalog_search_failed_text(error: &CatalogError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_thumbnails_size_or_none_yet() {
+        assert_eq!(
+            catalog_thumbnails_text(Some(1_572_864)),
+            "Thumbnails: 1.5 MB"
+        );
+        assert_eq!(catalog_thumbnails_text(None), "Thumbnails: none yet");
+    }
 
     #[test]
     fn catalog_tab_titles_include_the_kind_and_optional_search() {

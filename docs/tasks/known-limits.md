@@ -686,6 +686,11 @@ developers" at the end of this file. Sorted by what the user does.
   inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
   folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
   check.)
+- **A Missing image whose file is back.** *You notice:* in a catalog tab, an image still marked
+  Missing whose file has come back shows the word "Missing" without a picture until F5. *Details:*
+  `cell_picture` draws the stored thumbnail under the mark, but none is asked for a cell whose
+  file thumbnail is `Ready`. As before T519. (T519's review, 2026-12-11.) A task only if seen in
+  use.
 
 ### Settings ▸ Catalog
 
@@ -714,6 +719,10 @@ developers" at the end of this file. Sorted by what the user does.
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
+- **The thumbnails' size stops following.** *You notice:* the line "Thumbnails: … MB" follows the
+  catalog's thumbnail fill while the page is open; a change after the fill has ended shows only
+  when Settings is opened again. *Details:* it is computed again only when the fill's progress
+  changes. (T519's review, 2026-12-11.) A task only if seen in use.
 
 ### Starting RawStride and upgrading the catalog
 
@@ -924,3 +933,12 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The fill's total is counted on the UI thread* (T518's review): `queue_fills` opens a `Reader`
   and runs `count_needing_thumbnails` in `CatalogIndex::poll`, once per root after its change
   check. A task only if a frame is seen to stall when a change check ends on a large catalog.
+- *The shell's own `Reader` keeps the thumbnails file attached* (T519's review, 2026-12-11):
+  `CatalogShell`'s `reader` holds `thumbnails.sqlite` attached while the catalog is open, so the
+  writer's remaking of a damaged thumbnails file during a session is refused by Windows and
+  happens at the next open. T519's display reader holds no handle while idle. Older than T519. A
+  task only if a damaged thumbnails file is seen kept for a whole session.
+- *The reader's stop on turn-off has a test without a batch in flight* (T519's review):
+  `turning_off_the_shell_stops_the_thumbnail_reader` asks for an image the catalog lacks, so it
+  shows the stop and the released file, not the join waiting for a batch being read. A task only
+  if a turn-off is seen to hang.

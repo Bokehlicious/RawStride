@@ -57,6 +57,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   among the images it could not read.
 - A click on a catalog folder in the Catalog section opens a catalog tab of the images in that
   folder and in every folder below it, on a connected disk as well as on one not connected.
+- The catalog keeps a small thumbnail of each image. A catalog tab shows it at once, before the
+  file's own thumbnail is ready, and the Missing tab shows it under the word "Missing";
+  Settings ▸ Catalog shows how much space the thumbnails take.
 
 ### Changed
 

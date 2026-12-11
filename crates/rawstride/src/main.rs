@@ -70,15 +70,15 @@ use rawstride::{
 };
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
-    CatalogState, CatalogText, IndexNotice, IndexProgress, IndexRoot, OwnWrite, RootState,
-    WorkerReads, catalog_conflict_text, catalog_disk_text, catalog_error_text, catalog_file_text,
-    catalog_folder_text, catalog_inside_text, catalog_opening_text, catalog_place,
-    catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
-    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_write_error_text,
-    folder_on_letter, is_listed, lies_under, local_date_text, local_offset_seconds,
-    missing_cell_text, missing_change, missing_image_text, missing_refused_text,
-    missing_skipped_text, plan_own_writes, remove_missing_question_text, removed_from_catalog_text,
-    root_state, volume_matches,
+    CatalogState, CatalogText, CatalogThumbnailRequest, IndexNotice, IndexProgress, IndexRoot,
+    OwnWrite, RootState, WorkerReads, catalog_conflict_text, catalog_disk_text, catalog_error_text,
+    catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_opening_text,
+    catalog_place, catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
+    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_thumbnails_text,
+    catalog_write_error_text, folder_on_letter, is_listed, lies_under, local_date_text,
+    local_offset_seconds, missing_cell_text, missing_change, missing_image_text,
+    missing_refused_text, missing_skipped_text, plan_own_writes, remove_missing_question_text,
+    removed_from_catalog_text, root_state, volume_matches,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -218,7 +218,7 @@ use rawstride_metadata::{
     Rating, WriteSetup, supports_rating,
 };
 use rawstride_render::{Textures, view_px};
-use rawstride_thumbcache::{ThumbError, ThumbWorker, ThumbnailRequest};
+use rawstride_thumbcache::{Rgb8, ThumbError, ThumbWorker, ThumbnailRequest};
 use rawstride_viewcore::native::NativeBackend;
 use rawstride_viewcore::{
     Channel, ClippingState, Config, ExposureMode, FocusMap, FocusState, Frame, ImageStatistics,
@@ -2211,6 +2211,8 @@ struct Loupe {
     settings_catalog_drives: Vec<Drive>,
     settings_catalog_root_states: Vec<RootState>,
     settings_catalog_file_text: Option<String>,
+    settings_catalog_thumbnails_text: Option<String>,
+    settings_catalog_fill_progress: Option<IndexProgress>,
     settings_catalog_roots_error: Option<String>,
     settings_catalog_recovery: Option<String>,
     /// The key slot whose Change waits for a key (T281); at most one. The key is taken at the top
@@ -2273,6 +2275,7 @@ struct Loupe {
     tasks: Tasks,
     thumb_worker: ThumbWorker,
     thumb_grid: ThumbGrid,
+    stored_thumbnails_asked: HashSet<usize>,
     thumbs_waiting: bool,
     /// The active tab's files (in the tab's own form) the current `thumb_grid` was made for, so
     /// a change of those files carries the made thumbnails to their new places (ADR 0026 §3.5,
@@ -2285,6 +2288,7 @@ struct Loupe {
     added_files: AddedFiles,
     thumb_generation: u64,
     thumb_textures: HashMap<usize, egui::TextureHandle>,
+    stored_textures: HashMap<usize, egui::TextureHandle>,
     thumb_size: u32,
     /// The column count of the last drawn grid, so key navigation uses the same layout as the
     /// drawing (the scroll bar makes the drawing area narrower than the image area).
@@ -2800,6 +2804,21 @@ impl Loupe {
             .catalog
             .path()
             .map(|path| catalog_file_text(path, self.catalog.file_size()));
+        self.settings_catalog_fill_progress = self.catalog_fill_progress();
+        self.refresh_catalog_thumbnails_text();
+    }
+
+    fn catalog_fill_progress(&self) -> Option<IndexProgress> {
+        self.catalog_index
+            .progress()
+            .filter(|progress| progress.thumbnails)
+    }
+
+    fn refresh_catalog_thumbnails_text(&mut self) {
+        self.settings_catalog_thumbnails_text = self
+            .catalog
+            .path()
+            .map(|_| catalog_thumbnails_text(self.catalog.thumbnails_size()));
     }
 
     /// Clears the transient page state when the Settings window closes (Save or Cancel).
@@ -2811,6 +2830,8 @@ impl Loupe {
         self.settings_catalog_drives.clear();
         self.settings_catalog_root_states.clear();
         self.settings_catalog_file_text = None;
+        self.settings_catalog_thumbnails_text = None;
+        self.settings_catalog_fill_progress = None;
         self.settings_catalog_roots_error = None;
         self.settings_catalog_recovery = None;
         self.key_wait = None;
@@ -3600,6 +3621,9 @@ impl Loupe {
             ui.add_space(PANEL_ROW_SPACING);
             ui.label(text);
         }
+        if let Some(text) = &self.settings_catalog_thumbnails_text {
+            ui.label(text);
+        }
         (add, start, remove)
     }
 
@@ -3663,6 +3687,7 @@ impl Loupe {
             let date = local_date_text(seconds, local_offset_seconds(seconds));
             self.catalog_places = None;
             self.catalog_value_lists.clear();
+            self.clear_stored_thumbnails();
             let result = self.catalog.start_new(&date);
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog_opened();
@@ -3740,6 +3765,7 @@ impl Loupe {
             self.catalog_value_lists.clear();
             self.clear_catalog_import_number();
             self.catalog_index.stop();
+            self.clear_stored_thumbnails();
             for error in self.catalog.turn_off() {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
@@ -4159,6 +4185,16 @@ impl Loupe {
                 self.refresh_catalog_page();
             }
         }
+        if self.catalog.thumbnail_reader().is_none() {
+            self.clear_stored_thumbnails();
+        }
+        if self.settings_catalog.is_some() {
+            let progress = self.catalog_fill_progress();
+            if self.settings_catalog_fill_progress != progress {
+                self.settings_catalog_fill_progress = progress;
+                self.refresh_catalog_thumbnails_text();
+            }
+        }
     }
 
     fn ask_to_remove_missing(&mut self) {
@@ -4336,6 +4372,8 @@ impl Loupe {
     }
 
     fn catalog_opened(&mut self) {
+        self.catalog
+            .start_thumbnail_reader(self.monitor_profile.profile.clone(), self.thumb_generation);
         self.clear_catalog_unavailable_message();
         self.library_catalog_rows = None;
         self.request_library_catalog();
@@ -4346,6 +4384,11 @@ impl Loupe {
                 &mut self.catalog_query_dirty,
             );
         }
+    }
+
+    fn clear_stored_thumbnails(&mut self) {
+        self.stored_thumbnails_asked.clear();
+        self.stored_textures.clear();
     }
 
     fn request_library_catalog(&mut self) {
@@ -5415,11 +5458,13 @@ impl Loupe {
         self.thumb_generation = self.thumb_generation.wrapping_add(1);
         self.thumb_worker
             .set_generation_keeping_cache(self.thumb_generation);
+        self.set_stored_thumbnail_generation();
         let (grid, moves) =
             self.thumb_grid
                 .carried(self.thumb_generation, &self.thumb_files, &files);
         self.thumb_grid = grid;
         self.thumb_textures = carried_map(std::mem::take(&mut self.thumb_textures), &moves);
+        self.stored_textures = carried_map(std::mem::take(&mut self.stored_textures), &moves);
         for gone in files_gone(&self.thumb_files, &files) {
             self.thumb_worker.forget_path(&gone);
         }
@@ -7128,6 +7173,8 @@ impl Loupe {
         self.sort_tabs(false);
         self.thumb_generation = self.thumb_generation.wrapping_add(1);
         self.thumb_worker.set_generation(self.thumb_generation);
+        self.set_stored_thumbnail_generation();
+        self.stored_textures.clear();
         // Every cell is asked for again, so the added files' stamps are taken anew (T254).
         self.added_files.forget_requests();
         let Some(tab) = self.tabs.active().cloned() else {
@@ -7451,6 +7498,58 @@ impl Loupe {
         }
     }
 
+    fn set_stored_thumbnail_generation(&mut self) {
+        self.stored_thumbnails_asked.clear();
+        if let Some(reader) = self.catalog.thumbnail_reader() {
+            reader.set_generation(self.thumb_generation);
+        }
+    }
+
+    fn request_stored_thumbnails(&mut self, indexes: &[usize], ctx: &egui::Context) {
+        let Some(reader) = self.catalog.thumbnail_reader() else {
+            return;
+        };
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let Some(catalog) = &tab.catalog else { return };
+        let requests = indexes
+            .iter()
+            .filter_map(|&index| {
+                if self.stored_thumbnails_asked.contains(&index)
+                    || self.stored_textures.contains_key(&index)
+                    || self.thumb_grid.state(index) == CellState::Ready
+                {
+                    return None;
+                }
+                let known = catalog.known.get(tab.files.get(index)?)?;
+                self.stored_thumbnails_asked
+                    .insert(index)
+                    .then(|| CatalogThumbnailRequest {
+                        index,
+                        volume_key: known.volume_key.clone(),
+                        folder: known.folder.clone(),
+                        file_name: known.file_name.clone(),
+                    })
+            })
+            .collect();
+        reader.request(self.thumb_generation, requests, ctx);
+    }
+
+    fn poll_stored_thumbnails(&mut self, ctx: &egui::Context, keep: &[usize]) {
+        let Some(reader) = self.catalog.thumbnail_reader() else {
+            return;
+        };
+        update_stored_textures(
+            &mut self.stored_textures,
+            &mut self.stored_thumbnails_asked,
+            &self.thumb_grid,
+            keep,
+            std::iter::from_fn(|| reader.try_recv()),
+            ctx,
+        );
+    }
+
     fn draw_grid(
         &mut self,
         ui: &mut egui::Ui,
@@ -7570,6 +7669,7 @@ impl Loupe {
                     1,
                 );
                 let visible_files = tab.visible.get(positions.clone()).unwrap_or(&[]);
+                self.request_stored_thumbnails(visible_files, &ctx);
                 self.thumb_worker
                     .set_visible(index_span(visible_files.iter().copied()));
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
@@ -7604,6 +7704,7 @@ impl Loupe {
                 for index in self.thumb_grid.forget_not_in(keep_files) {
                     self.thumb_textures.remove(&index);
                 }
+                self.poll_stored_thumbnails(&ctx, keep_files);
 
                 let origin = ui.min_rect().min;
                 let painter = ui.painter().clone();
@@ -7670,6 +7771,7 @@ impl Loupe {
                             .is_some_and(|search| search.missing.contains(path)),
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
+                        self.stored_textures.get(&index),
                         &image,
                         marked_width,
                     );
@@ -10759,6 +10861,7 @@ impl Loupe {
                 .unwrap_or_default();
             let cell_of = |index: usize| cells.iter().find(|(file, ..)| *file == index);
             if thumbnail_gate(&self.last_frame_status) == ThumbGate::Run {
+                self.request_stored_thumbnails(keep_files, &ctx);
                 self.thumb_worker
                     .set_visible(index_span(keep_files.iter().copied()));
                 // The contact sheet's cell size, so the same cached thumbnails are used.
@@ -10792,6 +10895,7 @@ impl Loupe {
                 }
             }
 
+            self.poll_stored_thumbnails(&ctx, keep_files);
             let painter = ui.painter_at(rect);
             let lab = style_lab_current();
             let image = image_area_from(lab.as_ref());
@@ -10838,6 +10942,7 @@ impl Loupe {
                     *missing,
                     self.thumb_grid.state(index),
                     self.thumb_textures.get(&index),
+                    self.stored_textures.get(&index),
                     &image,
                     marked_width,
                 );
@@ -18084,15 +18189,17 @@ fn label_pill(row: egui::Rect) -> egui::Rect {
     row.shrink2(egui::vec2(LABEL_PILL_INSET_X, LABEL_PILL_INSET_Y))
 }
 
-/// The text of a cell without a thumbnail, in the middle of its image area.
-fn cell_text(painter: &egui::Painter, image_rect: egui::Rect, text: String) {
-    painter.text(
-        image_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(12.0),
-        image_area::TEXT,
-    );
+/// The text in the middle of the image area, on a dark band over a thumbnail.
+fn cell_text(painter: &egui::Painter, image_rect: egui::Rect, text: String, on_image: bool) {
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), image_area::TEXT);
+    let centre = image_rect.center();
+    let size = galley.size();
+    if on_image {
+        let height = (size.y + SIDE_TEXT_MARGIN).min(image_rect.height());
+        let band = egui::Rect::from_center_size(centre, egui::vec2(image_rect.width(), height));
+        painter.rect_filled(band, 0.0, image_area::BACKGROUND);
+    }
+    painter.galley(centre - size / 2.0, galley, image_area::TEXT);
 }
 
 /// The parts of one thumbnail cell: the whole cell, the image area and the label bar.
@@ -18275,6 +18382,57 @@ fn paint_edit_marks(
     Some(rect)
 }
 
+fn update_stored_textures(
+    textures: &mut HashMap<usize, egui::TextureHandle>,
+    asked: &mut HashSet<usize>,
+    grid: &ThumbGrid,
+    keep: &[usize],
+    answers: impl IntoIterator<Item = (u64, usize, Rgb8)>,
+    ctx: &egui::Context,
+) {
+    asked.retain(|index| keep.contains(index));
+    textures.retain(|index, _| keep.contains(index));
+    for (generation, index, image) in answers {
+        if !keep.contains(&index) {
+            continue;
+        }
+        let Some(image) = stored_thumbnail_image(grid, index, &image) else {
+            asked.remove(&index);
+            continue;
+        };
+        let texture = ctx.load_texture(
+            format!("catalog-thumbnail-{generation}-{index}"),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
+        textures.insert(index, texture);
+    }
+}
+
+fn stored_thumbnail_image(
+    grid: &ThumbGrid,
+    index: usize,
+    image: &Rgb8,
+) -> Option<egui::ColorImage> {
+    if grid.state(index) == CellState::Ready {
+        return None;
+    }
+    color_image(image)
+}
+
+fn cell_picture<T>(
+    state: &CellState,
+    missing: bool,
+    file: Option<T>,
+    stored: Option<T>,
+) -> (Option<T>, bool) {
+    if !missing && *state == CellState::Ready {
+        (file, false)
+    } else {
+        (stored, missing)
+    }
+}
+
 /// One thumbnail cell of the contact sheet or the filmstrip (ADR 0011, ADR 0013, ADR 0014 §5.1):
 /// the faint fill of a marked cell, the square behind the thumbnail (lighter in the cell under the
 /// pointer), the thumbnail fitted into the image area (aspect kept), or the error of a failed one,
@@ -18296,6 +18454,7 @@ fn paint_cell(
     missing: bool,
     state: CellState,
     texture: Option<&egui::TextureHandle>,
+    stored: Option<&egui::TextureHandle>,
     colours: &image_area::ImageAreaColours,
     marked_width: f32,
 ) -> Option<egui::Rect> {
@@ -18313,31 +18472,37 @@ fn paint_cell(
         colours.cell
     };
     painter.rect_filled(image_rect, 0.0, square);
-    match (missing, state) {
-        (true, _) => cell_text(painter, image_rect, missing_cell_text().to_owned()),
-        (false, CellState::Ready) => {
-            if let Some(texture) = texture {
-                let size = texture.size_vec2();
-                let scale = (image_rect.width() / size.x.max(1.0))
-                    .min(image_rect.height() / size.y.max(1.0));
-                let fitted = size * scale;
-                let fitted_rect = egui::Rect::from_center_size(image_rect.center(), fitted);
-                painter.image(
-                    texture.id(),
-                    fitted_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
+    let (picture, missing_mark) = cell_picture(&state, missing, texture, stored);
+    if let Some(texture) = picture {
+        let size = texture.size_vec2();
+        let scale =
+            (image_rect.width() / size.x.max(1.0)).min(image_rect.height() / size.y.max(1.0));
+        let fitted = size * scale;
+        let fitted_rect = egui::Rect::from_center_size(image_rect.center(), fitted);
+        painter.image(
+            texture.id(),
+            fitted_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+    if missing_mark {
+        cell_text(
+            painter,
+            image_rect,
+            missing_cell_text().to_owned(),
+            picture.is_some(),
+        );
+    } else if picture.is_none() {
+        match state {
+            CellState::NoPreview => {
+                cell_text(painter, image_rect, no_preview_text().to_owned(), false)
             }
+            CellState::Failed(error) => {
+                cell_text(painter, image_rect, failed_cell_text(&error), false)
+            }
+            CellState::Missing | CellState::Requested | CellState::Ready => {}
         }
-        // A file without a preview has its own state (T116); a failed one shows its error.
-        (false, CellState::NoPreview) => {
-            cell_text(painter, image_rect, no_preview_text().to_string())
-        }
-        (false, CellState::Failed(error)) => {
-            cell_text(painter, image_rect, failed_cell_text(&error))
-        }
-        (false, CellState::Missing | CellState::Requested) => {}
     }
     if rating.is_some_and(|rating| rating.stars == Some(-1)) {
         painter.rect_filled(
@@ -20834,6 +20999,8 @@ fn prepare_loupe(
             settings_catalog_drives: Vec::new(),
             settings_catalog_root_states: Vec::new(),
             settings_catalog_file_text: None,
+            settings_catalog_thumbnails_text: None,
+            settings_catalog_fill_progress: None,
             settings_catalog_roots_error: None,
             settings_catalog_recovery: None,
             key_wait: None,
@@ -20871,11 +21038,13 @@ fn prepare_loupe(
             import_hidden: false,
             thumb_worker,
             thumb_grid: ThumbGrid::new(0, 0),
+            stored_thumbnails_asked: HashSet::new(),
             thumbs_waiting: false,
             thumb_files: Vec::new(),
             added_files: AddedFiles::default(),
             thumb_generation: 0,
             thumb_textures: HashMap::new(),
+            stored_textures: HashMap::new(),
             thumb_size: DEFAULT_THUMBNAIL_SIZE,
             grid_columns: 1,
             wheel_notches: 0.0,
@@ -21015,6 +21184,170 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    mod catalog_thumbnail_cells {
+        use super::super::{
+            CellState, ThumbGrid, cell_picture, stored_thumbnail_image, update_stored_textures,
+        };
+        use rawstride_thumbcache::{Rgb8, ThumbnailEvent};
+        use std::collections::{HashMap, HashSet};
+
+        #[test]
+        fn offscreen_stored_textures_and_answers_can_be_requested_again() {
+            let ctx = egui::Context::default();
+            let grid = ThumbGrid::new(1, 3);
+            let mut textures = HashMap::new();
+            let mut asked = HashSet::from([0, 1, 2]);
+            let image = Rgb8 {
+                width: 1,
+                height: 1,
+                data: vec![1, 2, 3],
+            };
+            update_stored_textures(
+                &mut textures,
+                &mut asked,
+                &grid,
+                &[0, 1, 2],
+                [(1, 0, image.clone()), (1, 1, image.clone())],
+                &ctx,
+            );
+            assert!(textures.contains_key(&0));
+
+            update_stored_textures(
+                &mut textures,
+                &mut asked,
+                &grid,
+                &[1],
+                [(1, 2, image.clone())],
+                &ctx,
+            );
+            assert_eq!(asked, HashSet::from([1]));
+            assert_eq!(textures.keys().copied().collect::<Vec<_>>(), [1]);
+
+            assert!(asked.insert(0));
+            assert!(asked.insert(2));
+            update_stored_textures(
+                &mut textures,
+                &mut asked,
+                &grid,
+                &[0, 1, 2],
+                [(1, 0, image.clone()), (1, 2, image)],
+                &ctx,
+            );
+            assert!(textures.contains_key(&0));
+            assert!(textures.contains_key(&2));
+            assert_eq!(asked, HashSet::from([0, 1, 2]));
+        }
+
+        #[test]
+        fn a_dropped_answer_and_an_offscreen_request_without_an_answer_can_be_retried() {
+            let ctx = egui::Context::default();
+            let mut grid = ThumbGrid::new(1, 2);
+            let mut textures = HashMap::new();
+            let mut asked = HashSet::from([0, 1]);
+            let image = Rgb8 {
+                width: 1,
+                height: 1,
+                data: vec![1, 2, 3],
+            };
+            assert!(grid.apply(&ThumbnailEvent {
+                generation: 1,
+                index: 0,
+                path: "picture.jpg".into(),
+                orientation: None,
+                result: Ok(image.clone()),
+            }));
+            update_stored_textures(
+                &mut textures,
+                &mut asked,
+                &grid,
+                &[0, 1],
+                [(1, 0, image.clone())],
+                &ctx,
+            );
+            assert!(textures.is_empty());
+            assert_eq!(asked, HashSet::from([1]));
+
+            update_stored_textures(&mut textures, &mut asked, &grid, &[0], [], &ctx);
+            assert!(asked.is_empty());
+
+            assert!(grid.forget(0));
+            assert!(asked.insert(0));
+            assert!(asked.insert(1));
+            update_stored_textures(
+                &mut textures,
+                &mut asked,
+                &grid,
+                &[0, 1],
+                [(1, 0, image.clone()), (1, 1, image)],
+                &ctx,
+            );
+            assert!(textures.contains_key(&0));
+            assert!(textures.contains_key(&1));
+        }
+
+        #[test]
+        fn a_ready_cell_draws_the_files_thumbnail() {
+            assert_eq!(
+                cell_picture(&CellState::Ready, false, Some("file"), Some("stored")),
+                (Some("file"), false)
+            );
+            assert_eq!(
+                cell_picture(&CellState::Ready, false, None, Some("stored")),
+                (None, false)
+            );
+        }
+
+        #[test]
+        fn a_cell_without_a_ready_file_thumbnail_draws_the_stored_one_if_present() {
+            for state in [
+                CellState::Missing,
+                CellState::Requested,
+                CellState::NoPreview,
+                CellState::Failed("unreadable".into()),
+            ] {
+                assert_eq!(
+                    cell_picture(&state, false, None, Some("stored")),
+                    (Some("stored"), false)
+                );
+                assert_eq!(
+                    cell_picture::<&str>(&state, false, None, None),
+                    (None, false)
+                );
+            }
+        }
+
+        #[test]
+        fn a_missing_image_draws_the_mark_with_or_without_the_stored_thumbnail() {
+            assert_eq!(
+                cell_picture(&CellState::Ready, true, Some("file"), Some("stored")),
+                (Some("stored"), true)
+            );
+            assert_eq!(
+                cell_picture(&CellState::Missing, true, Some("file"), None),
+                (None, true)
+            );
+        }
+
+        #[test]
+        fn a_stored_answer_is_dropped_after_the_file_thumbnail_is_ready() {
+            let mut grid = ThumbGrid::new(1, 1);
+            let image = Rgb8 {
+                width: 1,
+                height: 1,
+                data: vec![1, 2, 3],
+            };
+            assert!(stored_thumbnail_image(&grid, 0, &image).is_some());
+            assert!(grid.apply(&ThumbnailEvent {
+                generation: 1,
+                index: 0,
+                path: "picture.jpg".into(),
+                orientation: None,
+                result: Ok(image.clone()),
+            }));
+            assert!(stored_thumbnail_image(&grid, 0, &image).is_none());
+        }
+    }
+
     mod own_write_answers {
         use super::super::{
             DeleteAnswer, MoveAnswer, OwnWrite, WriteAnswer, own_deletes, own_metadata_writes,
@@ -25581,6 +25914,71 @@ mod tests {
                     output.textures_delta.clear();
                     output.shapes
                 }
+            }
+
+            #[test]
+            fn the_catalog_page_only_shows_thumbnail_size_with_a_catalog_path() {
+                let mut window = Window::new("catalog-thumbnail-page");
+                window.loupe.refresh_catalog_page();
+                assert!(window.loupe.settings_catalog_file_text.is_some());
+                assert_eq!(
+                    window.loupe.settings_catalog_thumbnails_text.as_deref(),
+                    Some("Thumbnails: none yet"),
+                );
+
+                window.loupe.catalog = CatalogShell::new(None);
+                window.loupe.refresh_catalog_page();
+                assert!(window.loupe.settings_catalog_file_text.is_none());
+                assert!(window.loupe.settings_catalog_thumbnails_text.is_none());
+            }
+
+            #[test]
+            fn the_catalog_filmstrip_only_requests_stored_thumbnails_after_a_step() {
+                use rawstride::{CatalogFileMetadata, CatalogFiles, Filter, SortOrder, ThumbGrid};
+
+                let mut window = Window::new("catalog-filmstrip-requests");
+                window.open();
+                let loupe = &mut window.loupe;
+                loupe.catalog_opened();
+                let path = window.dir.0.join("picture.jpg");
+                loupe.tabs.open_catalog(
+                    CatalogKind::AllPhotos,
+                    Filter::default(),
+                    crate::MetaFilter::default(),
+                    SortOrder::default(),
+                    CatalogFiles {
+                        paths: vec![path.clone()],
+                        known: [(
+                            path,
+                            CatalogFileMetadata {
+                                volume_key: "test-volume".into(),
+                                folder: "photos".into(),
+                                file_name: "picture.jpg".into(),
+                                ..CatalogFileMetadata::default()
+                            },
+                        )]
+                        .into(),
+                        ..CatalogFiles::default()
+                    },
+                    (0, 0),
+                );
+                loupe.thumb_grid = ThumbGrid::new(loupe.thumb_generation, 1);
+                let draw_strip = |loupe: &mut Loupe| {
+                    let mut frame = window.ctx.run_ui(egui::RawInput::default(), |ui| {
+                        loupe.draw_filmstrip(ui, false);
+                    });
+                    frame.textures_delta.clear();
+                };
+                loupe.last_frame_status = crate::Status::Preparing {
+                    since: Instant::now(),
+                    indicator: false,
+                };
+                draw_strip(loupe);
+                assert!(loupe.stored_thumbnails_asked.is_empty());
+
+                loupe.last_frame_status = crate::Status::Ready;
+                draw_strip(loupe);
+                assert!(loupe.stored_thumbnails_asked.contains(&0));
             }
 
             fn pointer_event(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
