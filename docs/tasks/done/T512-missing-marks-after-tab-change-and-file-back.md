@@ -1,4 +1,4 @@
-# T512. Catalog: Missing marked after a tab change, and cleared when the file is back — Open
+# T512. Catalog: Missing marked after a tab change, and cleared when the file is back — Done
 
 - **Why:** the backlog sort after K6c's hand check (owner, 2026-12-10: no known limit stays). Two
   items of `known-limits.md`, catalog area:
@@ -55,3 +55,5 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-10 | Open | Added from the backlog sort after K6c's hand check (owner, 2026-12-10: no known limit stays). Cold read: the catalog's mark is already cleared when the index reads the file after the write (`Upsert`), so the test checks before that; the clearing write uses `mark_missing`'s guards (open catalog, no pending safe write, the volume on the letter) and does not count as a mark; Delete Rejected's extra mark accepted; the delete test switches tabs before the answer is polled; fixtures named. Model Sonnet → Opus (gaps in the tests) |
+| 2026-12-11 | Ready for review | Stored Missing before discarding an inactive tab's delete preparation and cleared a returned file's mark before the index rereads it. Three command regressions cover the tab switch, rating followed by F5, and a stale tab whose drive letter now points to a different volume. All seven checks OK, 3993 tests passed, 138 ignored, 0 failed. `Mode: ordinary`. `PW_TESTDATA: set`. `Tested state: HEAD 757fe756ac3b8040bb001841a03001548d3483af`. `Tested state: files 2f28cc0783d045da9d543f76e6fa604c1500689f20c47927103f71d4661045b5`. `Tested state: unchanged during the run`. |
+| 2026-12-11 | Done | Review: the diff matches points 1–2 and the tests asked for, the different-volume case included (a stale tab's `known` on another volume, so `volume_matches` refuses the write); only the named files changed. Point 2 uses `mark_missing`'s guards (open catalog, no pending safe write for `path` or `file`, the volume on the letter), handles write errors the same way and leaves `catalog_missing_writes` alone. The delete test is deterministic: `follow_deletes` takes answers before it sends the prepare, so the first poll cannot answer it. Reviewer's `.\tools\check.ps1`: all OK, 3993 passed, 138 ignored, 0 failed, no clippy warnings; same tested state (HEAD 757fe75, files 2f28cc07…). Leftovers: none (both known limits were removed at the backlog sort). Change log: one line under Fixed |

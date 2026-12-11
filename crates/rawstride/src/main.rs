@@ -3964,10 +3964,42 @@ impl Loupe {
         if std::fs::symlink_metadata(file).is_err() {
             return true;
         }
+        let known = {
+            let pending = tab_pending(&self.metadata, cwd.as_deref());
+            if self.catalog.state() == &CatalogState::Open
+                && !pending(path)
+                && (file == path || !pending(file))
+            {
+                search.known.get(file).cloned()
+            } else {
+                None
+            }
+        };
         let file = file.clone();
         let mut matches = Tabs::matching_file(cwd.as_deref(), &file);
         for (_, search) in self.tabs.catalog_tabs_mut() {
             search.missing.retain(|other| !matches(other));
+        }
+        if let Some(known) = known
+            && let Some(letter) = window_disk(Some(&file), cwd.as_deref(), true)
+        {
+            let root = IndexRoot {
+                volume_key: known.volume_key,
+                label: None,
+                letter,
+                path: String::new(),
+            };
+            if volume_matches(&root)
+                && let Err(error) = self.catalog.write(vec![CatalogChange::SetMissing {
+                    volume_key: root.volume_key,
+                    folder: known.folder,
+                    file_name: known.file_name,
+                    missing: false,
+                }])
+            {
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+            }
         }
         false
     }
@@ -11719,6 +11751,12 @@ impl Loupe {
     /// longer rejected are left out first (none left: `no_rejected_text`), and a rejected image
     /// whose RAW+JPEG partner is not rejected is refused (`refuse_unrejected_partners`, B-Q16).
     fn delete_prepared(&mut self, prepared: Vec<PreparedDelete>, volumes: &mut VolumeCache) {
+        // Check the typed refusal before plan_delete turns it into confirmation text.
+        for answer in &prepared {
+            if matches!(&answer.result, Err(error) if error.reason == DeleteRefusal::Missing) {
+                self.mark_missing_after_failure(&answer.image, volumes);
+            }
+        }
         if !self.delete_tab_active() {
             self.delete_idle();
             return;
@@ -11743,12 +11781,6 @@ impl Loupe {
         } else {
             prepared
         };
-        // Check the typed refusal before plan_delete turns it into confirmation text.
-        for answer in &prepared {
-            if matches!(&answer.result, Err(error) if error.reason == DeleteRefusal::Missing) {
-                self.mark_missing_after_failure(&answer.image, volumes);
-            }
-        }
         let plan = plan_delete(prepared, is_image_file);
         if plan.images.is_empty() {
             if let Some((image, reason)) = plan.refused.first() {
@@ -27184,6 +27216,100 @@ mod tests {
                         }
                     }
 
+                    #[test]
+                    fn rating_a_returned_image_clears_its_stored_mark_before_f5() {
+                        let Some(mut search) = two_missing("rate-returned-before-reload") else {
+                            return;
+                        };
+                        let [missing, present, _] = search.paths.clone();
+                        assert!(search.search().missing.contains(&present));
+                        let index = search
+                            .tab()
+                            .files
+                            .iter()
+                            .position(|file| file == &present)
+                            .unwrap();
+                        let loupe = &mut search.window.loupe;
+                        loupe.tabs.set_current(index);
+                        assert_eq!(loupe.catalog.root_counts().unwrap()[0].missing, 2);
+
+                        search.press(egui::Key::Num2, egui::Modifiers::NONE);
+                        assert!(!search.search().missing.contains(&present));
+                        let loupe = &mut search.window.loupe;
+                        assert_eq!(loupe.metadata.current_rating(&present).stars, Some(2));
+                        assert!(loupe.metadata.write_pending(&present));
+                        assert_eq!(loupe.catalog.pending_writes(), 1);
+                        // The catalog writer may commit before this read, even without polling.
+                        assert!(matches!(
+                            loupe.catalog.root_counts().unwrap()[0].missing,
+                            1 | 2
+                        ));
+                        until(|| {
+                            assert!(loupe.catalog.poll().is_empty());
+                            !loupe.catalog.has_pending_writes()
+                        });
+                        assert_eq!(loupe.catalog.root_counts().unwrap()[0].missing, 1);
+                        assert!(loupe.metadata.write_pending(&present));
+                        assert_eq!(loupe.catalog_missing_writes, 0);
+
+                        search.press(egui::Key::F5, egui::Modifiers::NONE);
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files, [missing]);
+                    }
+
+                    #[test]
+                    fn rating_a_returned_image_keeps_the_stored_mark_on_a_different_volume() {
+                        let Some(mut search) = two_missing("rate-returned-wrong-volume") else {
+                            return;
+                        };
+                        let present = search.paths[1].clone();
+                        let mut record = search.record(1);
+                        let other_volume = "t512-previous-volume";
+                        record.volume_key = other_volume.into();
+                        let mark = Change::SetMissing {
+                            volume_key: record.volume_key.clone(),
+                            folder: record.folder.clone(),
+                            file_name: record.file_name.clone(),
+                            missing: true,
+                        };
+                        search.write_changes(vec![
+                            Change::AddRoot {
+                                volume_key: record.volume_key.clone(),
+                                label: None,
+                                letter: None,
+                                path: record.folder.clone(),
+                            },
+                            Change::Upsert(record),
+                            mark,
+                        ]);
+                        let tab = search.window.loupe.tabs.active_mut().unwrap();
+                        tab.current = tab.files.iter().position(|file| file == &present).unwrap();
+                        // Simulate a stale tab after its former volume's letter was reused.
+                        tab.catalog
+                            .as_mut()
+                            .unwrap()
+                            .known
+                            .get_mut(&present)
+                            .unwrap()
+                            .volume_key = other_volume.into();
+
+                        search.command(Command::Stars(2));
+                        let loupe = &search.window.loupe;
+                        assert!(loupe.metadata.write_pending(&present));
+                        assert!(!loupe.catalog.has_pending_writes());
+                        assert_eq!(
+                            loupe
+                                .catalog
+                                .root_counts()
+                                .unwrap()
+                                .into_iter()
+                                .find(|root| root.volume_key == other_volume)
+                                .unwrap()
+                                .missing,
+                            1
+                        );
+                    }
+
                     fn ask_remove(search: &mut SearchWindow, count: usize) {
                         search.command(Command::RemoveFromCatalog);
                         assert!(search.window.loupe.dialog_open());
@@ -27994,6 +28120,35 @@ mod tests {
                                 .as_str()
                             )
                         );
+                        search.assert_missing_stored(&path);
+                    }
+
+                    #[test]
+                    fn delete_prepare_stores_missing_after_switching_catalog_tabs() {
+                        let Some(mut search) = SearchWindow::new("delete-prepare-missing-tab")
+                        else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let first = search.search().id;
+                        search.add_same_search_tab();
+                        let second = search.search().id;
+                        assert_ne!(first, second);
+                        let path = search.paths[0].clone();
+                        std::fs::remove_file(&path).unwrap();
+                        search.command(Command::DeleteToRecycleBin);
+                        search.poll_moves_and_deletes();
+                        search.command(Command::PreviousTab);
+                        assert_eq!(search.search().id, first);
+                        assert!(matches!(
+                            search.window.loupe.delete,
+                            DeleteStep::Preparing { id: Some(_), .. }
+                        ));
+                        assert!(search.search().missing.is_empty());
+                        until(|| {
+                            search.poll_moves_and_deletes();
+                            matches!(search.window.loupe.delete, DeleteStep::Idle)
+                        });
                         search.assert_missing_stored(&path);
                     }
 
