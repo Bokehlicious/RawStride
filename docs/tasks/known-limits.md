@@ -686,6 +686,11 @@ developers" at the end of this file. Sorted by what the user does.
   inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
   folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
   check.)
+- **A file back while the filmstrip is hidden.** *You notice:* in a catalog tab with the filmstrip
+  hidden, the preview of an image marked Missing whose file is back keeps saying "Missing" until a
+  write on it or F5. *Details:* the mark goes when the image's thumbnail is made in the contact sheet
+  or the filmstrip (K-Q106); `preview_missing` only sets marks. (T520,
+  2026-12-11.) A task only if seen in use.
 
 ### Settings ▸ Catalog
 
@@ -709,6 +714,11 @@ developers" at the end of this file. Sorted by what the user does.
   `refresh_catalog_page` counts every image per catalog folder (`root_counts`) on the UI thread;
   K3's hand check used a small folder only. (T464's review, 2026-12-06.) A task only if the page
   is slow with a large catalog.
+- **The page's Missing count while it is open.** *You notice:* an image found again (K-Q106) or
+  marked Missing while Settings ▸ Catalog is open changes the page's Missing count only when the
+  page is opened again; the library's count follows at once. *Details:* the counts come from
+  `refresh_catalog_page`, which runs only when the page opens. (T520, 2026-12-11.) A task only if
+  seen in use.
 - **A folder on a network drive not checked by hand.** *You notice:* nothing yet; a folder on a
   network drive should be refused. *Details:* a `\\server\share` path is refused by a test; a
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.

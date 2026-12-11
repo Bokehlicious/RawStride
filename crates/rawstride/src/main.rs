@@ -2213,6 +2213,7 @@ struct Loupe {
     settings_catalog_file_text: Option<String>,
     settings_catalog_thumbnails_text: Option<String>,
     settings_catalog_fill_progress: Option<IndexProgress>,
+    settings_catalog_index_running: bool,
     settings_catalog_roots_error: Option<String>,
     settings_catalog_recovery: Option<String>,
     /// The key slot whose Change waits for a key (T281); at most one. The key is taken at the top
@@ -2805,6 +2806,7 @@ impl Loupe {
             .path()
             .map(|path| catalog_file_text(path, self.catalog.file_size()));
         self.settings_catalog_fill_progress = self.catalog_fill_progress();
+        self.settings_catalog_index_running = self.catalog_index.running();
         self.refresh_catalog_thumbnails_text();
     }
 
@@ -2832,6 +2834,7 @@ impl Loupe {
         self.settings_catalog_file_text = None;
         self.settings_catalog_thumbnails_text = None;
         self.settings_catalog_fill_progress = None;
+        self.settings_catalog_index_running = false;
         self.settings_catalog_roots_error = None;
         self.settings_catalog_recovery = None;
         self.key_wait = None;
@@ -3970,6 +3973,49 @@ impl Loupe {
         }
     }
 
+    fn clear_missing(&mut self, path: &Path, file: &Path) {
+        let cwd = std::env::current_dir().ok();
+        let known = {
+            let pending = tab_pending(&self.metadata, cwd.as_deref());
+            if self.catalog.state() == &CatalogState::Open
+                && !pending(path)
+                && (file == path || !pending(file))
+            {
+                self.tabs
+                    .active()
+                    .and_then(|tab| tab.catalog.as_ref())
+                    .and_then(|search| search.known.get(file).cloned())
+            } else {
+                None
+            }
+        };
+        let mut matches = Tabs::matching_file(cwd.as_deref(), file);
+        for (_, search) in self.tabs.catalog_tabs_mut() {
+            search.missing.retain(|other| !matches(other));
+        }
+        if let Some(known) = known
+            && let Some(letter) = window_disk(Some(file), cwd.as_deref(), true)
+        {
+            let root = IndexRoot {
+                volume_key: known.volume_key,
+                label: None,
+                letter,
+                path: String::new(),
+            };
+            if volume_matches(&root)
+                && let Err(error) = self.catalog.write(vec![CatalogChange::SetMissing {
+                    volume_key: root.volume_key,
+                    folder: known.folder,
+                    file_name: known.file_name,
+                    missing: false,
+                }])
+            {
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+            }
+        }
+    }
+
     /// A mark in the active catalog tab blocks writes until the file returns.
     fn refused_missing(&mut self, path: &Path) -> bool {
         let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) else {
@@ -3990,43 +4036,8 @@ impl Loupe {
         if std::fs::symlink_metadata(file).is_err() {
             return true;
         }
-        let known = {
-            let pending = tab_pending(&self.metadata, cwd.as_deref());
-            if self.catalog.state() == &CatalogState::Open
-                && !pending(path)
-                && (file == path || !pending(file))
-            {
-                search.known.get(file).cloned()
-            } else {
-                None
-            }
-        };
         let file = file.clone();
-        let mut matches = Tabs::matching_file(cwd.as_deref(), &file);
-        for (_, search) in self.tabs.catalog_tabs_mut() {
-            search.missing.retain(|other| !matches(other));
-        }
-        if let Some(known) = known
-            && let Some(letter) = window_disk(Some(&file), cwd.as_deref(), true)
-        {
-            let root = IndexRoot {
-                volume_key: known.volume_key,
-                label: None,
-                letter,
-                path: String::new(),
-            };
-            if volume_matches(&root)
-                && let Err(error) = self.catalog.write(vec![CatalogChange::SetMissing {
-                    volume_key: root.volume_key,
-                    folder: known.folder,
-                    file_name: known.file_name,
-                    missing: false,
-                }])
-            {
-                self.add_catalog_write_error(error, self.catalog_index.running());
-                self.catalog_index.stop();
-            }
-        }
+        self.clear_missing(path, &file);
         false
     }
 
@@ -4190,7 +4201,10 @@ impl Loupe {
         }
         if self.settings_catalog.is_some() {
             let progress = self.catalog_fill_progress();
-            if self.settings_catalog_fill_progress != progress {
+            let running = self.catalog_index.running();
+            let was_running = std::mem::replace(&mut self.settings_catalog_index_running, running);
+            let stopped = was_running && !running;
+            if refresh || stopped || self.settings_catalog_fill_progress != progress {
                 self.settings_catalog_fill_progress = progress;
                 self.refresh_catalog_thumbnails_text();
             }
@@ -7464,6 +7478,32 @@ impl Loupe {
                             } else {
                                 self.message =
                                     Some(shell_text(ShellText::InvalidThumbnail).to_string());
+                            }
+                            let file = self
+                                .tabs
+                                .active()
+                                .and_then(|tab| tab.catalog.as_ref())
+                                .and_then(|search| {
+                                    let mut matches =
+                                        Tabs::matching_file(cwd.as_deref(), &event.path);
+                                    search
+                                        .missing
+                                        .get(&event.path)
+                                        .or_else(|| {
+                                            search.missing.iter().find(|file| matches(file))
+                                        })
+                                        .cloned()
+                                });
+                            if let Some(file) = file {
+                                let safe = {
+                                    let pending = tab_pending(&self.metadata, cwd.as_deref());
+                                    !pending(&event.path) && (file == event.path || !pending(&file))
+                                };
+                                // A cached or in-flight thumbnail can outlive the file.
+                                if safe && std::fs::symlink_metadata(&file).is_ok() {
+                                    self.clear_missing(&event.path, &file);
+                                    ctx.request_repaint();
+                                }
                             }
                         }
                         Err(error) => {
@@ -21001,6 +21041,7 @@ fn prepare_loupe(
             settings_catalog_file_text: None,
             settings_catalog_thumbnails_text: None,
             settings_catalog_fill_progress: None,
+            settings_catalog_index_running: false,
             settings_catalog_roots_error: None,
             settings_catalog_recovery: None,
             key_wait: None,
@@ -26685,6 +26726,44 @@ mod tests {
                 use rawstride_metadata::{DeleteError, DeleteRefusal};
 
                 #[test]
+                fn a_stopped_catalog_index_refreshes_the_thumbnail_size() {
+                    let mut window = Window::new("catalog-thumbnail-index-size");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window.loupe.settings_catalog = Some(rawstride::CatalogDraft::new(false, &[]));
+                    window.loupe.refresh_catalog_page();
+                    let before = window.loupe.settings_catalog_thumbnails_text.clone();
+                    let image = window.dir.0.join("Photos").join("image.jpg");
+                    let root = IndexRoot {
+                        volume_key: place.volume_key,
+                        label: place.label,
+                        letter: place.letter,
+                        path: place.path.clone(),
+                    };
+                    window.reads.blocked.store(true, Relaxed);
+                    window
+                        .loupe
+                        .catalog_index
+                        .add_written(root, vec![(place.path, image)]);
+                    assert!(window.loupe.catalog_index.running());
+                    window.loupe.poll_catalog();
+                    assert!(window.loupe.settings_catalog_fill_progress.is_none());
+                    assert_eq!(window.loupe.settings_catalog_thumbnails_text, before);
+                    window.loupe.settings_catalog_thumbnails_text = None;
+                    window.reads.blocked.store(false, Relaxed);
+                    window.finish();
+                    assert!(!window.loupe.catalog_index.running());
+                    assert!(window.loupe.settings_catalog_fill_progress.is_none());
+                    assert_eq!(
+                        window.loupe.settings_catalog_thumbnails_text,
+                        Some(rawstride::catalog_thumbnails_text(
+                            window.loupe.catalog.thumbnails_size()
+                        ))
+                    );
+                }
+
+                #[test]
                 fn a_connected_catalog_folder_opens_and_selects_its_catalog_tab() {
                     let mut window = Window::new("library-catalog-connected");
                     let Some(place) = window.photos() else { return };
@@ -27596,12 +27675,23 @@ mod tests {
                     }
 
                     fn two_missing(name: &str) -> Option<SearchWindow> {
+                        missing_catalog_fixture(name, true)
+                    }
+
+                    fn two_missing_with_unreadable_file(name: &str) -> Option<SearchWindow> {
+                        missing_catalog_fixture(name, false)
+                    }
+
+                    fn missing_catalog_fixture(name: &str, returned: bool) -> Option<SearchWindow> {
                         let mut search = SearchWindow::new(name)?;
                         let changes = (0..2)
                             .map(|index| missing_mark(&search, index, true))
                             .collect();
-                        // Keep one file that has come back since it was marked Missing.
                         std::fs::remove_file(&search.paths[0]).unwrap();
+                        // Keep a disk entry for the removal tests without a readable thumbnail.
+                        if !returned {
+                            std::fs::write(&search.paths[1], []).unwrap();
+                        }
                         search.write_changes(changes);
                         search.open_kind(CatalogKind::Missing);
                         assert_eq!(search.tab().files.len(), 2);
@@ -27733,7 +27823,9 @@ mod tests {
                     #[test]
                     fn removing_all_shown_missing_images_updates_the_tab_and_library_and_keeps_files()
                      {
-                        let Some(mut search) = two_missing("remove-all-missing") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-all-missing")
+                        else {
                             return;
                         };
                         search.window.wait_for_library_row("Missing (2)");
@@ -27780,7 +27872,7 @@ mod tests {
                     fn missing_removal_targets_the_grid_mark_or_the_preview_image() {
                         for (name, preview) in [("remove-marked", false), ("remove-preview", true)]
                         {
-                            let Some(mut search) = two_missing(name) else {
+                            let Some(mut search) = two_missing_with_unreadable_file(name) else {
                                 return;
                             };
                             let loupe = &mut search.window.loupe;
@@ -27812,7 +27904,9 @@ mod tests {
 
                     #[test]
                     fn missing_removal_only_targets_images_shown_by_the_search() {
-                        let Some(mut search) = two_missing("remove-filtered-missing") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-filtered-missing")
+                        else {
                             return;
                         };
                         search.type_search("alder");
@@ -27830,7 +27924,9 @@ mod tests {
 
                     #[test]
                     fn cancelling_missing_removal_by_button_or_escape_keeps_the_images() {
-                        let Some(mut search) = two_missing("cancel-remove-missing") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("cancel-remove-missing")
+                        else {
                             return;
                         };
                         for escape in [false, true] {
@@ -27849,7 +27945,9 @@ mod tests {
 
                     #[test]
                     fn missing_removal_requires_a_missing_tab_and_an_open_catalog_at_both_steps() {
-                        let Some(mut search) = two_missing("remove-missing-off") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-missing-off")
+                        else {
                             return;
                         };
                         search.open_kind(CatalogKind::AllPhotos);
@@ -27891,7 +27989,9 @@ mod tests {
                     #[test]
                     fn missing_removal_keeps_its_snapshot_across_a_reload_and_skips_a_cleared_mark()
                     {
-                        let Some(mut search) = two_missing("remove-missing-cleared") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-missing-cleared")
+                        else {
                             return;
                         };
                         ask_remove(&mut search, 2);
@@ -27908,7 +28008,9 @@ mod tests {
 
                     #[test]
                     fn missing_removal_reports_zero_when_all_marks_were_cleared() {
-                        let Some(mut search) = two_missing("remove-all-marks-cleared") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-all-marks-cleared")
+                        else {
                             return;
                         };
                         ask_remove(&mut search, 2);
@@ -27933,7 +28035,7 @@ mod tests {
                         for (name, close) in
                             [("remove-inactive-tab", false), ("remove-closed-tab", true)]
                         {
-                            let Some(mut search) = two_missing(name) else {
+                            let Some(mut search) = two_missing_with_unreadable_file(name) else {
                                 return;
                             };
                             search.open_kind(CatalogKind::AllPhotos);
@@ -27984,7 +28086,9 @@ mod tests {
 
                     #[test]
                     fn missing_removal_reports_a_commit_drained_when_the_catalog_turns_off() {
-                        let Some(mut search) = two_missing("remove-missing-drained") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-missing-drained")
+                        else {
                             return;
                         };
                         ask_remove(&mut search, 2);
@@ -27998,7 +28102,9 @@ mod tests {
 
                     #[test]
                     fn a_failed_missing_removal_keeps_the_images_and_reenables_the_command() {
-                        let Some(mut search) = two_missing("remove-missing-failed") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("remove-missing-failed")
+                        else {
                             return;
                         };
                         // Put a rejected change after a valid one to exercise transaction rollback.
@@ -28190,6 +28296,195 @@ mod tests {
                             assert!(tab.catalog.as_ref().unwrap().missing.contains(&path));
                         }
                         assert_eq!(search.window.loupe.catalog_missing_writes, 1);
+                    }
+
+                    #[test]
+                    fn a_cached_thumbnail_keeps_the_missing_mark_of_a_deleted_file() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-cached-thumbnail")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        let prior = search.window.loupe.catalog.root_counts().unwrap()[0].missing;
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.window.loupe.thumb_grid.state(0) == CellState::Ready
+                        });
+                        search.delete_and_mark(&path);
+                        search.window.finish();
+                        assert!(search.search().missing.contains(&path));
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior + 1
+                        );
+
+                        // Request the cell again while keeping the worker's cached image.
+                        search.window.loupe.thumb_grid.forget(0);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.window.loupe.thumb_grid.state(0) == CellState::Ready
+                        });
+                        search.window.finish();
+                        assert!(search.search().missing.contains(&path));
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior + 1
+                        );
+                    }
+
+                    #[test]
+                    fn a_restored_catalog_thumbnail_clears_missing_from_both_tabs() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-restored")
+                        else {
+                            return;
+                        };
+                        let first = search.window.loupe.tabs.active_index();
+                        search.command(Command::SearchCatalog);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        let second = search.window.loupe.tabs.active_index();
+                        assert_ne!(first, second);
+                        let path = search.paths[0].clone();
+                        let prior = search.window.loupe.catalog.root_counts().unwrap()[0].missing;
+                        std::fs::remove_file(&path).unwrap();
+                        search.wait_for_failed_thumbnail();
+                        search.window.finish();
+                        for index in [first, second] {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            assert!(tab.catalog.as_ref().unwrap().missing.contains(&path));
+                        }
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior + 1
+                        );
+                        std::fs::copy(&search.paths[1], &path).unwrap();
+                        search.window.loupe.thumb_worker.forget_path(&path);
+                        search.window.loupe.thumb_grid.forget(0);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            for index in [first, second] {
+                                let tab = &search.window.loupe.tabs.tabs()[index];
+                                if tab.catalog.as_ref().unwrap().missing.contains(&path) {
+                                    return false;
+                                }
+                            }
+                            matches!(search.window.loupe.thumb_grid.state(0), CellState::Ready)
+                        });
+                        for index in [first, second] {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            assert!(!tab.catalog.as_ref().unwrap().missing.contains(&path));
+                        }
+                        assert!(!search.draws_missing_cell());
+                        let loupe = &search.window.loupe;
+                        let (picture, missing) = crate::cell_picture(
+                            &loupe.thumb_grid.state(0),
+                            search.search().missing.contains(&path),
+                            loupe.thumb_textures.get(&0),
+                            None,
+                        );
+                        assert!(picture.is_some());
+                        assert!(!missing);
+                        search.window.finish();
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior
+                        );
+                    }
+
+                    #[test]
+                    fn a_restored_catalog_thumbnail_keeps_missing_during_a_safe_write() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-restored-pending")
+                        else {
+                            return;
+                        };
+                        let path = search.paths[0].clone();
+                        let prior = search.window.loupe.catalog.root_counts().unwrap()[0].missing;
+                        std::fs::remove_file(&path).unwrap();
+                        search.wait_for_failed_thumbnail();
+                        search.window.finish();
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior + 1
+                        );
+                        let marked = search.window.loupe.catalog.root_counts().unwrap()[0].missing;
+                        search
+                            .window
+                            .loupe
+                            .metadata
+                            .set_rating(&path, RatingKey::Stars(2))
+                            .unwrap();
+                        std::fs::copy(&search.paths[1], &path).unwrap();
+                        search.window.loupe.thumb_worker.forget_path(&path);
+                        search.window.loupe.thumb_grid.forget(0);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            matches!(search.window.loupe.thumb_grid.state(0), CellState::Ready)
+                        });
+                        assert!(search.search().missing.contains(&path));
+                        assert!(search.window.loupe.metadata.write_pending(&path));
+                        search.window.finish();
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            marked
+                        );
+                    }
+
+                    #[test]
+                    fn a_successful_thumbnail_event_for_an_unmarked_image_keeps_missing_count() {
+                        let Some(mut search) =
+                            SearchWindow::before_first_catalog_grid("missing-success-unmarked")
+                        else {
+                            return;
+                        };
+                        let prior = search.window.loupe.catalog.root_counts().unwrap()[0].missing;
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            matches!(search.window.loupe.thumb_grid.state(0), CellState::Ready)
+                        });
+                        assert!(!search.search().missing.contains(&search.paths[0]));
+                        search.window.finish();
+                        assert_eq!(
+                            search.window.loupe.catalog.root_counts().unwrap()[0].missing,
+                            prior
+                        );
+                    }
+
+                    #[test]
+                    fn a_numbered_catalog_batch_refreshes_the_thumbnail_size() {
+                        let Some(search) = SearchWindow::new("catalog-thumbnail-batch-size") else {
+                            return;
+                        };
+                        let record = search.record(0);
+                        let mut window = search.window;
+                        window.loupe.settings_catalog =
+                            Some(rawstride::CatalogDraft::new(false, &[]));
+                        window.loupe.refresh_catalog_page();
+                        let before = window.loupe.settings_catalog_thumbnails_text.clone();
+                        window
+                            .loupe
+                            .catalog
+                            .write(vec![Change::SetThumbnail {
+                                volume_key: record.volume_key,
+                                folder: record.folder,
+                                file_name: record.file_name,
+                                size: record.size,
+                                mtime: record.mtime_ns,
+                                orientation: record.orientation,
+                                jpeg: Some(vec![0; 1_500_000]),
+                            }])
+                            .unwrap();
+                        window.finish();
+                        let expected = rawstride::catalog_thumbnails_text(
+                            window.loupe.catalog.thumbnails_size(),
+                        );
+                        assert_ne!(before.as_deref(), Some(expected.as_str()));
+                        assert_eq!(
+                            window.loupe.settings_catalog_thumbnails_text,
+                            Some(expected)
+                        );
                     }
 
                     #[test]
@@ -28397,7 +28692,9 @@ mod tests {
 
                     #[test]
                     fn metadata_window_shows_missing_when_a_catalog_query_changes_its_image() {
-                        let Some(mut search) = two_missing("editor-query-missing") else {
+                        let Some(mut search) =
+                            two_missing_with_unreadable_file("editor-query-missing")
+                        else {
                             return;
                         };
                         let [missing, present, _] = search.paths.clone();
@@ -28407,6 +28704,7 @@ mod tests {
                         assert_eq!(search.tab().files, std::slice::from_ref(&present));
 
                         // The file has returned since the catalog marked it Missing.
+                        std::fs::copy(&search.paths[2], &present).unwrap();
                         assert!(!search.window.loupe.refused_missing(&present));
                         assert!(!search.search().missing.contains(&present));
                         search.command(Command::Metadata);

@@ -82,6 +82,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Missing images, which the Missing tab counts.
 - An imported image stays in Last Import when a check of its folder that runs during the import
   cannot read it.
+- In a catalog tab, an image marked Missing whose file is back loses the mark as soon as its
+  thumbnail is shown, without F5. Settings ▸ Catalog shows the thumbnails' new size after an
+  import, a rotation or Remove from Catalog… without being opened again.
 
 ## [0.10.0] - 2026-12-05
 
