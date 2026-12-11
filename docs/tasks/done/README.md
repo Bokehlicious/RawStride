@@ -522,3 +522,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T513](T513-not-connected-count-leaves-out-missing.md) | Catalog: the count of images on disks not connected leaves out Missing images (K6c backlog sort) |
 | [T514](T514-import-mark-kept-poll-and-comment.md) | Catalog: an import's mark kept when a folder check's read fails; `poll` for tests only; a comment (K6c backlog sort) |
 | [T515](T515-jpeg-encoder-and-catalog-thumbnail.md) | Catalog: a JPEG encoder, and the catalog's thumbnail made from a file (ADR 0030 K6b) |
+| [T516](T516-catalog-thumbnails-file.md) | Catalog: the thumbnails file, `thumbnails.sqlite` (ADR 0030 K6b) |

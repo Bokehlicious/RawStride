@@ -104,6 +104,15 @@ impl LanguageField {
 #[allow(clippy::large_enum_variant)] // The batch API takes image records by value.
 pub enum Change {
     Upsert(ImageRecord),
+    SetThumbnail {
+        volume_key: String,
+        folder: String,
+        file_name: String,
+        size: i64,
+        mtime: i64,
+        orientation: Option<u16>,
+        jpeg: Option<Vec<u8>>,
+    },
     Remove {
         volume_key: String,
         folder: String,

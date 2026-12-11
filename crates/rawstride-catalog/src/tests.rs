@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Barrier,
     thread,
@@ -15,7 +16,7 @@ use crate::{
         MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
         open_write,
     },
-    set_aside,
+    set_aside, thumbnails_path, with_suffix,
 };
 
 struct TestDir(PathBuf);
@@ -589,6 +590,584 @@ fn read_record(reader: &Reader, record: &ImageRecord) -> Option<ImageRecord> {
     reader
         .image(&record.volume_key, &record.folder, &record.file_name)
         .unwrap()
+}
+
+fn set_thumbnail(image: &ImageRecord, jpeg: Option<&[u8]>) -> Change {
+    Change::SetThumbnail {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+        size: image.size,
+        mtime: image.mtime_ns,
+        orientation: image.orientation,
+        jpeg: jpeg.map(<[u8]>::to_vec),
+    }
+}
+
+fn read_thumbnail(reader: &Reader, image: &ImageRecord) -> Option<Vec<u8>> {
+    reader
+        .thumbnail(&image.volume_key, &image.folder, &image.file_name)
+        .unwrap()
+}
+
+fn remove_image(image: &ImageRecord) -> Change {
+    Change::Remove {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+    }
+}
+
+fn mark_missing(image: &ImageRecord) -> Change {
+    Change::SetMissing {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+        missing: true,
+    }
+}
+
+#[test]
+fn thumbnails_round_trip_with_or_without_a_jpeg_and_survive_writer_close() {
+    let temp = TestDir::new("thumbs-%#-å");
+    let path = temp.catalog();
+    let mut image = image_record("picture.jpg");
+    image.orientation = Some(6);
+    let none = image_record("no-preview.raw");
+    let mut descendant = image_record("child.jpg");
+    descendant.folder = "photos\\child".into();
+    let mut neighbour = image_record("neighbour.jpg");
+    neighbour.folder = "photos-extra".into();
+    let writer = Writer::start(&path).unwrap();
+    assert_eq!(thumbnails_path(&path), temp.0.join("thumbnails.sqlite"));
+    let reader = Reader::open(&path).unwrap();
+    assert!(reader.connection.is_readonly("thumbs").unwrap());
+    for (record, jpeg) in [
+        (&image, Some(&b"jpeg"[..])),
+        (&none, None),
+        (&descendant, None),
+        (&neighbour, None),
+    ] {
+        write_batch(&writer, vec![Change::Upsert(record.clone())]).unwrap();
+        write_batch(&writer, vec![set_thumbnail(record, jpeg)]).unwrap();
+    }
+    assert_eq!(read_thumbnail(&reader, &image), Some(b"jpeg".to_vec()));
+    assert_eq!(read_thumbnail(&reader, &none), None);
+    let stamps = reader
+        .thumbnail_stamps(&image.volume_key, &image.folder)
+        .unwrap();
+    assert_eq!(stamps.len(), 3);
+    for record in [&image, &none, &descendant] {
+        assert_eq!(
+            stamps.get(&(record.folder.clone(), record.file_name.clone())),
+            Some(&(record.size, record.mtime_ns, record.orientation)),
+        );
+    }
+    drop(reader);
+    writer.close().unwrap();
+    assert!(thumbnails_path(&path).is_file());
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_thumbnail(&reader, &image), Some(b"jpeg".to_vec()));
+}
+
+#[test]
+fn upsert_checks_each_thumbnail_stamp_field_and_preserves_a_matching_row() {
+    let temp = TestDir::new("thumbs-upsert");
+    let path = temp.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = image_record("picture.jpg");
+    for stale in [
+        ImageRecord {
+            size: image.size + 1,
+            ..image.clone()
+        },
+        ImageRecord {
+            mtime_ns: image.mtime_ns + 1,
+            ..image.clone()
+        },
+        ImageRecord {
+            orientation: Some(3),
+            ..image.clone()
+        },
+    ] {
+        write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+        write_batch(&writer, vec![set_thumbnail(&image, Some(b"jpeg"))]).unwrap();
+        let updated = ImageRecord {
+            title: Some("New title".into()),
+            ..image.clone()
+        };
+        write_batch(&writer, vec![Change::Upsert(updated)]).unwrap();
+        assert_eq!(read_thumbnail(&reader, &image), Some(b"jpeg".to_vec()));
+
+        write_batch(&writer, vec![Change::Upsert(stale.clone())]).unwrap();
+        assert_eq!(read_thumbnail(&reader, &image), None);
+        assert!(
+            reader
+                .thumbnail_stamps(&image.volume_key, &image.folder)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            reader
+                .images_needing_thumbnails(&image.volume_key, &image.folder, 10)
+                .unwrap(),
+            vec![(
+                stale.folder,
+                stale.file_name,
+                stale.size,
+                stale.mtime_ns,
+                stale.orientation
+            )]
+        );
+    }
+}
+
+#[test]
+fn thumbnail_writes_skip_missing_images_and_late_stamps() {
+    let temp = TestDir::new("thumbs-late-write");
+    let path = temp.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_record("picture.jpg");
+    write_batch(&writer, vec![set_thumbnail(&image, Some(b"early"))]).unwrap();
+    write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_thumbnail(&reader, &image), None);
+    write_batch(&writer, vec![set_thumbnail(&image, Some(b"current"))]).unwrap();
+    for old in [
+        ImageRecord {
+            size: image.size - 1,
+            ..image.clone()
+        },
+        ImageRecord {
+            mtime_ns: image.mtime_ns - 1,
+            ..image.clone()
+        },
+        ImageRecord {
+            orientation: Some(8),
+            ..image.clone()
+        },
+    ] {
+        write_batch(&writer, vec![set_thumbnail(&old, Some(b"late"))]).unwrap();
+        assert_eq!(read_thumbnail(&reader, &image), Some(b"current".to_vec()));
+    }
+}
+
+#[test]
+fn thumbnail_rows_are_deleted_with_images_including_folder_cascades() {
+    let temp = TestDir::new("thumbs-delete");
+    let path = temp.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let removed = image_record("removed.jpg");
+    let missing = image_record("missing.jpg");
+    let mut child = image_record("child.jpg");
+    child.folder = "photos\\child".into();
+    let kept = ImageRecord {
+        folder: "kept".into(),
+        ..image_record("kept.jpg")
+    };
+    write_batch(
+        &writer,
+        vec![
+            add_root(&removed.volume_key, "photos"),
+            add_root(&removed.volume_key, "kept"),
+        ],
+    )
+    .unwrap();
+    for image in [&removed, &missing, &child, &kept] {
+        write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+        write_batch(&writer, vec![set_thumbnail(image, Some(b"jpeg"))]).unwrap();
+    }
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    let count = || {
+        cache
+            .query_row("SELECT COUNT(*) FROM thumbnails", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(), 4);
+    write_batch(&writer, vec![remove_image(&removed)]).unwrap();
+    assert_eq!(count(), 3);
+    write_batch(&writer, vec![remove_missing(&missing)]).unwrap();
+    assert_eq!(count(), 3);
+    write_batch(
+        &writer,
+        vec![mark_missing(&missing), remove_missing(&missing)],
+    )
+    .unwrap();
+    assert_eq!(count(), 2);
+    let report = write_batch(&writer, vec![remove_root(&removed.volume_key, "photos")]).unwrap();
+    assert_eq!(report.removed, 1);
+    assert_eq!(count(), 1);
+    let reader = Reader::open(&path).unwrap();
+    assert!(read_record(&reader, &child).is_none());
+    assert_eq!(read_thumbnail(&reader, &kept), Some(b"jpeg".to_vec()));
+}
+
+#[test]
+fn a_leftover_thumbnail_does_not_match_an_image_with_a_reused_id() {
+    let temp = TestDir::new("thumbs-reused-id");
+    let path = temp.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_record("old.jpg");
+    write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+    write_batch(&writer, vec![set_thumbnail(&image, Some(b"old"))]).unwrap();
+    let id = search_image_id(&path, &image.file_name);
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    cache
+        .execute_batch(
+            "CREATE TRIGGER reject_cleanup BEFORE DELETE ON thumbnails
+         BEGIN SELECT RAISE(ROLLBACK, 'cache delete failed'); END;",
+        )
+        .unwrap();
+    let replacement = ImageRecord {
+        size: image.size + 1,
+        ..image_record("new.jpg")
+    };
+    write_batch(
+        &writer,
+        vec![remove_image(&image), Change::Upsert(replacement.clone())],
+    )
+    .unwrap();
+    assert_eq!(search_image_id(&path, &replacement.file_name), id);
+    assert_eq!(
+        cache
+            .query_row(
+                "SELECT jpeg FROM thumbnails WHERE image_id = ?1",
+                [id],
+                |row| row.get::<_, Vec<u8>>(0)
+            )
+            .unwrap(),
+        b"old"
+    );
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_thumbnail(&reader, &replacement), None);
+    assert!(
+        reader
+            .thumbnail_stamps(&replacement.volume_key, &replacement.folder)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        reader
+            .count_needing_thumbnails(&replacement.volume_key, &replacement.folder)
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn thumbnail_queue_filters_by_status_stamp_volume_and_root_and_obeys_limit() {
+    let temp = TestDir::new("thumbs-queue");
+    let path = temp.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let missing = image_record("missing.jpg");
+    let unreadable = ImageRecord {
+        unreadable: true,
+        ..image_record("unreadable.jpg")
+    };
+    let ready = image_record("ready.jpg");
+    let none = image_record("no-preview.jpg");
+    let old = image_record("a.jpg");
+    let changed = ImageRecord {
+        orientation: Some(2),
+        ..old.clone()
+    };
+    let child = ImageRecord {
+        folder: "photos\\child".into(),
+        ..image_record("b.jpg")
+    };
+    let neighbour = ImageRecord {
+        folder: "photos-extra".into(),
+        ..image_record("c.jpg")
+    };
+    let other = ImageRecord {
+        volume_key: "other-volume".into(),
+        ..image_record("d.jpg")
+    };
+    write_batch(
+        &writer,
+        [
+            &missing,
+            &unreadable,
+            &ready,
+            &none,
+            &old,
+            &child,
+            &neighbour,
+            &other,
+        ]
+        .into_iter()
+        .cloned()
+        .map(Change::Upsert)
+        .collect(),
+    )
+    .unwrap();
+    write_batch(
+        &writer,
+        vec![
+            set_thumbnail(&ready, Some(b"jpeg")),
+            set_thumbnail(&none, None),
+            set_thumbnail(&old, None),
+        ],
+    )
+    .unwrap();
+    write_batch(
+        &writer,
+        vec![mark_missing(&missing), Change::Upsert(changed.clone())],
+    )
+    .unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let found = |limit| {
+        reader
+            .images_needing_thumbnails(&changed.volume_key, "photos", limit)
+            .unwrap()
+    };
+    let expected = vec![
+        (
+            changed.folder,
+            changed.file_name,
+            changed.size,
+            changed.mtime_ns,
+            changed.orientation,
+        ),
+        (
+            child.folder,
+            child.file_name,
+            child.size,
+            child.mtime_ns,
+            child.orientation,
+        ),
+    ];
+    assert_eq!(found(0), []);
+    assert_eq!(found(1), expected[..1]);
+    assert_eq!(found(usize::MAX), expected);
+    assert_eq!(
+        reader
+            .count_needing_thumbnails(&changed.volume_key, "photos")
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn writer_rebuilds_invalid_thumbnail_files_and_keeps_catalog_rows() {
+    let temp = TestDir::new("thumbs-rebuild");
+    let path = temp.catalog();
+    let cache = thumbnails_path(&path);
+    let image = image_record("picture.jpg");
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+    writer.close().unwrap();
+    for invalid in ["garbage", "newer", "wrong-columns"] {
+        fs::remove_file(&cache).unwrap();
+        if invalid == "garbage" {
+            fs::write(&cache, b"This is not a database").unwrap();
+        } else {
+            let connection = Connection::open(&cache).unwrap();
+            let sql = if invalid == "newer" {
+                "CREATE TABLE thumbnails(image_id INTEGER PRIMARY KEY, size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL, orientation INTEGER, jpeg BLOB);
+                 INSERT INTO thumbnails VALUES (1, 12345, 1700000000000000000, NULL, X'01');
+                 PRAGMA user_version = 2;"
+            } else {
+                "CREATE TABLE thumbnails(image_id INTEGER PRIMARY KEY); PRAGMA user_version = 1;"
+            };
+            connection.execute_batch(sql).unwrap();
+        }
+        let writer = Writer::start(&path).unwrap();
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(read_record(&reader, &image), Some(image.clone()));
+        assert_eq!(reader.image_count().unwrap(), 1);
+        assert_eq!(
+            reader
+                .count_needing_thumbnails(&image.volume_key, &image.folder)
+                .unwrap(),
+            1
+        );
+        assert_eq!(read_thumbnail(&reader, &image), None);
+        let connection = Connection::open(&cache).unwrap();
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 1);
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM thumbnails", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(connection);
+        drop(reader);
+        writer.close().unwrap();
+    }
+}
+
+#[test]
+fn writer_rebuilds_thumbnails_after_a_statement_hits_a_corrupt_page() {
+    let temp = TestDir::new("thumbs-corrupt-page");
+    let path = temp.catalog();
+    let cache = thumbnails_path(&path);
+    let image = image_record("picture.jpg");
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+    write_batch(&writer, vec![set_thumbnail(&image, Some(b"old"))]).unwrap();
+    writer.close().unwrap();
+
+    let connection = Connection::open(&cache).unwrap();
+    let root_page: i64 = connection
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name = 'thumbnails'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let page_size: i64 = pragma(&connection, "page_size");
+    drop(connection);
+    assert!(root_page > 1);
+    {
+        let mut file = fs::OpenOptions::new().write(true).open(&cache).unwrap();
+        let offset = u64::try_from((root_page - 1) * page_size).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        // The table's page type is invalid. The database header and schema page stay valid.
+        file.write_all(&[0]).unwrap();
+    }
+
+    let writer = Writer::start(&path).unwrap();
+    let other = image_record("other.jpg");
+    assert!(matches!(
+        write_batch(
+            &writer,
+            vec![
+                Change::Upsert(other.clone()),
+                set_thumbnail(&image, Some(b"new")),
+            ]
+        ),
+        Err(CatalogError::Thumbnails(_))
+    ));
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &image), Some(image.clone()));
+    assert!(read_record(&reader, &other).is_none());
+    assert_eq!(
+        reader
+            .count_needing_thumbnails(&image.volume_key, &image.folder)
+            .unwrap(),
+        1
+    );
+    write_batch(&writer, vec![set_thumbnail(&image, Some(b"replacement"))]).unwrap();
+    assert_eq!(
+        read_thumbnail(&reader, &image),
+        Some(b"replacement".to_vec())
+    );
+}
+
+#[test]
+fn unavailable_thumbnail_file_does_not_block_catalog_writes() {
+    let temp = TestDir::new("thumbs-unavailable");
+    let path = temp.catalog();
+    fs::create_dir(thumbnails_path(&path)).unwrap();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_record("picture.jpg");
+    write_batch(&writer, vec![Change::Upsert(image.clone())]).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(read_record(&reader, &image), Some(image.clone()));
+    assert_eq!(read_thumbnail(&reader, &image), None);
+    assert!(matches!(
+        write_batch(
+            &writer,
+            vec![remove_image(&image), set_thumbnail(&image, Some(b"jpeg"))]
+        ),
+        Err(CatalogError::Thumbnails(_))
+    ));
+    assert!(read_record(&reader, &image).is_some());
+    write_batch(&writer, vec![remove_image(&image)]).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 0);
+}
+
+#[test]
+fn failed_thumbnail_statement_rolls_back_a_mixed_batch() {
+    let temp = TestDir::new("thumbs-batch-rollback");
+    let path = temp.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    cache
+        .execute_batch(
+            "CREATE TRIGGER reject_jpeg BEFORE INSERT ON thumbnails WHEN NEW.jpeg IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'cache write failed'); END;",
+        )
+        .unwrap();
+    let image = image_record("picture.jpg");
+    assert!(matches!(
+        write_batch(
+            &writer,
+            vec![
+                Change::Upsert(image.clone()),
+                set_thumbnail(&image, None),
+                set_thumbnail(&image, Some(b"jpeg")),
+            ]
+        ),
+        Err(CatalogError::Thumbnails(_))
+    ));
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 0);
+    assert_eq!(
+        cache
+            .query_row("SELECT COUNT(*) FROM thumbnails", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    write_batch(&writer, vec![Change::Upsert(image)]).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 1);
+}
+
+#[test]
+fn reader_without_thumbnails_opens_without_creating_the_file() {
+    let temp = TestDir::new("thumbs-read-absent");
+    let path = temp.catalog();
+    drop(open_write(&path).unwrap());
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.image_count().unwrap(), 0);
+    assert_eq!(reader.thumbnail("vol", "", "image.jpg").unwrap(), None);
+    assert!(matches!(
+        reader.thumbnail_stamps("vol", ""),
+        Err(CatalogError::Thumbnails(_))
+    ));
+    assert!(matches!(
+        reader.images_needing_thumbnails("vol", "", 0),
+        Err(CatalogError::Thumbnails(_))
+    ));
+    assert!(matches!(
+        reader.count_needing_thumbnails("vol", ""),
+        Err(CatalogError::Thumbnails(_))
+    ));
+    assert!(!thumbnails_path(&path).exists());
+}
+
+#[test]
+fn writer_sets_the_thumbnail_file_to_wal() {
+    let temp = TestDir::new("thumbs-wal");
+    let path = temp.catalog();
+    let _writer = Writer::start(&path).unwrap();
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    assert_eq!(pragma::<String>(&cache, "journal_mode"), "wal");
+}
+
+#[test]
+fn setting_the_catalog_aside_removes_the_thumbnail_file_and_its_sidecars() {
+    let temp = TestDir::new("thumbs-set-aside");
+    let path = temp.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    let cache = thumbnails_path(&path);
+    let wal = with_suffix(&cache, "-wal");
+    let shm = with_suffix(&cache, "-shm");
+    fs::write(&wal, b"cache WAL").unwrap();
+    fs::write(&shm, b"cache shared memory").unwrap();
+    let saved = set_aside(&path, "2026-12-11", &CatalogIdentity::read(&path).unwrap()).unwrap();
+    assert!(saved.is_file());
+    assert!(!path.exists());
+    for file in [cache, wal, shm] {
+        assert!(!file.exists());
+    }
 }
 
 fn image_values(connection: &Connection, file_name: &str) -> Vec<(String, i64, String, String)> {

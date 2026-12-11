@@ -40,6 +40,27 @@ pub fn default_path() -> Option<PathBuf> {
         .map(|data| PathBuf::from(data).join("RawStride").join("catalog.sqlite"))
 }
 
+/// Returns the thumbnail cache path beside the catalog.
+pub fn thumbnails_path(catalog: &Path) -> PathBuf {
+    catalog.with_file_name(schema::THUMBNAILS_NAME)
+}
+
+fn remove_thumbnail_files(path: &Path) -> io::Result<()> {
+    let mut result = Ok(());
+    for file in [
+        path.to_path_buf(),
+        with_suffix(path, "-wal"),
+        with_suffix(path, "-shm"),
+    ] {
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            result = Err(error);
+        }
+    }
+    result
+}
+
 /// Identifies the file diagnosed for recovery. Keeps the file open with rename sharing on Windows.
 #[derive(Debug)]
 pub struct CatalogIdentity {
@@ -218,6 +239,9 @@ pub fn set_aside(
         }
         renamed.push((source, destination));
     }
+    if !schema::is_thumbnail_name(path) {
+        let _ = remove_thumbnail_files(&thumbnails_path(path));
+    }
     Ok(target)
 }
 
@@ -250,6 +274,7 @@ pub enum CatalogError {
     OlderSchema { found: i64, supported: i64 },
     MigrationFailed { from: i64, to: i64, message: String },
     Sqlite(String),
+    Thumbnails(String),
     Thread(String),
     Closed,
     InvalidRecord(String),
@@ -281,6 +306,12 @@ impl fmt::Display for CatalogError {
                 "Migration of catalog schema {from} to {to} failed: {message}."
             ),
             Self::Sqlite(message) => write!(formatter, "SQLite reported an error: {message}."),
+            Self::Thumbnails(message) => {
+                write!(
+                    formatter,
+                    "Could not access the catalog's thumbnails: {message}."
+                )
+            }
             Self::Thread(message) => {
                 write!(
                     formatter,

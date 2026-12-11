@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
 use rusqlite::{
-    Connection, OpenFlags, Row, Rows, Transaction, TransactionBehavior, config::DbConfig,
-    fallible_streaming_iterator::FallibleStreamingIterator,
+    Connection, OpenFlags, OptionalExtension, Row, Rows, Transaction, TransactionBehavior,
+    config::DbConfig, fallible_streaming_iterator::FallibleStreamingIterator,
 };
 
 use crate::{
@@ -13,6 +13,108 @@ use crate::{
 
 /// The latest catalog schema this build supports.
 pub const SCHEMA_VERSION: i64 = 4;
+
+const THUMBNAILS_VERSION: i64 = 1;
+pub(crate) const THUMBNAILS_NAME: &str = "thumbnails.sqlite";
+
+pub(crate) const THUMBNAIL_MATCH: &str =
+    "t.image_id = i.id AND t.size = i.size AND t.mtime = i.mtime
+     AND t.orientation IS i.orientation";
+
+pub(crate) fn is_thumbnail_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(THUMBNAILS_NAME))
+}
+
+pub(crate) fn attach_thumbnails(
+    connection: &Connection,
+    path: &Path,
+    read_only: bool,
+) -> Result<(), CatalogError> {
+    let path = std::path::absolute(path).map_err(thumbnails_error)?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| thumbnails_error("Path is not UTF-8"))?;
+    let mut uri = String::from("file:");
+    // Encode separators too, so Windows network and verbatim paths have no URI authority.
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").map_err(thumbnails_error)?;
+        }
+    }
+    uri.push_str(if read_only { "?mode=ro" } else { "?mode=rwc" });
+    connection
+        .execute("ATTACH DATABASE ?1 AS thumbs", [uri])
+        .map_err(thumbnails_error)?;
+    Ok(())
+}
+
+pub(crate) fn detach_thumbnails(connection: &Connection) -> Result<(), CatalogError> {
+    connection
+        .execute_batch("DETACH DATABASE thumbs")
+        .map_err(thumbnails_error)
+}
+
+pub(crate) fn check_thumbnails(connection: &Connection, create: bool) -> Result<(), CatalogError> {
+    let version: i64 = connection
+        .query_row("PRAGMA thumbs.user_version", [], |row| row.get(0))
+        .map_err(thumbnails_error)?;
+    if create && version == 0 {
+        let empty: bool = connection
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM thumbs.sqlite_schema)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(thumbnails_error)?;
+        if empty {
+            connection
+                .execute_batch(&format!(
+                    "BEGIN;
+                 CREATE TABLE thumbs.thumbnails (
+                    image_id INTEGER PRIMARY KEY,
+                    size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL,
+                    orientation INTEGER,
+                    jpeg BLOB
+                 );
+                 PRAGMA thumbs.user_version = {THUMBNAILS_VERSION};
+                 COMMIT;"
+                ))
+                .map_err(|error| {
+                    let _ = connection.execute_batch("ROLLBACK");
+                    thumbnails_error(error)
+                })?;
+            return Ok(());
+        }
+    }
+    if version != THUMBNAILS_VERSION {
+        return Err(thumbnails_error(format!(
+            "Unexpected schema version {version}"
+        )));
+    }
+    let table = connection
+        .query_row(
+            "SELECT 1 FROM thumbs.sqlite_schema WHERE name = 'thumbnails' AND type = 'table'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(thumbnails_error)?;
+    if table.is_none() {
+        return Err(thumbnails_error("The thumbnails table is missing"));
+    }
+    connection
+        .prepare("SELECT image_id, size, mtime, orientation, jpeg FROM thumbs.thumbnails LIMIT 0")
+        .map_err(thumbnails_error)?;
+    Ok(())
+}
+
+pub(crate) fn thumbnails_error(error: impl ToString) -> CatalogError {
+    CatalogError::Thumbnails(error.to_string())
+}
 
 const APPLICATION_ID: i64 = 0x52535443; // RSTC
 const NO_CHECKPOINT_ON_CLOSE: DbConfig = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
@@ -280,7 +382,11 @@ fn enable_wal(connection: &Connection) -> Result<(), CatalogError> {
 }
 
 pub(crate) fn open_read(path: &Path) -> Result<Connection, CatalogError> {
-    let connection = open_read_only(path)?;
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(from_sqlite)?;
     check_catalog(&connection, SCHEMA_VERSION, false)?;
     configure_connection(&connection)?;
     Ok(connection)

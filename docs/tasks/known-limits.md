@@ -885,3 +885,24 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
   frame, and the test then skips its status-line and greyed-command checks (it says so); the
   shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
+
+### The catalog's thumbnails (ADR 0030 K6b)
+
+- *A mixed batch is not atomic across the two files* (T516's review, 2026-12-11): both files are in
+  WAL mode, and SQLite commits a transaction over attached WAL files one file at a time. A batch
+  holding image changes and a `SetThumbnail` whose commit fails can leave the catalog part
+  written while it answers `CatalogError::Thumbnails`. T517 puts thumbnails in batches of their
+  own, so it does not arise. A task only if a caller mixes them.
+- *Any failed check at open makes the thumbnails file again* (T516's review): the writer deletes
+  and remakes the file on every error of the cheap check, a passing `SQLITE_BUSY` or I/O error
+  included, not only on a damaged file or a wrong version. On Windows a file another connection
+  holds open is not deleted (the writer then runs without thumbnails). A task only if a fill is
+  seen starting over without cause.
+- *The reader's busy timeout is 1 s when the thumbnails file exists* (T516): SQLite's busy timeout
+  is per connection, so `Reader::open` lowers it from rusqlite's 5 s for the catalog's own reads
+  too. WAL readers rarely wait. A task only if a catalog read is seen failing as busy.
+- *Batches without a thumbnail take the catalog's write lock by a no-op `UPDATE`* (T516): `BEGIN
+  IMMEDIATE` would lock the thumbnails file too, so `apply_batch` begins a deferred transaction and
+  writes nothing to `main.images` first. No test shows the lock is taken at that statement; one
+  writer per catalog (`open_lock`) makes a race unlikely. A task only if a batch is seen failing
+  as busy.

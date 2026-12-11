@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashMap, path::Path, time::Duration};
 
 use rawstride_core::{
     dates::{SECONDS_PER_DAY, civil_date},
@@ -12,24 +12,152 @@ use crate::{
     CatalogError, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow, StoredStamp,
     from_sqlite,
     query::{MISSING, UNDATED, UNREADABLE},
-    schema::{open_read, path_under_root},
+    schema::{
+        THUMBNAIL_MATCH, attach_thumbnails, check_thumbnails, detach_thumbnails, is_thumbnail_name,
+        open_read, path_under_root, thumbnails_error,
+    },
+    thumbnails_path,
 };
 
 pub(crate) const IMAGE_SELECT: &str = "SELECT v.volume_key, f.path, i.* FROM images AS i
      JOIN folders AS f ON f.id = i.folder_id
      JOIN volumes AS v ON v.id = f.volume_id";
 
+const THUMBNAIL_IMAGES: &str = "FROM main.images AS i
+     JOIN main.folders AS f ON f.id = i.folder_id
+     JOIN main.volumes AS v ON v.id = f.volume_id";
+
+type ThumbnailStamps = HashMap<(String, String), (i64, i64, Option<u16>)>;
+type ImageNeedingThumbnail = (String, String, i64, i64, Option<u16>);
+
 /// A read-only catalog connection for use on one thread at a time.
 #[derive(Debug)]
 pub struct Reader {
     pub(crate) connection: Connection,
+    thumbnails: Result<(), CatalogError>,
 }
 
 impl Reader {
     pub fn open(path: &Path) -> Result<Self, CatalogError> {
+        let connection = open_read(path)?;
+        let cache = thumbnails_path(path);
+        let thumbnails = if !is_thumbnail_name(path) && cache.exists() {
+            connection
+                .busy_timeout(Duration::from_secs(1))
+                .map_err(thumbnails_error)
+                .and_then(|()| attach_thumbnails(&connection, &cache, true))
+                .and_then(|()| {
+                    check_thumbnails(&connection, false).inspect_err(|_| {
+                        let _ = detach_thumbnails(&connection);
+                    })
+                })
+        } else {
+            Err(thumbnails_error("The thumbnails file is unavailable"))
+        };
         Ok(Self {
-            connection: open_read(path)?,
+            connection,
+            thumbnails,
         })
+    }
+
+    /// Reads the current JPEG, if one is stored for the image.
+    pub fn thumbnail(
+        &self,
+        volume_key: &str,
+        folder: &str,
+        file_name: &str,
+    ) -> Result<Option<Vec<u8>>, CatalogError> {
+        if self.thumbnails.is_err() {
+            return Ok(None);
+        }
+        self.connection
+            .query_row(
+                &format!(
+                    "SELECT t.jpeg {THUMBNAIL_IMAGES}
+                 JOIN thumbs.thumbnails AS t ON {THUMBNAIL_MATCH}
+                 WHERE v.volume_key = ?1 AND f.path = ?2 AND i.file_name = ?3"
+                ),
+                params![volume_key, folder, file_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(thumbnails_error)
+    }
+
+    /// Reads stamps for current thumbnail rows, including those without a JPEG.
+    pub fn thumbnail_stamps(
+        &self,
+        volume_key: &str,
+        root: &str,
+    ) -> Result<ThumbnailStamps, CatalogError> {
+        self.thumbnails.clone()?;
+        let under_root = path_under_root("?2");
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT f.path, i.file_name, t.size, t.mtime, t.orientation {THUMBNAIL_IMAGES}
+             JOIN thumbs.thumbnails AS t ON {THUMBNAIL_MATCH}
+             WHERE v.volume_key = ?1 AND {under_root}"
+            ))
+            .map_err(thumbnails_error)?;
+        statement
+            .query_map(params![volume_key, root], |row| {
+                Ok((
+                    (row.get(0)?, row.get(1)?),
+                    (row.get(2)?, row.get(3)?, row.get(4)?),
+                ))
+            })
+            .and_then(Iterator::collect)
+            .map_err(thumbnails_error)
+    }
+
+    /// Lists readable, present images without a current thumbnail row, by folder and file name.
+    pub fn images_needing_thumbnails(
+        &self,
+        volume_key: &str,
+        root: &str,
+        limit: usize,
+    ) -> Result<Vec<ImageNeedingThumbnail>, CatalogError> {
+        self.thumbnails.clone()?;
+        let filter = needing_thumbnail_filter();
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT f.path, i.file_name, i.size, i.mtime, i.orientation
+             {filter} ORDER BY f.path COLLATE BINARY, i.file_name COLLATE BINARY LIMIT ?3"
+            ))
+            .map_err(thumbnails_error)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        statement
+            .query_map(params![volume_key, root, limit], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .and_then(Iterator::collect)
+            .map_err(thumbnails_error)
+    }
+
+    /// Counts readable, present images without a current thumbnail row.
+    pub fn count_needing_thumbnails(
+        &self,
+        volume_key: &str,
+        root: &str,
+    ) -> Result<u64, CatalogError> {
+        self.thumbnails.clone()?;
+        let filter = needing_thumbnail_filter();
+        self.connection
+            .query_row(
+                &format!("SELECT COUNT(*) {filter}"),
+                params![volume_key, root],
+                |row| read_count(row, 0),
+            )
+            .map_err(thumbnails_error)
     }
 
     /// Reads catalog folders in byte order by volume key, then by path.
@@ -216,6 +344,16 @@ impl Reader {
         transaction.commit().map_err(from_sqlite)?;
         Ok(Some(record))
     }
+}
+
+fn needing_thumbnail_filter() -> String {
+    let under_root = path_under_root("?2");
+    format!(
+        "{THUMBNAIL_IMAGES}
+         LEFT JOIN thumbs.thumbnails AS t ON {THUMBNAIL_MATCH}
+         WHERE v.volume_key = ?1 AND {under_root} AND i.missing = 0 AND i.unreadable = 0
+           AND t.image_id IS NULL"
+    )
 }
 
 fn read_library(connection: &Connection) -> rusqlite::Result<LibrarySummary> {

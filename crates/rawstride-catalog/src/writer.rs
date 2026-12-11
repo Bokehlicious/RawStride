@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
@@ -13,13 +13,16 @@ use std::{
 };
 
 use rawstride_core::normalized_text;
-use rusqlite::{
-    Connection, OptionalExtension, Statement, TransactionBehavior, named_params, params,
-};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Statement, named_params, params};
 
 use crate::{
     CatalogError, CatalogIdentity, Change, ImageRecord, LanguageField, WriteReport, from_sqlite,
-    schema::{open_write, path_under_root},
+    remove_thumbnail_files,
+    schema::{
+        attach_thumbnails, check_thumbnails, detach_thumbnails, is_thumbnail_name, open_write,
+        path_under_root, thumbnails_error,
+    },
+    thumbnails_path,
 };
 
 #[cfg(windows)]
@@ -82,12 +85,15 @@ impl Writer {
             };
             (error, identity)
         })?;
+        let mut thumbnails = ThumbnailCache::open(&connection, path);
         let (sender, receiver) = mpsc::channel::<Batch>();
         let thread = thread::Builder::new()
             .name("catalog-writer".into())
             .spawn(move || {
                 for Batch { changes, reply } in receiver {
-                    let _ = reply.send(apply_batch(&mut connection, changes));
+                    let result = apply_batch(&mut connection, &mut thumbnails, changes);
+                    thumbnails.recover(&connection);
+                    let _ = reply.send(result);
                 }
             })
             .map_err(|error| (CatalogError::Thread(error.to_string()), None))?;
@@ -134,8 +140,98 @@ impl Drop for Writer {
     }
 }
 
+struct ThumbnailCache {
+    path: PathBuf,
+    available: Result<(), CatalogError>,
+    corrupt: bool,
+}
+
+impl ThumbnailCache {
+    fn open(connection: &Connection, catalog: &Path) -> Self {
+        let path = thumbnails_path(catalog);
+        let available = if is_thumbnail_name(catalog) {
+            Err(thumbnails_error(
+                "The catalog uses the thumbnail cache file name",
+            ))
+        } else {
+            match attach_thumbnails(connection, &path, false) {
+                Ok(()) => Self::configure(connection).or_else(|_| {
+                    detach_thumbnails(connection)?;
+                    Self::rebuild(connection, &path)
+                }),
+                Err(_) => Self::rebuild(connection, &path),
+            }
+        };
+        Self {
+            path,
+            available,
+            corrupt: false,
+        }
+    }
+
+    fn configure(connection: &Connection) -> Result<(), CatalogError> {
+        check_thumbnails(connection, true)?;
+        let mode: String = connection
+            .query_row("PRAGMA thumbs.journal_mode = WAL", [], |row| row.get(0))
+            .map_err(thumbnails_error)?;
+        if mode != "wal" {
+            return Err(thumbnails_error(format!("Unexpected journal mode {mode}")));
+        }
+        connection
+            .execute_batch("PRAGMA thumbs.synchronous = NORMAL")
+            .map_err(thumbnails_error)
+    }
+
+    fn rebuild(connection: &Connection, path: &Path) -> Result<(), CatalogError> {
+        remove_thumbnail_files(path).map_err(thumbnails_error)?;
+        attach_thumbnails(connection, path, false)?;
+        Self::configure(connection).or_else(|error| {
+            detach_thumbnails(connection)?;
+            Err(error)
+        })
+    }
+
+    fn write_error(&mut self, error: rusqlite::Error) -> CatalogError {
+        self.corrupt |= matches!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        );
+        thumbnails_error(error)
+    }
+
+    fn recover(&mut self, connection: &Connection) {
+        if std::mem::take(&mut self.corrupt) {
+            self.available =
+                detach_thumbnails(connection).and_then(|()| Self::rebuild(connection, &self.path));
+        }
+    }
+
+    fn remove_images(&mut self, connection: &mut Connection, ids: HashSet<i64>) {
+        if ids.is_empty() || self.available.is_err() {
+            return;
+        }
+        // A cache write can roll back a SQLite transaction on errors such as SQLITE_FULL.
+        // The catalog's deletes have already committed when this transaction starts.
+        let result = (|| {
+            let transaction = connection.transaction()?;
+            {
+                let mut delete =
+                    transaction.prepare("DELETE FROM thumbs.thumbnails WHERE image_id = ?1")?;
+                for id in ids {
+                    delete.execute([id])?;
+                }
+            }
+            transaction.commit()
+        })();
+        if let Err(error) = result {
+            self.write_error(error);
+        }
+    }
+}
+
 fn apply_batch(
     connection: &mut Connection,
+    thumbnails: &mut ThumbnailCache,
     changes: Vec<Change>,
 ) -> Result<WriteReport, CatalogError> {
     let mut report = WriteReport {
@@ -152,9 +248,18 @@ fn apply_batch(
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|duration| i64::try_from(duration.as_secs()).ok());
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(from_sqlite)?;
+    // BEGIN IMMEDIATE would take write locks on every attached database.
+    let transaction = connection.transaction().map_err(from_sqlite)?;
+    if changes
+        .iter()
+        .any(|change| !matches!(change, Change::SetThumbnail { .. }))
+    {
+        transaction
+            .execute("UPDATE main.images SET missing = missing WHERE 0", [])
+            .map_err(from_sqlite)?;
+    }
+    let mut removed_ids = HashSet::new();
+    let mut thumbnail_written = false;
     {
         let mut statements = BatchStatements::prepare(&transaction).map_err(from_sqlite)?;
         for change in changes {
@@ -163,13 +268,44 @@ fn apply_batch(
                     store_record(&mut statements, &record)?;
                     report.upserted += 1;
                 }
+                Change::SetThumbnail {
+                    volume_key,
+                    folder,
+                    file_name,
+                    size,
+                    mtime,
+                    orientation,
+                    jpeg,
+                } => {
+                    thumbnails.available.clone()?;
+                    let id = transaction.query_row(
+                        "INSERT OR REPLACE INTO thumbs.thumbnails (image_id, size, mtime, orientation, jpeg)
+                         SELECT i.id, i.size, i.mtime, i.orientation, ?7
+                         FROM main.images AS i
+                         JOIN main.folders AS f ON f.id = i.folder_id
+                         JOIN main.volumes AS v ON v.id = f.volume_id
+                         WHERE v.volume_key = ?1 AND f.path = ?2 AND i.file_name = ?3
+                           AND i.size = ?4 AND i.mtime = ?5 AND i.orientation IS ?6
+                         RETURNING image_id",
+                        params![volume_key, folder, file_name, size, mtime, orientation, jpeg],
+                        |row| row.get(0),
+                    ).optional().map_err(|error| thumbnails.write_error(error))?;
+                    if let Some(id) = id {
+                        removed_ids.remove(&id);
+                        thumbnail_written = true;
+                    }
+                }
                 Change::Remove {
                     volume_key,
                     folder,
                     file_name,
                 } => {
-                    report.removed +=
-                        statements.remove_image(&volume_key, &folder, &file_name, false)?;
+                    if let Some(id) =
+                        statements.remove_image(&volume_key, &folder, &file_name, false)?
+                    {
+                        removed_ids.insert(id);
+                        report.removed += 1;
+                    }
                 }
                 Change::RemoveMissing {
                     volume_key,
@@ -177,8 +313,12 @@ fn apply_batch(
                     file_name,
                 } => {
                     validate_volume_key(&volume_key)?;
-                    report.removed +=
-                        statements.remove_image(&volume_key, &folder, &file_name, true)?;
+                    if let Some(id) =
+                        statements.remove_image(&volume_key, &folder, &file_name, true)?
+                    {
+                        removed_ids.insert(id);
+                        report.removed += 1;
+                    }
                 }
                 Change::AddRoot {
                     volume_key,
@@ -223,7 +363,13 @@ fn apply_batch(
                         .map_err(from_sqlite)?;
                 }
                 Change::RemoveRoot { volume_key, path } => {
-                    remove_root(&transaction, &volume_key, &path, &mut report)?;
+                    remove_root(
+                        &transaction,
+                        &volume_key,
+                        &path,
+                        &mut report,
+                        &mut removed_ids,
+                    )?;
                 }
                 Change::SeeVolume {
                     volume_key,
@@ -243,7 +389,14 @@ fn apply_batch(
             }
         }
     }
-    transaction.commit().map_err(from_sqlite)?;
+    transaction.commit().map_err(|error| {
+        if thumbnail_written {
+            thumbnails.write_error(error)
+        } else {
+            from_sqlite(error)
+        }
+    })?;
+    thumbnails.remove_images(connection, removed_ids);
     Ok(report)
 }
 
@@ -323,6 +476,7 @@ fn remove_root(
     volume_key: &str,
     path: &str,
     report: &mut WriteReport,
+    removed_ids: &mut HashSet<i64>,
 ) -> Result<(), CatalogError> {
     validate_volume_key(volume_key)?;
     let volume_id: Option<i64> = connection
@@ -358,12 +512,18 @@ fn remove_root(
             [volume_id],
         )
         .map_err(from_sqlite)?;
-    report.removed += connection
-        .execute(
-            &format!("DELETE FROM images WHERE folder_id IN ({uncovered_folders})"),
-            [volume_id],
-        )
+    let mut images = connection
+        .prepare(&format!(
+            "SELECT id FROM images WHERE folder_id IN ({uncovered_folders})"
+        ))
         .map_err(from_sqlite)?;
+    let ids = images
+        .query_map([volume_id], |row| row.get(0))
+        .map_err(from_sqlite)?;
+    for id in ids {
+        removed_ids.insert(id.map_err(from_sqlite)?);
+        report.removed += 1;
+    }
     connection
         .execute(
             &format!("DELETE FROM folders WHERE id IN ({uncovered_folders})"),
@@ -499,7 +659,7 @@ impl<'connection> BatchStatements<'connection> {
         folder: &str,
         file_name: &str,
         only_missing: bool,
-    ) -> Result<usize, CatalogError> {
+    ) -> Result<Option<i64>, CatalogError> {
         let removed_id: Option<i64> = self
             .remove_image
             .query_row(
@@ -511,7 +671,7 @@ impl<'connection> BatchStatements<'connection> {
         if let Some(id) = removed_id {
             self.delete_search.execute([id]).map_err(from_sqlite)?;
         }
-        Ok(usize::from(removed_id.is_some()))
+        Ok(removed_id)
     }
 }
 
