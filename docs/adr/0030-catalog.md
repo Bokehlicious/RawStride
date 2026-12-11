@@ -564,6 +564,12 @@ K-Q88's images on a disk not connected are not listed in a catalog tab until K6d
 K6b the thumbnails are shown in catalog tabs and the Missing tab; K6d's Offline mark (K-Q90) shows
 them for the rest (T515–T519, 2026-12-11).
 
+2026-12-11 (owner, K6b's hand check, K-Q104): OK, points (1)–(5) checked by the owner. (6)
+`latency.ps1` in the preview of the folder A1, 13 steps each: median 8.6 ms (max 20.2) with a
+10,000-image catalog tab open and the background fill running, 11.9 ms (max 24.7) with the fill
+paused, 12.1 ms (max 19.4) with no catalog tab; the differences are within the spread, as at K6c.
+K6b is done.
+
 **K6d: offline images, Locate Folder and This Volume Moved**
 
 | # | Question | Answer (as proposed) |
