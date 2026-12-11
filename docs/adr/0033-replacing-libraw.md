@@ -133,7 +133,7 @@
 | Y1 | A trait around the RAW engine and the check | Same behaviour |
 | Y2 | The DNG image check and the damage detection with the Rust unpack | `pw-imagecheck` without LibRaw's unpack |
 | Y3 | Demosaic, white balance and matrices in Rust, per sensor type (Bayer, X-Trans) | Only if Y0 allows |
-| Y4 | The JPEG decoder: the same measurement for zune-jpeg against libjpeg-turbo | One decision |
+| Y4 | The JPEG decoder: the same measurement for zune-jpeg against libjpeg-turbo. **Also the encoder (owner, 2026-12-11):** since T515 (ADR 0030 K6b) libjpeg-turbo also encodes the catalog's thumbnails (`Encoder` in `rawstride-libjpeg`, used only by `catalog_thumbnail`); zune-jpeg only decodes, so removing libjpeg-turbo needs a replacement for the encoder too. The stored thumbnails are ordinary JPEGs and are kept | One decision |
 | Y5 | A period with both, then LibRaw (and libjpeg-turbo, if chosen) removed | No vcpkg, no OpenMP DLL |
 
 ## 4. Questions
