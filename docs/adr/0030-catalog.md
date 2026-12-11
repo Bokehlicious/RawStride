@@ -570,6 +570,12 @@ them for the rest (T515–T519, 2026-12-11).
 paused, 12.1 ms (max 19.4) with no catalog tab; the differences are within the spread, as at K6c.
 K6b is done.
 
+Decided by the owner at the backlog sort after K6b's hand check (2026-12-11):
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q106 | A Missing image whose file is back (**with K-Q76**) | When a catalog tab reads the file of an image marked Missing (its thumbnail is made), the file is not missing: the mark goes from every catalog tab and the catalog marks the image found again, as a write on it does today. It costs no extra read (owner, 2026-12-11; T520) |
+
 **K6d: offline images, Locate Folder and This Volume Moved**
 
 | # | Question | Answer (as proposed) |

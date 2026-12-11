@@ -686,11 +686,6 @@ developers" at the end of this file. Sorted by what the user does.
   inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
   folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
   check.)
-- **A Missing image whose file is back.** *You notice:* in a catalog tab, an image still marked
-  Missing whose file has come back shows the word "Missing" without a picture until F5. *Details:*
-  `cell_picture` draws the stored thumbnail under the mark, but none is asked for a cell whose
-  file thumbnail is `Ready`. As before T519. (T519's review, 2026-12-11.) A task only if seen in
-  use.
 
 ### Settings ▸ Catalog
 
@@ -719,10 +714,6 @@ developers" at the end of this file. Sorted by what the user does.
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
-- **The thumbnails' size stops following.** *You notice:* the line "Thumbnails: … MB" follows the
-  catalog's thumbnail fill while the page is open; a change after the fill has ended shows only
-  when Settings is opened again. *Details:* it is computed again only when the fill's progress
-  changes. (T519's review, 2026-12-11.) A task only if seen in use.
 
 ### Starting RawStride and upgrading the catalog
 
@@ -800,10 +791,6 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
   2026-12-01): a RAF has only a 160 px thumbnail and a 4416 px JPEG, so each contact-sheet
   thumbnail decodes the large JPEG. A task only if a folder with many RAF files is found slow
   (a scaled decode or a cached mid-size preview).
-- *A catalog thumbnail's encode failure is not tested* (review of T515, 2026-12-11):
-  `catalog_thumbnail` maps a failed `Encoder::encode` to `ThumbError::Unreadable`, but no test
-  reaches it, since a valid image cannot easily be made to fail encoding; the encoder's own errors
-  are tested in `rawstride-libjpeg/tests/encode.rs`. A task only if an encode failure is seen.
 
 ## The view core's engine tests (`rawstride-viewcore/tests/engine.rs`)
 
@@ -894,51 +881,3 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 - *The startup window test's `Opening` checks* (T486): a small catalog may open before the first
   frame, and the test then skips its status-line and greyed-command checks (it says so); the
   shell's tests cover `Opening`. A delayed opening for the test is a task only if it is needed.
-
-### The catalog's thumbnails (ADR 0030 K6b)
-
-- *A mixed batch is not atomic across the two files* (T516's review, 2026-12-11): both files are in
-  WAL mode, and SQLite commits a transaction over attached WAL files one file at a time. A batch
-  holding image changes and a `SetThumbnail` whose commit fails can leave the catalog part
-  written while it answers `CatalogError::Thumbnails`. T517 puts thumbnails in batches of their
-  own, so it does not arise. A task only if a caller mixes them.
-- *Any failed check at open makes the thumbnails file again* (T516's review): the writer deletes
-  and remakes the file on every error of the cheap check, a passing `SQLITE_BUSY` or I/O error
-  included, not only on a damaged file or a wrong version. On Windows a file another connection
-  holds open is not deleted (the writer then runs without thumbnails). A task only if a fill is
-  seen starting over without cause.
-- *The reader's busy timeout is 1 s when the thumbnails file exists* (T516): SQLite's busy timeout
-  is per connection, so `Reader::open` lowers it from rusqlite's 5 s for the catalog's own reads
-  too. WAL readers rarely wait. A task only if a catalog read is seen failing as busy.
-- *Batches without a thumbnail take the catalog's write lock by a no-op `UPDATE`* (T516): `BEGIN
-  IMMEDIATE` would lock the thumbnails file too, so `apply_batch` begins a deferred transaction and
-  writes nothing to `main.images` first. No test shows the lock is taken at that statement; one
-  writer per catalog (`open_lock`) makes a race unlikely. A task only if a batch is seen failing
-  as busy.
-- *No word while indexing when the JPEG decoder or encoder cannot start* (T517's review,
-  2026-12-11): a disk thread whose `Decoder::new` or `Encoder::new` fails indexes its images
-  without thumbnails and says nothing; the fill that follows (T518) reports it once as
-  `ThumbnailsFailed`. A task only if a catalog is seen without thumbnails and without that notice.
-- *The shell's handling of a refused thumbnails batch has no test of its own* (T517's and T518's
-  reviews): the tests in `catalog_index.rs` show the error lands in
-  `CatalogWritePoll::thumbnail_errors`, `thumbnail_failed` gives one notice and the index goes
-  on; `poll_catalog` in `main.rs` passing it to `thumbnail_failed` and not to the write errors is
-  not tested through the shell. A task only if a thumbnails failure is seen as a catalog write
-  error.
-- *A fill ends its root when a whole chunk is stale* (T518's review): when all `READ_CHUNK`
-  images the reader returns have changed on disk since the change check, `fill` ends that root's
-  fill instead of asking again, so the same rows are not read over and over; the rest of the
-  root is filled at the next start or Update Catalog. A task only if thumbnails are seen missing
-  after a start.
-- *The fill's total is counted on the UI thread* (T518's review): `queue_fills` opens a `Reader`
-  and runs `count_needing_thumbnails` in `CatalogIndex::poll`, once per root after its change
-  check. A task only if a frame is seen to stall when a change check ends on a large catalog.
-- *The shell's own `Reader` keeps the thumbnails file attached* (T519's review, 2026-12-11):
-  `CatalogShell`'s `reader` holds `thumbnails.sqlite` attached while the catalog is open, so the
-  writer's remaking of a damaged thumbnails file during a session is refused by Windows and
-  happens at the next open. T519's display reader holds no handle while idle. Older than T519. A
-  task only if a damaged thumbnails file is seen kept for a whole session.
-- *The reader's stop on turn-off has a test without a batch in flight* (T519's review):
-  `turning_off_the_shell_stops_the_thumbnail_reader` asks for an image the catalog lacks, so it
-  shows the stop and the released file, not the join waiting for a batch being read. A task only
-  if a turn-off is seen to hang.
