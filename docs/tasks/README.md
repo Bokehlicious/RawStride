@@ -97,10 +97,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T527](T527-offline-image-in-the-loupe.md) | Catalog: an offline image in the loupe, the enlarged thumbnail and a text (K6d, chain 1) | Blocked: waits for T526 | Opus |
 | [T528](T528-offline-image-in-compare-and-inspector.md) | Catalog: an offline image in the compare view and the inspector (K6d, chain 1) | Blocked: waits for T527 | Opus |
 | [T529](T529-offline-images-refused-by-the-commands.md) | Catalog: offline images left out or refused by the commands (K6d, chain 1) | Blocked: waits for T528 | Opus |
+| [T530](T530-restored-thumbnail-test-keeps-write-pending.md) | The restored-thumbnail test keeps the safe write pending until it has looked (flaky in CI) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T530 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T531 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
