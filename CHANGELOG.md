@@ -75,6 +75,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   refresh.
 - An image whose file is gone is marked Missing in the catalog even if you change tabs while
   Delete checks it, and a file put back on its disk is no longer listed as Missing after F5.
+- The catalog's count of images not shown because their disk is not connected no longer includes
+  Missing images, which the Missing tab counts.
 
 ## [0.10.0] - 2026-12-05
 

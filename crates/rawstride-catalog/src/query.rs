@@ -343,7 +343,7 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     };
     let (not_connected, missing, total) = connection.query_row(
         &format!(
-            "SELECT COUNT(CASE WHEN NOT connected THEN 1 END),
+            "SELECT COUNT(CASE WHEN NOT connected AND eligible THEN 1 END),
                     COUNT(CASE WHEN connected AND NOT eligible THEN 1 END),
                     COUNT(CASE WHEN connected AND eligible THEN 1 END)
              FROM (SELECT {connected} AS connected, {eligible} AS eligible {FROM} WHERE {filter})"

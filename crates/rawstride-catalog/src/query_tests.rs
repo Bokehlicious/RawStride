@@ -502,7 +502,7 @@ fn values_by_id_use_the_primary_key_without_a_temporary_sort() {
 }
 
 #[test]
-fn query_counts_only_omitted_matches_and_gives_offline_precedence() {
+fn query_counts_only_omitted_matches_and_leaves_missing_offline_images_out() {
     let directory = TestDir::new("omitted");
     let mut changes = Vec::new();
     for (volume, name, missing, city, stars) in [
@@ -542,7 +542,7 @@ fn query_counts_only_omitted_matches_and_gives_offline_precedence() {
         ..Default::default()
     };
     let got = search(&reader, &filter, &rating);
-    assert_eq!((got.not_connected, got.missing), (2, 1));
+    assert_eq!((got.not_connected, got.missing), (1, 1));
     assert_eq!(
         got.hits
             .iter()
@@ -561,7 +561,7 @@ fn query_counts_only_omitted_matches_and_gives_offline_precedence() {
             limit: None,
         })
         .unwrap();
-    assert_eq!((got.not_connected, got.missing), (4, 0));
+    assert_eq!((got.not_connected, got.missing), (2, 0));
     assert!(got.hits.is_empty());
 }
 
@@ -1006,6 +1006,67 @@ fn mark_missing(record: &ImageRecord) -> Change {
     }
 }
 
+#[test]
+fn disconnected_missing_images_are_not_unconnected_hits_outside_missing_scope() {
+    let directory = TestDir::new("disconnected-missing");
+    let missing = ImageRecord {
+        volume_key: OTHER_VOLUME.into(),
+        ..image("missing.raw")
+    };
+    let present = ImageRecord {
+        volume_key: OTHER_VOLUME.into(),
+        ..image("present.raw")
+    };
+    let reader = directory.write(vec![
+        Change::Upsert(missing.clone()),
+        mark_missing(&missing),
+        Change::Upsert(present),
+    ]);
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let all = reader.query(&query).unwrap();
+    assert_eq!(all.not_connected, 1);
+    let missing = reader
+        .query(&Query {
+            scope: Scope::Missing,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(missing.not_connected, 1);
+}
+
+#[test]
+fn disconnected_missing_undated_image_is_not_an_undated_hit() {
+    let directory = TestDir::new("disconnected-missing-undated");
+    let missing = ImageRecord {
+        volume_key: OTHER_VOLUME.into(),
+        ..image("missing-undated.raw")
+    };
+    let reader = directory.write(vec![
+        Change::Upsert(missing.clone()),
+        mark_missing(&missing),
+    ]);
+    let undated = reader
+        .query(&Query {
+            scope: Scope::Undated,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(undated.not_connected, 0);
+}
+
 fn scoped_catalog(directory: &TestDir) -> Reader {
     let dated = ImageRecord {
         stars: Some(3),
@@ -1092,7 +1153,7 @@ fn scopes_apply_before_filters_and_classify_omissions() {
             ][..],
             5,
             1,
-            3,
+            2,
         ),
         (
             folder,
@@ -1101,7 +1162,7 @@ fn scopes_apply_before_filters_and_classify_omissions() {
             1,
             0,
         ),
-        (Scope::LastImport, &["dawn.raw"], 1, 1, 1),
+        (Scope::LastImport, &["dawn.raw"], 1, 1, 0),
         (Scope::Undated, &["undated.raw"], 1, 1, 1),
         (Scope::Missing, &["gone.raw"], 1, 0, 1),
         (Scope::Unreadable, &["broken.raw"], 1, 0, 1),
@@ -1123,7 +1184,7 @@ fn scopes_apply_before_filters_and_classify_omissions() {
             &[],
             0,
             0,
-            3,
+            2,
         ),
     ] {
         let hits = reader.query(&Query { scope, ..query }).unwrap();

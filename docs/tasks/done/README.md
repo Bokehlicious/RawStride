@@ -519,3 +519,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T510](T510-catalog-section-rows-sort-name-tab-icon.md) | Catalog section: folders sorted without case, a disk's letter once, one tab per folder, the disk's own icon (K6c backlog sort) |
 | [T511](T511-disk-name-after-refresh.md) | Catalog section: a disk's new name shows after Refresh without a second refresh (K6c backlog sort) |
 | [T512](T512-missing-marks-after-tab-change-and-file-back.md) | Catalog: Missing marked after a tab change, and cleared when the file is back (K6c backlog sort) |
+| [T513](T513-not-connected-count-leaves-out-missing.md) | Catalog: the count of images on disks not connected leaves out Missing images (K6c backlog sort) |

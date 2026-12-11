@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T513](T513-not-connected-count-leaves-out-missing.md) | Catalog: the count of images on disks not connected leaves out Missing images | Open | Sonnet |
 | [T514](T514-import-mark-kept-poll-and-comment.md) | Catalog: an import's mark kept when a folder check's read fails; `poll` for tests only; a comment | Open | Opus |
 
 ## Writing a task (owner and reviewer)
