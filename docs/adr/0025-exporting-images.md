@@ -68,7 +68,9 @@
 - Four choices (X-Q10), "All" the default:
   - **All**: Exif, IPTC and XMP from the file and its sidecar, XMP winning (ADR 0007 rule 4),
     rating and label included;
-  - **All except GPS and serial numbers**;
+  - **All except GPS and serial numbers**: of a position, the Exif GPS tags, XMP `exif:GPS*` and
+    the coordinates and altitude in Location Created and Location Shown are left out; the names of
+    places (city, country …) stay (owner, 2026-12-12, ADR 0028 L-Q5 and L1-Q7);
   - **Copyright and contact only**;
   - **None**.
 - Written by ExifTool into the new file after it is encoded, before it gets its final name.

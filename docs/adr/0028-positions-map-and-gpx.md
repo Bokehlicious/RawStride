@@ -9,6 +9,7 @@
   task, with its own approval and commit. **Moved by the owner, 2026-12-03:** to order 11a, right
   after ADR 0030 and before ADR 0032 H2–H9; its writes go through ADR 0032 H1's seam, and H2
   takes the `exif:GPS*` fields over with the rest of the sidecar.
+- **Decided by the owner, 2026-12-12:** L1's questions (§4.1) and the order of the steps (§5).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -264,6 +265,23 @@ For scale: `pw-loupe` is about 51,000 lines (2026-11-19).
 | L-Q14 | "From a photo of the clock…" for the offset? | A later step (L7b), after the dialog is in use |
 | L-Q15 | What the Map view shows: the tab's shown images (after the filter), or all of the folder? | The shown images, as the contact sheet |
 
+### 4.1 L1's questions (decided by the owner, 2026-12-12: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L1-Q1 | The fields and the input | Two lines under Location Created in the metadata window: the coordinates on one line, and the altitude in metres (negative below sea level). Accepted: decimal degrees, degrees-minutes-seconds and a pasted "lat, lon". A text that cannot be read gives the field's error and nothing is written. Location Shown gets no such fields (§6) |
+| L1-Q2 | What is written | Location Created and `exif:GPS*` in XMP (the sidecar for a manufacturer RAW), only when the user changed the position. The Exif GPS tags in the file are never changed (L-Q1 (b)), so a program that reads them first still shows the camera's position |
+| L1-Q3 | Which position counts | `exif:GPS*` in XMP first, then Location Created, then the camera's Exif GPS. `exif:GPS*` that differs from the camera's is the user's choice and no conflict (L-Q3); `exif:GPS*` that differs from Location Created's coordinates is a conflict, and `exif:GPS*` is used. The catalog takes the same order and reads its images again (ADR 0030 K-Q29) |
+| L1-Q4 | The position emptied | It is removed from XMP (both places). If the camera recorded one, the camera's is shown again, as for every other camera field (ADR 0007 §6.4) |
+| L1-Q5 | Several marked images | The position goes to the other images only when the user changed it. The confirmation says how many already have another position and offers to leave those images' positions as they are. A file that fails does not stop the others, and its error is shown |
+| L1-Q6 | Templates and the import | No position in the template window: it would give every image of an import the same place |
+| L1-Q7 | The export without a position (L-Q5) | ADR 0025 X-Q10's "All except GPS and serial numbers" is that option; §2.6 there now names what it removes |
+
+**A fault found on the way (2026-12-12, read in the code):** changing one sub-field of Location
+Created (the city, for example) and choosing Apply to All Marked also gives the other images this
+image's coordinates, which the window does not show; Paste All Fields carries them along in the
+same way. Corrected in a task of its own before L1 (T544).
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also
@@ -274,16 +292,18 @@ with `latency.ps1`.
 | **L1** | Editable coordinates and altitude of Location Created in the metadata window, with validation and writing (and the properties of L-Q1) | ADR 0007 revision if L-Q1 is (b) or (c) |
 | **L2** | `pw-map`, plain part: projection, tile addressing, clustering; source A's data and its drawing; tests | New crate approved |
 | **L3** | The Map view: pins, clusters, selection both ways, filmstrip, the status line; positions read only when needed (§2.7) | L2 |
-| **L4** | The Location section in the inspector and the preview's right column; `latency.ps1` | L2 |
-| **L5** | Setting and removing a position on the map: drag and drop, context menu, the batch and its confirmation | L1, L3 |
+| **L4** | The Location section in the inspector and the preview's right column, with Show on Map; `latency.ps1` | L3 |
+| **L5** | Setting and removing a position on the map: drag and drop, context menu, Set on Map… and Remove Position in the Location section, the batch and its confirmation | L1, L4, L9 |
 | **L6** | GPX reading and matching in plain Rust (interpolation, offset, longest gap, time zone), with tests on recorded tracks | ADR 0020's corrected time |
 | **L7** | The Match GPX Track dialog, its preview and its task; L-Q6's undo if decided | L3, L6 |
 | **L8** | Source B: an offline map file (L-Q9) | L2 |
 | **L9** | Source C: online tiles, the disk cache, the setting and its text (L-Q2, L-Q7) | New dependencies approved |
 
-Order: L1, L2, L3, L4, L5, L6, L7, then L8 and L9 as the owner chooses. L1 needs neither network
-nor a map and can be done on its own. L6 and L7 wait for ADR 0020. **Placed in the step plan
-(owner, 2026-11-21)** as order 12, after ADR 0030 K7; it was parked from 2026-11-19 until then.
+Order (owner, 2026-12-12): L1, L2, L3, L4, L9, L5, L6, L7, then L8 as the owner chooses. L9 comes
+before L5 because source A does not show streets, so an image cannot be placed on the right spot
+with it; source A stays the default and L9's map is turned on by the user (L-Q2). Before that the
+order was L1–L7, then L8 and L9. **Placed in the step plan** as order 11a (owner, 2026-12-03),
+before ADR 0032 H2, which waits for L7 and not for L8.
 
 ## 6. Not included
 

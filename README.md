@@ -83,14 +83,14 @@ are no dates.
 
 - **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to
   capture times.
+- **The camera's focus point for more cameras:** Panasonic, Fujifilm, Olympus/OM System, Canon
+  and Ricoh.
 - **Rename, copy and move** selected images, with their sidecars, also by dragging them to a
   folder.
 - **Rename and move folders,** also by dragging and to another drive, with the catalog and the
   open tabs following.
 - **Export:** JPEG and TIFF at a chosen size, with colour conversion and metadata.
 - **The camera's crop frame:** the aspect ratio chosen in the camera shown on the image.
-- **The camera's focus point for more cameras:** Panasonic, Fujifilm, Olympus/OM System, Canon
-  and Ricoh.
 - **Signed releases.**
 
 Ideas and wishes are welcome as [issues](https://github.com/Bokehlicious/RawStride/issues/new/choose).

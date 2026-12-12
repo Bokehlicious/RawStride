@@ -333,7 +333,7 @@ Urgency (2:10), Category (2:15) and Supplemental Categories (2:20):
 | Contributor with the role "Content Editor" | ImageEditor 0xA438 (Exif 3.0) | both ways (§6.6) | [IPTC-MG Exif Note on Contributor] |
 | Date Created | DateTimeOriginal + SubSecTimeOriginal + OffsetTimeOriginal | **Exif → IPTC only** (§7) | [IPTC-MG]; [Product] |
 | Digital Image GUID | ImageUniqueID 0xA420 | **Exif → IPTC only**; the IPTC value is then not changed | [IPTC-MG Exif Note on Digital Image GUID] |
-| Location Created | GPS tags 1–6 | Exif → IPTC, only when recorded by the camera; the coordinates only (§6.7) | [IPTC-MG]; [MWG §5.8.5] |
+| Location Created | GPS tags 1–6 | Exif → IPTC, only when recorded by the camera; the coordinates only; XMP `exif:GPS*` is read before both and written with Location Created (§6.7) | [IPTC-MG]; [MWG §5.8.5] |
 | Location Shown | — | **never mapped from GPS** | [IPTC-MG Exif Note on Location Shown] |
 | Rating (`xmp:Rating`; not an IPTC property, ADR 0004) | Rating 0x4746 and RatingPercent 0x4749 (Microsoft, IFD0); also a non-standard `xmp:RatingPercent` | **XMP → Exif only**, existing fields only (§6.3, Q16, owner 2026-11-19, revision 26) | [Product]; [MWG §4.2.3.1] |
 | Image Region | — | **never mapped from SubjectArea** | [IPTC-MG Exif Note on Image Region] |
@@ -358,7 +358,7 @@ Urgency (2:10), Category (2:15) and Supplemental Categories (2:20):
 
 - **Overlap fields that exist are updated** whenever the corresponding IPTC property changes.
   This applies only to the fields marked "both ways" in §6.1; fields marked "Exif → IPTC only"
-  (DateTimeOriginal and its sub-fields, ImageUniqueID, GPS) are never written
+  (DateTimeOriginal and its sub-fields, ImageUniqueID, the Exif GPS tags) are never written
   [Product, as allowed by the owner]. MWG §4.2.3.1: "a Changer SHOULD update both forms of a
   value. If only one form is updated, an existing value in the other form MUST be removed".
 - **Missing Exif overlap fields are not created** in JPEG, TIFF or DNG. Existing overlap fields are
@@ -369,8 +369,9 @@ Urgency (2:10), Category (2:15) and Supplemental Categories (2:20):
   - Older Exif: UTF-8 bytes in the ASCII type, as MWG advises. Formally this violates Exif 2.3x;
     both IPTC-MG and MWG accept it.
 - **The Exif byte order is kept.** Exif/TIFF device tags are not duplicated into XMP `exif:` or
-  `tiff:`, and no Exif checksum is written to XMP. [MWG §4.2.3.1] Exception: `tiff:Orientation`,
-  written by a rotation (ADR 0024, owner 2026-11-17).
+  `tiff:`, and no Exif checksum is written to XMP. [MWG §4.2.3.1] Exceptions: `tiff:Orientation`,
+  written by a rotation (ADR 0024, owner 2026-11-17), and the position in `exif:GPS*` when the user
+  changes it (§6.7, ADR 0028 L-Q1, owner 2026-11-21).
 - **DateTimeOriginal is never written** (§7), except by the manual correction of ADR 0020
   (owner, 2026-11-17), which also writes CreateDate, OffsetTimeOriginal (created by its C3-Q8) and
   OffsetTimeDigitized, and XMP `exif:DateTimeOriginal` (its C3-Q4, C3-Q8; owner, 2026-11-30).
@@ -464,7 +465,22 @@ Urgency (2:10), Category (2:15) and Supplemental Categories (2:20):
   replaced by one built from Exif (reviewer's choice, T196). Exif GPS that cannot be used (a
   latitude or longitude without a valid reference, out of range, signed or not a number) gives a
   notice that the value could not be read. [Product]
-- **Writing:** never (§6.3, "Exif → IPTC only").
+- **Writing:** the Exif GPS tags never (§6.3, "Exif → IPTC only").
+- **A position in XMP `exif:GPS*`** (owner, 2026-12-12, revision 37; ADR 0028 L1-Q1–L1-Q5):
+  `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` and `exif:GPSAltitudeRef` at the top
+  level of the primary XMP (the sidecar for a manufacturer RAW). Many programs keep a position
+  there and not in Location Created. [Product]
+  - **Reading, the order:** `exif:GPS*`, then Location Created, then the camera's Exif GPS. With a
+    usable `exif:GPS*` position the first entry of Location Created shows that position, and the
+    camera's Exif GPS is not compared: a difference between them is the user's choice, not a
+    conflict. An `exif:GPS*` position that differs from coordinates Location Created already has
+    (by more than the tolerance above) is a conflict, and `exif:GPS*` is used. Without `exif:GPS*`
+    the rules above hold unchanged.
+  - **Writing:** when the user changes the position, the coordinates and the altitude are written
+    both in the first entry of Location Created and in `exif:GPS*`, so the two are equal. An edit
+    of another sub-field does not write `exif:GPS*`.
+  - **Emptying the position** removes it from both places. The camera's Exif GPS, if any, fills it
+    again at the next read (§6.4).
 - **Not here:** filling city, country and location from a position (reverse geocoding), a GPX
   track and a map need network or new dependencies and belong to the GPS ADR (ADR 0017 §7.2).
   [Product]
@@ -1184,3 +1200,4 @@ listed under the table (§17.1).
 | 34 | 2026-11-23 | Owner decision with ADR 0017 U13-Q12, before the U13 tasks: a list of plain text values in a template has a + box that adds the template's entries after the image's instead of replacing the list (an entry already there not added again, nothing removed); the template file keeps the fields with + in one RawStride property that names fields and holds no value (§10); D1's note changed (§17.1). Tasks with U13a |
 | 35 | 2026-11-30 | Owner decision D19: the write warning `[minor] Entries in IFD0 were out of sequence. Fixed.` (a Xiaomi JPEG on an Exif write) is accepted by name, added to D17's and D18's list (§9.2, §17; ADR 0020 C3-Q11); task T380 |
 | 36 | 2026-11-30 | Owner decision: D19 amended (T380's independent review): the copy is written with `-a`, so ExifTool prints every warning of the write and not only the first, and the out-of-sequence warning is accepted for IFD0, ExifIFD, GPS and IFD1 (§9.2, §17; ADR 0020 C3-Q11); task T380 |
+| 37 | 2026-12-12 | Owner decisions with ADR 0028 L-Q1, L-Q3 and L1-Q1–L1-Q5: a position is read from XMP `exif:GPS*` first, then Location Created, then the camera's Exif GPS; written to the first two when the user changes it; the Exif GPS tags are still never written (§6.1, §6.3, §6.7) |
