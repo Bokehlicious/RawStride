@@ -148,10 +148,10 @@ jobs:
 
       - name: Install ExifTool
         env:
-          EXIFTOOL_VERSION: "13.64"
-          # SHA-256 of exiftool-13.64_64.zip, taken from exiftool.org's checksums.txt on 2026-11-22
-          # (T270); a download of the URL below on the same day gave the same SHA-256.
-          EXIFTOOL_SHA256: 72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af
+          EXIFTOOL_VERSION: "13.68"
+          # SHA-256 of exiftool-13.68_64.zip, checked against exiftool.org's checksums.txt
+          # and a download from the URL below on 2026-12-12 (T542).
+          EXIFTOOL_SHA256: 5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf
         run: |
           $name = "exiftool-$($env:EXIFTOOL_VERSION)_64"
           $zip = Join-Path $env:RUNNER_TEMP "$name.zip"

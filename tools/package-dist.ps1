@@ -12,7 +12,7 @@
 #
 #     .\tools\package-dist.ps1                      builds the release exe first
 #     .\tools\package-dist.ps1 -NoBuild             uses the existing target\release\rawstride.exe
-#     .\tools\package-dist.ps1 -ExifToolZip <path>  uses a local exiftool-13.64_64.zip
+#     .\tools\package-dist.ps1 -ExifToolZip <path>  uses a local exiftool-13.68_64.zip
 #
 # Everything it writes is under target\dist\. A zip made on a developer's machine is for testing
 # only; a release zip is made by the release workflow (ADR 0031 RL6).
@@ -26,8 +26,8 @@ $ErrorActionPreference = 'Stop'
 
 # Both must match EXIFTOOL_VERSION / EXIFTOOL_SHA256 in .github/workflows/ci.yml and the ExifTool
 # version in tools/third-party-notices.ps1.
-$exifToolVersion = '13.64'
-$exifToolSha256 = '72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af'
+$exifToolVersion = '13.68'
+$exifToolSha256 = '5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf'
 
 # The Microsoft DLLs rawstride.exe needs; THIRD-PARTY-NOTICES.txt's Microsoft paragraph names the
 # same four.

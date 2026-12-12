@@ -748,6 +748,12 @@ Items a user cannot notice. Read when a task in the area is written.
   message. The cause is still not shown: the test alone passed 100 of 100 runs both before and
   after the wait. If it fails again, the message's state says what held the file; a task then.
 
+### Documents
+
+- *The tested ExifTool version:* `docs/distribution.md` ("Making a release") says that
+  `third_party/README.md` and `docs/building.md` name it; `building.md` names only the lowest
+  version. Corrected the next time that section is changed (T542's cold read).
+
 ### Tests that fail now and then
 
 - *Two tests of the catalog search under load* (`main.rs`, `connected::search`; T530,

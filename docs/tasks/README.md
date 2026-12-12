@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T542](T542-ship-exiftool-13-68.md) | Ship and pin ExifTool 13.68 (security update) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
