@@ -78,8 +78,9 @@ use rawstride::{
     catalog_thumbnails_text, catalog_write_error_text, folder_on_letter, is_listed, lies_under,
     local_date_text, local_offset_seconds, missing_cell_text, missing_change, missing_image_text,
     missing_refused_text, missing_skipped_text, offline_cell_text, offline_image_text,
-    offline_loupe_status_text, offline_no_thumbnail_text, plan_own_writes,
+    offline_loupe_status_text, offline_no_thumbnail_text, offline_skipped_text, plan_own_writes,
     remove_missing_question_text, removed_from_catalog_text, root_state, volume_matches,
+    volume_not_connected_text,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -323,25 +324,51 @@ fn open_tab_files(tabs: &[Tab], current_dir: &Path) -> HashSet<PathBuf> {
 /// The image the metadata window opens for (ADR 0007 I10n, D16, T107), as the metadata cache keys
 /// it (`cwd` resolves a relative path): the active tab's current image when it is shown. With two
 /// or more images marked, in the contact sheet or the preview (ADR 0017 U12c-Q1, T126), the
-/// current image when it is marked, else the first marked image in the shown order.
+/// current image when it is marked, else the first connected marked image in the shown order.
+/// With every marked image offline it is the current one, also when that is offline: the window
+/// then refuses it (ADR 0030 K-Q108).
 fn metadata_subject(tab: Option<&Tab>, cwd: Option<&Path>) -> Option<PathBuf> {
     let tab = tab?;
     let marked = tab.selection.marked_in(&tab.visible);
-    let index = if marked.len() > 1 && !marked.contains(&tab.current) {
-        *marked.first()?
-    } else {
-        tab.position().map(|_| tab.current)?
+    let first_marked = (marked.len() > 1 && !marked.contains(&tab.current))
+        .then(|| {
+            marked
+                .iter()
+                .filter_map(|&index| tab.files.get(index))
+                .find(|path| !offline_in(tab, path))
+        })
+        .flatten();
+    let path = match first_marked {
+        Some(path) => path,
+        None => tab.position().and_then(|_| tab.files.get(tab.current))?,
     };
-    let path = tab.files.get(index)?;
     Some(match cwd {
         Some(cwd) => resolve_path(cwd, path),
         None => path.clone(),
     })
 }
 
+/// Whether `path`, as `tab` names it, is an offline image of a catalog tab (ADR 0030 K-Q90).
+fn offline_in(tab: &Tab, path: &Path) -> bool {
+    tab.catalog
+        .as_ref()
+        .is_some_and(|search| search.is_offline(path))
+}
+
+/// The status line's text for a command that left out `skipped` offline images and has
+/// `remaining` images to work on (ADR 0030 K-Q90, K-Q108); `None` when none was left out.
+fn offline_message(skipped: usize, remaining: usize) -> Option<String> {
+    match (skipped, remaining) {
+        (0, _) => None,
+        (_, 0) => Some(volume_not_connected_text().to_owned()),
+        _ => Some(offline_skipped_text(skipped)),
+    }
+}
+
 /// The marked images of the active tab in the shown order, as the metadata cache keys them, when
 /// two or more are marked (ADR 0017 U12c-Q1, T126); empty otherwise. Kinds without metadata
-/// support are included: "Apply to All Marked" names them as skipped.
+/// support are included: "Apply to All Marked" names them as skipped. Offline images are left out
+/// (ADR 0030 K-Q90).
 fn marked_subjects(tab: Option<&Tab>, cwd: Option<&Path>) -> Vec<PathBuf> {
     let Some(tab) = tab else {
         return Vec::new();
@@ -353,6 +380,7 @@ fn marked_subjects(tab: Option<&Tab>, cwd: Option<&Path>) -> Vec<PathBuf> {
     marked
         .iter()
         .filter_map(|&index| tab.files.get(index))
+        .filter(|path| !offline_in(tab, path))
         .map(|path| match cwd {
             Some(cwd) => resolve_path(cwd, path),
             None => path.clone(),
@@ -4862,6 +4890,7 @@ impl Loupe {
         self.update_catalog_search(index, |search| search.answered = answer.number);
         match answer.result {
             Ok((files, not_connected, missing)) => {
+                let window_offline = active && self.metadata_window_goes_offline(&files);
                 self.tabs
                     .set_catalog_files(index, order, files, (not_connected, missing));
                 if active {
@@ -4880,7 +4909,7 @@ impl Loupe {
                         }
                         self.hold_in_second_core(&path);
                     }
-                    self.follow_catalog_metadata_window();
+                    self.follow_catalog_metadata_window(window_offline);
                 }
             }
             Err(error) => {
@@ -4896,12 +4925,44 @@ impl Loupe {
         }
     }
 
-    fn follow_catalog_metadata_window(&mut self) {
+    /// Whether the metadata window's image is offline in `files`, the active tab's new answer. Its
+    /// path changes with the disk, so it is found as the same catalog image.
+    fn metadata_window_goes_offline(&self, files: &rawstride::CatalogFiles) -> bool {
+        self.metadata_window
+            .as_ref()
+            .zip(self.tabs.active().and_then(|tab| tab.catalog.as_ref()))
+            .and_then(|(window, search)| search.known.get(&window.path))
+            .is_some_and(|old| {
+                files
+                    .offline
+                    .iter()
+                    .filter_map(|path| files.known.get(path))
+                    .any(|new| new.same_image(old))
+            })
+    }
+
+    /// The metadata window after a catalog answer: closed when its image went offline
+    /// (`window_offline`) or left the tab with no connected image to show, else on the tab's
+    /// subject. It never moves to an offline image (ADR 0030 K-Q90).
+    fn follow_catalog_metadata_window(&mut self, window_offline: bool) {
         let Some(window) = &self.metadata_window else {
             return;
         };
+        if window_offline {
+            self.close_metadata_window();
+            return;
+        }
         let cwd = std::env::current_dir().ok();
-        if let Some(path) = metadata_subject(self.tabs.active(), cwd.as_deref()) {
+        let subject = metadata_subject(self.tabs.active(), cwd.as_deref());
+        if let Some(tab) = self.tabs.active()
+            && subject.as_ref().is_some_and(|path| offline_in(tab, path))
+        {
+            if !tab.files.contains(&window.path) {
+                self.close_metadata_window();
+            }
+            return;
+        }
+        if let Some(path) = subject {
             if window.path != path && self.metadata.move_window(&path, &mut self.metadata_worker) {
                 let marked = marked_subjects(self.tabs.active(), cwd.as_deref());
                 self.metadata_window = Some(self.metadata_window_for(path, marked, cwd.as_deref()));
@@ -8361,10 +8422,15 @@ impl Loupe {
     /// metadata at once: from `open_metadata_window`, and from the Metadata… button on a
     /// thumbnail with the clicked image (ADR 0017 §2.8, U15-Q4, T245). "Apply to {n} Marked"
     /// gets the marked images of the active tab as before. Nothing happens for a kind without
-    /// metadata support or while a metadata or settings window is open.
+    /// metadata support or while a metadata or settings window is open. An offline image is
+    /// refused in the status line (ADR 0030 K-Q108).
     fn open_metadata_window_on(&mut self, path: PathBuf) {
         // Not while the settings window is open: the window's read must use the saved settings.
         if self.metadata_window.is_some() || self.settings_window.is_some() {
+            return;
+        }
+        if self.is_catalog_offline(&path) {
+            self.message = Some(volume_not_connected_text().to_owned());
             return;
         }
         let cwd = std::env::current_dir().ok();
@@ -8402,11 +8468,11 @@ impl Loupe {
     /// "Next" (ADR 0017 §2.3.1, U12-Q3, T112): its file index in the active tab and its path as
     /// the metadata cache keys it. It steps between the marked images when the window's image is
     /// marked and two or more are, else between the shown images of the active tab
-    /// (`metadata_steps`, U15-Q9, T244), skipping kinds without metadata support; `None` at the
-    /// first or last such image. The marking is read from the tab each time, so it is the marking
-    /// as it is at the step (the window is modal; a rating chosen in the window can refilter the
-    /// tab when the window moves, U10c-Q4, and the refilter may unmark images it hides,
-    /// `Tab::refilter`).
+    /// (`metadata_steps`, U15-Q9, T244), skipping kinds without metadata support and offline
+    /// images (ADR 0030 K-Q90); `None` at the first or last such image. The marking is read from
+    /// the tab each time, so it is the marking as it is at the step (the window is modal; a rating
+    /// chosen in the window can refilter the tab when the window moves, U10c-Q4, and the refilter
+    /// may unmark images it hides, `Tab::refilter`).
     fn window_neighbour(&self, path: &Path, forward: bool) -> Option<(usize, PathBuf)> {
         let tab = self.tabs.active()?;
         let cwd = std::env::current_dir().ok();
@@ -8423,7 +8489,7 @@ impl Loupe {
         let index = metadata_neighbour(&steps, current, forward, |index| {
             tab.files
                 .get(index)
-                .is_some_and(|file| supports_rating(file))
+                .is_some_and(|file| supports_rating(file) && !offline_in(tab, file))
         })?;
         Some((index, key(tab.files.get(index)?)))
     }
@@ -11267,24 +11333,46 @@ impl Loupe {
 
     /// The images a rating key or a move acts on: the marked images in the grid, else the current
     /// one (ADR 0014 §2.6, §2.7), as the tab names them; none when the current image is not shown.
+    /// The connected images, and how many offline ones were left out (ADR 0030 K-Q90).
+    fn key_targets_split(&self) -> (Vec<PathBuf>, usize) {
+        let Some(tab) = self.tabs.active().filter(|tab| tab.position().is_some()) else {
+            return (Vec::new(), 0);
+        };
+        let (offline, connected): (Vec<_>, Vec<_>) = tab
+            .selection
+            .targets(&tab.visible, tab.current, tab.mode)
+            .into_iter()
+            .filter_map(|index| tab.files.get(index))
+            .partition(|path| offline_in(tab, path));
+        (connected.into_iter().cloned().collect(), offline.len())
+    }
+
+    /// The connected images alone, for the tests.
+    #[cfg(test)]
     fn key_targets(&self) -> Vec<PathBuf> {
-        self.tabs
-            .active()
-            .filter(|tab| tab.position().is_some())
-            .map(|tab| {
-                tab.selection
-                    .targets(&tab.visible, tab.current, tab.mode)
-                    .into_iter()
-                    .filter_map(|index| tab.files.get(index))
-                    .filter(|path| {
-                        !tab.catalog
-                            .as_ref()
-                            .is_some_and(|search| search.is_offline(path))
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.key_targets_split().0
+    }
+
+    /// The connected images of `key_targets_split`. When offline ones were left out the status
+    /// line says so (ADR 0030 K-Q108).
+    fn connected_targets(&mut self) -> Vec<PathBuf> {
+        let (paths, skipped) = self.key_targets_split();
+        self.say_offline(skipped, paths.len());
+        paths
+    }
+
+    /// `connected_targets` less the Missing images. The offline text replaces the Missing one.
+    fn writable_targets(&mut self) -> Vec<PathBuf> {
+        let (paths, skipped) = self.key_targets_split();
+        let paths = self.filter_missing_targets(paths);
+        self.say_offline(skipped, paths.len());
+        paths
+    }
+
+    fn say_offline(&mut self, skipped: usize, remaining: usize) {
+        if let Some(text) = offline_message(skipped, remaining) {
+            self.message = Some(text);
+        }
     }
 
     /// A rating or label key, or its menu item: the marked images in the grid, else the current
@@ -11295,7 +11383,7 @@ impl Loupe {
     /// U9-Q6, T174), the images to move: those now rejected that have a `_rejected` target, each
     /// with its rating before the key. An X that clears a reject moves nothing.
     fn rate(&mut self, action: RatingKey) -> (Option<Option<usize>>, MoveImages) {
-        let paths = self.filter_missing_targets(self.key_targets());
+        let paths = self.writable_targets();
         if paths.is_empty() {
             return (None, Vec::new());
         }
@@ -11343,7 +11431,7 @@ impl Loupe {
     /// thread when it has stopped). A turn changes no marking, filter or current image, and
     /// moves nothing; a refused turn says why.
     fn rotate(&mut self, ctx: &egui::Context, clockwise: bool) {
-        let targets = self.filter_missing_targets(self.key_targets());
+        let targets = self.writable_targets();
         if targets.is_empty() {
             return;
         }
@@ -11375,7 +11463,7 @@ impl Loupe {
         if !self.settings.shell.move_to_subfolders {
             return;
         }
-        let paths = self.key_targets();
+        let paths = self.connected_targets();
         if paths.is_empty() {
             return;
         }
@@ -11921,7 +12009,7 @@ impl Loupe {
             self.message = Some(delete_running_text().to_owned());
             return;
         }
-        let paths = self.key_targets();
+        let paths = self.connected_targets();
         if paths.is_empty() {
             return;
         }
@@ -12336,7 +12424,7 @@ impl Loupe {
         let Some(program) = self.settings.external_programs.get(index).cloned() else {
             return;
         };
-        let paths = self.key_targets();
+        let paths = self.connected_targets();
         if paths.is_empty() {
             return;
         }
@@ -12519,7 +12607,12 @@ impl Loupe {
     /// several images marked. A file that is no longer a file is said in the status line only and
     /// starts nothing, since Explorer would open another folder without a word; a failed start
     /// goes to the status line and the Tasks error list. Nothing is said when it starts.
+    /// An offline image is refused in the status line (ADR 0030 K-Q108).
     fn show_current_in_explorer(&mut self) {
+        if self.offline_current().is_some() {
+            self.message = Some(volume_not_connected_text().to_owned());
+            return;
+        }
         let Some(file) = self
             .tabs
             .active()
@@ -12668,17 +12761,26 @@ impl Loupe {
         !self.metadata.batch_running() && !self.capture_rereads_in_flight()
     }
 
+    /// Image ▸ Adjust Capture Time… (ADR 0020 C5-Q1, T388) on the connected targets; with none no
+    /// window opens. The reference image is the current one, or the first target when the
+    /// current one is offline (ADR 0030 K-Q90).
     fn open_capture_window(&mut self) {
-        let paths = self.key_targets();
+        let paths = self.connected_targets();
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let Some(reference) = tab.files.get(tab.current) else {
+        let Some(first) = paths.first() else {
             return;
         };
+        let reference = tab
+            .files
+            .get(tab.current)
+            .filter(|path| !offline_in(tab, path))
+            .unwrap_or(first)
+            .clone();
         let wanted = capture_window_requests(tab, &paths, &self.capture_reads.capture_in_flight);
         let mut dialog = CaptureDialog {
-            window: CaptureWindow::new(paths, reference.clone()),
+            window: CaptureWindow::new(paths, reference),
             index: self.tabs.active_index(),
             folder: tab.folder.clone(),
             catalog_id: tab.catalog.as_ref().map(|search| search.id),
@@ -12825,7 +12927,9 @@ impl Loupe {
             | Command::RotateLeft
             | Command::RotateRight => tab.is_some_and(|tab| tab.position().is_some()),
             Command::AdjustCaptureTime => {
-                self.capture_batch_available() && !self.key_targets().is_empty()
+                // Also with only offline targets: the refusal is said when it is chosen.
+                let (paths, skipped) = self.key_targets_split();
+                self.capture_batch_available() && (!paths.is_empty() || skipped > 0)
             }
             // Greyed while the setting is off (U9-Q6, T174).
             Command::MovePicked => {
@@ -12928,9 +13032,9 @@ impl Loupe {
             Command::OpenFolder => self.shell_action(ctx, ShellAction::OpenFolder),
             Command::GoToFolder => {
                 let cwd = std::env::current_dir().ok();
-                if let Some(path) = inspector_subject(self.tabs.active(), cwd.as_deref())
-                    && !self.is_catalog_offline(&path)
-                {
+                if self.offline_current().is_some() {
+                    self.message = Some(volume_not_connected_text().to_owned());
+                } else if let Some(path) = inspector_subject(self.tabs.active(), cwd.as_deref()) {
                     self.open_with_mode(&path, true, Some(ViewMode::Grid));
                 }
             }
@@ -13072,8 +13176,9 @@ impl Loupe {
                     .borrow()
                     .as_ref()
                     .and_then(|files| files.get(usize::from(index)).cloned());
-                if let Some(path) = path {
-                    let targets = self.key_targets();
+                if let Some(path) = path
+                    && let Some(targets) = self.template_key_targets()
+                {
                     self.send_apply_template(path, &targets);
                 }
             }
@@ -13082,12 +13187,23 @@ impl Loupe {
     }
 
     /// Apply Template ▸ Choose File… (ADR 0017 U13-Q27, T303): the targets are taken before the
-    /// open dialog opens; the file chosen is read as a listed one is, Cancel does nothing.
+    /// open dialog opens; the file chosen is read as a listed one is, Cancel does nothing. With
+    /// only offline images no dialog opens (ADR 0030 K-Q108).
     fn apply_template_file(&mut self) {
-        let targets = self.key_targets();
+        let Some(targets) = self.template_key_targets() else {
+            return;
+        };
         if let Some(path) = template_file_dialog().pick_file() {
             self.send_apply_template(path, &targets);
         }
+    }
+
+    /// Apply Template's connected targets; `None` when every target is offline, which the status
+    /// line then says.
+    fn template_key_targets(&mut self) -> Option<Vec<PathBuf>> {
+        let (paths, skipped) = self.key_targets_split();
+        self.say_offline(skipped, paths.len());
+        (skipped == 0 || !paths.is_empty()).then_some(paths)
     }
 
     /// Sends the template file `path` chosen in Apply Template to the template thread and waits
@@ -29304,10 +29420,9 @@ mod tests {
                             [connected.parent().unwrap().to_path_buf()].into()
                         );
 
-                        let message = loupe.message.clone();
                         search.command(Command::GoToFolder);
                         let loupe = &search.window.loupe;
-                        assert_eq!(loupe.message, message);
+                        assert_eq!(loupe.message.as_deref(), Some(NOT_CONNECTED));
                         assert_eq!(loupe.tabs.tabs().len(), count);
                         assert_eq!(loupe.tabs.active_index(), active);
                         assert_eq!(search.tab().current, current);
@@ -29777,6 +29892,627 @@ mod tests {
                         assert_eq!(loupe.metadata.current_rating(&offline).stars, Some(5));
                         assert_eq!(read_written_tag(&alder, "-XMP:Rating"), "2");
                         assert_eq!(read_written_tag(&birch, "-XMP:Rating"), "2");
+                    }
+
+                    const ONE_SKIPPED: &str = "1 image skipped: its disk is not connected.";
+                    const NOT_CONNECTED: &str = "Volume not connected.";
+                    const CTRL: egui::Modifiers = egui::Modifiers::CTRL;
+                    const PLAIN: egui::Modifiers = egui::Modifiers::NONE;
+
+                    /// All Photos with two connected images (`alder`, `birch`) and one offline.
+                    struct OfflineBatch {
+                        search: SearchWindow,
+                        drive: Drive,
+                        alder: PathBuf,
+                        birch: PathBuf,
+                        offline: PathBuf,
+                    }
+
+                    impl OfflineBatch {
+                        fn new(name: &str) -> Option<Self> {
+                            Self::open(SearchWindow::new(name)?)
+                        }
+
+                        fn with_writes(name: &str) -> Option<Self> {
+                            Self::open(SearchWindow::with_writes(name, false)?)
+                        }
+
+                        fn open(mut search: SearchWindow) -> Option<Self> {
+                            let (drive, offline) = search.add_offline_image();
+                            search.window.loupe.settings.shell.columns_hidden = true;
+                            search.open_catalog_with_offline(
+                                CatalogKind::AllPhotos,
+                                std::slice::from_ref(&drive),
+                            );
+                            let [alder, birch, _] = search.paths.clone();
+                            Some(Self {
+                                search,
+                                drive,
+                                alder,
+                                birch,
+                                offline,
+                            })
+                        }
+
+                        fn loupe(&mut self) -> &mut crate::Loupe {
+                            &mut self.search.window.loupe
+                        }
+
+                        /// Marks `marked`, makes `current` current and clears the status text.
+                        fn mark(&mut self, marked: &[PathBuf], current: &Path) {
+                            let loupe = self.loupe();
+                            loupe.message = None;
+                            let tab = loupe.tabs.active_mut().unwrap();
+                            let index =
+                                |path: &Path| tab.files.iter().position(|file| file == path);
+                            let marked: Vec<_> =
+                                marked.iter().map(|path| index(path).unwrap()).collect();
+                            tab.current = index(current).unwrap();
+                            tab.selection.all(&marked);
+                        }
+
+                        fn mark_mixed(&mut self) {
+                            let all =
+                                [self.offline.clone(), self.alder.clone(), self.birch.clone()];
+                            self.mark(&all, &all[0]);
+                        }
+
+                        fn mark_offline(&mut self) {
+                            let offline = self.offline.clone();
+                            self.mark(std::slice::from_ref(&offline), &offline);
+                        }
+
+                        fn mark_connected(&mut self) {
+                            let alder = self.alder.clone();
+                            self.mark(std::slice::from_ref(&alder), &alder);
+                        }
+
+                        fn connected(&self) -> [PathBuf; 2] {
+                            [self.alder.clone(), self.birch.clone()]
+                        }
+
+                        fn message(&self) -> Option<&str> {
+                            self.search.window.loupe.message.as_deref()
+                        }
+
+                        /// The status text is `text`, and still is after the next frame drew it.
+                        #[track_caller]
+                        fn assert_said(&mut self, text: &str) {
+                            assert_eq!(self.message(), Some(text));
+                            self.search.draw_frame(Vec::new());
+                            assert_eq!(self.message(), Some(text));
+                            let line = &self.search.window.loupe.next_status.line;
+                            assert!(line.contains(text), "{line}");
+                        }
+
+                        fn wait_for_writes(&mut self) {
+                            let paths = self.connected();
+                            until(|| {
+                                self.search.draw_frame(Vec::new());
+                                let metadata = &self.search.window.loupe.metadata;
+                                paths.iter().all(|path| !metadata.write_pending(path))
+                            });
+                        }
+
+                        fn add_program(&mut self, path: PathBuf) {
+                            let loupe = self.loupe();
+                            loupe.open_requests = Some(Vec::new());
+                            loupe.settings.external_programs = vec![ExternalProgram {
+                                name: "Editor".into(),
+                                path,
+                                profile: dxo_photolab_profile(),
+                            }];
+                        }
+
+                        fn choose(&mut self, menu: &str, item: &str) {
+                            self.search.click_label(menu);
+                            self.search.click_label(item);
+                        }
+
+                        fn choose_in_cell_menu(&mut self, path: &Path, item: &str) {
+                            let name = crate::image_name(path);
+                            let shapes = self.search.draw_frame(Vec::new());
+                            let cell = super::super::visible_menu_label(&shapes, &name).unwrap();
+                            self.search.right_click_at(cell);
+                            self.search.click_label(item);
+                        }
+
+                        /// Clicks a button on the left side of `path`'s thumbnail: the upper one
+                        /// rotates left, the lower one opens the metadata window.
+                        fn click_left_button(&mut self, path: &Path, upper: bool) {
+                            use rawstride::image_area::{
+                                THUMB_BUTTON_DISC, THUMB_BUTTON_DISC_HOVERED,
+                            };
+                            let name = crate::image_name(path);
+                            let shapes = self.search.draw_frame(Vec::new());
+                            let cell = super::super::visible_menu_label(&shapes, &name).unwrap()
+                                - egui::vec2(0.0, 50.0);
+                            let mut shapes = Vec::new();
+                            for _ in 0..3 {
+                                shapes = self
+                                    .search
+                                    .draw_frame(vec![egui::Event::PointerMoved(cell)]);
+                            }
+                            let discs: Vec<_> = shapes
+                                .iter()
+                                .filter_map(|shape| match &shape.shape {
+                                    egui::Shape::Circle(circle)
+                                        if [THUMB_BUTTON_DISC, THUMB_BUTTON_DISC_HOVERED]
+                                            .contains(&circle.fill) =>
+                                    {
+                                        Some(circle.center)
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            assert_eq!(discs.len(), 4);
+                            let x = discs.iter().map(|at| at.x).fold(f32::MAX, f32::min);
+                            let pick = if upper { f32::min } else { f32::max };
+                            let y = discs.iter().map(|at| at.y).reduce(pick).unwrap();
+                            self.search.click_at(egui::pos2(x, y));
+                        }
+                    }
+
+                    #[test]
+                    fn offline_rating_label_reject_and_rotate_keys_work_on_the_connected_images() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-write-keys")
+                        else {
+                            return;
+                        };
+                        let paths = batch.connected();
+                        let offline = batch.offline.clone();
+                        let state = |batch: &OfflineBatch, path: &Path| {
+                            let metadata = &batch.search.window.loupe.metadata;
+                            let rating = metadata.current_rating(path);
+                            (rating.stars, rating.label, metadata.orientation(path))
+                        };
+                        let red = Some("Red".to_owned());
+                        for (key, modifiers, expected) in [
+                            (egui::Key::Num2, PLAIN, (Some(2), None, Some(6))),
+                            (egui::Key::Num6, PLAIN, (Some(2), red.clone(), Some(6))),
+                            (egui::Key::ArrowRight, CTRL, (Some(2), red.clone(), Some(3))),
+                            (egui::Key::ArrowLeft, CTRL, (Some(2), red.clone(), Some(6))),
+                            (egui::Key::X, PLAIN, (Some(-1), red, Some(6))),
+                        ] {
+                            let untouched = state(&batch, &offline);
+                            let before = paths.each_ref().map(|path| state(&batch, path));
+
+                            batch.mark_offline();
+                            batch.search.press(key, modifiers);
+                            batch.assert_said(NOT_CONNECTED);
+                            assert_eq!(batch.loupe().metadata.pending_writes(), 0);
+                            assert_eq!(paths.each_ref().map(|path| state(&batch, path)), before);
+
+                            batch.mark_mixed();
+                            batch.search.press(key, modifiers);
+                            batch.assert_said(ONE_SKIPPED);
+                            batch.wait_for_writes();
+                            for path in &paths {
+                                assert_eq!(state(&batch, path), expected, "{key:?}");
+                            }
+                            assert_eq!(state(&batch, &offline), untouched);
+                        }
+                        for path in &paths {
+                            assert_eq!(read_written_tag(path, "-XMP:Rating"), "-1");
+                            assert_eq!(read_written_tag(path, "-XMP:Label"), "Red");
+                        }
+
+                        for (key, modifiers) in
+                            [(egui::Key::Num4, PLAIN), (egui::Key::ArrowLeft, CTRL)]
+                        {
+                            batch.mark_connected();
+                            batch.search.press(key, modifiers);
+                            batch.wait_for_writes();
+                            assert_eq!(batch.message(), None);
+                        }
+                    }
+
+                    #[test]
+                    fn offline_images_are_skipped_by_the_thumbnails_rotate_button() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-rotate-button")
+                        else {
+                            return;
+                        };
+                        batch.loupe().settings.shell.thumbnail_buttons = true;
+                        let [alder, birch] = batch.connected();
+                        let offline = batch.offline.clone();
+                        let orientation = |batch: &OfflineBatch, path: &Path| {
+                            batch.search.window.loupe.metadata.orientation(path)
+                        };
+
+                        batch.mark_offline();
+                        batch.click_left_button(&offline, true);
+                        batch.assert_said(NOT_CONNECTED);
+                        assert_eq!(batch.loupe().metadata.pending_writes(), 0);
+
+                        batch.mark_mixed();
+                        batch.click_left_button(&alder, true);
+                        batch.assert_said(ONE_SKIPPED);
+                        batch.wait_for_writes();
+                        for path in [&alder, &birch] {
+                            assert_eq!(orientation(&batch, path), Some(1));
+                        }
+                        assert_eq!(orientation(&batch, &offline), Some(6));
+                    }
+
+                    #[test]
+                    fn the_offline_text_replaces_the_missing_one_for_a_rating_key() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-and-missing")
+                        else {
+                            return;
+                        };
+                        let [alder, birch] = batch.connected();
+                        let offline = batch.offline.clone();
+                        batch.search.delete_and_mark(&alder);
+
+                        batch.mark(&[offline.clone(), alder.clone()], &offline);
+                        batch.search.press(egui::Key::Num2, PLAIN);
+                        batch.assert_said(NOT_CONNECTED);
+                        assert_eq!(batch.loupe().metadata.pending_writes(), 0);
+
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::Num2, PLAIN);
+                        batch.assert_said(ONE_SKIPPED);
+                        batch.wait_for_writes();
+                        let metadata = &batch.loupe().metadata;
+                        assert_eq!(metadata.current_rating(&birch).stars, Some(2));
+                        assert_eq!(metadata.current_rating(&alder).stars, Some(3));
+                    }
+
+                    #[test]
+                    fn a_failed_ratings_text_replaces_the_offline_one() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-write-error")
+                        else {
+                            return;
+                        };
+                        let alder = batch.alder.clone();
+                        let permissions = std::fs::metadata(&alder).unwrap().permissions();
+                        let mut read_only = permissions.clone();
+                        read_only.set_readonly(true);
+                        std::fs::set_permissions(&alder, read_only).unwrap();
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::Num2, PLAIN);
+                        assert_eq!(batch.message(), Some(ONE_SKIPPED));
+                        batch.wait_for_writes();
+                        std::fs::set_permissions(&alder, permissions).unwrap();
+                        batch.search.assert_write_failed();
+                        let failure = batch.loupe().metadata.failure_text();
+                        assert_eq!(batch.message(), failure.as_deref());
+                    }
+
+                    #[test]
+                    fn offline_images_are_left_out_of_a_delete() {
+                        let Some(mut batch) = OfflineBatch::new("offline-delete") else {
+                            return;
+                        };
+                        batch.mark_offline();
+                        batch.search.press(egui::Key::Delete, PLAIN);
+                        batch.assert_said(NOT_CONNECTED);
+                        assert!(matches!(batch.loupe().delete, DeleteStep::Idle));
+
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::Delete, PLAIN);
+                        let connected = batch.connected();
+                        let DeleteStep::Preparing { images, .. } = &batch.loupe().delete else {
+                            panic!("expected a delete in preparation");
+                        };
+                        assert_eq!(*images, connected);
+                        batch.assert_said(ONE_SKIPPED);
+
+                        batch.loupe().delete = DeleteStep::Idle;
+                        batch.mark_connected();
+                        batch.search.press(egui::Key::Delete, PLAIN);
+                        assert_eq!(batch.message(), None);
+                        assert!(connected.iter().all(|path| path.is_file()));
+                    }
+
+                    #[test]
+                    fn offline_images_are_left_out_of_a_move_to_picked() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-pick") else {
+                            return;
+                        };
+                        batch.loupe().settings.shell.move_to_subfolders = true;
+                        batch.mark_offline();
+                        batch.search.press(egui::Key::P, PLAIN);
+                        batch.assert_said(NOT_CONNECTED);
+                        assert!(!batch.loupe().moves.busy());
+
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::P, PLAIN);
+                        let [alder, birch] = batch.connected();
+                        let offline = batch.offline.clone();
+                        let waiting = &batch.loupe().moves.waiting;
+                        assert_eq!(waiting.len(), 1);
+                        assert!(waiting[0].contains(&alder) && waiting[0].contains(&birch));
+                        assert!(!waiting[0].contains(&offline));
+                        batch.assert_said(ONE_SKIPPED);
+                        batch.search.finish_moves();
+                        for path in [&alder, &birch] {
+                            assert!(sibling_after_move(path, "_picked").is_file());
+                        }
+                        assert_eq!(batch.search.tab().files, [offline]);
+                    }
+
+                    #[test]
+                    fn open_in_starts_the_program_on_the_connected_images_only() {
+                        let Some(mut batch) = OfflineBatch::new("offline-open-in") else {
+                            return;
+                        };
+                        let program = batch.search.paths[2].clone();
+                        batch.add_program(program.clone());
+                        batch.mark_offline();
+                        batch.search.press(egui::Key::E, CTRL);
+                        batch.assert_said(NOT_CONNECTED);
+                        assert!(matches!(batch.loupe().open, crate::OpenStep::Idle));
+                        assert!(batch.loupe().open_requests.as_ref().unwrap().is_empty());
+
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::E, CTRL);
+                        assert_eq!(batch.message(), Some(ONE_SKIPPED));
+                        batch.search.draw_frame(Vec::new());
+                        let connected = batch.connected();
+                        let requests = batch.loupe().open_requests.as_ref().unwrap();
+                        assert_eq!(requests.len(), 1);
+                        assert_eq!(requests[0].images, connected);
+                        // The start's own text replaces the offline one.
+                        assert_eq!(batch.message(), Some("2 images opened in Editor."));
+
+                        let gone = program.with_file_name("gone.exe");
+                        batch.add_program(gone.clone());
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::E, CTRL);
+                        let text =
+                            crate::program_missing_text("Editor", &gone.display().to_string());
+                        batch.assert_said(&text);
+                        assert!(batch.loupe().open_requests.as_ref().unwrap().is_empty());
+                    }
+
+                    #[test]
+                    fn apply_template_takes_the_connected_images_and_opens_no_dialog_without_any() {
+                        let Some(mut batch) = OfflineBatch::new("offline-template") else {
+                            return;
+                        };
+                        let template = batch.alder.with_file_name("News.xmp");
+                        std::fs::write(&template, b"").unwrap();
+                        *batch.loupe().template_list.get_mut() = Some(vec![template.clone()]);
+                        let offline = batch.offline.clone();
+                        // A dialog here would wait for an answer, and the test would not end.
+                        for item in ["News", "Choose File…"] {
+                            batch.mark_offline();
+                            batch.choose_in_cell_menu(&offline, "Apply Template");
+                            batch.search.click_label(item);
+                            batch.assert_said(NOT_CONNECTED);
+                            assert!(batch.loupe().apply_template_wait.is_none());
+                        }
+
+                        batch.mark_mixed();
+                        batch.choose_in_cell_menu(&offline, "Apply Template");
+                        batch.search.click_label("News");
+                        assert_eq!(batch.message(), Some(ONE_SKIPPED));
+                        // No later frame: the template's answer would open a message box.
+                        let connected = batch.connected();
+                        let wait = batch.loupe().apply_template_wait.as_ref().unwrap();
+                        assert_eq!(wait.path, template);
+                        assert_eq!(wait.targets, connected);
+                        assert_eq!(wait.left_out, 0);
+                    }
+
+                    #[test]
+                    fn adjust_capture_time_opens_on_the_connected_images_only() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-capture-time")
+                        else {
+                            return;
+                        };
+                        let item = "Adjust Capture Time…";
+                        batch.mark_offline();
+                        assert!(batch.loupe().command_enabled(Command::AdjustCaptureTime));
+                        batch.choose("Image", item);
+                        batch.assert_said(NOT_CONNECTED);
+                        assert!(batch.loupe().capture_window.is_none());
+
+                        let [alder, birch] = batch.connected();
+                        let all = [batch.offline.clone(), alder.clone(), birch.clone()];
+                        let connected = [alder.clone(), birch.clone()];
+                        for (marked, current, reference, text) in [
+                            (&all[..], &all[0], &alder, Some(ONE_SKIPPED)),
+                            (&all[..], &birch, &birch, Some(ONE_SKIPPED)),
+                            (&connected[..], &birch, &birch, None),
+                        ] {
+                            batch.mark(marked, current);
+                            batch.choose("Image", item);
+                            assert_eq!(batch.message(), text);
+                            let dialog = batch.loupe().capture_window.take().unwrap();
+                            let window = format!("{:?}", dialog.window);
+                            let start = format!(
+                                "CaptureWindow {{ paths: {connected:?}, reference: {reference:?},"
+                            );
+                            assert!(window.starts_with(&start), "{window}");
+                        }
+                    }
+
+                    #[test]
+                    fn explorer_folder_and_metadata_refuse_an_offline_current_image() {
+                        let Some(mut batch) = OfflineBatch::new("offline-current-commands") else {
+                            return;
+                        };
+                        batch.loupe().settings.shell.thumbnail_buttons = true;
+                        let offline = batch.offline.clone();
+                        let tabs = batch.loupe().tabs.tabs().len();
+                        type Act = fn(&mut OfflineBatch, &Path);
+                        let metadata: [Act; 3] = [
+                            |batch, _| batch.search.press(egui::Key::M, PLAIN),
+                            |batch, _| batch.choose("Edit", "Metadata…"),
+                            |batch, path| batch.click_left_button(path, false),
+                        ];
+                        let others: [Act; 2] = [
+                            |batch, _| batch.choose("Image", "Show in File Explorer"),
+                            |batch, path| batch.choose_in_cell_menu(path, "Go to Folder"),
+                        ];
+                        for act in metadata.into_iter().chain(others) {
+                            batch.mark(&[], &offline);
+                            assert!(batch.loupe().command_enabled(Command::Metadata));
+                            act(&mut batch, &offline);
+                            batch.assert_said(NOT_CONNECTED);
+                            let loupe = batch.loupe();
+                            assert!(loupe.metadata_window.is_none());
+                            assert!(loupe.tasks.errors().next().is_none());
+                            assert_eq!(loupe.tabs.tabs().len(), tabs);
+                            assert!(batch.search.tab().catalog.is_some());
+                        }
+
+                        let alder = batch.alder.clone();
+                        for act in metadata {
+                            batch.mark(&[], &alder);
+                            act(&mut batch, &alder);
+                            assert_eq!(batch.message(), None);
+                            let window = batch.loupe().metadata_window.as_ref().unwrap();
+                            assert_eq!(window.path, alder);
+                            batch.loupe().close_metadata_window();
+                        }
+                        batch.mark(&[], &alder);
+                        batch.choose_in_cell_menu(&alder, "Go to Folder");
+                        assert_eq!(batch.message(), None);
+                        assert!(batch.search.tab().catalog.is_none());
+                    }
+
+                    #[test]
+                    fn metadata_opens_on_the_first_connected_marked_image_or_refuses() {
+                        let Some(mut search) = SearchWindow::new("offline-marked-metadata") else {
+                            return;
+                        };
+                        let mut record = search.record(2);
+                        record.volume_key = "offline-mixed-test-disk".into();
+                        record.file_name = "dahlia.jpg".into();
+                        let second = rawstride::offline_image_path(
+                            &record.volume_key,
+                            &record.folder,
+                            &record.file_name,
+                        );
+                        search.write_changes(vec![Change::Upsert(record)]);
+                        let mut batch = OfflineBatch::open(search).unwrap();
+                        let [alder, birch] = batch.connected();
+                        let offline = batch.offline.clone();
+
+                        // Every marked image offline: the unmarked current one is the subject.
+                        let both = [offline.clone(), second.clone()];
+                        batch.mark(&both, &alder);
+                        batch.search.press(egui::Key::M, PLAIN);
+                        assert_eq!(batch.message(), None);
+                        let window = batch.loupe().metadata_window.as_ref().unwrap();
+                        assert_eq!(window.path, alder);
+                        assert!(window.marked.is_empty());
+                        batch.loupe().close_metadata_window();
+
+                        batch.mark(&both, &offline);
+                        assert!(batch.loupe().command_enabled(Command::Metadata));
+                        batch.choose("Edit", "Metadata…");
+                        batch.assert_said(NOT_CONNECTED);
+                        assert!(batch.loupe().metadata_window.is_none());
+
+                        // The first marked images are offline: the first connected one is taken.
+                        batch.mark(&[offline, birch.clone(), second], &alder);
+                        batch.search.press(egui::Key::M, PLAIN);
+                        let window = batch.loupe().metadata_window.as_ref().unwrap();
+                        assert_eq!(window.path, birch);
+                        assert_eq!(window.marked, [birch]);
+                        assert_eq!(batch.message(), None);
+                    }
+
+                    #[test]
+                    fn metadata_window_steps_and_applies_past_an_offline_marked_image() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-apply-marked")
+                        else {
+                            return;
+                        };
+                        let Window { ctx, loupe, .. } = &mut batch.search.window;
+                        loupe.set_sort(
+                            ctx,
+                            SortOrder {
+                                key: SortKey::Capture,
+                                descending: true,
+                            },
+                        );
+                        let drives = [batch.drive.clone()];
+                        batch.search.answer_catalog_with_offline(&drives);
+                        let [alder, birch] = batch.connected();
+                        let offline = batch.offline.clone();
+                        assert_eq!(
+                            batch.search.tab().files,
+                            [alder.clone(), offline.clone(), birch.clone()]
+                        );
+                        batch.mark_mixed();
+                        batch.loupe().tabs.active_mut().unwrap().current = 0;
+                        batch.search.press(egui::Key::M, PLAIN);
+                        let settle = |batch: &mut OfflineBatch| {
+                            until(|| {
+                                batch.search.draw_frame(Vec::new());
+                                !batch.search.window.loupe.metadata.window_waiting()
+                            });
+                        };
+                        for (button, path) in [("Next", &birch), ("Previous", &alder)] {
+                            settle(&mut batch);
+                            batch.search.click_label(button);
+                            let window = batch.loupe().metadata_window.as_ref().unwrap();
+                            assert_eq!(window.path, *path);
+                            assert_eq!(window.marked, [alder.clone(), birch.clone()]);
+                        }
+                        batch.loupe().close_metadata_window();
+
+                        batch.search.edit_title("Orchid study", "Field notes");
+                        batch.search.click_label("Apply to 2 Marked");
+                        let window = batch.loupe().metadata_window.as_ref().unwrap();
+                        let plan = window.apply_question.as_ref().unwrap();
+                        assert_eq!(plan.others.len(), 1);
+                        assert_eq!(plan.others[0].0, birch);
+                        batch.search.click_label("Write");
+                        until(|| {
+                            batch.search.draw_frame(Vec::new());
+                            let window = batch.loupe().metadata_window.as_ref().unwrap();
+                            matches!(window.status, crate::EditorStatus::Batch(_))
+                        });
+                        for path in [&alder, &birch] {
+                            assert_eq!(read_written_tag(path, "-XMP-dc:Title"), "Field notes");
+                        }
+                        assert!(batch.loupe().tasks.errors().next().is_none());
+                    }
+
+                    #[test]
+                    fn a_refresh_closes_the_metadata_window_of_an_image_gone_offline() {
+                        let Some(mut batch) = OfflineBatch::new("offline-metadata-refresh") else {
+                            return;
+                        };
+                        let [alder, birch] = batch.connected();
+                        let offline = batch.offline.clone();
+                        let drives = [batch.drive.clone()];
+                        // The current image is offline and the marking ends with the refresh: the
+                        // window stays on its connected image.
+                        batch.mark(&[alder.clone(), birch], &offline);
+                        batch.search.press(egui::Key::M, PLAIN);
+                        batch.loupe().refresh_catalog_tab();
+                        batch.search.answer_catalog_with_offline(&drives);
+                        assert_eq!(
+                            batch.search.tab().files[batch.search.tab().current],
+                            offline
+                        );
+                        let window = batch.loupe().metadata_window.as_ref().unwrap();
+                        assert_eq!(window.path, alder);
+
+                        batch.loupe().refresh_catalog_tab();
+                        batch.search.answer_catalog_with_offline(&[]);
+                        assert!(!batch.search.tab().files.contains(&alder));
+                        assert!(batch.loupe().metadata_window.is_none());
+                        assert_eq!(batch.message(), None);
+
+                        // The window's image is also the current one.
+                        batch.loupe().refresh_catalog_tab();
+                        batch.search.answer_catalog_with_offline(&drives);
+                        batch.mark(&[], &alder);
+                        batch.search.press(egui::Key::M, PLAIN);
+                        assert!(batch.loupe().metadata_window.is_some());
+                        batch.loupe().refresh_catalog_tab();
+                        batch.search.answer_catalog_with_offline(&[]);
+                        assert!(batch.loupe().metadata_window.is_none());
+                        assert_eq!(batch.message(), None);
                     }
 
                     #[test]

@@ -594,8 +594,10 @@ developers" at the end of this file. Sorted by what the user does.
   *Details:* three cases are not told apart: the same folder on two disks (the catalog's `known`
   holds no disk name); `2019` at a disk's top and `Backup\2019` (`list_names` leaves out a folder
   without a parent); and an offline folder and a connected one of the same name (named separately
-  in `folder_labels`). Seen by the user first when T529 lists offline images. (T526.) A task only
-  if seen in use.
+  in `folder_labels`). (T526.) A task only if seen in use.
+- **Offline images fill the list.** *You notice:* a catalog tab's 10,000 newest images count the
+  offline ones too, so connected images can be left out of a large list. *Details:* one limit for
+  both (K-Q94, K-Q97). (T529.) A task only if seen in use.
 - **No edit marks, and exports are not hidden.** *You notice:* a catalog tab's cells (contact
   sheet and filmstrip) show no edit marks, and its exports show beside their originals.
   *Details:* the editor files would be read per folder on the window thread. (T477, owner
@@ -649,6 +651,12 @@ developers" at the end of this file. Sorted by what the user does.
 - **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
   with the star filter Rejected, all marked, and Delete. (T481, owner 2026-12-07.) Accepted by the
   owner.
+- **Two connected disks with the same id.** *You notice:* a command on an image of such a disk is
+  refused with "Volume not connected.", though the preview says the disk is not unique. *Details:*
+  one refusal text (K-Q110). (T529.) A task only if seen in use.
+- **Open in with offline images marked.** *You notice:* the status line ends with "N images opened
+  in …", not with how many were skipped. *Details:* the start's text replaces the skipped text a
+  frame later. (T529.) A task only if seen in use.
 
 ### When the catalog is behind the disk
 
@@ -676,8 +684,7 @@ developers" at the end of this file. Sorted by what the user does.
   use.
 - **A disk connected while a catalog tab is open.** *You notice:* its images stay offline in the
   tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
-  *Details:* no drive change runs a tab's query again (K-Q111). Seen by the user first when T529
-  lists offline images. (T525.) A task only if seen in use.
+  *Details:* no drive change runs a tab's query again (K-Q111). (T525.) A task only if seen in use.
 - **A catalog tab while comparing.** *You notice:* with the compare view open, a refreshed list
   (a rating that no longer fits the filter, a disk taken out) shows only when the compare is
   closed; a disk connected again shows at once if one of the two images is on it. *Details:*

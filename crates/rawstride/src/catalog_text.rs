@@ -516,6 +516,20 @@ pub fn missing_skipped_text(count: usize) -> String {
     }
 }
 
+/// A command worked on the connected images and left out `count` offline ones (ADR 0030 K-Q90).
+pub fn offline_skipped_text(count: usize) -> String {
+    if count == 1 {
+        format!("{count} image skipped: its disk is not connected.")
+    } else {
+        format!("{count} images skipped: their disk is not connected.")
+    }
+}
+
+/// A command had only offline images (ADR 0030 K-Q108).
+pub fn volume_not_connected_text() -> &'static str {
+    "Volume not connected."
+}
+
 pub fn catalog_missing_hits_text(count: u64) -> String {
     if count == 1 {
         format!("{count} image not shown: its file is missing")
@@ -666,6 +680,19 @@ mod tests {
             missing_skipped_text(2),
             "2 images skipped: their files were not found."
         );
+    }
+
+    #[test]
+    fn offline_command_texts_count_the_skipped_images_or_refuse() {
+        assert_eq!(
+            offline_skipped_text(1),
+            "1 image skipped: its disk is not connected."
+        );
+        assert_eq!(
+            offline_skipped_text(2),
+            "2 images skipped: their disk is not connected."
+        );
+        assert_eq!(volume_not_connected_text(), "Volume not connected.");
     }
 
     fn root() -> IndexRoot {

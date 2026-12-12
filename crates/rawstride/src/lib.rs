@@ -126,7 +126,8 @@ pub use catalog_text::{
     catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
     missing_cell_text, missing_image_text, missing_refused_text, missing_skipped_text,
     month_name_text, offline_cell_text, offline_folder_text, offline_image_text,
-    offline_no_thumbnail_text, remove_missing_question_text, removed_from_catalog_text,
+    offline_no_thumbnail_text, offline_skipped_text, remove_missing_question_text,
+    removed_from_catalog_text, volume_not_connected_text,
 };
 pub use catalog_thumbs::{CatalogThumbnailRequest, CatalogThumbnails};
 pub use catalog_volumes::{

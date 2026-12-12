@@ -20,7 +20,7 @@ use crate::meta_filter::{Field, Filter as MetaFilter};
 
 /// Maximum number of hits listed in a catalog tab (ADR 0030 K-Q59).
 pub const CATALOG_HIT_LIMIT: usize = 10_000;
-pub(crate) const LIST_OFFLINE_IMAGES: bool = false;
+pub(crate) const LIST_OFFLINE_IMAGES: bool = true;
 
 #[derive(Debug)]
 pub struct QueryRequest {
@@ -498,7 +498,8 @@ mod tests {
             drive('F', "duplicate"),
             drive('G', "duplicate"),
         ];
-        let (files, not_connected, missing) = run_query(&reader, &request, &drives).unwrap();
+        let (files, not_connected, missing) =
+            run_query_with(&reader, &request, &drives, false).unwrap();
         assert_eq!(
             files.paths,
             [folder_on_letter('E', "photos").join("connected.jpg")]
@@ -526,6 +527,69 @@ mod tests {
             (files.listed, files.found, not_connected, missing),
             (3, 3, 0, 1)
         );
+    }
+
+    #[test]
+    fn the_programs_own_queries_list_offline_images_except_for_missing_and_unreadable() {
+        const { assert!(LIST_OFFLINE_IMAGES) };
+        let dir = TestDir::new();
+        // No drive of the computer has this key.
+        let key = "t529-disconnected-test-disk";
+        let Change::Upsert(mut unreadable) = image(key, "unreadable.jpg") else {
+            unreachable!()
+        };
+        unreadable.unreadable = true;
+        let path = dir.catalog(vec![
+            image(key, "offline.jpg"),
+            Change::Upsert(unreadable),
+            image(key, "missing.jpg"),
+            Change::SetMissing {
+                volume_key: key.into(),
+                folder: "photos".into(),
+                file_name: "missing.jpg".into(),
+                missing: true,
+            },
+            Change::BeginImport { number: 1 },
+            Change::AddToLastImport {
+                number: 1,
+                volume_key: key.into(),
+                folder: "photos".into(),
+                file_name: "offline.jpg".into(),
+            },
+        ]);
+        let offline = offline_image_path(key, "photos", "offline.jpg");
+        for (kind, listed) in [
+            (CatalogKind::Search, true),
+            (CatalogKind::AllPhotos, true),
+            (
+                CatalogKind::Month {
+                    year: 2024,
+                    month: 3,
+                },
+                true,
+            ),
+            (CatalogKind::Undated, true),
+            (
+                CatalogKind::Folder {
+                    volume_key: key.into(),
+                    folder: "photos".into(),
+                    name: "Photos".into(),
+                },
+                true,
+            ),
+            (CatalogKind::LastImport, true),
+            (CatalogKind::Missing, false),
+            (CatalogKind::Unreadable, false),
+        ] {
+            let mut request = request(path.clone(), 1, 1);
+            request.kind = kind.clone();
+            let CatalogAnswer::Query(answer) = run_request(CatalogRequest::Query(request)) else {
+                panic!("expected a query answer");
+            };
+            let (files, _, _) = answer.result.unwrap();
+            assert_eq!(files.offline.contains(&offline), listed, "{kind:?}");
+            assert_eq!(files.paths.is_empty(), !listed, "{kind:?}");
+        }
     }
 
     #[test]
@@ -597,12 +661,12 @@ mod tests {
         let folder = folder_on_letter('E', "photos");
 
         request.limit = 1;
-        let (files, not_connected, _) = run_query(&reader, &request, &drives).unwrap();
+        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, false).unwrap();
         assert_eq!(files.paths, [folder.join("b.jpg")]);
         assert_eq!((files.listed, files.found, not_connected), (1, 2, 1));
 
         request.limit = 2;
-        let (files, not_connected, _) = run_query(&reader, &request, &drives).unwrap();
+        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, false).unwrap();
         assert_eq!(files.paths, [folder.join("b.jpg"), folder.join("c.jpg")]);
         assert_eq!((files.listed, files.found, not_connected), (2, 2, 1));
     }
@@ -688,7 +752,7 @@ mod tests {
                 let (files, not_connected, _) =
                     run_query_with(&reader, &request, &drives, true).unwrap();
                 let (previous, previous_not_connected, _) =
-                    run_query(&reader, &request, &drives).unwrap();
+                    run_query_with(&reader, &request, &drives, false).unwrap();
                 assert!(files.offline.is_empty());
                 assert_eq!(
                     files.paths,

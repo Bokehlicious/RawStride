@@ -48,6 +48,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - In a catalog tab, the "is one of" lists of Filter… count each value over the whole catalog, so
   spelling variants stand out; in every tab, a list of more than 30 values gets a box that
   narrows it.
+- A catalog tab also lists the images on disks that are not connected, marked "Offline", with the
+  catalog's thumbnail in the cell, the preview and the compare view, and the disk and folder in
+  the inspector. Ratings, metadata, moves, deletes, "Open in" and the other commands leave them
+  untouched: the status line says how many were skipped, or "Volume not connected."
 
 #### The library's Catalog section
 
