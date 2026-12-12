@@ -1,4 +1,4 @@
-# T535. The test that rates a deleted RAW waits until the file can be removed — Open
+# T535. The test that rates a deleted RAW waits until the file can be removed — Done
 
 - **Why:** `rating_a_deleted_raw_from_a_folder_leaves_its_sidecar_bytes_unchanged` (`main.rs`, in
   `tests::reload_folder::catalog_window::connected::search`) fails now and then: 1 of 100 runs
@@ -46,3 +46,5 @@
 |---|---|---|
 | 2026-12-12 | Blocked | Added from `known-limits.md`, "Tests that fail now and then" (owner, 2026-12-12). Waits for its cold read |
 | 2026-12-12 | Open | Cold read (fresh agent): doable as written; nothing found that holds the file until the window polls, and the wait does not change what the test shows. Made clear: no new helper; the first code 32 is printed, since `until`'s message names no file. Sonnet fits. Set Open |
+| 2026-12-12 | Ready for review | Replaced the test's one removal with the module `until` wait: code 32 prints the path and error once, then retries; other errors panic with the path and error. Temporary hold: with `share_mode(0x1 \| 0x2)` for 300 ms, the old line failed with os error 32 and the new wait passed. Exact test: 10/10 passed, 0 Skipped. Search module: 10/10 passed, 0 Skipped, 0 failed-module tests. `.\tools\check.ps1`: all OK in ordinary mode; PW_TESTDATA set; HEAD 661209da6258ac6630ce27ef4e8f4efdb4c500cf, files aa446e0293849c1b87a5062bea87b7593cf1810cf6be5c07b0e42a45a6e994b8; tested state unchanged during the run. |
+| 2026-12-12 | Done | Review (reviewer): only this test's removal changed, as point 1 says: the module's `until`, code 32 tried again and printed once, any other error panics with the path; no frame is drawn in the wait and the assertions are as before. The temporary hold is taken out. The hold's results and the 10 + 10 runs are the agent's, not run again. Reviewer's `.\tools\check.ps1`: all seven steps OK, 4119 passed, 0 failed, 140 ignored, no clippy warnings, `Tested state: unchanged during the run` (HEAD 661209d, files aa446e02…, the same as the agent's run). The `\|` in the row above was escaped so the table shows it whole. No leftovers; the pointer to this task in `known-limits.md` is removed. No user-visible change, so no `CHANGELOG.md` line; no test added, so `docs/test-inventory.md` unchanged |

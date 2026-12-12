@@ -933,7 +933,7 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
   `last_import_tab_lists_the_imported_images` failed in 2 of 100 runs and later in 3 of 10, and
   `undo_drops_a_catalog_hit_in_the_picked_folder` in 1 of 10. Another project was compiling during
   part of the runs. The messages were not kept and the cause is not known. If one fails again,
-  keep its message; a task then. (The third, `rating_a_deleted_raw_…`, is T535.)
+  keep its message; a task then.
 - *A 5 s wait that ran out:* `interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker`
   (`rawstride-metadata`, `worker.rs`) failed once in a `check.ps1` run of T530 (2026-12-12) and
   passed in the next two. Which of its waits ran out was not noted. A task if it fails again.

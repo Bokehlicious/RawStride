@@ -32307,7 +32307,18 @@ mod tests {
                         search.window.loupe.open(&raw, false);
                         assert!(search.tab().catalog.is_none());
                         assert_eq!(search.tab().files[search.tab().current], raw);
-                        std::fs::remove_file(&raw).unwrap();
+                        let mut printed_code32 = false;
+                        until(|| match std::fs::remove_file(&raw) {
+                            Ok(()) => true,
+                            Err(error) if error.raw_os_error() == Some(32) => {
+                                if !printed_code32 {
+                                    eprintln!("{}: {error}", raw.display());
+                                    printed_code32 = true;
+                                }
+                                false
+                            }
+                            Err(error) => panic!("{}: {error}", raw.display()),
+                        });
                         search.command(Command::Stars(2));
                         search.wait_for_write(&raw);
                         search.assert_write_failed();
