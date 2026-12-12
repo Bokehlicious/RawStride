@@ -595,6 +595,9 @@ Decided by the owner at the backlog sort after K6b's hand check (2026-12-11):
 | K-Q116 | Which folders Locate Folder… is for (**with K-Q91**) | Only catalog folders (the folders chosen under Catalog Folders) that are not found. A folder below a catalog folder that was moved outside RawStride is handled as before: the change check reads its images at the new place and marks the old rows Missing (owner, 2026-12-12) |
 | K-Q117 | Locate Folder…: a wrong folder (**with K-Q112**) | RawStride looks for a selection of the catalog folder's images in the new place. When none of them is found, the move is refused with a text and nothing is changed. When at least one is found, the move is made without a question. An image is found when a file with its name **and its size** is there. A wrong folder that is accepted all the same, for example a copy on the same disk, is a known limit: the user renames that folder outside RawStride, and the row is "(not found)" again (owner, 2026-12-12) |
 
+2026-12-12 (owner, K6d chain 1's hand check, offline images, T524–T529): OK, all five points in
+T529's log.
+
 Split: Opus throughout (more than one crate, background work); each part its own chain, with cold
 reads and a chain review. Edge cases (`docs/tasks/reviewing.md` §6) are answered per part when its
 tasks are written: one image and a batch, the import, a missing value, a write or a move that fails
