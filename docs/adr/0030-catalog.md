@@ -598,6 +598,9 @@ Decided by the owner at the backlog sort after K6b's hand check (2026-12-11):
 2026-12-12 (owner, K6d chain 1's hand check, offline images, T524–T529): OK, all five points in
 T529's log.
 
+2026-12-12 (owner, K6d chain 2's hand check, Locate Folder…, T531–T533): OK, the points in
+T533's log.
+
 Split: Opus throughout (more than one crate, background work); each part its own chain, with cold
 reads and a chain review. Edge cases (`docs/tasks/reviewing.md` §6) are answered per part when its
 tasks are written: one image and a batch, the import, a missing value, a write or a move that fails
