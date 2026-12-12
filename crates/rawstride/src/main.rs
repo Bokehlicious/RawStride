@@ -71,16 +71,18 @@ use rawstride::{
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
     CatalogState, CatalogText, CatalogThumbnailRequest, IndexNotice, IndexProgress, IndexRoot,
-    OfflineKind, OwnWrite, RootState, WorkerReads, catalog_conflict_text, catalog_disk_text,
-    catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text,
-    catalog_opening_text, catalog_place, catalog_place_conflict, catalog_place_refusal_text,
-    catalog_replace_text, catalog_start_new_result_text, catalog_state_text, catalog_text,
-    catalog_thumbnails_text, catalog_write_error_text, folder_on_letter, is_listed, lies_under,
-    local_date_text, local_offset_seconds, missing_cell_text, missing_change, missing_image_text,
-    missing_refused_text, missing_skipped_text, offline_cell_text, offline_image_text,
-    offline_loupe_status_text, offline_no_thumbnail_text, offline_skipped_text, plan_own_writes,
-    remove_missing_question_text, removed_from_catalog_text, root_state, volume_matches,
-    volume_not_connected_text,
+    LocateCheck, LocateTarget, OfflineKind, OwnWrite, RootState, WorkerReads,
+    catalog_being_updated_text, catalog_conflict_text, catalog_disk_text, catalog_error_text,
+    catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_opening_text,
+    catalog_place, catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
+    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_thumbnails_text,
+    catalog_write_error_text, folder_on_letter, index_reads_folder, is_listed, lies_under,
+    local_date_text, local_offset_seconds, locate_checking_text, locate_done_text,
+    locate_link_text, locate_none_found_text, locate_refusal_text, locate_target,
+    missing_cell_text, missing_change, missing_image_text, missing_refused_text,
+    missing_skipped_text, offline_cell_text, offline_image_text, offline_loupe_status_text,
+    offline_no_thumbnail_text, offline_skipped_text, plan_own_writes, remove_missing_question_text,
+    removed_from_catalog_text, root_state, volume_matches, volume_not_connected_text,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -2195,6 +2197,16 @@ struct RemoveMissingQuestion {
     focus_cancel: bool,
 }
 
+/// The queued write of Locate Folder… (ADR 0030 K6d, T533): its number, the catalog folder as
+/// stored before it, and the folder's new place.
+struct LocateWrite {
+    number: u64,
+    volume_key: String,
+    from: String,
+    place: CatalogPlace,
+    folder: PathBuf,
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
@@ -2218,6 +2230,11 @@ struct Loupe {
     catalog_index_write_error: Option<CatalogError>,
     catalog_places: Option<CatalogPlaces>,
     catalog_root_write_pending: Option<u64>,
+    /// Locate Folder…'s search for the catalog's images in the chosen folder (T533).
+    locate_check: Option<LocateCheck>,
+    locate_pending: Option<LocateWrite>,
+    /// The last text Locate Folder… put in `message`, so only its own text is cleared.
+    locate_shown: Option<String>,
     catalog_volumes_write_pending: Option<u64>,
     remove_missing_question: Option<RemoveMissingQuestion>,
     /// The batch number and the Missing tab that submitted it.
@@ -2633,6 +2650,20 @@ fn connected_catalog_root(row: RootRow, drives: &[Drive]) -> Option<IndexRoot> {
     })
 }
 
+/// The place of a folder chosen for Locate Folder… (T533), or the text that says why the catalog
+/// cannot use it.
+fn locate_place(folder: &Path) -> Result<CatalogPlace, String> {
+    let place =
+        catalog_place(folder).map_err(|refusal| catalog_place_refusal_text(folder, &refusal))?;
+    if let Some(letters) = catalog_place_conflict(&read_drives(), &place) {
+        return Err(catalog_conflict_text(folder, &letters));
+    }
+    if !index_reads_folder(folder) {
+        return Err(locate_link_text(folder));
+    }
+    Ok(place)
+}
+
 fn own_metadata_writes(answers: &[WriteAnswer]) -> Vec<OwnWrite> {
     answers
         .iter()
@@ -2806,9 +2837,13 @@ impl Loupe {
 
     /// Opens the settings window with the settings in use, on `page` (T278). Not while the
     /// metadata window holds the program (D16), and not while it is open already, so an open
-    /// window keeps its page.
+    /// window keeps its page. Not while Locate Folder…'s write waits for its answer either: the
+    /// page Catalog would hold the folder's old place (T533).
     fn open_settings_window(&mut self, page: SettingsPage) {
-        if self.metadata_window.is_none() && self.settings_window.is_none() {
+        if self.metadata_window.is_none()
+            && self.settings_window.is_none()
+            && self.locate_pending.is_none()
+        {
             self.settings_window = Some(self.settings.clone());
             self.settings_page = page;
             self.settings_opening = self.settings_opening.wrapping_add(1);
@@ -3882,6 +3917,278 @@ impl Loupe {
         self.catalog_index.start(connected, full);
     }
 
+    /// Shows a text of Locate Folder… in the status line, or clears its last one if that is still
+    /// shown.
+    fn show_locate_text(&mut self, text: Option<String>) {
+        if text.is_some() || self.message == self.locate_shown {
+            self.message = text.clone();
+        }
+        self.locate_shown = text;
+    }
+
+    /// The catalog folder Locate Folder… was asked for, with its disk's letter, when it can be
+    /// located now: looked up again, since the row or the folder dialog may be old. What stops it
+    /// is shown here, and a folder that is back in its place is checked for changes instead.
+    fn locatable_root(&mut self, volume_key: &str, path: &str) -> Option<(RootRow, char)> {
+        if self.dialog_open()
+            || self.catalog.state() != &CatalogState::Open
+            || self.locate_check.is_some()
+            || self.locate_pending.is_some()
+        {
+            return None;
+        }
+        if self.catalog_index.counting() {
+            self.show_locate_text(Some(catalog_being_updated_text().to_owned()));
+            return None;
+        }
+        // A failed read shows its error in the library's section.
+        let Some(root) = self.catalog.roots().ok().and_then(|roots| {
+            roots
+                .into_iter()
+                .find(|root| root.volume_key == volume_key && root.path == path)
+        }) else {
+            self.request_library_catalog();
+            return None;
+        };
+        match root_state(&root.volume_key, &root.path, &read_drives(), Path::is_dir) {
+            RootState::NotFound(letter) => Some((root, letter)),
+            RootState::Connected(_) => {
+                self.check_returned_root(root);
+                None
+            }
+            RootState::NotConnected | RootState::Conflict(_) => {
+                self.show_locate_text(Some(volume_not_connected_text().to_owned()));
+                None
+            }
+        }
+    }
+
+    fn check_returned_root(&mut self, root: RootRow) {
+        self.start_catalog_index(Some(vec![root]), false);
+        self.request_library_catalog();
+        self.show_locate_text(None);
+    }
+
+    /// Locate Folder… on a catalog folder that was not found (ADR 0030 K-Q91, K-Q115, T533).
+    fn locate_catalog_folder(&mut self, volume_key: &str, path: &str) {
+        let Some((root, letter)) = self.locatable_root(volume_key, path) else {
+            return;
+        };
+        let old = folder_on_letter(letter, &root.path);
+        let start = old
+            .ancestors()
+            .skip(1)
+            .find(|parent| parent.is_dir())
+            .map(Path::to_path_buf);
+        if let Some(folder) = pick_folder(
+            catalog_text(CatalogText::LocateFolderTitle),
+            <&str>::default(),
+            start.as_ref(),
+        ) {
+            self.locate_catalog_folder_at(volume_key, path, &folder);
+        }
+    }
+
+    /// Starts the search for the catalog folder's images in `folder`, its new place.
+    fn locate_catalog_folder_at(&mut self, volume_key: &str, path: &str, folder: &Path) {
+        let Some((root, _)) = self.locatable_root(volume_key, path) else {
+            return;
+        };
+        let place = match locate_place(folder) {
+            Ok(place) => place,
+            Err(text) => {
+                self.show_locate_text(Some(text));
+                return;
+            }
+        };
+        let target = match self.catalog.roots() {
+            Ok(roots) => locate_target(&roots, volume_key, path, &place),
+            Err(error) => {
+                self.show_locate_text(Some(catalog_error_text(&error)));
+                return;
+            }
+        };
+        match target {
+            Err(refusal) => {
+                self.show_locate_text(Some(locate_refusal_text(folder, &refusal, place.letter)));
+            }
+            Ok(LocateTarget::Same) => self.check_returned_root(root),
+            Ok(LocateTarget::Move) => {
+                let Some(catalog) = self.catalog.path().map(Path::to_path_buf) else {
+                    return;
+                };
+                let text = match LocateCheck::start(
+                    catalog,
+                    root.volume_key,
+                    root.path,
+                    place,
+                    folder.to_path_buf(),
+                ) {
+                    Ok(check) => {
+                        self.locate_check = Some(check);
+                        locate_checking_text(folder)
+                    }
+                    Err(error) => {
+                        catalog_write_error_text(&CatalogError::Thread(error.to_string()))
+                    }
+                };
+                self.show_locate_text(Some(text));
+            }
+        }
+    }
+
+    /// Takes the answer of Locate Folder…'s search. It waits while a dialog is open, since
+    /// Settings holds a draft of the catalog folders, and until that draft's write is answered.
+    fn poll_locate_folder(&mut self) {
+        if self.dialog_open() || self.catalog_root_write_pending.is_some() {
+            return;
+        }
+        let Some(found) = self.locate_check.as_ref().and_then(LocateCheck::poll) else {
+            return;
+        };
+        if let Some(check) = self.locate_check.take()
+            && let Err(text) = self.move_located_folder(check, found)
+        {
+            self.show_locate_text(text);
+        }
+    }
+
+    /// Queues the move after checking everything again, since time has passed. An error is the
+    /// text to show, if any; nothing is written then.
+    fn move_located_folder(
+        &mut self,
+        check: LocateCheck,
+        found: Result<bool, CatalogError>,
+    ) -> Result<(), Option<String>> {
+        let LocateCheck {
+            volume_key,
+            from,
+            place,
+            folder,
+            ..
+        } = check;
+        let roots = if self.catalog.state() == &CatalogState::Open {
+            self.catalog.roots().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !roots
+            .iter()
+            .any(|root| root.volume_key == volume_key && root.path == from)
+        {
+            return Err(None);
+        }
+        if self.catalog_index.counting() {
+            return Err(Some(catalog_being_updated_text().to_owned()));
+        }
+        let old = folder_on_letter(place.letter, &from);
+        if !volume_matches(&IndexRoot {
+            volume_key: place.volume_key,
+            label: place.label,
+            letter: place.letter,
+            path: place.path,
+        }) {
+            return Err(Some(volume_not_connected_text().to_owned()));
+        }
+        if old.is_dir() {
+            self.request_library_catalog();
+            return Err(None);
+        }
+        // The folder's spelling on the disk may have changed since the search started.
+        let place = match locate_place(&folder) {
+            Ok(place) => place,
+            Err(text) => {
+                self.request_library_catalog();
+                return Err(Some(text));
+            }
+        };
+        match locate_target(&roots, &volume_key, &from, &place) {
+            Ok(LocateTarget::Move) => {}
+            Ok(LocateTarget::Same) => {
+                self.request_library_catalog();
+                return Err(None);
+            }
+            Err(refusal) => {
+                return Err(Some(locate_refusal_text(&folder, &refusal, place.letter)));
+            }
+        }
+        match found {
+            Ok(true) => {}
+            Ok(false) => return Err(Some(locate_none_found_text(&folder))),
+            Err(error) => return Err(Some(catalog_write_error_text(&error))),
+        }
+        match self.catalog.write(vec![CatalogChange::MoveFolder {
+            volume_key: volume_key.clone(),
+            from: from.clone(),
+            to: place.path.clone(),
+        }]) {
+            Ok(number) => {
+                self.locate_pending = Some(LocateWrite {
+                    number,
+                    volume_key,
+                    from,
+                    place,
+                    folder,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                let text = catalog_write_error_text(&error);
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+                Err(Some(text))
+            }
+        }
+    }
+
+    /// The catalog has moved a folder: its rows, its tabs, a running import and the index follow.
+    /// The catalog may have been turned off meanwhile; the tabs follow then too, so they ask for
+    /// the new place when it is turned on again.
+    fn catalog_folder_moved(&mut self, moved: LocateWrite) {
+        let LocateWrite {
+            volume_key,
+            from,
+            place,
+            folder,
+            ..
+        } = moved;
+        self.catalog_index.forget_root(&volume_key, &from);
+        self.catalog_places = None;
+        self.library_catalog
+            .catalog_folder_moved(&volume_key, &from, &place.path);
+        for (_, search) in self.tabs.catalog_tabs_mut() {
+            search.catalog_folder_moved(&volume_key, &from, &place.path);
+            Self::queue_catalog_query(
+                search,
+                &mut self.catalog_query_deferred,
+                &mut self.catalog_query_dirty,
+            );
+        }
+        if let Some(volume) = self
+            .import_catalog
+            .as_ref()
+            .map(|import| import.volume_key.clone())
+        {
+            let roots = self.import_catalog_roots(&volume).unwrap_or_default();
+            if let Some(import) = &mut self.import_catalog {
+                import.roots = roots;
+            }
+        }
+        let old = folder_on_letter(place.letter, &from);
+        self.start_catalog_index(
+            Some(vec![RootRow {
+                volume_key,
+                label: place.label,
+                last_letter: Some(place.letter),
+                last_seen: None,
+                path: place.path,
+            }]),
+            false,
+        );
+        self.request_library_catalog();
+        self.show_locate_text(Some(locate_done_text(&old, &folder)));
+    }
+
     fn catalog_places(&mut self) -> Option<&mut CatalogPlaces> {
         if self
             .catalog_places
@@ -3949,8 +4256,8 @@ impl Loupe {
         }
     }
 
-    /// Returns whether the image is marked Missing, or None while a safe write is pending or when
-    /// the image is on a disk not connected.
+    /// Returns whether the image is marked Missing, or None while a safe write or the move of its
+    /// catalog folder (T533) is pending or when the image is on a disk not connected.
     fn mark_missing(&mut self, path: &Path, volumes: &mut VolumeCache) -> Option<bool> {
         if self.is_catalog_offline(path) {
             return None;
@@ -3986,6 +4293,11 @@ impl Loupe {
             let Some(known) = search.known.get(file) else {
                 continue;
             };
+            if self.locate_pending.as_ref().is_some_and(|moving| {
+                moving.volume_key == known.volume_key && lies_under(&known.folder, &moving.from)
+            }) {
+                return None;
+            }
             let Some(letter) = window_disk(Some(file), cwd.as_deref(), true) else {
                 continue;
             };
@@ -4243,6 +4555,15 @@ impl Loupe {
             if self.catalog_volumes_write_pending == Some(number) {
                 self.catalog_volumes_write_pending = None;
                 self.catalog_places = None;
+            }
+            if let Some(moved) = self
+                .locate_pending
+                .take_if(|pending| pending.number == number)
+            {
+                match &result {
+                    Ok(_) => self.catalog_folder_moved(moved),
+                    Err(error) => self.show_locate_text(Some(catalog_write_error_text(error))),
+                }
             }
             if let Some((pending, tab)) = self.remove_missing_pending
                 && pending == number
@@ -4993,7 +5314,10 @@ impl Loupe {
     }
 
     fn catalog_needs_poll(&self) -> bool {
-        self.catalog.has_pending_writes() || self.catalog_index.needs_poll()
+        self.catalog.has_pending_writes()
+            || self.catalog_index.needs_poll()
+            || self.locate_check.is_some()
+            || self.locate_pending.is_some()
     }
 
     fn draw_settings_card(
@@ -6717,15 +7041,9 @@ impl Loupe {
         let Ok(place) = catalog_place(&directory) else {
             return;
         };
-        let Ok(rows) = self.catalog.roots() else {
+        let Some(roots) = self.import_catalog_roots(&place.volume_key) else {
             return;
         };
-        let drives = read_drives();
-        let roots = rows
-            .into_iter()
-            .filter(|row| row.volume_key == place.volume_key)
-            .filter_map(|row| connected_catalog_root(row, &drives))
-            .collect();
         self.import_catalog = Some(ImportCatalog {
             volume_key: place.volume_key,
             path: place.path,
@@ -6733,6 +7051,18 @@ impl Loupe {
             roots,
             number: None,
         });
+    }
+
+    /// The catalog's connected folders on an import's volume, or `None` when they cannot be read.
+    fn import_catalog_roots(&self, volume_key: &str) -> Option<Vec<IndexRoot>> {
+        let rows = self.catalog.roots().ok()?;
+        let drives = read_drives();
+        Some(
+            rows.into_iter()
+                .filter(|row| row.volume_key == volume_key)
+                .filter_map(|row| connected_catalog_root(row, &drives))
+                .collect(),
+        )
     }
 
     /// The active tab's position, kept when the import makes a tab active and compared when a
@@ -14070,6 +14400,9 @@ impl Loupe {
                 }
             }
             LibraryAction::ToggleCatalogRow(id) => self.library_catalog.toggle(id),
+            LibraryAction::LocateFolder { volume_key, path } => {
+                self.locate_catalog_folder(&volume_key, &path);
+            }
             LibraryAction::RefreshCatalog => self.request_library_catalog(),
             LibraryAction::AddFavourite(folder) => {
                 if self.library.favourites.add(folder) {
@@ -19292,6 +19625,11 @@ enum LibraryAction {
     /// A triangle in the tree.
     Toggle(PathBuf),
     ToggleCatalogRow(CatalogRowId),
+    /// "Locate Folder…" on a catalog folder that was not found (T533).
+    LocateFolder {
+        volume_key: String,
+        path: String,
+    },
     AddFavourite(PathBuf),
     RemoveFavourite(PathBuf),
     ClearRecent,
@@ -19711,11 +20049,11 @@ fn draw_catalog_rows(
         let triangle = row
             .expandable()
             .then(|| tree_triangle(ui, rect, id, triangle_x, triangle_width));
-        let hovered = triangle.as_ref().map_or_else(
-            || response.hovered(),
-            |triangle| response.union(triangle.clone()).hovered(),
+        let whole_row = triangle.as_ref().map_or_else(
+            || response.clone(),
+            |triangle| response.union(triangle.clone()),
         );
-        paint_folder_row(ui, rect, selected, hovered, colours);
+        paint_folder_row(ui, rect, selected, whole_row.hovered(), colours);
 
         let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
         let icon = match &row.id {
@@ -19750,6 +20088,19 @@ fn draw_catalog_rows(
                 Some(CatalogRowAction::Catalog(kind)) => LibraryAction::OpenCatalog(kind.clone()),
                 Some(CatalogRowAction::Open(path)) => LibraryAction::Open(path.clone()),
                 None => LibraryAction::ToggleCatalogRow(row.id.clone()),
+            });
+        }
+        if row.not_found_root
+            && let CatalogRowId::Folder { volume_key, path } = &row.id
+        {
+            whole_row.context_menu(|ui| {
+                if ui.button(catalog_text(CatalogText::LocateFolder)).clicked() {
+                    actions.push(LibraryAction::LocateFolder {
+                        volume_key: volume_key.clone(),
+                        path: path.clone(),
+                    });
+                    ui.close();
+                }
             });
         }
     }
@@ -20857,6 +21208,7 @@ impl eframe::App for Loupe {
         self.check_exiftool(&ctx);
         self.poll_update_check(&ctx);
         self.poll_catalog();
+        self.poll_locate_folder();
         self.poll_catalog_queries();
         let working = input_work
             || thumbs_waiting
@@ -21569,6 +21921,9 @@ fn prepare_loupe(
             catalog_index_write_error: None,
             catalog_places: None,
             catalog_root_write_pending: None,
+            locate_check: None,
+            locate_pending: None,
+            locate_shown: None,
             catalog_volumes_write_pending: None,
             remove_missing_question: None,
             remove_missing_pending: None,
@@ -26521,6 +26876,18 @@ mod tests {
                     &mut self,
                     events: Vec<egui::Event>,
                 ) -> Vec<egui::epaint::ClippedShape> {
+                    let (shapes, actions) = self.library_frame_actions(events);
+                    for action in actions {
+                        self.loupe.library_action(action);
+                    }
+                    shapes
+                }
+
+                /// The library's frame and what was clicked in it, which is not done.
+                fn library_frame_actions(
+                    &self,
+                    events: Vec<egui::Event>,
+                ) -> (Vec<egui::epaint::ClippedShape>, Vec<LibraryAction>) {
                     let mut actions = Vec::new();
                     let active = self.loupe.tabs.active();
                     let active_folder =
@@ -26555,11 +26922,8 @@ mod tests {
                             )
                         },
                     );
-                    for action in actions {
-                        self.loupe.library_action(action);
-                    }
                     output.textures_delta.clear();
-                    output.shapes
+                    (output.shapes, actions)
                 }
 
                 fn click_library_row(&mut self, text: &str) {
@@ -31260,6 +31624,938 @@ mod tests {
                         assert_eq!(search.search().request, request);
                         search.open_kind(CatalogKind::Missing);
                         assert_eq!(search.tab().files.len(), 2);
+                    }
+
+                    mod locate {
+                        use super::super::super::{pointer_event, visible_menu_label};
+                        use super::*;
+                        use crate::{
+                            CatalogRowId, LibraryAction, LocateWrite, SettingsPage, TaskAction,
+                            VolumeCache,
+                        };
+                        use rawstride::library_catalog::catalog_rows;
+                        use rawstride::{
+                            CatalogPlace, IndexRoot, catalog_being_updated_text, catalog_place,
+                            catalog_write_error_text, locate_checking_text, locate_done_text,
+                            locate_link_text, locate_none_found_text, volume_not_connected_text,
+                        };
+                        use rawstride_catalog::{CatalogError, LibrarySummary, RootRow};
+                        use std::sync::atomic::Ordering::Relaxed;
+
+                        /// A catalog folder `Photos` that is up to date in the catalog, to be moved to `Moved`.
+                        struct Locate {
+                            search: SearchWindow,
+                            place: CatalogPlace,
+                            old: PathBuf,
+                            new: PathBuf,
+                        }
+
+                        /// A thumbnail or the index can still be reading a file in the folder.
+                        fn rename(from: &Path, to: &Path) {
+                            until(|| std::fs::rename(from, to).is_ok());
+                        }
+
+                        impl Locate {
+                            fn new(name: &str) -> Option<Self> {
+                                let mut search = SearchWindow::with_folders(name, true)?;
+                                search.command(Command::UpdateCatalog);
+                                search.window.finish();
+                                let old = search.window.dir.0.join("Photos");
+                                Some(Self {
+                                    place: catalog_place(&old).unwrap(),
+                                    new: search.window.dir.0.join("Moved"),
+                                    old,
+                                    search,
+                                })
+                            }
+
+                            /// As `new`, with the folder already moved on the disk.
+                            fn moved(name: &str) -> Option<Self> {
+                                let locate = Self::new(name)?;
+                                rename(&locate.old, &locate.new);
+                                Some(locate)
+                            }
+
+                            fn new_path(&self) -> String {
+                                format!("{}Moved", self.place.path.strip_suffix("Photos").unwrap())
+                            }
+
+                            fn loupe(&mut self) -> &mut crate::Loupe {
+                                &mut self.search.window.loupe
+                            }
+
+                            fn message(&self) -> Option<&str> {
+                                self.search.window.loupe.message.as_deref()
+                            }
+
+                            fn roots(&self) -> Vec<String> {
+                                self.search
+                                    .window
+                                    .loupe
+                                    .catalog
+                                    .roots()
+                                    .unwrap()
+                                    .into_iter()
+                                    .map(|root| root.path)
+                                    .collect()
+                            }
+
+                            fn at(&mut self, folder: &Path) {
+                                let place = self.place.clone();
+                                self.loupe().locate_catalog_folder_at(
+                                    &place.volume_key,
+                                    &place.path,
+                                    folder,
+                                );
+                            }
+
+                            fn locate_new(&mut self) {
+                                let new = self.new.clone();
+                                self.at(&new);
+                                assert!(self.loupe().locate_check.is_some());
+                                let checking = locate_checking_text(&new);
+                                assert_eq!(self.message(), Some(checking.as_str()));
+                            }
+
+                            /// The menu's item. Only for calls that must not get as far as the folder dialog.
+                            fn choose_item(&mut self) {
+                                let action = LibraryAction::LocateFolder {
+                                    volume_key: self.place.volume_key.clone(),
+                                    path: self.place.path.clone(),
+                                };
+                                self.loupe().library_action(action);
+                            }
+
+                            fn finish_locate(&mut self) {
+                                let loupe = self.loupe();
+                                until(|| {
+                                    loupe.poll_catalog();
+                                    loupe.poll_locate_folder();
+                                    loupe.poll_catalog_queries();
+                                    loupe.locate_check.is_none() && loupe.locate_pending.is_none()
+                                });
+                            }
+
+                            fn queue_move(&mut self) {
+                                self.locate_new();
+                                let loupe = self.loupe();
+                                until(|| {
+                                    loupe.poll_locate_folder();
+                                    loupe.locate_check.is_none()
+                                });
+                                assert!(loupe.locate_pending.is_some());
+                            }
+
+                            fn answer_tabs(&mut self) {
+                                let Window { ctx, loupe, .. } = &mut self.search.window;
+                                until(|| {
+                                    loupe.send_catalog_queries(ctx);
+                                    loupe.poll_catalog_queries();
+                                    loupe
+                                        .tabs
+                                        .tabs()
+                                        .iter()
+                                        .filter_map(|tab| tab.catalog.as_ref())
+                                        .all(|search| search.request == search.answered)
+                                });
+                            }
+
+                            fn assert_not_moved(&self) {
+                                assert_eq!(self.roots(), std::slice::from_ref(&self.place.path));
+                                let loupe = &self.search.window.loupe;
+                                assert!(loupe.locate_check.is_none());
+                                assert!(loupe.locate_pending.is_none());
+                            }
+
+                            fn assert_done(&self) {
+                                let done = locate_done_text(&self.old, &self.new);
+                                assert_eq!(self.message(), Some(done.as_str()));
+                                assert!(self.roots().contains(&self.new_path()));
+                                assert!(!self.roots().contains(&self.place.path));
+                            }
+
+                            fn ids(&self) -> Vec<Vec<i64>> {
+                                let catalog = self.search.window.loupe.catalog.path().unwrap();
+                                let reader = Reader::open(catalog).unwrap();
+                                ["sample-alder", "sample-birch", "cedar", "image"]
+                                    .map(|name| {
+                                        let ids = reader.search(name).unwrap();
+                                        assert_eq!(ids.len(), 1, "{name}");
+                                        ids
+                                    })
+                                    .into()
+                            }
+
+                            fn missing(&self) -> u64 {
+                                self.search
+                                    .window
+                                    .loupe
+                                    .catalog
+                                    .root_counts()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|counts| counts.missing)
+                                    .sum()
+                            }
+
+                            /// Another catalog folder, `Archive`, whose new image the index is reading: it waits in
+                            /// that read until `unblock`.
+                            fn store_archive(&mut self) -> CatalogPlace {
+                                let archive = self.search.window.archive();
+                                self.search.window.store(&archive);
+                                let image = self.search.window.dir.0.join(r"Archive\archived.jpg");
+                                self.search.window.place_image(&image);
+                                archive
+                            }
+
+                            fn block_archive_check(&mut self, archive: &CatalogPlace) {
+                                let window = &mut self.search.window;
+                                window.reads.blocked.store(true, Relaxed);
+                                let calls = window.reads.calls.load(Relaxed);
+                                window
+                                    .loupe
+                                    .start_catalog_index(Some(vec![root_row(archive)]), false);
+                                until(|| {
+                                    window.loupe.poll_catalog();
+                                    window.reads.calls.load(Relaxed) == calls + 1
+                                });
+                                assert!(window.loupe.catalog_index.counting());
+                            }
+
+                            fn unblock(&mut self) {
+                                self.search.window.reads.blocked.store(false, Relaxed);
+                                self.search.window.finish();
+                            }
+                        }
+
+                        fn root_row(place: &CatalogPlace) -> RootRow {
+                            RootRow {
+                                volume_key: place.volume_key.clone(),
+                                label: place.label.clone(),
+                                last_letter: Some(place.letter),
+                                last_seen: None,
+                                path: place.path.clone(),
+                            }
+                        }
+
+                        #[test]
+                        fn only_a_catalog_folder_not_found_has_the_locate_menu() {
+                            let mut window = Window::new("locate-menu");
+                            window.open();
+                            let row = |volume_key: &str, path: &str| RootRow {
+                                volume_key: volume_key.into(),
+                                label: Some(format!("Disk {volume_key}")),
+                                last_letter: None,
+                                last_seen: None,
+                                path: path.into(),
+                            };
+                            let drive = Drive {
+                                volume_key: Some("here".into()),
+                                label: Some("Disk here".into()),
+                                ..Drive::new('Q', DriveKind::Fixed, None)
+                            };
+                            let rows = catalog_rows(
+                                LibrarySummary {
+                                    folders: vec![("here".into(), r"Gone\Below".into())],
+                                    months: Vec::new(),
+                                    undated: false,
+                                    missing: 0,
+                                    unreadable: 0,
+                                },
+                                vec![
+                                    row("here", "Gone"),
+                                    row("here", "Present"),
+                                    row("away", "Offline"),
+                                ],
+                                &[drive],
+                                |path| path.ends_with("Present"),
+                            );
+                            let disks: Vec<_> = rows
+                                .iter()
+                                .filter(|row| matches!(row.id, CatalogRowId::Disk(_)))
+                                .map(|row| row.text.clone())
+                                .collect();
+                            assert_eq!(disks.len(), 2);
+                            window.loupe.library_catalog_rows = Some(Ok(rows));
+                            for id in [
+                                CatalogRowId::Disk("here".into()),
+                                CatalogRowId::Disk("away".into()),
+                                CatalogRowId::Folder {
+                                    volume_key: "here".into(),
+                                    path: "Gone".into(),
+                                },
+                            ] {
+                                window.loupe.library_catalog.toggle(id);
+                            }
+
+                            let others = ["All Photos", "Present", "Below", "Offline"];
+                            for text in others.into_iter().chain(disks.iter().map(String::as_str)) {
+                                window.right_click_library_row(text);
+                                assert_eq!(window.locate_item(), None, "{text}");
+                            }
+                            window.right_click_library_row("Gone (not found)");
+                            let item = window.locate_item().expect("the menu's item");
+                            assert!(
+                                window
+                                    .library_frame_actions(pointer_event(item, true))
+                                    .1
+                                    .is_empty()
+                            );
+                            assert_eq!(
+                                window.library_frame_actions(pointer_event(item, false)).1,
+                                [LibraryAction::LocateFolder {
+                                    volume_key: "here".into(),
+                                    path: "Gone".into(),
+                                }]
+                            );
+                            for _ in 0..4 {
+                                window.library_frame_actions(Vec::new());
+                            }
+                            assert_eq!(window.locate_item(), None);
+                        }
+
+                        impl Window {
+                            fn right_click_library_row(&mut self, text: &str) {
+                                let (shapes, _) = self.library_frame_actions(Vec::new());
+                                let pos = visible_menu_label(&shapes, text)
+                                    .unwrap_or_else(|| panic!("expected library row {text}"));
+                                for pressed in [true, false] {
+                                    let mut events = pointer_event(pos, pressed);
+                                    for event in &mut events {
+                                        if let egui::Event::PointerButton { button, .. } = event {
+                                            *button = egui::PointerButton::Secondary;
+                                        }
+                                    }
+                                    assert!(self.library_frame_actions(events).1.is_empty());
+                                }
+                            }
+
+                            /// The menu can spend its first frames measuring its size.
+                            fn locate_item(&mut self) -> Option<egui::Pos2> {
+                                (0..4).fold(None, |_, _| {
+                                    visible_menu_label(
+                                        &self.library_frame_actions(Vec::new()).0,
+                                        "Locate Folder…",
+                                    )
+                                })
+                            }
+                        }
+
+                        #[test]
+                        fn a_moved_catalog_folder_is_located_without_reading_its_images_again() {
+                            let Some(mut locate) = Locate::new("locate-whole") else {
+                                return;
+                            };
+                            let ids = locate.ids();
+                            let calls = locate.search.window.reads.calls.load(Relaxed);
+                            rename(&locate.old, &locate.new);
+                            let disk = CatalogRowId::Disk(locate.place.volume_key.clone());
+                            locate.loupe().library_catalog.toggle(disk);
+                            locate.loupe().request_library_catalog();
+                            locate
+                                .search
+                                .window
+                                .wait_for_library_row("Photos (not found)");
+
+                            locate.locate_new();
+                            assert!(locate.loupe().catalog_needs_poll());
+                            locate.finish_locate();
+                            locate.assert_done();
+                            locate.search.window.finish();
+                            locate.assert_done();
+                            assert_eq!(locate.roots(), [locate.new_path()]);
+                            assert_eq!(locate.ids(), ids);
+                            assert_eq!(locate.search.window.reads.calls.load(Relaxed), calls);
+                            assert_eq!(locate.missing(), 0);
+                            let volume = locate.place.volume_key.clone();
+                            for (folder, name) in [
+                                (locate.new_path(), "sample-alder.jpg"),
+                                (
+                                    format!(r"{}\Other\Photos", locate.new_path()),
+                                    "sample-birch.jpg",
+                                ),
+                            ] {
+                                assert!(locate.search.window.stored(&volume, &folder, name));
+                            }
+                            locate.search.window.wait_for_library_row("Moved");
+                            let (shapes, _) =
+                                locate.search.window.library_frame_actions(Vec::new());
+                            assert!(visible_menu_label(&shapes, "Moved").is_some());
+                            assert!(visible_menu_label(&shapes, "Photos (not found)").is_none());
+                        }
+
+                        #[test]
+                        fn images_changed_or_deleted_before_the_move_are_found_by_the_check() {
+                            let Some(mut locate) = Locate::moved("locate-changed") else {
+                                return;
+                            };
+                            let changed = locate.new.join("sample-alder.jpg");
+                            let mut bytes = std::fs::read(&changed).unwrap();
+                            bytes.extend_from_slice(b"changed");
+                            std::fs::write(&changed, &bytes).unwrap();
+                            std::fs::remove_file(locate.new.join("cedar.jpg")).unwrap();
+                            let calls = locate.search.window.reads.calls.load(Relaxed);
+                            locate.locate_new();
+                            locate.finish_locate();
+                            locate.search.window.finish();
+                            locate.assert_done();
+                            assert_eq!(locate.search.window.reads.calls.load(Relaxed), calls + 1);
+                            assert_eq!(locate.missing(), 1);
+                            let reader =
+                                Reader::open(locate.loupe().catalog.path().unwrap()).unwrap();
+                            let stamps = reader
+                                .stamps(&locate.place.volume_key, &locate.new_path())
+                                .unwrap();
+                            for stamp in stamps {
+                                assert_eq!(stamp.missing, stamp.file_name == "cedar.jpg");
+                                if stamp.file_name == "sample-alder.jpg" {
+                                    assert_eq!(stamp.size, bytes.len() as i64);
+                                }
+                            }
+                        }
+
+                        #[test]
+                        fn a_folder_without_the_images_moves_nothing() {
+                            let Some(mut locate) = Locate::moved("locate-wrong") else {
+                                return;
+                            };
+                            let ids = locate.ids();
+                            let wrong = locate.search.window.dir.0.join("Wrong");
+                            std::fs::create_dir(&wrong).unwrap();
+                            // First an empty folder, then one with a file of the same name and another size.
+                            for same_name in [false, true] {
+                                if same_name {
+                                    std::fs::write(wrong.join("sample-alder.jpg"), b"another file")
+                                        .unwrap();
+                                }
+                                locate.at(&wrong);
+                                assert!(locate.loupe().locate_check.is_some());
+                                locate.finish_locate();
+                                let text = locate_none_found_text(&wrong);
+                                assert_eq!(locate.message(), Some(text.as_str()));
+                                locate.assert_not_moved();
+                                assert_eq!(locate.ids(), ids);
+                            }
+                        }
+
+                        #[test]
+                        fn a_place_inside_or_above_another_catalog_folder_is_refused() {
+                            let Some(mut locate) = Locate::moved("locate-held") else {
+                                return;
+                            };
+                            let parent = locate.search.window.dir.0.join("Parent");
+                            let held = parent.join("Held");
+                            let inside = held.join("Day");
+                            std::fs::create_dir_all(&inside).unwrap();
+                            let place = catalog_place(&held).unwrap();
+                            locate.search.window.store(&place);
+                            let held = rawstride::folder_on_letter(place.letter, &place.path);
+                            for folder in [parent, inside] {
+                                locate.at(&folder);
+                                assert!(locate.loupe().locate_check.is_none());
+                                let text = format!(
+                                    "{} cannot be used: the catalog already holds {}.",
+                                    folder.display(),
+                                    held.display()
+                                );
+                                assert_eq!(locate.message(), Some(text.as_str()));
+                            }
+                            assert!(locate.roots().contains(&locate.place.path));
+                        }
+
+                        #[test]
+                        fn a_folder_back_in_its_old_place_is_only_checked_for_changes() {
+                            for (name, from_menu) in
+                                [("locate-back-menu", true), ("locate-back", false)]
+                            {
+                                let Some(mut locate) = Locate::moved(name) else {
+                                    return;
+                                };
+                                let wrong = locate.search.window.dir.0.join("Wrong");
+                                std::fs::create_dir(&wrong).unwrap();
+                                locate.at(&wrong);
+                                locate.finish_locate();
+                                assert!(locate.message().is_some());
+
+                                rename(&locate.new, &locate.old);
+                                if from_menu {
+                                    locate.choose_item();
+                                } else {
+                                    let old = locate.old.clone();
+                                    locate.at(&old);
+                                }
+                                assert!(locate.loupe().catalog_index.running());
+                                assert_eq!(locate.message(), None);
+                                locate.assert_not_moved();
+                                locate.search.window.finish();
+                                locate.assert_not_moved();
+                                assert_eq!(locate.missing(), 0);
+                            }
+                        }
+
+                        #[test]
+                        fn the_old_place_back_at_the_answer_moves_nothing() {
+                            let Some(mut locate) = Locate::moved("locate-back-late") else {
+                                return;
+                            };
+                            locate.locate_new();
+                            rename(&locate.new, &locate.old);
+                            let number = locate.loupe().library_catalog_number;
+                            locate.finish_locate();
+                            locate.assert_not_moved();
+                            assert_eq!(locate.message(), None);
+                            assert_eq!(locate.loupe().library_catalog_number, number + 1);
+                        }
+
+                        #[test]
+                        fn a_new_place_gone_at_the_answer_moves_nothing() {
+                            let Some(mut locate) = Locate::moved("locate-gone-late") else {
+                                return;
+                            };
+                            locate.locate_new();
+                            let elsewhere = locate.search.window.dir.0.join("Elsewhere");
+                            rename(&locate.new, &elsewhere);
+                            locate.finish_locate();
+                            locate.assert_not_moved();
+                            let start = format!("{} could not be read:", locate.new.display());
+                            assert!(locate.message().unwrap().starts_with(&start));
+                        }
+
+                        #[test]
+                        fn locating_waits_for_a_catalog_update_but_not_for_the_thumbnail_fill() {
+                            let Some(mut locate) = Locate::new("locate-counting") else {
+                                return;
+                            };
+                            let archive = locate.store_archive();
+                            rename(&locate.old, &locate.new);
+
+                            locate.block_archive_check(&archive);
+                            locate.choose_item();
+                            assert_eq!(locate.message(), Some(catalog_being_updated_text()));
+                            locate.loupe().message = None;
+                            locate.loupe().task_action(TaskAction::PauseCatalog);
+                            locate.choose_item();
+                            assert_eq!(locate.message(), Some(catalog_being_updated_text()));
+                            assert!(locate.loupe().locate_check.is_none());
+                            locate.loupe().task_action(TaskAction::ResumeCatalog);
+                            locate.unblock();
+
+                            // An update that starts between the search and its answer.
+                            locate.locate_new();
+                            std::fs::copy(
+                                locate.new.join("image.jpg"),
+                                locate.search.window.dir.0.join(r"Archive\second.jpg"),
+                            )
+                            .unwrap();
+                            locate.block_archive_check(&archive);
+                            locate.finish_locate();
+                            assert_eq!(locate.message(), Some(catalog_being_updated_text()));
+                            assert!(locate.roots().contains(&locate.place.path));
+                            locate.unblock();
+
+                            locate.locate_new();
+                            locate.finish_locate();
+                            locate.assert_done();
+                            locate.search.window.finish();
+                        }
+
+                        #[test]
+                        fn a_thumbnail_fill_does_not_stop_locating_and_ends_with_the_old_place() {
+                            let Some(mut search) = SearchWindow::new("locate-fill") else {
+                                return;
+                            };
+                            let fill = |search: &mut SearchWindow| {
+                                let loupe = &mut search.window.loupe;
+                                let mut total = 0;
+                                until(|| {
+                                    loupe.poll_catalog();
+                                    let progress = loupe.catalog_index.progress();
+                                    total = progress
+                                        .filter(|progress| progress.thumbnails)
+                                        .map_or(0, |progress| progress.total);
+                                    total > 0
+                                });
+                                total
+                            };
+                            // The fixture's rows have no thumbnails yet. A fill cannot end before the next poll.
+                            search.command(Command::UpdateCatalog);
+                            let total = fill(&mut search);
+                            search.window.loupe.task_action(TaskAction::PauseCatalog);
+                            assert!(!search.window.loupe.catalog_index.counting());
+                            let old = search.window.dir.0.join("Photos");
+                            let mut locate = Locate {
+                                place: catalog_place(&old).unwrap(),
+                                new: search.window.dir.0.join("Moved"),
+                                old,
+                                search,
+                            };
+                            rename(&locate.old, &locate.new);
+                            locate.locate_new();
+                            locate.finish_locate();
+                            locate.assert_done();
+                            // Were the old place's fill still waiting, its images would be counted too.
+                            assert!(fill(&mut locate.search) <= total);
+                            locate.loupe().task_action(TaskAction::ResumeCatalog);
+                            let loupe = locate.loupe();
+                            until(|| {
+                                loupe.poll_catalog();
+                                loupe.catalog_index.progress().is_none()
+                                    && !loupe.catalog.has_pending_writes()
+                            });
+                            assert_eq!(locate.loupe().tasks.errors().len(), 0);
+                        }
+
+                        #[test]
+                        fn open_catalog_tabs_follow_the_moved_folder_and_keep_their_image() {
+                            let Some(mut locate) = Locate::new("locate-tabs") else {
+                                return;
+                            };
+                            let archive = locate.store_archive();
+                            locate.search.command(Command::UpdateCatalog);
+                            locate.search.window.finish();
+                            let folder = |path: &str, name: &str| CatalogKind::Folder {
+                                volume_key: archive.volume_key.clone(),
+                                folder: path.into(),
+                                name: name.into(),
+                            };
+                            let old = locate.place.path.clone();
+                            let new = locate.new_path();
+                            let mut ids = Vec::new();
+                            for (kind, current) in [
+                                (CatalogKind::AllPhotos, "sample-birch.jpg"),
+                                (folder(&old, "Photos"), "sample-birch.jpg"),
+                                (
+                                    folder(&format!(r"{old}\Other"), "Other"),
+                                    "sample-birch.jpg",
+                                ),
+                                (folder(&archive.path, "Archive"), "archived.jpg"),
+                            ] {
+                                locate.search.open_kind(kind);
+                                let index = locate
+                                    .search
+                                    .tab()
+                                    .files
+                                    .iter()
+                                    .position(|file| file.ends_with(current))
+                                    .unwrap();
+                                locate.loupe().tabs.set_current(index);
+                                ids.push(locate.search.search().id);
+                            }
+                            rename(&locate.old, &locate.new);
+                            locate.locate_new();
+                            locate.finish_locate();
+                            locate.answer_tabs();
+
+                            let root = locate.search.window.dir.0.clone();
+                            let tabs: Vec<_> = locate
+                                .loupe()
+                                .tabs
+                                .tabs()
+                                .iter()
+                                .filter(|tab| tab.catalog.is_some())
+                                .collect();
+                            assert_eq!(tabs.len(), 4);
+                            for ((tab, id), (kind, files, current)) in
+                                tabs.into_iter().zip(ids).zip([
+                                    (
+                                        CatalogKind::AllPhotos,
+                                        5,
+                                        r"Moved\Other\Photos\sample-birch.jpg",
+                                    ),
+                                    (
+                                        folder(&new, "Moved"),
+                                        4,
+                                        r"Moved\Other\Photos\sample-birch.jpg",
+                                    ),
+                                    (
+                                        folder(&format!(r"{new}\Other"), "Other"),
+                                        1,
+                                        r"Moved\Other\Photos\sample-birch.jpg",
+                                    ),
+                                    (folder(&archive.path, "Archive"), 1, r"Archive\archived.jpg"),
+                                ])
+                            {
+                                let search = tab.catalog.as_ref().unwrap();
+                                assert_eq!(search.id, id);
+                                assert_eq!(search.kind, kind);
+                                assert_eq!(tab.files.len(), files);
+                                assert!(
+                                    tab.files.iter().all(|file| file.is_file()),
+                                    "{:?}",
+                                    tab.files
+                                );
+                                assert_eq!(tab.files[tab.current], root.join(current));
+                            }
+                            assert!(locate.loupe().tabs.titles().contains(&"Moved".into()));
+                            locate.search.window.finish();
+                        }
+
+                        #[test]
+                        fn a_failed_thumbnail_during_the_move_marks_nothing_missing() {
+                            let Some(mut locate) = Locate::new("locate-thumbnail") else {
+                                return;
+                            };
+                            locate.search.open_kind(CatalogKind::AllPhotos);
+                            let shown = locate.search.tab().files.clone();
+                            assert_eq!(shown.len(), 4);
+                            rename(&locate.old, &locate.new);
+                            locate.queue_move();
+                            for answered in [false, true] {
+                                if answered {
+                                    locate.finish_locate();
+                                    locate.assert_done();
+                                }
+                                // The tab's query has not been answered: it still lists the old paths.
+                                assert_eq!(locate.search.tab().files, shown);
+                                for path in &shown {
+                                    locate
+                                        .loupe()
+                                        .mark_missing_after_failure(path, &mut VolumeCache::new());
+                                }
+                                assert!(locate.search.search().missing.is_empty());
+                                assert_eq!(locate.loupe().catalog_missing_writes, 0);
+                            }
+                            locate.answer_tabs();
+                            locate.search.window.finish();
+                            assert_eq!(locate.missing(), 0);
+                        }
+
+                        #[test]
+                        fn the_answer_waits_for_settings_and_a_folder_removed_there_is_not_moved() {
+                            for (name, remove) in
+                                [("locate-settings", false), ("locate-settings-remove", true)]
+                            {
+                                let Some(mut locate) = Locate::moved(name) else {
+                                    return;
+                                };
+                                locate.locate_new();
+                                locate.loupe().open_settings_window(SettingsPage::Catalog);
+                                assert!(locate.loupe().settings_window.is_some());
+                                // Longer than the search needs: its answer is not taken.
+                                for _ in 0..50 {
+                                    locate.loupe().poll_catalog();
+                                    locate.loupe().poll_locate_folder();
+                                    std::thread::sleep(Duration::from_millis(2));
+                                }
+                                assert!(locate.loupe().locate_check.is_some());
+                                assert!(locate.loupe().locate_pending.is_none());
+
+                                let loupe = locate.loupe();
+                                let stored = loupe.catalog.roots().unwrap();
+                                loupe.settings_window = None;
+                                loupe.close_key_page();
+                                if remove {
+                                    let mut draft = CatalogDraft::new(true, &stored);
+                                    draft.remove(0);
+                                    loupe.save_catalog_page(draft, &stored, true);
+                                }
+                                locate.finish_locate();
+                                if remove {
+                                    assert!(locate.roots().is_empty());
+                                    assert_eq!(locate.message(), None);
+                                } else {
+                                    locate.assert_done();
+                                }
+                                locate.search.window.finish();
+                            }
+                        }
+
+                        #[test]
+                        fn a_failed_move_changes_nothing_and_can_be_tried_again() {
+                            let Some(mut locate) = Locate::moved("locate-failed") else {
+                                return;
+                            };
+                            let place = locate.place.clone();
+                            let (old, new) = (locate.old.clone(), locate.new.clone());
+                            let loupe = locate.loupe();
+                            let number = loupe
+                                .catalog
+                                .write(vec![Change::MoveFolder {
+                                    volume_key: String::new(),
+                                    from: place.path.clone(),
+                                    to: "Elsewhere".into(),
+                                }])
+                                .unwrap();
+                            loupe.locate_pending = Some(LocateWrite {
+                                number,
+                                volume_key: place.volume_key.clone(),
+                                from: place.path.clone(),
+                                place: place.clone(),
+                                folder: old,
+                            });
+                            // A second command does nothing while the write waits.
+                            locate.at(&new);
+                            assert!(locate.loupe().locate_check.is_none());
+                            locate.finish_locate();
+                            let error = catalog_write_error_text(&CatalogError::InvalidRecord(
+                                "volume_key".into(),
+                            ));
+                            assert_eq!(locate.message(), Some(error.as_str()));
+                            locate.assert_not_moved();
+                            let errors: Vec<_> = locate.loupe().tasks.errors().collect();
+                            assert_eq!(errors.len(), 1);
+                            assert_eq!(errors[0].text, error);
+
+                            locate.loupe().tasks.clear_errors();
+                            locate.locate_new();
+                            locate.finish_locate();
+                            locate.assert_done();
+                            locate.search.window.finish();
+                        }
+
+                        #[test]
+                        fn tabs_ask_for_the_new_place_after_the_catalog_was_off_at_the_answer() {
+                            let Some(mut locate) = Locate::new("locate-turned-off") else {
+                                return;
+                            };
+                            let kind = CatalogKind::Folder {
+                                volume_key: locate.place.volume_key.clone(),
+                                folder: locate.place.path.clone(),
+                                name: "Photos".into(),
+                            };
+                            locate.search.open_kind(kind);
+                            rename(&locate.old, &locate.new);
+                            locate.queue_move();
+                            assert!(locate.loupe().catalog.turn_off().is_empty());
+                            assert!(locate.loupe().catalog_needs_poll());
+                            locate.finish_locate();
+                            assert!(!locate.loupe().catalog_index.running());
+
+                            let loupe = locate.loupe();
+                            loupe.catalog.turn_on();
+                            assert_eq!(loupe.catalog.state(), &CatalogState::Open);
+                            loupe.catalog_opened();
+                            locate.answer_tabs();
+                            assert_eq!(locate.roots(), [locate.new_path()]);
+                            let files = &locate.search.tab().files;
+                            assert_eq!(files.len(), 4);
+                            assert!(files.iter().all(|file| file.starts_with(&locate.new)));
+                        }
+
+                        #[test]
+                        fn settings_open_only_after_the_moves_answer() {
+                            let Some(mut locate) = Locate::moved("locate-settings-later") else {
+                                return;
+                            };
+                            locate.queue_move();
+                            locate.loupe().open_settings_window(SettingsPage::Catalog);
+                            assert!(locate.loupe().settings_window.is_none());
+                            locate.finish_locate();
+                            locate.loupe().open_settings_window(SettingsPage::Catalog);
+                            assert!(locate.loupe().settings_window.is_some());
+                            let new = locate.new_path();
+                            let draft = locate.loupe().settings_catalog.as_ref().unwrap();
+                            let paths: Vec<_> = draft.roots.iter().map(|root| &root.path).collect();
+                            assert_eq!(paths, [&new]);
+                            locate.search.window.finish();
+                        }
+
+                        #[test]
+                        fn an_import_into_the_new_place_joins_the_catalog_after_the_move() {
+                            let Some(mut locate) = Locate::moved("locate-import") else {
+                                return;
+                            };
+                            let new = locate.new.clone();
+                            let window = &mut locate.search.window;
+                            window.import(new.clone(), &[new.join("first.jpg")]);
+                            assert!(
+                                window
+                                    .loupe
+                                    .import_catalog
+                                    .as_ref()
+                                    .unwrap()
+                                    .roots
+                                    .is_empty()
+                            );
+                            locate.locate_new();
+                            locate.finish_locate();
+                            locate.assert_done();
+
+                            let path = locate.new_path();
+                            let place = locate.place.clone();
+                            let window = &mut locate.search.window;
+                            let import = window.loupe.import_catalog.as_ref().unwrap();
+                            let roots: Vec<&IndexRoot> = import.roots.iter().collect();
+                            assert_eq!(roots.len(), 1);
+                            assert_eq!(roots[0].path, path);
+                            let second = new.join("second.jpg");
+                            window.place_image(&second);
+                            window.loupe.import_shot_placed(&window.ctx, &[second]);
+                            window.loupe.import_ended();
+                            window.finish();
+                            assert!(window.stored(&place.volume_key, &path, "second.jpg"));
+                            assert_eq!(window.last_import(&place), ["second.jpg"]);
+                        }
+
+                        #[test]
+                        fn a_new_place_reached_through_a_junction_is_refused() {
+                            let Some(mut locate) = Locate::moved("locate-junction") else {
+                                return;
+                            };
+                            let link = locate.search.window.dir.0.join("Link");
+                            let output = std::process::Command::new("cmd.exe")
+                                .args(["/d", "/c", "mklink", "/j"])
+                                .arg(&link)
+                                .arg(&locate.new)
+                                .output()
+                                .unwrap();
+                            assert!(output.status.success(), "{output:?}");
+                            for folder in [link.clone(), link.join("Other")] {
+                                assert!(folder.is_dir());
+                                locate.at(&folder);
+                                assert!(locate.loupe().locate_check.is_none());
+                                let text = locate_link_text(&folder);
+                                assert_eq!(locate.message(), Some(text.as_str()));
+                            }
+                            std::fs::remove_dir(&link).unwrap();
+                            locate.assert_not_moved();
+                        }
+
+                        #[test]
+                        fn an_old_row_opens_no_dialog() {
+                            let Some(mut locate) = Locate::moved("locate-old-row") else {
+                                return;
+                            };
+                            let number = locate.loupe().library_catalog_number;
+                            let volume_key = locate.place.volume_key.clone();
+                            locate.loupe().library_action(LibraryAction::LocateFolder {
+                                volume_key,
+                                path: "No longer a catalog folder".into(),
+                            });
+                            assert_eq!(locate.loupe().library_catalog_number, number + 1);
+                            assert_eq!(locate.message(), None);
+
+                            let offline = CatalogPlace {
+                                volume_key: "t533-disconnected-test-disk".into(),
+                                ..locate.place.clone()
+                            };
+                            locate.search.window.store(&offline);
+                            locate.loupe().library_action(LibraryAction::LocateFolder {
+                                volume_key: offline.volume_key,
+                                path: offline.path,
+                            });
+                            assert_eq!(locate.message(), Some(volume_not_connected_text()));
+                            assert!(locate.loupe().locate_check.is_none());
+                        }
+
+                        #[test]
+                        fn a_second_locate_while_one_is_pending_does_nothing() {
+                            let Some(mut locate) = Locate::moved("locate-twice") else {
+                                return;
+                            };
+                            let other = locate.search.window.dir.0.join("Other place");
+                            std::fs::create_dir(&other).unwrap();
+                            locate.locate_new();
+                            let checking = locate_checking_text(&locate.new);
+                            locate.choose_item();
+                            locate.at(&other);
+                            let new = locate.new.clone();
+                            assert_eq!(locate.loupe().locate_check.as_ref().unwrap().folder, new);
+                            assert_eq!(locate.message(), Some(checking.as_str()));
+                            locate.finish_locate();
+                            locate.assert_done();
+                            locate.search.window.finish();
+                        }
                     }
 
                     #[test]

@@ -66,6 +66,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   folder and in every folder below it, on a connected disk as well as on one not connected.
 - A month clicked again in the Catalog section lists that month again: its tab gets the month's
   capture date condition back and keeps its other filter conditions.
+- When a catalog folder was moved or renamed on its disk outside RawStride, its row says "(not
+  found)", and Locate Folder… in the row's right-click menu tells the catalog where the folder is
+  now. The images keep what the catalog knows about them and are not read again; only changed
+  and new files are.
 
 #### Missing images
 

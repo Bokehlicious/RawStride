@@ -683,9 +683,9 @@ developers" at the end of this file. Sorted by what the user does.
   tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
   *Details:* no drive change runs a tab's query again (K-Q111). (T525.) A task only if seen in use.
 - **A catalog tab while comparing.** *You notice:* with the compare view open, a refreshed list
-  (a rating that no longer fits the filter, a disk taken out) shows only when the compare is
-  closed; a disk connected again shows at once if one of the two images is on it. *Details:*
-  `catalog_answer_action`. (T528.) A task only if seen in use.
+  (a rating that no longer fits the filter, a disk taken out, a folder moved by Locate Folder…)
+  shows only when the compare is closed; a disk connected again shows at once if one of the two
+  images is on it. *Details:* `catalog_answer_action`. (T528, T533.) A task only if seen in use.
 - **A disk given a new name.** *You notice:* the Folder row of an offline image shows the disk's
   old name until the tab's query runs again. *Details:* the name travels with the query
   (`CatalogFiles.disk_names`). (T528.) A task only if seen in use.
@@ -697,6 +697,14 @@ developers" at the end of this file. Sorted by what the user does.
   in that folder (no marks, no notice) until the next change check, which reports the folder as
   unreadable. *Details:* `list_folder` fails for the whole folder. Not covered by a test. (T469's
   review.) A task only if seen in use.
+- **Locate Folder… refuses the right folder.** *You notice:* "None of the catalog's images were
+  found", although the folder holds a few of them. *Details:* at most 200 of the folder's images,
+  spread over the whole list, are looked for (`LOCATE_SAMPLE`). (T532, T533.) A task only if seen
+  in use.
+- **Locate Folder… accepts a wrong folder.** *You notice:* a folder that holds a file with the
+  name and size of one of the images, for example a copy on the same disk, is accepted, and the
+  images not in it are marked Missing. The way back: rename that folder outside RawStride; the row
+  is "(not found)" again, and Locate Folder… can be used once more. (T533.) Accepted by K-Q117.
 - **A folder moved while the catalog opens.** *You notice:* a folder moved or deleted while the
   catalog is opening is recorded as missing files and new files, not as a move (as with the
   catalog off). (T486.) A task only if seen in use.
