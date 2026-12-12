@@ -28234,6 +28234,26 @@ mod tests {
                             });
                         }
 
+                        /// One frame of the grid alone. `Loupe::draw` is not called, so the
+                        /// metadata writes are neither sent nor answered.
+                        fn draw_grid_only(&mut self) {
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(1000.0, 700.0),
+                                    )),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    let rect = ui.max_rect();
+                                    loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
+                                },
+                            );
+                            output.textures_delta.clear();
+                        }
+
                         fn draws_missing_cell(&mut self) -> bool {
                             super::super::visible_menu_label(
                                 &self.draw_frame(Vec::new()),
@@ -28429,12 +28449,18 @@ mod tests {
                         std::fs::copy(&search.paths[1], &path).unwrap();
                         search.window.loupe.thumb_worker.forget_path(&path);
                         search.window.loupe.thumb_grid.forget(0);
+                        // Hold the metadata write in its queue until the thumbnail is handled.
                         until(|| {
-                            search.draw_frame(Vec::new());
+                            search.draw_grid_only();
                             matches!(search.window.loupe.thumb_grid.state(0), CellState::Ready)
                         });
-                        assert!(search.search().missing.contains(&path));
-                        assert!(search.window.loupe.metadata.write_pending(&path));
+                        let seen = format!(
+                            "write pending: {}, cell: {:?}",
+                            search.window.loupe.metadata.write_pending(&path),
+                            search.window.loupe.thumb_grid.state(0)
+                        );
+                        assert!(search.search().missing.contains(&path), "{seen}");
+                        assert!(search.window.loupe.metadata.write_pending(&path), "{seen}");
                         search.window.finish();
                         assert_eq!(
                             search.window.loupe.catalog.root_counts().unwrap()[0].missing,

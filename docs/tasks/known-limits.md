@@ -903,3 +903,16 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
   library request's `Reader` in the query worker) and put `catalog.state()` in the assertion's
   message. The cause is still not shown: the test alone passed 100 of 100 runs both before and
   after the wait. If it fails again, the message's state says what held the file; a task then.
+
+### Tests that fail now and then
+
+- *Three tests of the catalog search under load* (`main.rs`, `connected::search`; T530,
+  2026-12-12): when the whole `search` module was run many times,
+  `last_import_tab_lists_the_imported_images` failed in 2 of 100 runs and later in 3 of 10,
+  `undo_drops_a_catalog_hit_in_the_picked_folder` in 1 of 10, and
+  `rating_a_deleted_raw_from_a_folder_leaves_its_sidecar_bytes_unchanged` in 1 of 100. Another
+  project was compiling during part of the runs. The messages were not kept and the cause is not
+  known. If one fails again, keep its message; a task then.
+- *A 5 s wait that ran out:* `interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker`
+  (`rawstride-metadata`, `worker.rs`) failed once in a `check.ps1` run of T530 (2026-12-12) and
+  passed in the next two. Which of its waits ran out was not noted. A task if it fails again.

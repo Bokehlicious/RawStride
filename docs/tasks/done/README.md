@@ -530,3 +530,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T521](T521-thumbnails-file-remade-only-when-damaged.md) | Catalog: the thumbnails file is made again only when it is damaged (ADR 0030 K-Q102) |
 | [T522](T522-catalog-disks-in-drive-letter-order.md) | Catalog: the catalog's disks are listed in drive-letter order (ADR 0030 K-Q107) |
 | [T523](T523-start-new-catalog-test-waits-for-readers.md) | Catalog: the test of Start a New Catalog waits for the window's catalog readers |
+| [T530](T530-restored-thumbnail-test-keeps-write-pending.md) | The restored-thumbnail test keeps the safe write pending until it has looked |
