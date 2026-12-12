@@ -454,3 +454,7 @@ not asked about again unless seen in use.
 - **Writes already on their way.** *You notice:* a rating or other write sent before the image was
   marked "Missing" is still tried, and fails with its own text in the status line and the Tasks
   list. (T495.) A task only if seen in use.
+- **A disk without a drive letter.** *You notice:* a folder on a disk that is only mounted in a
+  folder is refused as a catalog folder, with a text that asks for a drive letter in Windows' Disk
+  Management. *Details:* `PlaceRefusal::NoLetter` in `catalog_place`. (T456; **Accepted for good,
+  2026-12-12**, ADR 0030 K-Q121.)

@@ -254,8 +254,8 @@ already replaced the file, refuse the stale request and keep the replacement in 
 2026-12-06 (T456 review): Add Folder also checks that the selected path still names a directory
 before accepting its volume and path. A path that disappeared or points to a file is refused.
 K2's folder picker uses ordinary drive-letter paths. Volumes mounted only in folders are refused
-until the drive-letter question is taken up with This Volume Moved in K6. The catalog folder
-helper also refuses verbatim Windows paths, which the picker does not supply.
+(the drive-letter question was settled with This Volume Moved in K6: still refused, K-Q121). The
+catalog folder helper also refuses verbatim Windows paths, which the picker does not supply.
 
 2026-12-06 (owner, T457 review, T459): a catalog folder is stored with the spelling the disk
 itself gives each folder name, whatever the user typed or the picker returned: `photos` is stored
@@ -594,6 +594,10 @@ Decided by the owner at the backlog sort after K6b's hand check (2026-12-11):
 | K-Q115 | Where Locate Folder… is (**with K-Q91**) | In the right-click menu of the folder's row in the library's Catalog section, when the row says "(not found)". The move is made at once. Not on Settings' page Catalog, and a plain click on the row is unchanged (owner, 2026-12-12) |
 | K-Q116 | Which folders Locate Folder… is for (**with K-Q91**) | Only catalog folders (the folders chosen under Catalog Folders) that are not found. A folder below a catalog folder that was moved outside RawStride is handled as before: the change check reads its images at the new place and marks the old rows Missing (owner, 2026-12-12) |
 | K-Q117 | Locate Folder…: a wrong folder (**with K-Q112**) | RawStride looks for a selection of the catalog folder's images in the new place. When none of them is found, the move is refused with a text and nothing is changed. When at least one is found, the move is made without a question. An image is found when a file with its name **and its size** is there. A wrong folder that is accepted all the same, for example a copy on the same disk, is a known limit: the user renames that folder outside RawStride, and the row is "(not found)" again (owner, 2026-12-12) |
+| K-Q118 | Where This Volume Moved to… is, and how the new disk is picked (**with K-Q92**) | In the right-click menu of the disk's row in the library's Catalog section, only when that disk is not connected; with both disks connected, the old one is disconnected first. The folder dialog picks the new disk: a folder picked on it stands for the whole disk. Not on Settings' page Catalog (owner, 2026-12-12) |
+| K-Q119 | This Volume Moved to…: a wrong disk (**with K-Q113**) | RawStride looks for up to 200 of the old disk's images at the same place on the new one, by name and size. When none is found, the move is refused with a text and nothing is changed. Otherwise a question shows how many were looked for and found, and the move is made only when it is confirmed. A disk with catalog folders but no images in the catalog has nothing to look for: the question says so, and the move is made when confirmed. A wrong disk that was confirmed is disconnected, and the command is used again on its row; one that cannot be disconnected (an internal disk) is a known limit: its catalog folders are removed in Settings and the right disk's are added again, which reads the images again (owner, 2026-12-12) |
+| K-Q120 | This Volume Moved to…: a file with the same size and another mtime (**makes K-Q92 and K-Q113 clear**) | The row is kept and shown at once, and the file is read again in the background, as at Locate Folder… and every change check. A restore that did not keep the files' times therefore reads the whole disk again (owner, 2026-12-12) |
+| K-Q121 | A disk mounted in a folder, without a drive letter (**§5.2, T456's review**) | Still refused as a catalog folder, with the text that asks for a letter in Windows' Disk Management; accepted for good (owner, 2026-12-12) |
 
 2026-12-12 (owner, K6d chain 1's hand check, offline images, T524–T529): OK, all five points in
 T529's log.
