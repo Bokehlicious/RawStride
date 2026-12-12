@@ -146,6 +146,12 @@ There are two runs of `.\tools\check.ps1` (`AGENTS.md` §5, `docs/building.md`):
 
 Performance measurements (§4.6) and manual acceptance checks (§4.7) are done separately.
 
+**`cargo nextest` (measured 2026-12-12, not adopted).** At commit `facd25a`, 4119 tests on the
+maintainer's 8-thread Windows PC, three alternating runs each: `cargo test` averaged 67.3 s and
+`cargo nextest` 65.9 s, not counting the build. The gain does not justify changing `check.ps1`, CI
+and the rules that read the `test result:` lines. Measure again if the test run has grown a lot or
+the machine or CI runner has changed.
+
 ### 5.1 What check.ps1 records
 
 `Mode` identifies the ordinary or ignored run. `PW_TESTDATA` records whether the variable was set.
