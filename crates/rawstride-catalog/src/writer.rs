@@ -395,6 +395,12 @@ fn apply_batch(
                     from,
                     to,
                 } => move_folder(&transaction, &volume_key, &from, &to)?,
+                Change::MoveVolume {
+                    from,
+                    to,
+                    label,
+                    letter,
+                } => move_volume(&transaction, &from, &to, label, letter, last_seen)?,
             }
         }
     }
@@ -413,6 +419,75 @@ fn validate_volume_key(volume_key: &str) -> Result<(), CatalogError> {
     if volume_key.trim().is_empty() {
         return Err(CatalogError::InvalidRecord("volume_key".into()));
     }
+    Ok(())
+}
+
+fn move_volume(
+    connection: &Connection,
+    from: &str,
+    to: &str,
+    label: Option<String>,
+    letter: Option<char>,
+    last_seen: Option<i64>,
+) -> Result<(), CatalogError> {
+    validate_volume_key(from)?;
+    validate_volume_key(to)?;
+
+    let from_id: Option<i64> = connection
+        .query_row(
+            "SELECT id FROM volumes WHERE volume_key = ?1",
+            [from],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?;
+    let Some(from_id) = from_id else {
+        return Err(CatalogError::VolumeNotInCatalog);
+    };
+    if from == to {
+        return Ok(());
+    }
+
+    let to_id: Option<i64> = connection
+        .query_row(
+            "SELECT id FROM volumes WHERE volume_key = ?1",
+            [to],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?;
+    if let Some(to_id) = to_id {
+        let held: bool = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM roots WHERE volume_id = ?1)
+                 OR EXISTS (
+                     SELECT 1 FROM images AS i
+                     JOIN folders AS f ON f.id = i.folder_id
+                     WHERE f.volume_id = ?1
+                 )",
+                [to_id],
+                |row| row.get(0),
+            )
+            .map_err(from_sqlite)?;
+        if held {
+            return Err(CatalogError::VolumeHeld);
+        }
+    }
+
+    if let Some(to_id) = to_id {
+        connection
+            .execute("DELETE FROM volumes WHERE id = ?1", [to_id])
+            .map_err(from_sqlite)?;
+    }
+
+    connection
+        .execute(
+            "UPDATE volumes
+             SET volume_key = ?1, label = ?2, last_letter = ?3, last_seen = ?4
+             WHERE id = ?5",
+            params![to, label, volume_letter(letter), last_seen, from_id],
+        )
+        .map_err(from_sqlite)?;
     Ok(())
 }
 

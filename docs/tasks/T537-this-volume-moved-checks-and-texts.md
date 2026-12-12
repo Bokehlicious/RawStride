@@ -1,4 +1,4 @@
-# T537. This Volume Moved to…: the target, the check of the images, the open tabs and the texts — Blocked
+# T537. This Volume Moved to…: the target, the check of the images, the open tabs and the texts — Open
 
 - **Why:** ADR 0030 K-Q92, K-Q113 and K-Q118–K-Q120 (owner, 2026-12-09 to 2026-12-12). T538 adds
   the command This Volume Moved to…; this task makes the parts it needs outside `main.rs`, each
@@ -117,3 +117,4 @@
 | 2026-12-12 | Blocked | Added (K-Q92, K-Q113, K-Q118–K-Q120). Taken up here (`plans/adr-0018-0025-steps.md`, "Taken up when a step is written", K6d chains 2 and 3): (b) the tab's `known` and stored thumbnails follow the new key. Waits for T536, its cold read and the chain review |
 | 2026-12-12 | Blocked | Cold read (fresh agent): doable as written, the named files are enough. Changed: the texts say "the old disk" and "the new disk", since both can be named "E:"; a function of its own for the new disk's name in the texts, with tests of the names; the order of the two refusals; equal keys; what keeps its old value until the tab's answer; the derives; where the tests and their helpers are; a tab test that fails without `moved` |
 | 2026-12-12 | Blocked | Chain review (noted in T536): the question says what happens to a whole catalog folder that is not on the new disk |
+| 2026-12-12 | Open | T536 is done. Set Open |

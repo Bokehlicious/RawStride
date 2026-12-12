@@ -2499,6 +2499,20 @@ fn search_image_id(path: &Path, file_name: &str) -> i64 {
         .unwrap()
 }
 
+fn search_volume_image_id(path: &Path, volume_key: &str, folder: &str, file_name: &str) -> i64 {
+    open_read(path)
+        .unwrap()
+        .query_row(
+            "SELECT i.id FROM images AS i
+             JOIN folders AS f ON f.id = i.folder_id
+             JOIN volumes AS v ON v.id = f.volume_id
+             WHERE v.volume_key = ?1 AND f.path = ?2 AND i.file_name = ?3",
+            (volume_key, folder, file_name),
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn last_import_ids(path: &Path) -> Vec<i64> {
     open_read(path)
         .unwrap()
@@ -3093,6 +3107,15 @@ fn move_folder(volume_key: &str, from: &str, to: &str) -> Change {
     }
 }
 
+fn move_volume(from: &str, to: &str, label: Option<&str>, letter: Option<char>) -> Change {
+    Change::MoveVolume {
+        from: from.into(),
+        to: to.into(),
+        label: label.map(str::to_owned),
+        letter,
+    }
+}
+
 fn image_in(folder: &str, name: &str) -> ImageRecord {
     ImageRecord {
         folder: folder.into(),
@@ -3109,6 +3132,24 @@ fn folder_rows(path: &Path) -> Vec<(i64, String, String)> {
         )
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+type VolumeRow = (String, Option<String>, Option<String>, Option<i64>);
+
+fn volume_rows(path: &Path) -> Vec<VolumeRow> {
+    open_read(path)
+        .unwrap()
+        .prepare(
+            "SELECT volume_key, label, last_letter, last_seen
+             FROM volumes ORDER BY volume_key COLLATE BINARY",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -3136,25 +3177,594 @@ fn assert_move_error(path: &Path, writer: &Writer, changes: Vec<Change>, expecte
     let reader = Reader::open(path).unwrap();
     let roots = reader.roots().unwrap();
     let folders = folder_rows(path);
-    let stamps = reader.stamps(ROOT_VOLUME, "").unwrap();
-    let images: Vec<_> = stamps
+    let volumes = volume_rows(path);
+    let stamps: Vec<_> = volumes
         .iter()
-        .map(|stamp| {
+        .map(|(volume_key, _, _, _)| {
             reader
-                .image(ROOT_VOLUME, &stamp.folder, &stamp.file_name)
+                .stamps(volume_key, "")
                 .unwrap()
-                .unwrap()
+                .into_iter()
+                .map(|stamp| {
+                    (
+                        stamp.clone(),
+                        reader
+                            .image(volume_key, &stamp.folder, &stamp.file_name)
+                            .unwrap()
+                            .unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     let count = reader.image_count().unwrap();
     assert_eq!(write_batch(writer, changes), Err(expected));
     assert_eq!(reader.roots().unwrap(), roots);
     assert_eq!(folder_rows(path), folders);
-    assert_eq!(reader.stamps(ROOT_VOLUME, "").unwrap(), stamps);
+    assert_eq!(volume_rows(path), volumes);
+    let after: Vec<_> = volumes
+        .iter()
+        .map(|(volume_key, _, _, _)| {
+            reader
+                .stamps(volume_key, "")
+                .unwrap()
+                .into_iter()
+                .map(|stamp| {
+                    (
+                        stamp.clone(),
+                        reader
+                            .image(volume_key, &stamp.folder, &stamp.file_name)
+                            .unwrap()
+                            .unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(after, stamps);
     assert_eq!(reader.image_count().unwrap(), count);
-    for image in images {
-        assert_eq!(read_record(&reader, &image), Some(image));
+    for disk in &stamps {
+        for (_, image) in disk {
+            assert_eq!(read_record(&reader, image), Some(image.clone()));
+        }
     }
+}
+
+#[test]
+fn moving_a_volume_moves_all_of_its_rows_and_updates_the_new_disk_details() {
+    let directory = TestDir::new("move-volume");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let old = ROOT_VOLUME;
+    let new = "new-disk";
+    let images = [
+        ImageRecord {
+            volume_key: old.into(),
+            folder: "Photos".into(),
+            stars: Some(4),
+            keywords: vec!["moved".into(), "water".into()],
+            title: Some("Moved image".into()),
+            ..image_record("move-a.jpg")
+        },
+        ImageRecord {
+            volume_key: old.into(),
+            folder: r"Archive\Trip".into(),
+            unreadable: true,
+            ..image_record("move-b.jpg")
+        },
+    ];
+    let other = ImageRecord {
+        volume_key: "other-disk".into(),
+        folder: "Photos".into(),
+        ..image_record("move-a.jpg")
+    };
+    let mut changes = vec![
+        add_root(old, "Photos"),
+        add_root(old, "Archive"),
+        add_root("other-disk", "Photos"),
+        Change::BeginImport { number: 9 },
+    ];
+    for image in &images {
+        changes.extend([
+            Change::Upsert(image.clone()),
+            add_to_last_import(9, image),
+            set_thumbnail(image, Some(b"moved-thumbnail")),
+        ]);
+    }
+    changes.push(mark_missing(&images[1]));
+    changes.extend([
+        Change::Upsert(other.clone()),
+        set_thumbnail(&other, Some(b"other-thumbnail")),
+    ]);
+    write_batch(&writer, changes).unwrap();
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute("UPDATE volumes SET last_seen = 1", [])
+        .unwrap();
+    let ids: Vec<_> = images
+        .iter()
+        .map(|image| search_volume_image_id(&path, old, &image.folder, &image.file_name))
+        .collect();
+    let old_stamps = reader.stamps(old, "").unwrap();
+    let old_library = reader.library().unwrap();
+    let old_counts = reader.root_counts().unwrap();
+    let old_last_import = last_import_ids(&path);
+    let search = reader.search("moved").unwrap();
+    let other_volume = volume_rows(&path)
+        .into_iter()
+        .find(|row| row.0 == "other-disk")
+        .unwrap();
+    let other_stamps = reader.stamps("other-disk", "").unwrap();
+    let other_id = search_volume_image_id(&path, "other-disk", &other.folder, &other.file_name);
+    let other_thumbnail = read_thumbnail(&reader, &other);
+
+    write_batch(
+        &writer,
+        vec![move_volume(old, new, Some("New label"), Some('g'))],
+    )
+    .unwrap();
+
+    assert!(reader.stamps(old, "").unwrap().is_empty());
+    assert_eq!(reader.stamps(new, "").unwrap(), { old_stamps.clone() });
+    assert_eq!(root_paths(&reader, old), Vec::<String>::new());
+    assert_eq!(root_paths(&reader, new), ["Archive", "Photos"]);
+    assert_eq!(root_paths(&reader, "other-disk"), ["Photos"]);
+
+    for (index, image) in images.iter().enumerate() {
+        let moved = ImageRecord {
+            volume_key: new.into(),
+            ..image.clone()
+        };
+        assert_eq!(read_record(&reader, &moved), Some(moved.clone()));
+        assert_eq!(read_record(&reader, image), None);
+        assert_eq!(
+            search_volume_image_id(&path, new, &moved.folder, &moved.file_name),
+            ids[index]
+        );
+        assert_eq!(
+            read_thumbnail(&reader, &moved),
+            Some(b"moved-thumbnail".to_vec())
+        );
+    }
+    assert_eq!(read_record(&reader, &other), Some(other.clone()));
+    assert_eq!(reader.search("moved").unwrap(), search);
+    assert_eq!(last_import_ids(&path), old_last_import);
+    assert_eq!(
+        volume_rows(&path)
+            .into_iter()
+            .find(|row| row.0 == "other-disk"),
+        Some(other_volume)
+    );
+    assert_eq!(reader.stamps("other-disk", "").unwrap(), other_stamps);
+    assert_eq!(read_record(&reader, &other), Some(other.clone()));
+    assert_eq!(
+        search_volume_image_id(&path, "other-disk", &other.folder, &other.file_name,),
+        other_id
+    );
+    assert_eq!(read_thumbnail(&reader, &other), other_thumbnail);
+
+    let roots = reader.roots().unwrap();
+    let new_root = roots.iter().find(|root| root.volume_key == new).unwrap();
+    assert_eq!(new_root.label.as_deref(), Some("New label"));
+    assert_eq!(new_root.last_letter, Some('G'));
+    assert_recent(new_root.last_seen);
+    assert!(roots.iter().all(|root| root.volume_key != old));
+
+    let mut expected_library = old_library;
+    expected_library.folders = expected_library
+        .folders
+        .into_iter()
+        .map(|(volume, path)| {
+            if volume == old {
+                (new.into(), path)
+            } else {
+                (volume, path)
+            }
+        })
+        .collect();
+    expected_library.folders.sort_by(|left, right| {
+        left.0
+            .as_bytes()
+            .cmp(right.0.as_bytes())
+            .then_with(|| left.1.as_bytes().cmp(right.1.as_bytes()))
+    });
+    assert_eq!(reader.library().unwrap(), expected_library);
+    let mut expected_counts = old_counts;
+    for count in &mut expected_counts {
+        if count.volume_key == old {
+            count.volume_key = new.into();
+        }
+    }
+    expected_counts.sort_by(|left, right| {
+        left.volume_key
+            .as_bytes()
+            .cmp(right.volume_key.as_bytes())
+            .then_with(|| left.path.as_bytes().cmp(right.path.as_bytes()))
+    });
+    assert_eq!(reader.root_counts().unwrap(), expected_counts);
+
+    write_batch(&writer, vec![move_volume(new, "gone", None, None)]).unwrap();
+    let roots = reader.roots().unwrap();
+    let gone = volume_rows(&path)
+        .into_iter()
+        .find(|row| row.0 == "gone")
+        .unwrap();
+    assert_eq!(gone.1, None);
+    assert_eq!(gone.2, None);
+    assert_recent(gone.3);
+    assert!(roots.iter().all(|root| root.volume_key != old));
+}
+
+#[test]
+fn moving_a_volume_with_none_clears_name_and_letter_and_same_key_is_a_no_op() {
+    let directory = TestDir::new("move-volume-none");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    write_batch(&writer, vec![add_root(ROOT_VOLUME, "Photos")]).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "UPDATE volumes SET label = 'Old', last_letter = 'D', last_seen = 1",
+            [],
+        )
+        .unwrap();
+    let roots = reader.roots().unwrap();
+    let volume_before = volume_rows(&path);
+    write_batch(
+        &writer,
+        vec![move_volume(
+            ROOT_VOLUME,
+            ROOT_VOLUME,
+            Some("Wrong"),
+            Some('Z'),
+        )],
+    )
+    .unwrap();
+    assert_eq!(reader.roots().unwrap(), roots);
+    assert_eq!(volume_rows(&path), volume_before);
+
+    write_batch(
+        &writer,
+        vec![move_volume(ROOT_VOLUME, "new-disk", None, None)],
+    )
+    .unwrap();
+    let new_volume = volume_rows(&path)
+        .into_iter()
+        .find(|row| row.0 == "new-disk")
+        .unwrap();
+    assert_eq!(new_volume.1, None);
+    assert_eq!(new_volume.2, None);
+    assert_recent(new_volume.3);
+}
+
+#[test]
+fn moving_a_volume_accepts_empty_target_rows_and_rolls_them_back_on_failure() {
+    for (case, target_folder) in [
+        ("bare-target", None),
+        ("folder-target", Some("Empty")),
+        ("same-folder-target", Some("Photos")),
+    ] {
+        let directory = TestDir::new(case);
+        let path = directory.catalog();
+        let writer = Writer::start(&path).unwrap();
+        let reader = Reader::open(&path).unwrap();
+        let source = ImageRecord {
+            volume_key: ROOT_VOLUME.into(),
+            folder: "Photos".into(),
+            ..image_record("source.jpg")
+        };
+        write_batch(
+            &writer,
+            vec![
+                add_root(ROOT_VOLUME, "Photos"),
+                Change::Upsert(source.clone()),
+            ],
+        )
+        .unwrap();
+        if let Some(folder) = target_folder {
+            let removed = image_in(folder, "removed.jpg");
+            let removed = ImageRecord {
+                volume_key: "new-disk".into(),
+                ..removed
+            };
+            write_batch(
+                &writer,
+                vec![Change::Upsert(removed.clone()), remove_image(&removed)],
+            )
+            .unwrap();
+        } else {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO volumes (volume_key, label) VALUES ('new-disk', 'Target')",
+                    [],
+                )
+                .unwrap();
+        }
+        let source_folders = folder_rows(&path)
+            .into_iter()
+            .filter(|(_, volume, _)| volume == ROOT_VOLUME)
+            .collect::<Vec<_>>();
+        write_batch(
+            &writer,
+            vec![move_volume(ROOT_VOLUME, "new-disk", None, None)],
+        )
+        .unwrap();
+        assert_eq!(volume_rows(&path).len(), 1);
+        assert_eq!(root_paths(&reader, "new-disk"), ["Photos"]);
+        let moved_folders = folder_rows(&path)
+            .into_iter()
+            .filter(|(_, volume, _)| volume == "new-disk")
+            .collect::<Vec<_>>();
+        assert_eq!(moved_folders.len(), source_folders.len());
+        assert_eq!(
+            moved_folders
+                .iter()
+                .map(|(id, _, path)| (*id, path.clone()))
+                .collect::<Vec<_>>(),
+            source_folders
+                .iter()
+                .map(|(id, _, path)| (*id, path.clone()))
+                .collect::<Vec<_>>()
+        );
+        let moved_source = ImageRecord {
+            volume_key: "new-disk".into(),
+            ..source.clone()
+        };
+        assert_eq!(read_record(&reader, &moved_source), Some(moved_source));
+    }
+
+    let directory = TestDir::new("move-volume-rollback");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    write_batch(&writer, vec![add_root(ROOT_VOLUME, "Photos")]).unwrap();
+    connection
+        .execute("INSERT INTO volumes (volume_key) VALUES ('new-disk')", [])
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO folders (volume_id, path)
+             SELECT id, 'Empty' FROM volumes WHERE volume_key = 'new-disk'",
+            [],
+        )
+        .unwrap();
+    assert_move_error(
+        &path,
+        &writer,
+        vec![
+            move_volume(ROOT_VOLUME, "new-disk", None, None),
+            move_folder("new-disk", "Missing", "Target"),
+        ],
+        CatalogError::FolderNotInCatalog {
+            path: "Missing".into(),
+        },
+    );
+}
+
+#[test]
+fn moving_a_held_volume_and_invalid_keys_fail_without_changes() {
+    for (case, held_change) in [
+        ("held-root", add_root("new-disk", "Held")),
+        (
+            "held-image",
+            Change::Upsert(ImageRecord {
+                volume_key: "new-disk".into(),
+                folder: "Held".into(),
+                ..image_record("held.jpg")
+            }),
+        ),
+    ] {
+        let directory = TestDir::new(case);
+        let path = directory.catalog();
+        let writer = Writer::start(&path).unwrap();
+        write_batch(&writer, vec![add_root(ROOT_VOLUME, "Photos"), held_change]).unwrap();
+        assert_move_error(
+            &path,
+            &writer,
+            vec![move_volume(ROOT_VOLUME, "new-disk", None, None)],
+            CatalogError::VolumeHeld,
+        );
+    }
+
+    let directory = TestDir::new("move-volume-errors");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(&writer, vec![add_root(ROOT_VOLUME, "Photos")]).unwrap();
+    for invalid in ["", " "] {
+        assert_move_error(
+            &path,
+            &writer,
+            vec![move_volume(invalid, "new-disk", None, None)],
+            CatalogError::InvalidRecord("volume_key".into()),
+        );
+        assert_move_error(
+            &path,
+            &writer,
+            vec![move_volume(ROOT_VOLUME, invalid, None, None)],
+            CatalogError::InvalidRecord("volume_key".into()),
+        );
+    }
+    assert_move_error(
+        &path,
+        &writer,
+        vec![move_volume("unknown", "new-disk", None, None)],
+        CatalogError::VolumeNotInCatalog,
+    );
+    assert_eq!(
+        CatalogError::VolumeNotInCatalog.to_string(),
+        "The disk is not in the catalog."
+    );
+    assert_eq!(
+        CatalogError::VolumeHeld.to_string(),
+        "The catalog already holds images or folders of the new disk."
+    );
+}
+
+#[test]
+fn moves_allow_writes_through_the_new_key_and_ignore_the_old_key() {
+    let directory = TestDir::new("move-volume-writes");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let original = image_in("Photos", "write.jpg");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "Photos"),
+            Change::Upsert(original.clone()),
+        ],
+    )
+    .unwrap();
+
+    let moved_id =
+        search_volume_image_id(&path, ROOT_VOLUME, &original.folder, &original.file_name);
+    let image_count = reader.image_count().unwrap();
+    let moved_upsert = ImageRecord {
+        title: Some("Updated in move batch".into()),
+        volume_key: "new-disk".into(),
+        ..original.clone()
+    };
+    write_batch(
+        &writer,
+        vec![
+            move_volume(ROOT_VOLUME, "new-disk", None, None),
+            Change::Upsert(moved_upsert.clone()),
+            set_thumbnail(&moved_upsert, Some(b"new-thumbnail")),
+            Change::SetMissing {
+                volume_key: ROOT_VOLUME.into(),
+                folder: original.folder.clone(),
+                file_name: original.file_name.clone(),
+                missing: true,
+            },
+            set_thumbnail(&original, Some(b"old-thumbnail")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        read_record(&reader, &moved_upsert),
+        Some(moved_upsert.clone())
+    );
+    assert_eq!(
+        read_thumbnail(&reader, &moved_upsert),
+        Some(b"new-thumbnail".to_vec())
+    );
+    assert_eq!(
+        search_volume_image_id(
+            &path,
+            "new-disk",
+            &moved_upsert.folder,
+            &moved_upsert.file_name,
+        ),
+        moved_id
+    );
+    assert_eq!(reader.image_count().unwrap(), image_count);
+    assert!(
+        !reader
+            .stamps("new-disk", "")
+            .unwrap()
+            .first()
+            .unwrap()
+            .missing
+    );
+    let updated = ImageRecord {
+        title: Some("Updated after move".into()),
+        ..moved_upsert.clone()
+    };
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(updated.clone()),
+            set_thumbnail(&updated, Some(b"later-thumbnail")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(read_record(&reader, &updated), Some(updated.clone()));
+    assert_eq!(
+        search_volume_image_id(&path, "new-disk", &updated.folder, &updated.file_name,),
+        moved_id
+    );
+    assert_eq!(reader.image_count().unwrap(), image_count);
+    assert_eq!(
+        read_thumbnail(&reader, &updated),
+        Some(b"later-thumbnail".to_vec())
+    );
+
+    write_batch(
+        &writer,
+        vec![
+            Change::SetMissing {
+                volume_key: ROOT_VOLUME.into(),
+                folder: original.folder.clone(),
+                file_name: original.file_name.clone(),
+                missing: true,
+            },
+            set_thumbnail(&original, Some(b"old-thumbnail")),
+        ],
+    )
+    .unwrap();
+    assert!(
+        !reader
+            .stamps("new-disk", "")
+            .unwrap()
+            .first()
+            .unwrap()
+            .missing
+    );
+    assert_eq!(
+        read_thumbnail(&reader, &updated),
+        Some(b"later-thumbnail".to_vec())
+    );
+
+    write_batch(
+        &writer,
+        vec![Change::SeeVolume {
+            volume_key: ROOT_VOLUME.into(),
+            label: Some("Old".into()),
+            letter: Some('O'),
+        }],
+    )
+    .unwrap();
+    assert_eq!(volume_rows(&path).len(), 1);
+    assert_eq!(volume_rows(&path)[0].0, "new-disk");
+
+    write_batch(
+        &writer,
+        vec![Change::SetMissing {
+            volume_key: "new-disk".into(),
+            folder: updated.folder.clone(),
+            file_name: updated.file_name.clone(),
+            missing: true,
+        }],
+    )
+    .unwrap();
+    assert!(
+        reader
+            .stamps("new-disk", "")
+            .unwrap()
+            .first()
+            .unwrap()
+            .missing
+    );
+
+    assert_move_error(
+        &path,
+        &writer,
+        vec![
+            Change::SetMissing {
+                volume_key: "new-disk".into(),
+                folder: updated.folder.clone(),
+                file_name: updated.file_name.clone(),
+                missing: false,
+            },
+            move_volume("new-disk", "held-disk", None, None),
+            move_volume("not-a-disk", "held-disk", None, None),
+        ],
+        CatalogError::VolumeNotInCatalog,
+    );
 }
 
 #[test]

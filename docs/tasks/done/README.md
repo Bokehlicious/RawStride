@@ -542,3 +542,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T533](T533-locate-folder-command.md) | Locate Folder… in the library's Catalog section |
 | [T534](T534-open-in-says-what-was-skipped.md) | Open in {name} says how many offline images were skipped |
 | [T535](T535-deleted-raw-test-waits-for-the-file.md) | The test that rates a deleted RAW waits until the file can be removed |
+| [T536](T536-catalog-moves-a-volume.md) | The catalog moves a disk's rows to another volume key |

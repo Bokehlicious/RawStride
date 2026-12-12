@@ -284,6 +284,8 @@ pub enum CatalogError {
     FolderNotInCatalog { path: String },
     FolderHeld { path: String },
     FolderOutsideRoots { path: String },
+    VolumeNotInCatalog,
+    VolumeHeld,
     InUse,
     Lock(String),
     NoFile,
@@ -347,6 +349,13 @@ impl fmt::Display for CatalogError {
                     display_folder(path)
                 )
             }
+            Self::VolumeNotInCatalog => {
+                write!(formatter, "The disk is not in the catalog.")
+            }
+            Self::VolumeHeld => write!(
+                formatter,
+                "The catalog already holds images or folders of the new disk."
+            ),
             Self::InUse => write!(
                 formatter,
                 "The catalog is in use by another RawStride window."

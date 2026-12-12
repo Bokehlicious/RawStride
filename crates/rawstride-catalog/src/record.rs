@@ -154,6 +154,12 @@ pub enum Change {
         from: String,
         to: String,
     },
+    MoveVolume {
+        from: String,
+        to: String,
+        label: Option<String>,
+        letter: Option<char>,
+    },
     SeeVolume {
         volume_key: String,
         label: Option<String>,
