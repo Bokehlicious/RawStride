@@ -924,6 +924,10 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
   `rating_a_deleted_raw_from_a_folder_leaves_its_sidecar_bytes_unchanged` in 1 of 100. Another
   project was compiling during part of the runs. The messages were not kept and the cause is not
   known. If one fails again, keep its message; a task then.
+  **Failed again, a task to be written:** `rating_a_deleted_raw_…` failed in one of three
+  `check.ps1` runs of T527's review (2026-12-12) at its `std::fs::remove_file(&raw).unwrap()`:
+  `Os { code: 32 }`, the file is used by another process. The test removes the file right after
+  `loupe.open(&raw, false)`; what held it open was not shown.
 - *A 5 s wait that ran out:* `interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker`
   (`rawstride-metadata`, `worker.rs`) failed once in a `check.ps1` run of T530 (2026-12-12) and
   passed in the next two. Which of its waits ran out was not noted. A task if it fails again.

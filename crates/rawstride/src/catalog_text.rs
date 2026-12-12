@@ -7,7 +7,7 @@ use rawstride_catalog::{CatalogError, RootCounts};
 use crate::catalog_index::{IndexNotice, IndexProgress, IndexRoot};
 
 use crate::catalog_shell::CatalogState;
-use crate::catalog_tab::CatalogKind;
+use crate::catalog_tab::{CatalogKind, OfflineKind};
 use crate::catalog_volumes::{PlaceRefusal, RootState, folder_on_letter};
 
 #[derive(Clone, Copy, Debug)]
@@ -482,6 +482,17 @@ pub fn offline_cell_text() -> &'static str {
     "Offline"
 }
 
+pub fn offline_image_text(kind: OfflineKind) -> &'static str {
+    match kind {
+        OfflineKind::NotConnected => "This image's disk is not connected.",
+        OfflineKind::NotUnique => "This image's disk is not unique.",
+    }
+}
+
+pub fn offline_no_thumbnail_text() -> &'static str {
+    "No thumbnail."
+}
+
 pub fn missing_image_text(file_name: &str) -> String {
     format!("{file_name} was not found. It is marked Missing.")
 }
@@ -610,6 +621,19 @@ mod tests {
     #[test]
     fn offline_text_names_the_cell_mark() {
         assert_eq!(offline_cell_text(), "Offline");
+    }
+
+    #[test]
+    fn offline_loupe_text_explains_the_disk_and_thumbnail() {
+        assert_eq!(
+            offline_image_text(OfflineKind::NotConnected),
+            "This image's disk is not connected."
+        );
+        assert_eq!(
+            offline_image_text(OfflineKind::NotUnique),
+            "This image's disk is not unique."
+        );
+        assert_eq!(offline_no_thumbnail_text(), "No thumbnail.");
     }
 
     #[test]

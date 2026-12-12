@@ -45,6 +45,13 @@ impl CatalogKind {
     }
 }
 
+/// Why an offline catalog image's disk is unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfflineKind {
+    NotConnected,
+    NotUnique,
+}
+
 /// State kept with an open catalog tab.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogSearch {
@@ -62,6 +69,7 @@ pub struct CatalogSearch {
     /// Missing images noticed while showing this tab's current query answer.
     pub missing: HashSet<PathBuf>,
     pub offline: HashSet<PathBuf>,
+    pub not_unique: HashSet<String>,
     pub labels: HashMap<PathBuf, String>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
 }
@@ -69,6 +77,20 @@ pub struct CatalogSearch {
 impl CatalogSearch {
     pub fn is_offline(&self, path: &Path) -> bool {
         self.offline.contains(path)
+    }
+
+    pub fn offline_kind(&self, path: &Path) -> Option<OfflineKind> {
+        self.is_offline(path).then(|| {
+            if self
+                .known
+                .get(path)
+                .is_some_and(|file| self.not_unique.contains(&file.volume_key))
+            {
+                OfflineKind::NotUnique
+            } else {
+                OfflineKind::NotConnected
+            }
+        })
     }
 
     /// Keeps the rating and turn to use when the tab is loaded again after a write.
@@ -99,6 +121,7 @@ pub struct CatalogFiles {
     pub listed: u64,
     pub found: u64,
     pub offline: HashSet<PathBuf>,
+    pub not_unique: HashSet<String>,
     /// The folder's volume was disconnected, independently of its hit count.
     pub folder_disconnected: bool,
 }

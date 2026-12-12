@@ -71,13 +71,14 @@ use rawstride::{
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
     CatalogState, CatalogText, CatalogThumbnailRequest, IndexNotice, IndexProgress, IndexRoot,
-    OwnWrite, RootState, WorkerReads, catalog_conflict_text, catalog_disk_text, catalog_error_text,
-    catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_opening_text,
-    catalog_place, catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
-    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_thumbnails_text,
-    catalog_write_error_text, folder_on_letter, is_listed, lies_under, local_date_text,
-    local_offset_seconds, missing_cell_text, missing_change, missing_image_text,
-    missing_refused_text, missing_skipped_text, offline_cell_text, plan_own_writes,
+    OfflineKind, OwnWrite, RootState, WorkerReads, catalog_conflict_text, catalog_disk_text,
+    catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text,
+    catalog_opening_text, catalog_place, catalog_place_conflict, catalog_place_refusal_text,
+    catalog_replace_text, catalog_start_new_result_text, catalog_state_text, catalog_text,
+    catalog_thumbnails_text, catalog_write_error_text, folder_on_letter, is_listed, lies_under,
+    local_date_text, local_offset_seconds, missing_cell_text, missing_change, missing_image_text,
+    missing_refused_text, missing_skipped_text, offline_cell_text, offline_image_text,
+    offline_loupe_status_text, offline_no_thumbnail_text, plan_own_writes,
     remove_missing_question_text, removed_from_catalog_text, root_state, volume_matches,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
@@ -3992,6 +3993,14 @@ impl Loupe {
         })
     }
 
+    fn offline_current(&self) -> Option<OfflineKind> {
+        let tab = self.tabs.active()?;
+        tab.position()?;
+        tab.catalog
+            .as_ref()?
+            .offline_kind(tab.files.get(tab.current)?)
+    }
+
     fn clear_missing(&mut self, path: &Path, file: &Path) {
         let cwd = std::env::current_dir().ok();
         let known = {
@@ -7603,7 +7612,20 @@ impl Loupe {
         reader.request(self.thumb_generation, requests, ctx);
     }
 
+    fn request_loupe_stored(&mut self, index: usize, ctx: &egui::Context) {
+        self.request_stored_thumbnails(&[index], ctx);
+    }
+
     fn poll_stored_thumbnails(&mut self, ctx: &egui::Context, keep: &[usize]) {
+        let current = self
+            .offline_current()
+            .and_then(|_| self.tabs.active().map(|tab| tab.current));
+        let keep_with_current = current.filter(|index| !keep.contains(index)).map(|index| {
+            let mut indices = keep.to_vec();
+            indices.push(index);
+            indices
+        });
+        let keep = keep_with_current.as_deref().unwrap_or(keep);
         let Some(reader) = self.catalog.thumbnail_reader() else {
             return;
         };
@@ -10408,6 +10430,15 @@ impl Loupe {
     /// resolved as the first core's are (`resolve_paths`). A changed path or rewritten export
     /// needs the locked view again once its size is known.
     fn hold_in_second_core(&mut self, held: &Path) {
+        if self.is_catalog_offline(held) {
+            if let Some(open) = &mut self.compare {
+                self.second_core.set_files(Vec::new(), 0);
+                open.held_shown_path = None;
+                open.held_shown_modified = None;
+                open.held_size_known = false;
+            }
+            return;
+        }
         let cwd = std::env::current_dir().ok();
         let original = metadata_key(held, cwd.as_deref());
         let (path, modified) = self
@@ -10577,7 +10608,7 @@ impl Loupe {
         let fill = ui.visuals().panel_fill;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(fill))
-            .show(ui, |ui| self.draw(ui, commands));
+            .show(ui, |ui| self.draw(ui, commands, parts.filmstrip));
     }
 
     /// The preview's right column (§2.2, U3-Q2, U3-Q5, T111): resizable and collapsible as the
@@ -10965,6 +10996,9 @@ impl Loupe {
                 }
             }
 
+            if self.offline_current().is_some() {
+                self.request_loupe_stored(current, &ctx);
+            }
             self.poll_stored_thumbnails(&ctx, keep_files);
             let painter = ui.painter_at(rect);
             let lab = style_lab_current();
@@ -14050,7 +14084,7 @@ impl Loupe {
         }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+    fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>, filmstrip_drawn: bool) {
         let ctx = ui.ctx().clone();
         let failures = self.metadata.poll(&mut self.metadata_worker);
         // The embedded orientations read for turns that waited for them (T237).
@@ -14510,6 +14544,16 @@ impl Loupe {
             self.draw_grid(ui, full, rect, scroll_to, commands);
             return;
         }
+        let offline = self.offline_current();
+        let offline_index = offline.and_then(|_| self.tabs.active().map(|tab| tab.current));
+        if let Some(index) = offline_index {
+            // The filmstrip polls for both itself and the loupe when it is visible. Request
+            // here as well, since navigation in this frame may have changed the current index.
+            self.request_loupe_stored(index, &ctx);
+            if !filmstrip_drawn {
+                self.poll_stored_thumbnails(&ctx, &[index]);
+            }
+        }
         // The background first, then the image area (T152): the function draws one view core's
         // image into its rectangle; what belongs to the current image only is kept here.
         ui.painter().rect_filled(
@@ -14588,7 +14632,7 @@ impl Loupe {
             }
             _ => None,
         };
-        let missing = self.preview_missing(&frame, false);
+        let missing = offline.is_none() && self.preview_missing(&frame, false);
         let held_missing = held_view
             .as_ref()
             .is_some_and(|(_, frame, _)| self.preview_missing(frame, true));
@@ -14596,18 +14640,35 @@ impl Loupe {
         // the tab and the core follows it (ADR 0014 §4.4). The total excludes hidden exports.
         let tab = self.tabs.active();
         let total = tab.map_or(0, Tab::shown_total);
+        let offline_status = offline.and_then(|_| {
+            let tab = tab?;
+            let path = tab.files.get(tab.current)?;
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            Some(offline_loupe_status_text(
+                &name,
+                tab.position()?,
+                tab.visible.len(),
+                total,
+            ))
+        });
         let counts = tab.and_then(|tab| self.tab_search_counts(tab));
         let reading_metadata = counts
             .filter(|counts| counts.done < counts.total)
             .filter(|_| tab.is_some_and(|tab| tab.visible.is_empty()))
             .map(|counts| reading_metadata_text(counts.done, counts.total));
         let cwd = std::env::current_dir().ok();
-        let original = self
-            .show_export
+        let original = (self.show_export && offline.is_none())
             .then(|| inspector_subject(tab, cwd.as_deref()))
             .flatten();
         let shown = ImageAreaShown {
             missing,
+            offline: offline.map(|kind| OfflineShown {
+                kind,
+                texture: offline_index.and_then(|index| self.stored_textures.get(&index)),
+            }),
             choice: ClipChoice {
                 highlights: self.settings.shell.clip_highlights,
                 shadows: self.settings.shell.clip_shadows,
@@ -14657,6 +14718,7 @@ impl Loupe {
                 let held_shown = ImageAreaShown {
                     rating_path: held_original.as_deref(),
                     missing: held_missing,
+                    offline: None,
                     ..shown
                 };
                 let held_line_bottom = draw_image_area(
@@ -14715,7 +14777,8 @@ impl Loupe {
             .compare
             .as_ref()
             .and_then(|open| open.last_held_path.as_deref());
-        if self.settings.shell.show_crop
+        if offline.is_none()
+            && self.settings.shell.show_crop
             && let Some(wait) = self.metadata.editor_crop_request(
                 [current, held],
                 Instant::now(),
@@ -14724,7 +14787,7 @@ impl Loupe {
         {
             ctx.request_repaint_after(wait);
         }
-        if self.settings.shell.focus_point {
+        if offline.is_none() && self.settings.shell.focus_point {
             let held = held.filter(|path| Some(*path) != current);
             let paths = [current, held].into_iter().flatten().collect::<Vec<_>>();
             if let Some(wait) = self
@@ -14786,7 +14849,7 @@ impl Loupe {
         self.last_statistics = frame
             .path
             .as_deref()
-            .filter(|path| !self.is_catalog_offline(path))
+            .filter(|path| offline.is_none() && !self.is_catalog_offline(path))
             .map(|path| {
                 let path = match cwd.as_deref() {
                     Some(cwd) => resolve_path(cwd, path),
@@ -14804,19 +14867,24 @@ impl Loupe {
             .path
             .as_deref()
             .map(|path| original.as_deref().unwrap_or(path));
-        let metadata_notice = self.metadata.notice(metadata_path);
-        if self.metadata.is_loading(metadata_path) {
+        let metadata_notice = offline
+            .is_none()
+            .then(|| self.metadata.notice(metadata_path))
+            .flatten();
+        if offline.is_none() && self.metadata.is_loading(metadata_path) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         // The status line is always shown in full, with the RAW/JPEG control (T110).
-        let mut parts = vec![if matches!(frame.status, Status::Empty)
+        let mut parts = vec![if let Some(status) = offline_status {
+            status
+        } else if matches!(frame.status, Status::Empty)
             && let Some(reading_metadata) = reading_metadata
         {
             reading_metadata
         } else {
             status_line(&frame, self.anchor_at_pointer, total)
         }];
-        if self.show_export && frame.path.is_some() {
+        if offline.is_none() && self.show_export && frame.path.is_some() {
             let export = original.as_deref().and_then(|path| self.shown_export(path));
             parts.push(match export {
                 Some((_, relative, program, _)) => export_shown_text(&relative, &program),
@@ -14845,7 +14913,9 @@ impl Loupe {
         if let Some(notice) = &metadata_notice {
             parts.push(notice.clone());
         }
-        if let Some(rating) = self.metadata.rating_summary(metadata_path) {
+        if offline.is_none()
+            && let Some(rating) = self.metadata.rating_summary(metadata_path)
+        {
             parts.push(rating);
         }
         if let Some(status) = import_status {
@@ -14882,10 +14952,17 @@ impl Loupe {
     }
 }
 
+#[derive(Clone, Copy)]
+struct OfflineShown<'a> {
+    kind: OfflineKind,
+    texture: Option<&'a egui::TextureHandle>,
+}
+
 /// What the image area shows besides the view core's image (T152): the caller's state the
 /// drawing reads.
 struct ImageAreaShown<'a> {
     missing: bool,
+    offline: Option<OfflineShown<'a>>,
     /// The clipping overlays that are on.
     choice: ClipChoice,
     /// The focus marking is on (T168).
@@ -15010,6 +15087,41 @@ fn draw_image_area(
     let max_side = ctx.input(|i| i.max_texture_side);
     // Clipped to `rect`, so one side of the compare never draws on the other (T153).
     let painter = ui.painter_at(rect);
+    if let Some(offline) = shown.offline {
+        clip_overlay.release();
+        focus_overlay.release();
+        if let Some(texture) = offline.texture {
+            paint_fitted_thumbnail(&painter, rect, texture);
+        }
+        let font = egui::FontId::proportional(18.0);
+        let galley = painter.layout(
+            offline_image_text(offline.kind).to_owned(),
+            font.clone(),
+            image_area::TEXT,
+            (rect.width() - 4.0 * SIDE_TEXT_MARGIN).max(0.0),
+        );
+        let size = galley.size();
+        if offline.texture.is_some() {
+            // A dark plate, so the text can be read over a bright thumbnail.
+            let plate = egui::Rect::from_center_size(
+                rect.center(),
+                size + egui::vec2(2.0 * SIDE_TEXT_MARGIN, SIDE_TEXT_MARGIN),
+            );
+            painter.rect_filled(plate, 3.0, SIDE_TEXT_PLATE);
+        }
+        painter.galley(rect.center() - size * 0.5, galley, image_area::TEXT);
+        if offline.texture.is_none() {
+            let galley = painter.layout(
+                offline_no_thumbnail_text().to_owned(),
+                font,
+                image_area::TEXT,
+                rect.width(),
+            );
+            let pos = rect.center() + egui::vec2(-galley.size().x * 0.5, size.y * 0.5);
+            painter.galley(pos, galley, image_area::TEXT);
+        }
+        return rect.max.y;
+    }
     let image_shown = !shown.missing && textures.paint(&painter, rect, ppp, frame);
     let dest = frame
         .draw
@@ -18539,6 +18651,21 @@ fn cell_picture<T>(
     }
 }
 
+fn paint_fitted_thumbnail(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    texture: &egui::TextureHandle,
+) {
+    let size = texture.size_vec2();
+    let scale = (rect.width() / size.x.max(1.0)).min(rect.height() / size.y.max(1.0));
+    painter.image(
+        texture.id(),
+        egui::Rect::from_center_size(rect.center(), size * scale),
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+}
+
 /// One thumbnail cell of the contact sheet or the filmstrip (ADR 0011, ADR 0013, ADR 0014 §5.1):
 /// the faint fill of a marked cell, the square behind the thumbnail (lighter in the cell under the
 /// pointer), the thumbnail fitted into the image area (aspect kept), or the error of a failed one,
@@ -18580,17 +18707,7 @@ fn paint_cell(
     painter.rect_filled(image_rect, 0.0, square);
     let (picture, mark) = cell_picture(&state, mark, texture, stored);
     if let Some(texture) = picture {
-        let size = texture.size_vec2();
-        let scale =
-            (image_rect.width() / size.x.max(1.0)).min(image_rect.height() / size.y.max(1.0));
-        let fitted = size * scale;
-        let fitted_rect = egui::Rect::from_center_size(image_rect.center(), fitted);
-        painter.image(
-            texture.id(),
-            fitted_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
+        paint_fitted_thumbnail(painter, image_rect, texture);
     }
     let mark_text = match mark {
         CellMark::None => None,
@@ -20446,7 +20563,7 @@ impl eframe::App for Loupe {
             let fill = ui.visuals().panel_fill;
             let central = egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(fill))
-                .show(ui, |ui| self.draw(ui, &mut commands));
+                .show(ui, |ui| self.draw(ui, &mut commands, false));
             self.image_area = Some(central.response.rect);
         }
         // A capture-time batch's end (T389): after `draw`, where the sort kept it this frame, and
@@ -25632,13 +25749,14 @@ mod tests {
             let mut commands = Vec::new();
             let mut output = ctx.run_ui(input, |ui| {
                 if loupe.in_preview() {
-                    loupe.draw(ui, &mut commands);
+                    loupe.draw(ui, &mut commands, false);
                 } else {
                     // The app draws the menu bar outside the contact sheet's draw call.
                     egui::Panel::top("menu-bar").show(ui, |ui| {
                         loupe.draw_menu_bar(ui, &mut commands, &mut None, &mut None);
                     });
-                    egui::CentralPanel::default().show(ui, |ui| loupe.draw(ui, &mut commands));
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| loupe.draw(ui, &mut commands, false));
                 }
             });
             for command in commands {
@@ -27255,7 +27373,7 @@ mod tests {
                     use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
                     use rawstride_metadata::ExifTool;
                     use std::path::{Path, PathBuf};
-                    use std::time::Instant;
+                    use std::time::{Duration, Instant};
 
                     struct SearchWindow {
                         window: Window,
@@ -27439,7 +27557,7 @@ mod tests {
                                         });
                                         loupe.draw_columns(ui);
                                         egui::CentralPanel::default()
-                                            .show(ui, |ui| loupe.draw(ui, &mut commands));
+                                            .show(ui, |ui| loupe.draw(ui, &mut commands, false));
                                     }
                                     loupe.draw_filter_window(ctx);
                                     loupe.draw_metadata_window(ctx);
@@ -28182,6 +28300,598 @@ mod tests {
                             crate::thumbnail_gate(&loupe.last_frame_status),
                             crate::ThumbGate::Run
                         );
+                    }
+
+                    #[test]
+                    fn offline_loupe_draws_only_the_fitted_thumbnail_and_disk_message() {
+                        use crate::{ImageAreaShown, OfflineShown, draw_image_area};
+                        use egui::Shape;
+
+                        let window = Window::new("offline-loupe-drawing");
+                        let Window { ctx, mut loupe, .. } = window;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        // Get a real resident core texture, then supply each status by hand.
+                        let mut frame = loupe.core.frame([320, 240]);
+                        until(|| {
+                            loupe.textures.sync(&ctx, &loupe.core, 4096);
+                            frame = loupe.core.frame([320, 240]);
+                            frame
+                                .draw
+                                .and_then(|draw| loupe.textures.texture(draw.id))
+                                .is_some()
+                        });
+                        let core_texture = loupe.textures.texture(frame.draw.unwrap().id).unwrap();
+                        let path = frame.path.clone().unwrap();
+                        loupe
+                            .metadata
+                            .begin_known(
+                                vec![path.clone()],
+                                vec![(
+                                    path,
+                                    crate::Rating {
+                                        stars: Some(5),
+                                        label: None,
+                                    },
+                                    None,
+                                    None,
+                                )],
+                            )
+                            .unwrap();
+                        frame.fine = rawstride_viewcore::FineState::Shown;
+                        let thumbnail = ctx.load_texture(
+                            "stored-loupe-fixture",
+                            egui::ColorImage::filled([8, 4], egui::Color32::WHITE),
+                            egui::TextureOptions::LINEAR,
+                        );
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(20.0, 40.0),
+                            egui::vec2(320.0, 240.0),
+                        );
+                        for (status, kind, stored) in [
+                            (
+                                crate::Status::Preparing {
+                                    since: Instant::now(),
+                                    indicator: true,
+                                },
+                                crate::OfflineKind::NotConnected,
+                                Some(&thumbnail),
+                            ),
+                            (
+                                crate::Status::Error(rawstride_viewcore::DecodeError::new(
+                                    "unreadable fixture",
+                                )),
+                                crate::OfflineKind::NotConnected,
+                                Some(&thumbnail),
+                            ),
+                            (
+                                crate::Status::Ready,
+                                crate::OfflineKind::NotUnique,
+                                Some(&thumbnail),
+                            ),
+                            (crate::Status::Ready, crate::OfflineKind::NotConnected, None),
+                        ] {
+                            frame.status = status;
+                            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                                let response = ui.interact(
+                                    rect,
+                                    ui.scope_id().with("offline-fixture"),
+                                    egui::Sense::click(),
+                                );
+                                let shown = ImageAreaShown {
+                                    missing: false,
+                                    offline: Some(OfflineShown {
+                                        kind,
+                                        texture: stored,
+                                    }),
+                                    choice: crate::ClipChoice {
+                                        highlights: true,
+                                        shadows: true,
+                                    },
+                                    focus: true,
+                                    focus_point: true,
+                                    show_crop: true,
+                                    mark_colours: loupe.settings.shell.mark_colours,
+                                    metadata: &loupe.metadata,
+                                    rating_path: None,
+                                    indicator_after: loupe.indicator_after,
+                                    message: None,
+                                    reading_metadata: None,
+                                    total: 1,
+                                    mode_key: None,
+                                    fine_key: None,
+                                    sharpen_key: None,
+                                    sharpening: loupe.settings.shell.sharpening,
+                                    exposure_keys: crate::ExposureKeys {
+                                        brighter: None,
+                                        darker: None,
+                                        auto: None,
+                                        camera: None,
+                                    },
+                                    shadows_key: None,
+                                    wb_key: None,
+                                    shadows_amount: 0,
+                                    channel: crate::Channel::Color,
+                                    channel_key: None,
+                                };
+                                assert_eq!(
+                                    draw_image_area(
+                                        ui,
+                                        &loupe.textures,
+                                        &mut loupe.clip_overlay,
+                                        &mut loupe.focus_overlay,
+                                        rect,
+                                        &frame,
+                                        &response,
+                                        &shown
+                                    ),
+                                    rect.max.y
+                                );
+                            });
+                            output.textures_delta.clear();
+                            let shapes: Vec<_> = output
+                                .shapes
+                                .iter()
+                                .filter(|shape| shape.clip_rect == rect)
+                                .map(|shape| &shape.shape)
+                                .collect();
+                            assert_eq!(shapes.len(), if stored.is_some() { 3 } else { 2 });
+                            if stored.is_some() {
+                                let Shape::Mesh(mesh) = shapes[0] else {
+                                    panic!("expected the stored thumbnail");
+                                };
+                                assert_ne!(mesh.texture_id, core_texture);
+                                assert_eq!(mesh.texture_id, thumbnail.id());
+                                assert_eq!(
+                                    mesh.calc_bounds(),
+                                    egui::Rect::from_center_size(
+                                        rect.center(),
+                                        egui::vec2(320.0, 160.0)
+                                    )
+                                );
+                                let (Shape::Rect(plate), Shape::Text(disk)) =
+                                    (shapes[1], shapes[2])
+                                else {
+                                    panic!("expected a plate beneath the disk notice");
+                                };
+                                assert_eq!(plate.fill, crate::SIDE_TEXT_PLATE);
+                                assert!(plate.rect.contains_rect(egui::Rect::from_min_size(
+                                    disk.pos,
+                                    disk.galley.size()
+                                )));
+                            } else {
+                                let Shape::Text(no_thumbnail) = shapes[1] else {
+                                    panic!("expected the thumbnail notice");
+                                };
+                                assert_eq!(no_thumbnail.galley.text(), "No thumbnail.");
+                                assert!(no_thumbnail.pos.y > rect.center().y);
+                            }
+                            let Shape::Text(disk) = shapes[if stored.is_some() { 2 } else { 0 }]
+                            else {
+                                panic!("expected the disk notice");
+                            };
+                            assert_eq!(disk.galley.text(), rawstride::offline_image_text(kind));
+                            assert!(
+                                (disk.pos + disk.galley.size() * 0.5).distance(rect.center())
+                                    < 0.01
+                            );
+                        }
+                    }
+
+                    fn stored_loupe_thumbnail(record: &ImageRecord, jpeg: &[u8]) -> Change {
+                        Change::SetThumbnail {
+                            volume_key: record.volume_key.clone(),
+                            folder: record.folder.clone(),
+                            file_name: record.file_name.clone(),
+                            size: record.size,
+                            mtime: record.mtime_ns,
+                            orientation: record.orientation,
+                            jpeg: Some(jpeg.to_vec()),
+                        }
+                    }
+
+                    fn loupe_mesh(
+                        shapes: &[egui::epaint::ClippedShape],
+                        id: egui::TextureId,
+                    ) -> bool {
+                        shapes.iter().any(|shape| {
+                            matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id)
+                        })
+                    }
+
+                    fn loupe_has_picture(shapes: &[egui::epaint::ClippedShape]) -> bool {
+                        shapes.iter().any(|shape| {
+                            matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())
+                        })
+                    }
+
+                    #[test]
+                    fn offline_loupe_requests_its_thumbnail_with_or_without_the_filmstrip() {
+                        let Some(mut search) = SearchWindow::new("offline-loupe-stored") else {
+                            return;
+                        };
+                        let current = search.record(1);
+                        let first = search.record(2);
+                        let jpeg = std::fs::read(&search.paths[0]).unwrap();
+                        let mut changes = vec![
+                            stored_loupe_thumbnail(&first, &jpeg),
+                            stored_loupe_thumbnail(&current, &jpeg),
+                        ];
+                        changes.extend((0..30).map(|index| {
+                            let mut record = first.clone();
+                            record.file_name = format!("other-{index:02}.jpg");
+                            Change::Upsert(record)
+                        }));
+                        search.write_changes(changes);
+                        search.window.loupe.catalog_opened();
+                        search.open_catalog_with_offline(
+                            CatalogKind::Folder {
+                                volume_key: current.volume_key,
+                                folder: current.folder,
+                                name: "Photos".into(),
+                            },
+                            &[],
+                        );
+
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.filmstrip = false;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        loupe.loupe_move(crate::LoupeMove::Last);
+                        let current = search.tab().current;
+                        let path = search.tab().files[current].clone();
+                        assert_eq!(path.file_name().unwrap(), "sample-birch.jpg");
+                        let notice = "This image's disk is not connected.";
+                        let mut stored_id = None;
+                        until(|| {
+                            assert!(search.sees_text(notice));
+                            let loupe = &search.window.loupe;
+                            assert!(
+                                loupe
+                                    .next_status
+                                    .line
+                                    .starts_with("sample-birch.jpg · Offline · 33 / 33")
+                            );
+                            assert!(!loupe.next_status.line.contains("No folder open"));
+                            stored_id = loupe
+                                .stored_textures
+                                .get(&current)
+                                .map(egui::TextureHandle::id);
+                            stored_id.is_some()
+                                && matches!(loupe.last_frame_status, crate::Status::Error(_))
+                        });
+                        let stored_id = stored_id.unwrap();
+                        let loupe = &mut search.window.loupe;
+                        assert!(loupe.textures.is_empty());
+                        assert_eq!(loupe.stored_thumbnails_asked, [current].into());
+                        loupe.settings.shell.filmstrip = true;
+                        loupe.settings.shell.filmstrip_marked = true;
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        tab.selection.all(&[0, 1]);
+                        assert_eq!(tab.preview_list(true), [0, 1]);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.window.loupe.stored_textures.contains_key(&0)
+                        });
+                        let loupe = &mut search.window.loupe;
+                        let first_id = loupe.stored_textures[&0].id();
+                        assert_eq!(loupe.stored_textures[&current].id(), stored_id);
+                        for only_marked in [true, false] {
+                            let loupe = &mut search.window.loupe;
+                            loupe.settings.shell.filmstrip_marked = only_marked;
+                            loupe.filmstrip_followed = Some((current, 33));
+                            loupe.filmstrip_offset = 0.0;
+                            loupe.stored_textures.remove(&current);
+                            loupe.stored_thumbnails_asked.remove(&current);
+                            loupe.last_frame_status = crate::Status::Preparing {
+                                since: Instant::now(),
+                                indicator: true,
+                            };
+                            until(|| {
+                                search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                assert!(loupe.stored_thumbnails_asked.contains(&current));
+                                assert_eq!(loupe.filmstrip_offset, 0.0);
+                                assert_eq!(loupe.stored_textures[&0].id(), first_id);
+                                loupe.stored_textures.contains_key(&current)
+                            });
+                            let id = search.window.loupe.stored_textures[&current].id();
+                            for _ in 0..3 {
+                                search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                assert_eq!(loupe.stored_textures[&0].id(), first_id);
+                                assert_eq!(loupe.stored_textures[&current].id(), id);
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn open_loupe_follows_the_same_catalog_image_when_its_disk_changes_state() {
+                        let Some(mut search) = SearchWindow::new("offline-loupe-requery") else {
+                            return;
+                        };
+                        let record = search.record(1);
+                        let connected = search.paths[1].clone();
+                        let offline = rawstride::offline_image_path(
+                            &record.volume_key,
+                            &record.folder,
+                            &record.file_name,
+                        );
+                        let place = rawstride::catalog_place(connected.parent().unwrap()).unwrap();
+                        let drive = Drive {
+                            volume_key: Some(place.volume_key),
+                            ..Drive::new(place.letter, DriveKind::Fixed, None)
+                        };
+                        let conflict = Drive {
+                            letter: if drive.letter == 'Z' { 'Y' } else { 'Z' },
+                            ..drive.clone()
+                        };
+                        let jpeg = std::fs::read(&connected).unwrap();
+                        search.write_changes(vec![stored_loupe_thumbnail(&record, &jpeg)]);
+                        search.window.loupe.catalog_opened();
+                        search.open_catalog_with_offline(
+                            CatalogKind::AllPhotos,
+                            &[drive.clone(), conflict],
+                        );
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.filmstrip = false;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        loupe.loupe_move(crate::LoupeMove::Last);
+                        assert_eq!(search.tab().files[search.tab().current], offline);
+                        for (drives, path, kind) in [
+                            (&[][..], &offline, Some(crate::OfflineKind::NotUnique)),
+                            (std::slice::from_ref(&drive), &connected, None),
+                            (&[][..], &offline, Some(crate::OfflineKind::NotConnected)),
+                        ] {
+                            if kind != Some(crate::OfflineKind::NotUnique) {
+                                search.window.loupe.mark_catalog_query();
+                                search.answer_catalog_with_offline(drives);
+                                assert!(search.window.loupe.stored_textures.is_empty());
+                            }
+                            let tab = search.tab();
+                            assert_eq!(tab.mode, ViewMode::Loupe);
+                            assert_eq!(tab.files[tab.current], *path);
+                            assert_eq!(tab.position(), Some(2));
+                            let index = tab.current;
+                            until(|| {
+                                let shapes = search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                assert_eq!(loupe.offline_current(), kind);
+                                if let Some(kind) = kind {
+                                    assert!(
+                                        super::super::visible_menu_label(
+                                            &shapes,
+                                            rawstride::offline_image_text(kind)
+                                        )
+                                        .is_some()
+                                    );
+                                    assert!(
+                                        loupe
+                                            .next_status
+                                            .line
+                                            .starts_with("sample-birch.jpg · Offline · 3 / 3")
+                                    );
+                                    loupe
+                                        .stored_textures
+                                        .get(&index)
+                                        .is_some_and(|texture| loupe_mesh(&shapes, texture.id()))
+                                } else {
+                                    loupe.last_preview_path.as_ref() == Some(path)
+                                        && loupe.last_frame_status == crate::Status::Ready
+                                        && loupe_has_picture(&shapes)
+                                        && loupe.next_status.line.contains("sample-birch.jpg")
+                                        && !loupe.next_status.line.contains("Offline")
+                                }
+                            });
+                            assert_eq!(search.window.loupe.shown_files[2], *path);
+                        }
+                        let loupe = &mut search.window.loupe;
+                        loupe.tabs.active_mut().unwrap().visible.clear();
+                        assert_eq!(loupe.offline_current(), None);
+                    }
+
+                    #[test]
+                    fn offline_loupe_steps_and_holds_a_connected_image_in_compare() {
+                        let Some(mut search) = SearchWindow::new("offline-loupe-step") else {
+                            return;
+                        };
+                        let place =
+                            rawstride::catalog_place(search.paths[0].parent().unwrap()).unwrap();
+                        let drive = Drive {
+                            volume_key: Some(place.volume_key),
+                            ..Drive::new(place.letter, DriveKind::Fixed, None)
+                        };
+                        let mut record = search.record(2);
+                        let missing = Change::SetMissing {
+                            volume_key: record.volume_key.clone(),
+                            folder: record.folder.clone(),
+                            file_name: record.file_name.clone(),
+                            missing: true,
+                        };
+                        record.volume_key = "offline-step-disk".into();
+                        record.stars = Some(5);
+                        record.file_name = "sample-apricot.jpg".into();
+                        let offline_a = rawstride::offline_image_path(
+                            &record.volume_key,
+                            &record.folder,
+                            &record.file_name,
+                        );
+                        let mut second = record.clone();
+                        second.file_name = "sample-aspen.jpg".into();
+                        let offline_b = rawstride::offline_image_path(
+                            &second.volume_key,
+                            &second.folder,
+                            &second.file_name,
+                        );
+                        search.write_changes(vec![
+                            missing,
+                            Change::Upsert(record),
+                            Change::Upsert(second),
+                        ]);
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[drive]);
+
+                        let [alder, birch, _] = search.paths.clone();
+                        assert_eq!(
+                            search.tab().files,
+                            [
+                                alder.clone(),
+                                offline_a.clone(),
+                                offline_b.clone(),
+                                birch.clone()
+                            ]
+                        );
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.filmstrip = false;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        let assert_current =
+                            |search: &mut SearchWindow, path: &Path, pos, shown| {
+                                let connected = [alder.as_path(), birch.as_path()].contains(&path);
+                                assert_eq!(search.tab().files[search.tab().current], path);
+                                let start = Instant::now();
+                                until(|| {
+                                    let shapes = search.draw_frame(Vec::new());
+                                    let loupe = &search.window.loupe;
+                                    assert_eq!(loupe.last_preview_path.as_deref(), Some(path));
+                                    assert!(
+                                        start.elapsed() < Duration::from_secs(8),
+                                        "{path:?} stayed at {:?}",
+                                        loupe.last_frame_status
+                                    );
+                                    let line = &loupe.next_status.line;
+                                    if connected {
+                                        loupe.last_frame_status == crate::Status::Ready
+                                            && line.contains(
+                                                path.file_name().unwrap().to_str().unwrap(),
+                                            )
+                                            && loupe_has_picture(&shapes)
+                                    } else {
+                                        assert!(
+                                            super::super::visible_menu_label(
+                                                &shapes,
+                                                "This image's disk is not connected."
+                                            )
+                                            .is_some()
+                                        );
+                                        assert!(line.starts_with(
+                                            &rawstride::offline_loupe_status_text(
+                                                path.file_name().unwrap().to_str().unwrap(),
+                                                pos,
+                                                shown,
+                                                4,
+                                            )
+                                        ));
+                                        matches!(loupe.last_frame_status, crate::Status::Error(_))
+                                    }
+                                });
+                            };
+                        assert_current(&mut search, &alder, 0, 4);
+                        let next = |repeat| egui::Event::Key {
+                            key: egui::Key::ArrowRight,
+                            physical_key: None,
+                            pressed: true,
+                            repeat,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        search.draw_frame(vec![next(false)]);
+                        for (path, pos) in [(&offline_a, 1), (&offline_b, 2)] {
+                            // Hold the frame status at Preparing until the next draw reads the worker.
+                            search.window.loupe.last_frame_status = crate::Status::Preparing {
+                                since: Instant::now(),
+                                indicator: true,
+                            };
+                            search.draw_frame(vec![next(true)]);
+                            assert_current(&mut search, path, pos, 4);
+                            search.draw_frame(vec![next(true)]);
+                        }
+                        assert_current(&mut search, &birch, 3, 4);
+                        for (to, path, pos) in [
+                            (crate::LoupeMove::Previous, &offline_b, 2),
+                            (crate::LoupeMove::First, &alder, 0),
+                            (crate::LoupeMove::Last, &birch, 3),
+                        ] {
+                            search.window.loupe.loupe_move(to);
+                            assert_current(&mut search, path, pos, 4);
+                        }
+                        search.window.loupe.set_filter(crate::Filter {
+                            stars: rawstride::StarFilter::Stars(5),
+                            ..Default::default()
+                        });
+                        assert_current(&mut search, &offline_b, 1, 2);
+                        search.window.loupe.set_filter(crate::Filter::default());
+                        search.window.loupe.loupe_move(crate::LoupeMove::Previous);
+                        assert_current(&mut search, &offline_a, 1, 4);
+
+                        search.window.loupe.open_compare();
+                        assert_eq!(search.tab().files[search.tab().current], offline_b);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.compare.as_ref().unwrap().held_shown_path, None);
+                        assert_eq!(
+                            loupe.second_core.frame([400, 300]).status,
+                            crate::Status::Empty
+                        );
+                        assert_current(&mut search, &offline_b, 2, 4);
+                        search.window.loupe.loupe_move(crate::LoupeMove::Last);
+                        search.window.loupe.hold_current_image();
+                        search.window.loupe.loupe_move(crate::LoupeMove::Previous);
+                        assert_current(&mut search, &offline_b, 2, 4);
+                        until(|| {
+                            let shapes = search.draw_frame(Vec::new());
+                            let loupe = &search.window.loupe;
+                            assert_eq!(
+                                loupe.compare.as_ref().unwrap().held_shown_path.as_ref(),
+                                Some(&birch)
+                            );
+                            loupe.compare.as_ref().unwrap().last_held_path.as_ref() == Some(&birch)
+                                && !loupe.second_textures.is_empty()
+                                && loupe_has_picture(&shapes)
+                        });
+                    }
+
+                    #[test]
+                    fn offline_loupe_does_not_read_file_metadata_or_show_exports() {
+                        let Some(mut search) = SearchWindow::new("offline-loupe-no-file-reads")
+                        else {
+                            return;
+                        };
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        let loupe = &mut search.window.loupe;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        loupe.settings.shell.show_crop = true;
+                        loupe.settings.shell.focus_point = true;
+                        loupe.settings.shell.preview_hidden = false;
+                        loupe.settings.shell.preview_column = ColumnState::Open;
+                        loupe.settings.shell.preview_info = ColumnState::Open;
+                        loupe.settings.shell.preview_camera_data = ColumnState::Open;
+                        loupe.show_export = true;
+                        let path = search.tab().files[search.tab().current].clone();
+                        search.press(egui::Key::R, egui::Modifiers::NONE);
+                        let start = Instant::now();
+                        until(|| {
+                            assert!(search.sees_text("This image's disk is not connected."));
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            loupe.follow_inspector(ctx);
+                            assert!(loupe.last_statistics.is_none());
+                            assert!(!loupe.metadata.editor_crop_reads_pending());
+                            assert!(loupe.metadata.editor_crop(&path).is_none());
+                            assert!(loupe.metadata.focus_point(&path).is_none());
+                            assert!(loupe.metadata.camera_data(&path).is_none());
+                            assert!(matches!(
+                                loupe.metadata.inspector_state(&path),
+                                crate::InspectorState::Loading
+                            ));
+                            assert!(
+                                !loupe
+                                    .next_status
+                                    .line
+                                    .contains(&rawstride::no_export_text())
+                            );
+                            assert!(loupe.exif_reader.try_recv().is_err());
+                            assert!(loupe.histogram_reader.try_recv().is_err());
+                            assert!(loupe.last_missing_check[0].is_none());
+                            assert_eq!(loupe.catalog_missing_writes, 0);
+                            start.elapsed() >= Duration::from_millis(450)
+                                && matches!(loupe.last_frame_status, crate::Status::Error(_))
+                        });
+                        assert_eq!(search.tab().files[search.tab().current], path);
+                        assert!(search.search().missing.is_empty());
                     }
 
                     #[test]

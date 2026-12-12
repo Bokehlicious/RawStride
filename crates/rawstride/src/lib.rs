@@ -108,8 +108,8 @@ pub use catalog_shell::{
     catalog_place_conflict, local_date_text,
 };
 pub use catalog_tab::{
-    CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, catalog_files, folder_labels,
-    offline_image_path, sort_by,
+    CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, OfflineKind, catalog_files,
+    folder_labels, offline_image_path, sort_by,
 };
 pub use catalog_text::{
     CatalogText, catalog_conflict_text, catalog_counts_text, catalog_disk_gone_text,
@@ -125,7 +125,8 @@ pub use catalog_text::{
     catalog_tab_title_text, catalog_text, catalog_thumbnails_failed_text, catalog_thumbnails_text,
     catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
     missing_cell_text, missing_image_text, missing_refused_text, missing_skipped_text,
-    month_name_text, offline_cell_text, remove_missing_question_text, removed_from_catalog_text,
+    month_name_text, offline_cell_text, offline_image_text, offline_no_thumbnail_text,
+    remove_missing_question_text, removed_from_catalog_text,
 };
 pub use catalog_thumbs::{CatalogThumbnailRequest, CatalogThumbnails};
 pub use catalog_volumes::{
@@ -212,8 +213,9 @@ pub use loupe_text::{
     ExposureButton, PROFILE_UNUSABLE_TEXT, READING_RATINGS_TEXT, compare_side_text, error_text,
     error_text_with_key, export_shown_text, exposure_button_hover, exposure_button_label,
     failed_cell_text, indicator_text, marked_text, mode_label, mode_label_with_key, no_export_text,
-    no_match_text, no_preview_text, position_text, reading_metadata_text, sharpen_button_label,
-    source_text, status_line, unreadable_images_text, zoom_text,
+    no_match_text, no_preview_text, offline_loupe_status_text, position_text,
+    reading_metadata_text, sharpen_button_label, source_text, status_line, unreadable_images_text,
+    zoom_text,
 };
 pub use monitor_profile::{
     MonitorProfile, ProfileSource, load_monitor_profile, primary_monitor_profile_path,

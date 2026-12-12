@@ -117,7 +117,24 @@ impl Tab {
         self.current = self
             .files
             .get(self.current)
-            .and_then(|current| files.paths.iter().position(|path| path == current))
+            .and_then(|current| {
+                files
+                    .paths
+                    .iter()
+                    .position(|path| path == current)
+                    .or_else(|| {
+                        // Connecting or disconnecting a disk changes the path of the catalog image.
+                        let old = catalog.known.get(current)?;
+                        files.paths.iter().position(|path| {
+                            (catalog.is_offline(current) || files.offline.contains(path))
+                                && files.known.get(path).is_some_and(|new| {
+                                    new.volume_key == old.volume_key
+                                        && new.folder == old.folder
+                                        && new.file_name == old.file_name
+                                })
+                        })
+                    })
+            })
             .unwrap_or_default();
         self.files = files.paths;
         self.sorted = Some(order);
@@ -138,6 +155,7 @@ impl Tab {
         catalog.missing.clear();
         catalog.offline.clear();
         catalog.offline.extend(files.offline);
+        catalog.not_unique = files.not_unique;
         if catalog.kind == CatalogKind::Missing {
             catalog.missing.extend(self.files.iter().cloned());
         }

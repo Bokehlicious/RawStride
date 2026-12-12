@@ -174,6 +174,18 @@ pub fn position_text(pos: usize, shown: usize, total: usize) -> String {
     }
 }
 
+pub fn offline_loupe_status_text(
+    name: &str,
+    position: usize,
+    shown: usize,
+    total: usize,
+) -> String {
+    format!(
+        "{name} · Offline · {}",
+        position_text(position, shown, total)
+    )
+}
+
 /// The text when the filter lets nothing through (ADR 0014 §2.4, §5.3), in the status line and the
 /// empty grid.
 pub fn no_match_text(total: usize) -> String {
@@ -359,6 +371,18 @@ mod tests {
     use rawstride_viewcore::ImageSize;
     use std::path::PathBuf;
     use std::time::Instant;
+
+    #[test]
+    fn offline_status_has_the_name_and_tab_position() {
+        assert_eq!(
+            offline_loupe_status_text("image.jpg", 2, 12, 31),
+            "image.jpg · Offline · 3 / 12 (of 31)"
+        );
+        assert_eq!(
+            offline_loupe_status_text("image.jpg", 0, 1, 1),
+            "image.jpg · Offline · 1 / 1"
+        );
+    }
 
     fn frame(status: Status, source: Source) -> Frame {
         Frame {

@@ -1,4 +1,4 @@
-# T528. An offline image in the compare view and the inspector, and no file read for it — Blocked: waits for T527
+# T528. An offline image in the compare view and the inspector, and no file read for it — Open
 
 - **Why:** ADR 0030 K-Q90 (owner, 2026-12-09). T527 draws an offline image as the loupe's current
   image. This task, the fifth of chain 1, does the rest of the places that show or read the image:
@@ -46,6 +46,10 @@
        and it returns false); the report names that `last_held_path` becomes `None` for an
        offline held image, so `core.reset_exposure_steps` runs once on the switch and no
        `ImageChanged` event fires every frame (a test).
+     - the crop and focus-point requests in `draw` (`editor_crop_request`, `focus_point_request`),
+       which T527 skips altogether when `offline_current()` is `Some`, are made for each side that
+       is connected: an offline current image does not stop them for a connected held one, and no
+       offline path is asked for.
   3. **`shown_export` (near 5885), `preview_paths` (near 5904), `image_edits` (near 5857).**
      `image_edits` and `shown_export` return nothing for an offline path (the gate sits inside
      `image_edits`, which also covers the status bar near 14771 and the inspector's Edits band;
@@ -79,6 +83,8 @@
     an offline held image, `held_shown_path` `None`, a held offline image that does not inherit the
     current side's `offline` (the `..shown` case), a swap from an offline held image to a connected
     one loads it again, no `ImageChanged` event each frame;
+  - held connected + current offline with Show Crop and Focus Point on: both are requested for the
+    held image and neither for the offline one;
   - the held offline image's stored thumbnail is requested with the filmstrip hidden, and its index
     is kept when the list is refiltered;
   - no `image_edits`, `editor_files_index`, `shown_export` or folder read for an offline path with
@@ -107,3 +113,4 @@
 | 2026-12-11 | Blocked | Added from the cold read of T527 (the held image, `image_edits`, `shown_export`, `preview_paths`, the inspector and Go to Folder); waits for T527, its cold read and the chain review |
 | 2026-12-11 | Blocked | Cold read (fresh agent): not doable as written. Fixed: the disk's name travels in `CatalogFiles.disk_names` (the inspector has no roots or drives; `disk_name` becomes `pub(crate)`, `run_query` reads `reader.roots()`); the current side's compare line needs `offline_side_text` (the old function is kept, about twelve tests use it); the held side sets `offline` explicitly; `held_shown_path` is reset; `request_loupe_stored` takes the held index too; the inspector's Edits, Info, camera, histogram and the preview column's Zoom and Clipping are hidden for an offline image; `preview_paths` skips offline paths only when choosing the folder; `read_editor_files` needs no edit; the caller lists are corrected; files added: `catalog_tab.rs`, `catalog_query.rs`, `tabs.rs`, `library_catalog.rs`; tests added (the grid's inspector, swap, hold, the `..shown` case) |
 | 2026-12-11 | Blocked | Chain review (fresh agent): the early return of `hold_in_second_core` for an offline path moved to T527 (a compare on an offline current image must not load the made-up path between the commits); `disk_name` returns `(String, bool)`; a test with the compare view or the inspector open while the query runs again
+| 2026-12-12 | Open | T527 is Done; the cold read and the chain review are noted above. Added from T527's review: the crop and focus-point requests for a connected held image beside an offline current one (point 2, with a test). Set Open |

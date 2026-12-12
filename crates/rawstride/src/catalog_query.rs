@@ -1,7 +1,7 @@
 //! Catalog searches run on one worker, with only the newest waiting query kept; the whole
 //! catalog's value counts are queued behind it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -55,6 +55,7 @@ pub fn run_query_with(
     drives: &[Drive],
     list_offline: bool,
 ) -> Result<(CatalogFiles, u64, u64), CatalogError> {
+    let mut not_unique = HashSet::new();
     let letters: HashMap<_, _> = drives
         .iter()
         .filter_map(|drive| {
@@ -62,6 +63,10 @@ pub fn run_query_with(
             // Only resolve the drive here. Missing files are accounted for by the catalog.
             match root_state(key, "", drives, |_| true) {
                 RootState::Connected(letter) => Some((key.clone(), letter)),
+                RootState::Conflict(_) => {
+                    not_unique.insert(key.clone());
+                    None
+                }
                 _ => None,
             }
         })
@@ -85,6 +90,7 @@ pub fn run_query_with(
     };
     let total = hits.total;
     let mut files = catalog_files(hits.hits, &letters);
+    files.not_unique = not_unique;
     files.folder_disconnected =
         matches!(scope, Scope::Folder { volume_key, .. } if !letters.contains_key(volume_key));
     files.listed = files.paths.len() as u64;
@@ -112,6 +118,7 @@ pub enum CatalogRequest {
 
 /// An answer from the catalog worker.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // Keep the worker's query result by value.
 pub enum CatalogAnswer {
     Query(QueryAnswer),
     ValueCounts {
@@ -491,10 +498,28 @@ mod tests {
             ]
         );
         assert_eq!(files.offline, [conflict, offline].into());
+        assert_eq!(files.not_unique, ["duplicate".to_owned()].into());
         assert_eq!(
             (files.listed, files.found, not_connected, missing),
             (3, 3, 0, 1)
         );
+    }
+
+    #[test]
+    fn query_reports_conflict_even_when_the_disk_has_no_hits() {
+        let dir = TestDir::new();
+        let path = dir.catalog(vec![image("unique", "connected.jpg")]);
+        let reader = Reader::open(&path).unwrap();
+        let request = request(path, 1, 1);
+        let drives = [
+            drive('E', "unique"),
+            drive('F', "duplicate"),
+            drive('G', "duplicate"),
+        ];
+        let (files, _, _) = run_query_with(&reader, &request, &drives, true).unwrap();
+        assert_eq!(files.paths.len(), 1);
+        assert!(files.offline.is_empty());
+        assert_eq!(files.not_unique, ["duplicate".to_owned()].into());
     }
 
     #[test]
