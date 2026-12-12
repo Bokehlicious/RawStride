@@ -1,4 +1,4 @@
-# T532. Locate Folder…: the target, the check of the images, the open tabs and the texts — Blocked: waits for T531
+# T532. Locate Folder…: the target, the check of the images, the open tabs and the texts — Open
 
 - **Why:** ADR 0030 K-Q91, K-Q112 and K-Q115–K-Q117 (owner, 2026-12-09 to 2026-12-12). T533 adds
   the command Locate Folder…; this task makes the parts it needs outside `main.rs`, each tested on
@@ -126,3 +126,4 @@
 | 2026-12-12 | Blocked | Added (K-Q91, K-Q112, K-Q115–K-Q117); waits for T531, its cold read and the chain review |
 | 2026-12-12 | Blocked | Cold read (fresh agent): doable as written, the named files are enough. Made clear: `LocateCheck::start`'s arguments and public fields, no wake callback, one `poll` answer; the `Reader` is dropped before the files are looked for; the sample's list and indexes; `same_image` before the equal path after a move; the dialog's title in the glossary; the tests for a thread without an answer and for the current image |
 | 2026-12-12 | Blocked | Chain review (noted in T531): an image is found by name and size (owner, K-Q117) and by the index's own rule; a folder reached through a link is refused (`index_reads_folder`, `locate_link_text`); `catalog_index.rs` added to the files |
+| 2026-12-12 | Open | T531 is done; cold read and chain review noted above. Set Open |

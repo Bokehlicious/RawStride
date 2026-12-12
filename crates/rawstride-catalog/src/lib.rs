@@ -281,6 +281,9 @@ pub enum CatalogError {
     Closed,
     InvalidRecord(String),
     NestedRoot { path: String },
+    FolderNotInCatalog { path: String },
+    FolderHeld { path: String },
+    FolderOutsideRoots { path: String },
     InUse,
     Lock(String),
     NoFile,
@@ -327,6 +330,23 @@ impl fmt::Display for CatalogError {
             Self::NestedRoot { path } => {
                 write!(formatter, "{path} lies inside a catalog folder already.")
             }
+            Self::FolderNotInCatalog { path } => {
+                write!(formatter, "{} is not in the catalog.", display_folder(path))
+            }
+            Self::FolderHeld { path } => {
+                write!(
+                    formatter,
+                    "The catalog already holds {}.",
+                    display_folder(path)
+                )
+            }
+            Self::FolderOutsideRoots { path } => {
+                write!(
+                    formatter,
+                    "{} lies outside the catalog folders.",
+                    display_folder(path)
+                )
+            }
             Self::InUse => write!(
                 formatter,
                 "The catalog is in use by another RawStride window."
@@ -352,6 +372,10 @@ impl fmt::Display for CatalogError {
 }
 
 impl std::error::Error for CatalogError {}
+
+fn display_folder(path: &str) -> &str {
+    if path.is_empty() { "\\" } else { path }
+}
 
 fn from_sqlite(error: rusqlite::Error) -> CatalogError {
     match error {

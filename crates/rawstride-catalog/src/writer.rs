@@ -390,6 +390,11 @@ fn apply_batch(
                         )
                         .map_err(from_sqlite)?;
                 }
+                Change::MoveFolder {
+                    volume_key,
+                    from,
+                    to,
+                } => move_folder(&transaction, &volume_key, &from, &to)?,
             }
         }
     }
@@ -417,6 +422,17 @@ fn volume_letter(letter: Option<char>) -> Option<String> {
         .map(|letter| letter.to_ascii_uppercase().to_string())
 }
 
+fn validate_folder_path(path: &str, field: &str, allow_empty: bool) -> Result<(), CatalogError> {
+    if (!allow_empty && path.is_empty())
+        || path.starts_with('\\')
+        || path.ends_with('\\')
+        || path.contains(['/', ':'])
+    {
+        return Err(CatalogError::InvalidRecord(field.into()));
+    }
+    Ok(())
+}
+
 fn add_root(
     connection: &Connection,
     volume_key: &str,
@@ -426,9 +442,7 @@ fn add_root(
     path: String,
 ) -> Result<(), CatalogError> {
     validate_volume_key(volume_key)?;
-    if path.starts_with('\\') || path.ends_with('\\') || path.contains(['/', ':']) {
-        return Err(CatalogError::InvalidRecord("path".into()));
-    }
+    validate_folder_path(&path, "path", true)?;
     let volume_id: i64 = connection
         .query_row(
             "INSERT INTO volumes (volume_key, label, last_letter, last_seen)
@@ -541,6 +555,130 @@ fn remove_root(
             [volume_id],
         )
         .map_err(from_sqlite)?;
+    Ok(())
+}
+
+fn move_folder(
+    connection: &Connection,
+    volume_key: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), CatalogError> {
+    validate_volume_key(volume_key)?;
+    validate_folder_path(from, "from", false)?;
+    validate_folder_path(to, "to", true)?;
+
+    let under_from = path_under_root("?2");
+    let volume_id: Option<i64> = connection
+        .query_row(
+            &format!(
+                "SELECT v.id FROM volumes AS v WHERE v.volume_key = ?1 AND (
+                    EXISTS (SELECT 1 FROM folders AS f WHERE f.volume_id = v.id AND {under_from})
+                    OR EXISTS (SELECT 1 FROM roots AS f WHERE f.volume_id = v.id AND {under_from})
+                 )"
+            ),
+            params![volume_key, from],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?;
+    let Some(volume_id) = volume_id else {
+        return Err(CatalogError::FolderNotInCatalog { path: from.into() });
+    };
+    if from == to {
+        return Ok(());
+    }
+
+    let under_to = path_under_root("?3");
+    let target_only = format!("f.volume_id = ?1 AND {under_to} AND NOT {under_from}");
+    let held: bool = connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM folders AS f
+                                JOIN images AS i ON i.folder_id = f.id WHERE {target_only})
+                     OR EXISTS (SELECT 1 FROM roots AS f WHERE {target_only})"
+            ),
+            params![volume_id, from, to],
+            |row| row.get(0),
+        )
+        .map_err(from_sqlite)?;
+    if held {
+        return Err(CatalogError::FolderHeld { path: to.into() });
+    }
+    connection
+        .execute(
+            &format!("DELETE FROM folders AS f WHERE {target_only}"),
+            params![volume_id, from, to],
+        )
+        .map_err(from_sqlite)?;
+
+    for table in ["folders", "roots"] {
+        // Stage every new path before publishing any of them so overlapping moves
+        // cannot collide with another moved row's original path.
+        let mut stage = connection
+            .prepare(&format!(
+                "UPDATE {table} AS f
+                 SET path = ':' || ?3 || CAST(substr(CAST(f.path AS BLOB),
+                     length(CAST(?2 AS BLOB)) + 1 + (?3 = '')) AS TEXT)
+                 WHERE f.volume_id = ?1 AND {under_from}
+                 RETURNING id"
+            ))
+            .map_err(from_sqlite)?;
+        let moved_ids: Vec<i64> = stage
+            .query_map(params![volume_id, from, to], |row| row.get(0))
+            .map_err(from_sqlite)?
+            .collect::<Result<_, _>>()
+            .map_err(from_sqlite)?;
+        let mut finish = connection
+            .prepare(&format!(
+                "UPDATE {table} SET path = CAST(substr(CAST(path AS BLOB), 2) AS TEXT)
+                 WHERE id = ?1"
+            ))
+            .map_err(from_sqlite)?;
+        for id in moved_ids {
+            finish.execute([id]).map_err(from_sqlite)?;
+        }
+    }
+
+    // The target subtree now consists entirely of moved rows.
+    let under_destination = path_under_root("?2");
+    let under_root = path_under_root("r.path");
+    let moved_root_inside_unmoved: Option<String> = connection
+        .query_row(
+            &format!(
+                "WITH moved_roots AS (
+                     SELECT f.id, f.path FROM roots AS f
+                     WHERE f.volume_id = ?1 AND {under_destination}
+                 )
+                 SELECT f.path FROM moved_roots AS f
+                 WHERE EXISTS (SELECT 1 FROM roots AS r
+                               WHERE r.volume_id = ?1 AND {under_root}
+                                 AND r.id NOT IN (SELECT id FROM moved_roots))
+                 ORDER BY f.path COLLATE BINARY LIMIT 1"
+            ),
+            params![volume_id, to],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?;
+    if let Some(path) = moved_root_inside_unmoved {
+        return Err(CatalogError::NestedRoot { path });
+    }
+    let uncovered: bool = connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM folders AS f
+                                WHERE f.volume_id = ?1 AND {under_destination}
+                                AND NOT EXISTS (SELECT 1 FROM roots AS r
+                                                WHERE r.volume_id = f.volume_id AND {under_root}))"
+            ),
+            params![volume_id, to],
+            |row| row.get(0),
+        )
+        .map_err(from_sqlite)?;
+    if uncovered {
+        return Err(CatalogError::FolderOutsideRoots { path: to.into() });
+    }
     Ok(())
 }
 

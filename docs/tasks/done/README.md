@@ -537,5 +537,6 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T527](T527-offline-image-in-the-loupe.md) | Catalog: an offline image in the loupe, the enlarged thumbnail and a text (K6d, chain 1) |
 | [T528](T528-offline-image-in-compare-and-inspector.md) | Catalog: an offline image in the compare view and the inspector (K6d, chain 1) |
 | [T529](T529-offline-images-refused-by-the-commands.md) | Catalog: offline images left out or refused by the commands, and the listing switched on (K6d, chain 1) |
+| [T531](T531-catalog-moves-a-folder.md) | The catalog moves a folder's rows to a new path on the same volume |
 | [T534](T534-open-in-says-what-was-skipped.md) | Open in {name} says how many offline images were skipped |
 | [T535](T535-deleted-raw-test-waits-for-the-file.md) | The test that rates a deleted RAW waits until the file can be removed |

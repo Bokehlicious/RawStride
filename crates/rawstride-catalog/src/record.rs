@@ -148,6 +148,12 @@ pub enum Change {
         volume_key: String,
         path: String,
     },
+    /// Moves catalog rows between paths relative to the same volume's root.
+    MoveFolder {
+        volume_key: String,
+        from: String,
+        to: String,
+    },
     SeeVolume {
         volume_key: String,
         label: Option<String>,
