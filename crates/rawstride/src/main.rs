@@ -77,8 +77,8 @@ use rawstride::{
     catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_thumbnails_text,
     catalog_write_error_text, folder_on_letter, is_listed, lies_under, local_date_text,
     local_offset_seconds, missing_cell_text, missing_change, missing_image_text,
-    missing_refused_text, missing_skipped_text, plan_own_writes, remove_missing_question_text,
-    removed_from_catalog_text, root_state, volume_matches,
+    missing_refused_text, missing_skipped_text, offline_cell_text, plan_own_writes,
+    remove_missing_question_text, removed_from_catalog_text, root_state, volume_matches,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -7838,9 +7838,7 @@ impl Loupe {
                         tab.selection.is_marked(index),
                         index == tab.current,
                         hovered,
-                        tab.catalog
-                            .as_ref()
-                            .is_some_and(|search| search.missing.contains(path)),
+                        CellMark::for_path(tab.catalog.as_ref(), path),
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         self.stored_textures.get(&index),
@@ -10923,11 +10921,8 @@ impl Loupe {
                         .iter()
                         .filter_map(|&index| {
                             let path = tab.files.get(index)?.clone();
-                            let missing = tab
-                                .catalog
-                                .as_ref()
-                                .is_some_and(|search| search.missing.contains(&path));
-                            Some((index, path, tab.selection.is_marked(index), missing))
+                            let mark = CellMark::for_path(tab.catalog.as_ref(), &path);
+                            Some((index, path, tab.selection.is_marked(index), mark))
                         })
                         .collect()
                 })
@@ -10979,7 +10974,7 @@ impl Loupe {
             let stride = FILMSTRIP_CELL_WIDTH + FILMSTRIP_SPACING;
             let shown = filmstrip_range(count, offset, width, 0);
             for (position, &index) in shown.clone().zip(list.get(shown).unwrap_or(&[])) {
-                let Some((_, path, marked, missing)) = cell_of(index) else {
+                let Some((_, path, marked, mark)) = cell_of(index) else {
                     continue;
                 };
                 let left = rect.min.x + position as f32 * stride - offset;
@@ -11014,7 +11009,7 @@ impl Loupe {
                     *marked,
                     index == current,
                     false,
-                    *missing,
+                    *mark,
                     self.thumb_grid.state(index),
                     self.thumb_textures.get(&index),
                     self.stored_textures.get(&index),
@@ -18514,16 +18509,33 @@ fn stored_thumbnail_image(
     color_image(image)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellMark {
+    None,
+    Missing,
+    Offline,
+}
+
+impl CellMark {
+    fn for_path(search: Option<&CatalogSearch>, path: &Path) -> Self {
+        match search {
+            Some(search) if search.is_offline(path) => Self::Offline,
+            Some(search) if search.missing.contains(path) => Self::Missing,
+            _ => Self::None,
+        }
+    }
+}
+
 fn cell_picture<T>(
     state: &CellState,
-    missing: bool,
+    mark: CellMark,
     file: Option<T>,
     stored: Option<T>,
-) -> (Option<T>, bool) {
-    if !missing && *state == CellState::Ready {
-        (file, false)
+) -> (Option<T>, CellMark) {
+    if mark == CellMark::None && *state == CellState::Ready {
+        (file, mark)
     } else {
-        (stored, missing)
+        (stored, mark)
     }
 }
 
@@ -18545,7 +18557,7 @@ fn paint_cell(
     marked: bool,
     current: bool,
     hovered: bool,
-    missing: bool,
+    mark: CellMark,
     state: CellState,
     texture: Option<&egui::TextureHandle>,
     stored: Option<&egui::TextureHandle>,
@@ -18566,7 +18578,7 @@ fn paint_cell(
         colours.cell
     };
     painter.rect_filled(image_rect, 0.0, square);
-    let (picture, missing_mark) = cell_picture(&state, missing, texture, stored);
+    let (picture, mark) = cell_picture(&state, mark, texture, stored);
     if let Some(texture) = picture {
         let size = texture.size_vec2();
         let scale =
@@ -18580,13 +18592,13 @@ fn paint_cell(
             egui::Color32::WHITE,
         );
     }
-    if missing_mark {
-        cell_text(
-            painter,
-            image_rect,
-            missing_cell_text().to_owned(),
-            picture.is_some(),
-        );
+    let mark_text = match mark {
+        CellMark::None => None,
+        CellMark::Missing => Some(missing_cell_text()),
+        CellMark::Offline => Some(offline_cell_text()),
+    };
+    if let Some(text) = mark_text {
+        cell_text(painter, image_rect, text.to_owned(), picture.is_some());
     } else if picture.is_none() {
         match state {
             CellState::NoPreview => {
@@ -21284,7 +21296,8 @@ fn main() -> ExitCode {
 mod tests {
     mod catalog_thumbnail_cells {
         use super::super::{
-            CellState, ThumbGrid, cell_picture, stored_thumbnail_image, update_stored_textures,
+            CellMark, CellState, ThumbGrid, cell_picture, stored_thumbnail_image,
+            update_stored_textures,
         };
         use rawstride_thumbcache::{Rgb8, ThumbnailEvent};
         use std::collections::{HashMap, HashSet};
@@ -21386,12 +21399,17 @@ mod tests {
         #[test]
         fn a_ready_cell_draws_the_files_thumbnail() {
             assert_eq!(
-                cell_picture(&CellState::Ready, false, Some("file"), Some("stored")),
-                (Some("file"), false)
+                cell_picture(
+                    &CellState::Ready,
+                    CellMark::None,
+                    Some("file"),
+                    Some("stored")
+                ),
+                (Some("file"), CellMark::None)
             );
             assert_eq!(
-                cell_picture(&CellState::Ready, false, None, Some("stored")),
-                (None, false)
+                cell_picture(&CellState::Ready, CellMark::None, None, Some("stored")),
+                (None, CellMark::None)
             );
         }
 
@@ -21404,12 +21422,12 @@ mod tests {
                 CellState::Failed("unreadable".into()),
             ] {
                 assert_eq!(
-                    cell_picture(&state, false, None, Some("stored")),
-                    (Some("stored"), false)
+                    cell_picture(&state, CellMark::None, None, Some("stored")),
+                    (Some("stored"), CellMark::None)
                 );
                 assert_eq!(
-                    cell_picture::<&str>(&state, false, None, None),
-                    (None, false)
+                    cell_picture::<&str>(&state, CellMark::None, None, None),
+                    (None, CellMark::None)
                 );
             }
         }
@@ -21417,12 +21435,120 @@ mod tests {
         #[test]
         fn a_missing_image_draws_the_mark_with_or_without_the_stored_thumbnail() {
             assert_eq!(
-                cell_picture(&CellState::Ready, true, Some("file"), Some("stored")),
-                (Some("stored"), true)
+                cell_picture(
+                    &CellState::Ready,
+                    CellMark::Missing,
+                    Some("file"),
+                    Some("stored")
+                ),
+                (Some("stored"), CellMark::Missing)
             );
             assert_eq!(
-                cell_picture(&CellState::Missing, true, Some("file"), None),
-                (None, true)
+                cell_picture(&CellState::Missing, CellMark::Missing, Some("file"), None),
+                (None, CellMark::Missing)
+            );
+        }
+
+        #[test]
+        fn an_offline_image_uses_only_the_stored_thumbnail() {
+            assert_eq!(
+                cell_picture(
+                    &CellState::Ready,
+                    CellMark::Offline,
+                    Some("file"),
+                    Some("stored")
+                ),
+                (Some("stored"), CellMark::Offline)
+            );
+            assert_eq!(
+                cell_picture(&CellState::Ready, CellMark::Offline, Some("file"), None),
+                (None, CellMark::Offline)
+            );
+        }
+
+        #[test]
+        fn a_selected_hovered_and_rated_offline_cell_keeps_the_connected_cells_style() {
+            use super::super::{CellRects, image_area_from, paint_cell};
+            use egui::{Color32, Pos2, Rect, Shape, StrokeKind, TextureId, vec2};
+            use rawstride::EditMarks;
+            use rawstride_metadata::Rating;
+            use std::path::Path;
+
+            let ctx = egui::Context::default();
+            let image = Rect::from_min_size(Pos2::ZERO, vec2(120.0, 120.0));
+            let label = Rect::from_min_size(image.left_bottom(), vec2(120.0, 18.0));
+            let cell = image.union(label);
+            let colours = image_area_from(None);
+            let rating = Rating {
+                stars: Some(3),
+                label: Some("Red".into()),
+            };
+            let draw = |mark| {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    paint_cell(
+                        ui.painter(),
+                        CellRects { cell, image, label },
+                        Path::new("picture.jpg"),
+                        None,
+                        Some(&rating),
+                        EditMarks::default(),
+                        true,
+                        true,
+                        true,
+                        mark,
+                        CellState::Ready,
+                        None,
+                        None,
+                        &colours,
+                        2.0,
+                    );
+                });
+                output.textures_delta.clear();
+                output
+                    .shapes
+                    .into_iter()
+                    .map(|clipped| clipped.shape)
+                    .filter(|shape| {
+                        matches!(shape, Shape::Rect(_) | Shape::Mesh(_) | Shape::Circle(_))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let connected = draw(CellMark::None);
+            assert_eq!(draw(CellMark::Offline), connected);
+            assert!(
+                connected
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Rect(rect)
+                if rect.rect == image && rect.fill == colours.cell_hovered))
+            );
+            assert!(
+                connected
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Rect(rect)
+                if rect.rect == cell && rect.fill == colours.marked_fill))
+            );
+            for kind in [StrokeKind::Inside, StrokeKind::Outside] {
+                assert!(
+                    connected
+                        .iter()
+                        .any(|shape| matches!(shape, Shape::Rect(rect)
+                    if rect.rect == cell && rect.stroke.color == colours.marked
+                        && rect.stroke_kind == kind))
+                );
+            }
+            assert_eq!(
+                connected
+                    .iter()
+                    .filter(|shape| matches!(shape, Shape::Mesh(mesh)
+                    if mesh.texture_id == TextureId::default() && mesh.indices.len() == 30))
+                    .count(),
+                3
+            );
+            assert!(
+                connected
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Rect(rect)
+                if label.contains_rect(rect.rect) && rect.fill != Color32::TRANSPARENT))
             );
         }
 
@@ -27855,6 +27981,210 @@ mod tests {
                     }
 
                     #[test]
+                    fn mixed_catalog_cells_draw_offline_missing_and_connected_in_query_order() {
+                        use egui::{Color32, Shape, TextureOptions};
+                        use rawstride_thumbcache::{Rgb8, ThumbnailEvent};
+
+                        let Some(mut search) = SearchWindow::new("offline-cell-shapes") else {
+                            return;
+                        };
+                        let (drive, offline) = search.add_offline_image();
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[drive]);
+                        let [missing, connected, _] = search.paths.clone();
+                        let names: Vec<_> = search
+                            .tab()
+                            .files
+                            .iter()
+                            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+                            .collect();
+                        assert_eq!(names.len(), 3);
+                        let folder_name = search.search().labels[offline.parent().unwrap()].clone();
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        let offline_index = {
+                            let tab = loupe.tabs.active_mut().unwrap();
+                            let catalog = tab.catalog.as_mut().unwrap();
+                            catalog.missing.extend([offline.clone(), missing.clone()]);
+                            tab.files.iter().position(|path| path == &offline).unwrap()
+                        };
+                        let mut textures = Vec::new();
+                        for (path, store) in [(offline, true), (missing, true), (connected, false)]
+                        {
+                            let tab = loupe.tabs.active().unwrap();
+                            let index = tab.files.iter().position(|file| file == &path).unwrap();
+                            let load = |name| {
+                                ctx.load_texture(
+                                    name,
+                                    egui::ColorImage::filled([3, 2], Color32::WHITE),
+                                    TextureOptions::LINEAR,
+                                )
+                            };
+                            let file = load("file");
+                            let stored = store.then(|| load("stored"));
+                            let cell =
+                                rawstride::request_cell(loupe.thumb_size, ctx.pixels_per_point());
+                            loupe.thumb_grid.mark_requested(index, cell);
+                            assert!(loupe.thumb_grid.apply(&ThumbnailEvent {
+                                generation: loupe.thumb_generation,
+                                index,
+                                path,
+                                orientation: None,
+                                result: Ok(Rgb8 {
+                                    width: 3,
+                                    height: 2,
+                                    data: vec![255; 18]
+                                }),
+                            }));
+                            textures
+                                .push((file.id(), stored.as_ref().map(egui::TextureHandle::id)));
+                            loupe.thumb_textures.insert(index, file);
+                            loupe
+                                .stored_textures
+                                .extend(stored.map(|texture| (index, texture)));
+                        }
+
+                        let [
+                            (offline_file, Some(offline_stored)),
+                            (missing_file, Some(missing_stored)),
+                            (connected_file, None),
+                        ] = textures.as_slice()
+                        else {
+                            panic!("expected texture IDs for three cells");
+                        };
+                        loupe.last_frame_status = crate::Status::Ready;
+                        let draw = |loupe: &mut crate::Loupe, filmstrip| {
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(1000.0, 700.0),
+                                    )),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    if filmstrip {
+                                        loupe.draw_filmstrip(ui, false);
+                                    } else {
+                                        let rect = ui.max_rect();
+                                        loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
+                                    }
+                                },
+                            );
+                            output.textures_delta.clear();
+                            output.shapes
+                        };
+                        for with_stored in [true, false] {
+                            if !with_stored {
+                                loupe.stored_textures.remove(&offline_index);
+                            }
+                            for filmstrip in [false, true] {
+                                let shapes = draw(loupe, filmstrip);
+                                let text_position = |label| {
+                                    shapes
+                                        .iter()
+                                        .position(|shape| {
+                                            matches!(&shape.shape,
+                                        Shape::Text(text) if text.galley.text() == label)
+                                        })
+                                        .unwrap()
+                                };
+                                let has_texture = |id| {
+                                    shapes.iter().any(|shape| {
+                                        matches!(&shape.shape,
+                                        Shape::Mesh(mesh) if mesh.texture_id == id)
+                                    })
+                                };
+                                let drawn_names: Vec<_> = shapes
+                                    .iter()
+                                    .filter_map(|shape| {
+                                        let Shape::Text(text) = &shape.shape else {
+                                            return None;
+                                        };
+                                        names
+                                            .iter()
+                                            .find(|name| name.as_str() == text.galley.text())
+                                    })
+                                    .collect();
+                                assert!(drawn_names.into_iter().eq(&names));
+                                assert_eq!(
+                                    shapes.iter().any(|shape| matches!(&shape.shape,
+                                        Shape::Text(text) if text.galley.text() == folder_name)),
+                                    !filmstrip
+                                );
+                                assert!(has_texture(*connected_file));
+                                assert!(!has_texture(*missing_file));
+                                assert!(!has_texture(*offline_file));
+                                assert_eq!(has_texture(*offline_stored), with_stored);
+                                assert_eq!(shapes.iter().filter(|shape| matches!(&shape.shape,
+                                    Shape::Text(text) if ["Offline", "Missing"].contains(&text.galley.text())))
+                                    .count(), 2);
+
+                                let band = |position: usize, texture| {
+                                    let Shape::Mesh(mesh) = &shapes[position - 2].shape else {
+                                        panic!("expected a thumbnail beneath the band");
+                                    };
+                                    assert_eq!(mesh.texture_id, texture);
+                                    let Shape::Rect(band) = &shapes[position - 1].shape else {
+                                        panic!("expected a band beneath the text");
+                                    };
+                                    assert_eq!(band.fill, crate::image_area::BACKGROUND);
+                                    assert_eq!(band.rect.center(), mesh.calc_bounds().center());
+                                    (band.rect.size(), mesh.calc_bounds().size())
+                                };
+                                let missing_sizes = band(text_position("Missing"), *missing_stored);
+                                let offline_text = text_position("Offline");
+                                if with_stored {
+                                    assert_eq!(band(offline_text, *offline_stored), missing_sizes);
+                                } else {
+                                    let Shape::Text(mark) = &shapes[offline_text].shape else {
+                                        panic!("expected the offline mark");
+                                    };
+                                    let Shape::Rect(square) = &shapes[offline_text - 1].shape
+                                    else {
+                                        panic!("expected a plain cell beneath the mark");
+                                    };
+                                    assert_eq!(
+                                        square.fill,
+                                        crate::image_area_from(crate::style_lab_current().as_ref())
+                                            .cell
+                                    );
+                                    assert_eq!(square.rect.width(), missing_sizes.0.x);
+                                    assert!(
+                                        square
+                                            .rect
+                                            .center()
+                                            .distance(mark.pos + mark.galley.size() / 2.0)
+                                            < 0.01
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn the_current_offline_image_allows_filmstrip_requests_after_decode_fails() {
+                        let Some(mut search) = SearchWindow::new("offline-filmstrip-gate") else {
+                            return;
+                        };
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        let current = search.tab().files[search.tab().current].clone();
+                        assert!(search.search().is_offline(&current));
+                        search.window.loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            matches!(
+                                search.window.loupe.last_frame_status,
+                                crate::Status::Error(_)
+                            )
+                        });
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.last_preview_path.as_deref(), Some(current.as_path()));
+                        assert_eq!(
+                            crate::thumbnail_gate(&loupe.last_frame_status),
+                            crate::ThumbGate::Run
+                        );
+                    }
+
+                    #[test]
                     fn rating_key_writes_only_the_connected_images_in_the_marked_set() {
                         let Some(mut search) =
                             SearchWindow::with_writes("offline-rating-key", false)
@@ -28797,14 +29127,14 @@ mod tests {
                         }
                         assert!(!search.draws_missing_cell());
                         let loupe = &search.window.loupe;
-                        let (picture, missing) = crate::cell_picture(
+                        let (picture, mark) = crate::cell_picture(
                             &loupe.thumb_grid.state(0),
-                            search.search().missing.contains(&path),
+                            crate::CellMark::for_path(Some(search.search()), &path),
                             loupe.thumb_textures.get(&0),
                             None,
                         );
                         assert!(picture.is_some());
-                        assert!(!missing);
+                        assert_eq!(mark, crate::CellMark::None);
                         search.window.finish();
                         assert_eq!(
                             search.window.loupe.catalog.root_counts().unwrap()[0].missing,

@@ -478,6 +478,10 @@ pub fn missing_cell_text() -> &'static str {
     "Missing"
 }
 
+pub fn offline_cell_text() -> &'static str {
+    "Offline"
+}
+
 pub fn missing_image_text(file_name: &str) -> String {
     format!("{file_name} was not found. It is marked Missing.")
 }
@@ -601,6 +605,11 @@ mod tests {
             missing_image_text("fågel.jpg"),
             "fågel.jpg was not found. It is marked Missing."
         );
+    }
+
+    #[test]
+    fn offline_text_names_the_cell_mark() {
+        assert_eq!(offline_cell_text(), "Offline");
     }
 
     #[test]

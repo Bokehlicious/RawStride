@@ -141,7 +141,12 @@ impl Tab {
         if catalog.kind == CatalogKind::Missing {
             catalog.missing.extend(self.files.iter().cloned());
         }
-        catalog.labels = folder_labels(&self.files);
+        let offline_folders = catalog
+            .offline
+            .iter()
+            .filter_map(|path| Some((path.clone(), files.known.get(path)?.folder.clone())))
+            .collect();
+        catalog.labels = folder_labels(&self.files, &offline_folders);
         self.refilter(
             true,
             &|path| files.known.get(path).map(|file| file.rating.clone()),

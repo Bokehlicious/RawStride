@@ -1,4 +1,4 @@
-# T527. An offline image in the loupe: the enlarged thumbnail and a text — Blocked: waits for T526
+# T527. An offline image in the loupe: the enlarged thumbnail and a text — Open
 
 - **Why:** ADR 0030 K-Q90, K-Q109 and K-Q110 (owner, 2026-12-09 and 2026-12-11). In the loupe an
   image on a disk not connected shows its stored thumbnail enlarged with a text that the disk is
@@ -149,3 +149,4 @@
 | 2026-12-11 | Blocked | Cold read (fresh agent): not doable as first written (dropping offline paths from the core's list breaks every position). Rewritten: the core's list is unchanged and the loupe asks the tab; the compare view, the inspector, `image_edits`, `shown_export` and Go to Folder move to T528 |
 | 2026-12-11 | Blocked | Cold read of the rewritten text (fresh agent): the design is sound; fixed: `OfflineKind` and `offline_kind` are in the library (`catalog_tab.rs`), not the binary; a point for the crop and focus requests and the export push; one union poll for the stored textures (a second poll would evict the strip's); the core's failure arrives a few frames later and `last_draw` shows through `Preparing`, so the loupe ignores the frame; the status text has a format and its counts; the glossary; tests with hand-made frames, a held-key test, the poll-thrash test and the interim compare case |
 | 2026-12-11 | Blocked | Chain review (fresh agent): `hold_in_second_core`'s early return, the tab re-queried under an open loupe (both directions), `letters` and `connected` stay without `Conflict` keys, and the switch `LIST_OFFLINE_IMAGES` (T525) added
+| 2026-12-12 | Open | T526 is Done; the cold reads and the chain review are noted above. Set Open |

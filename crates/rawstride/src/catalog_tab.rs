@@ -151,16 +151,35 @@ pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> Catalog
 }
 
 /// Names the distinct parent folders using the same disambiguation as the Recent list.
-pub fn folder_labels(paths: &[PathBuf]) -> HashMap<PathBuf, String> {
+/// For offline images, the labels come from the catalog's relative folders.
+pub fn folder_labels(
+    paths: &[PathBuf],
+    offline_folders: &HashMap<PathBuf, String>,
+) -> HashMap<PathBuf, String> {
     let mut seen = HashSet::new();
     let folders: Vec<_> = paths
         .iter()
+        .filter(|path| !offline_folders.contains_key(*path))
         .filter_map(|path| path.parent())
         .filter(|&folder| seen.insert(folder))
         .map(Path::to_path_buf)
         .collect();
     let names = list_names(&folders);
-    folders.into_iter().zip(names).collect()
+    let mut labels: HashMap<_, _> = folders.into_iter().zip(names).collect();
+
+    let mut seen = HashSet::new();
+    let folders: Vec<PathBuf> = offline_folders
+        .values()
+        .filter(|folder| !folder.is_empty() && seen.insert(*folder))
+        .map(PathBuf::from)
+        .collect();
+    let names = list_names(&folders);
+    let names: HashMap<_, _> = folders.into_iter().zip(names).collect();
+    labels.extend(offline_folders.iter().filter_map(|(path, folder)| {
+        let label = names.get(Path::new(folder))?;
+        Some((path.parent()?.to_path_buf(), label.clone()))
+    }));
+    labels
 }
 
 pub fn sort_by(key: SortKey) -> SortBy {
@@ -331,18 +350,63 @@ mod tests {
         let first = PathBuf::from(r"E:\2024\fåglar");
         let second = PathBuf::from(r"G:\2019\fåglar");
         assert_eq!(
-            folder_labels(&[first.join("x.arw"), first.join("y.arw")]),
+            folder_labels(&[first.join("x.arw"), first.join("y.arw")], &HashMap::new()),
             HashMap::from([(first.clone(), "fåglar".into())])
         );
         assert_eq!(
-            folder_labels(&[
-                first.join("x.arw"),
-                second.join("x.arw"),
-                first.join("y.arw")
-            ]),
+            folder_labels(
+                &[
+                    first.join("x.arw"),
+                    second.join("x.arw"),
+                    first.join("y.arw"),
+                ],
+                &HashMap::new(),
+            ),
             HashMap::from([
                 (first, "fåglar (2024)".into()),
                 (second, "fåglar (2019)".into())
+            ])
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_folder_labels_use_catalog_names_and_skip_the_disk_top() {
+        let archive = offline_image_path("first", "synthetic-a", "x.arw");
+        let backup = offline_image_path("second", "synthetic-b", "x.arw");
+        let archive_on_another_disk = offline_image_path("third", "synthetic-c", "x.arw");
+        let top = offline_image_path("first", "", "x.arw");
+        let connected = PathBuf::from(r"E:\Photos\2019\x.arw");
+        let mut offline_folders = HashMap::from([
+            (archive.clone(), r"Archive\2019".into()),
+            (top.clone(), String::new()),
+        ]);
+        let labels = folder_labels(&[archive.clone(), top.clone()], &offline_folders);
+        assert_eq!(
+            labels,
+            HashMap::from([(archive.parent().unwrap().into(), "2019".into())])
+        );
+        offline_folders.insert(backup.clone(), r"Backup\2019".into());
+        offline_folders.insert(archive_on_another_disk.clone(), r"Archive\2019".into());
+        assert_eq!(
+            folder_labels(
+                &[
+                    archive.clone(),
+                    backup.clone(),
+                    archive_on_another_disk.clone(),
+                    top,
+                    connected.clone()
+                ],
+                &offline_folders,
+            ),
+            HashMap::from([
+                (archive.parent().unwrap().into(), "2019 (Archive)".into()),
+                (backup.parent().unwrap().into(), "2019 (Backup)".into()),
+                (
+                    archive_on_another_disk.parent().unwrap().into(),
+                    "2019 (Archive)".into()
+                ),
+                (connected.parent().unwrap().into(), "2019".into()),
             ])
         );
     }

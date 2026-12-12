@@ -589,6 +589,13 @@ developers" at the end of this file. Sorted by what the user does.
   (T475.) A task only if seen in use.
 - **No folder name in the filmstrip.** *You notice:* a catalog tab's contact sheet names each
   image's folder, its filmstrip does not. (T477.) A task only if seen in use.
+- **Offline folders with the same name.** *You notice:* in a catalog tab's contact sheet, images on
+  disks not connected can show the same folder name though they lie in different folders.
+  *Details:* three cases are not told apart: the same folder on two disks (the catalog's `known`
+  holds no disk name); `2019` at a disk's top and `Backup\2019` (`list_names` leaves out a folder
+  without a parent); and an offline folder and a connected one of the same name (named separately
+  in `folder_labels`). Seen by the user first when T529 lists offline images. (T526.) A task only
+  if seen in use.
 - **No edit marks, and exports are not hidden.** *You notice:* a catalog tab's cells (contact
   sheet and filmstrip) show no edit marks, and its exports show beside their originals.
   *Details:* the editor files would be read per folder on the window thread. (T477, owner

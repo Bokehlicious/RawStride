@@ -533,3 +533,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T530](T530-restored-thumbnail-test-keeps-write-pending.md) | The restored-thumbnail test keeps the safe write pending until it has looked |
 | [T524](T524-catalog-query-lists-offline-images.md) | Catalog: the query can list the images of disks not connected (ADR 0030 K6d, chain 1) |
 | [T525](T525-catalog-tab-lists-offline-images.md) | Catalog: a tab lists offline images, and nothing reads or changes them (K6d, chain 1) |
+| [T526](T526-offline-cell-mark.md) | Catalog: an offline image's cell with the Offline mark (K6d, chain 1) |
