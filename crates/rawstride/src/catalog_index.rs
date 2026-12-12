@@ -301,8 +301,17 @@ enum Work {
 type FileInput = (String, PathBuf);
 
 enum FileInputs {
-    Imported { files: Vec<FileInput>, number: i64 },
+    Imported {
+        files: Vec<FileInput>,
+        mark: ImportMark,
+    },
     Written(HashSet<FileInput>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ImportMark {
+    number: i64,
+    retry_on_change: bool,
 }
 
 fn import_path(root: &IndexRoot, folder: &str, source: &Path) -> Option<PathBuf> {
@@ -334,10 +343,10 @@ struct Queue {
     chunk: HashSet<PathBuf>,
     // Keep the source as well as the proposed path until verification: a redirected
     // source must not supply a number for a different input with the same proposed path.
-    imports: HashMap<(PathBuf, PathBuf), (String, i64)>,
+    imports: HashMap<(PathBuf, PathBuf), (String, ImportMark)>,
     // The path being read and the sources that claimed it. The worker verifies any
     // source whose parent is spelled differently before attaching its number.
-    active_imports: HashMap<PathBuf, HashMap<PathBuf, i64>>,
+    active_imports: HashMap<PathBuf, HashMap<PathBuf, ImportMark>>,
 }
 
 impl Queue {
@@ -355,21 +364,21 @@ impl Queue {
         self.active_imports.clear();
     }
 
-    fn take_import(&mut self, root: &IndexRoot, folder: &str, source: &Path) -> Option<i64> {
+    fn take_import(&mut self, root: &IndexRoot, folder: &str, source: &Path) -> Option<ImportMark> {
         let proposed = import_path(root, folder, source)?;
         self.imports
             .remove(&(proposed, source.to_owned()))
-            .map(|(_, number)| number)
+            .map(|(_, mark)| mark)
     }
 
-    fn mark_import(&mut self, path: PathBuf, source: PathBuf, number: i64) {
+    fn mark_import(&mut self, path: PathBuf, source: PathBuf, mark: ImportMark) {
         let latest = self
             .active_imports
             .entry(path)
             .or_default()
             .entry(source)
-            .or_insert(number);
-        *latest = number.max(*latest);
+            .or_insert(mark);
+        *latest = mark.max(*latest);
     }
 }
 
@@ -379,7 +388,7 @@ struct Disk {
     active: bool,
 }
 
-type RecordBatch = Vec<(PathBuf, ListedImage, ImageRecord, Option<i64>)>;
+type RecordBatch = Vec<(PathBuf, ListedImage, ImageRecord, Option<ImportMark>)>;
 
 enum Batch {
     Marks {
@@ -844,7 +853,7 @@ impl Run {
                     return;
                 }
             }
-            Work::Files(FileInputs::Imported { files, number }) => {
+            Work::Files(FileInputs::Imported { files, mark }) => {
                 let mut inputs = HashSet::new();
                 for item in &queue.waiting {
                     if let Work::Files(FileInputs::Imported { files, .. }) = &item.work {
@@ -862,15 +871,18 @@ impl Run {
                     let Some(path) = import_path(&root, folder, source) else {
                         return false;
                     };
-                    if queue.active_files.contains(&path) || queue.chunk.contains(&path) {
-                        queue.mark_import(path, source.clone(), *number);
+                    // A reread needs its own fresh stamp, even if another check has the path.
+                    if mark.retry_on_change
+                        && (queue.active_files.contains(&path) || queue.chunk.contains(&path))
+                    {
+                        queue.mark_import(path, source.clone(), *mark);
                         return false;
                     }
                     let (_, latest) = queue
                         .imports
                         .entry((path, source.clone()))
-                        .or_insert_with(|| (root.path.clone(), *number));
-                    *latest = (*number).max(*latest);
+                        .or_insert_with(|| (root.path.clone(), *mark));
+                    *latest = (*mark).max(*latest);
                     // Pending paths are still unverified. Keep differently spelled inputs
                     // until a worker can establish which ones actually name the stored file.
                     inputs.insert((root.letter, folder.clone(), source.clone()))
@@ -1067,7 +1079,11 @@ impl CatalogIndex {
 
     pub fn add_files(&mut self, root: IndexRoot, files: Vec<(String, PathBuf)>, number: i64) {
         if !files.is_empty() {
-            self.enqueue(root, Work::Files(FileInputs::Imported { files, number }));
+            let mark = ImportMark {
+                number,
+                retry_on_change: true,
+            };
+            self.enqueue(root, Work::Files(FileInputs::Imported { files, mark }));
         }
     }
 
@@ -1346,6 +1362,7 @@ impl CatalogIndex {
             let is_upsert = matches!(batch, Batch::Records(_));
             let is_thumbnail = matches!(batch, Batch::Thumbnails(..));
             let mut images = Vec::new();
+            let mut rereads = BTreeMap::<_, Vec<_>>::new();
             let mut following = following;
             let mut fill_reply = None;
             let changes = match batch {
@@ -1363,15 +1380,16 @@ impl CatalogIndex {
                 Batch::Records(records) => {
                     let mut changes = Vec::new();
                     let mut written_records = HashMap::<_, HashSet<_>>::new();
-                    for ((path, stamp, record, number), flight) in records.into_iter().zip(flights)
+                    for ((path, stamp, record, import), flight) in records.into_iter().zip(flights)
                     {
-                        let mark = number.map(|number| Change::AddToLastImport {
-                            number,
+                        let mark = import.map(|import| Change::AddToLastImport {
+                            number: import.number,
                             volume_key: record.volume_key.clone(),
                             folder: record.folder.clone(),
                             file_name: record.file_name.clone(),
                         });
-                        if local_stamp(&path, &stamp.folder).as_ref() == Some(&stamp) {
+                        let current = local_stamp(&path, &stamp.folder);
+                        if current.as_ref() == Some(&stamp) {
                             if following.is_some() {
                                 written_records
                                     .entry(stamp.folder)
@@ -1380,6 +1398,13 @@ impl CatalogIndex {
                             }
                             images.push((flight, record.unreadable));
                             changes.push(Change::Upsert(record));
+                        } else if current.is_some()
+                            && let Some(import) = import.filter(|import| import.retry_on_change)
+                        {
+                            rereads
+                                .entry(import.number)
+                                .or_default()
+                                .push((stamp.folder, path));
                         }
                         changes.extend(mark);
                     }
@@ -1409,6 +1434,16 @@ impl CatalogIndex {
             #[cfg(test)]
             let size = images.len();
             let result = catalog.write_with_receipt(changes).map(|receipt| {
+                for (number, files) in rereads {
+                    let mark = ImportMark {
+                        number,
+                        retry_on_change: false,
+                    };
+                    run.enqueue(
+                        root.clone(),
+                        Work::Files(FileInputs::Imported { files, mark }),
+                    );
+                }
                 let following = following.map(|batch| PendingBatch {
                     id: id.clone(),
                     root,
@@ -1791,7 +1826,9 @@ impl DiskThread {
                 .waiting
                 .iter()
                 .filter_map(|waiting| match &waiting.work {
-                    Work::Files(FileInputs::Imported { files, .. }) => Some((waiting, files)),
+                    Work::Files(FileInputs::Imported { files, mark }) if mark.retry_on_change => {
+                        Some((waiting, files))
+                    }
                     _ => None,
                 })
                 .flat_map(|(waiting, files)| {
@@ -1857,8 +1894,8 @@ impl DiskThread {
             !files.is_empty()
         });
         for (root, folder, source, path) in verified {
-            if let Some(number) = queue.take_import(&root, &folder, &source) {
-                queue.mark_import(path.clone(), path, number);
+            if let Some(mark) = queue.take_import(&root, &folder, &source) {
+                queue.mark_import(path.clone(), path, mark);
             }
         }
     }
@@ -2154,7 +2191,7 @@ impl DiskThread {
                     if self.cancelled(item) {
                         return true;
                     }
-                    let number = match files {
+                    let import = match files {
                         FileInputs::Imported { .. } => {
                             let mut queue = lock(&self.queue);
                             if self.cancelled(item) {
@@ -2167,12 +2204,15 @@ impl DiskThread {
                     let Some(path) = verified_import_path(&item.root, folder, source) else {
                         continue;
                     };
-                    if let Some(number) = number {
+                    if let Some(mut mark) = import {
                         let mut queue = lock(&self.queue);
                         if self.cancelled(item) {
                             return true;
                         }
-                        queue.mark_import(path.clone(), path.clone(), number);
+                        // This item gives the import its own read. Only imports folded into
+                        // another read need a fallback when its stamp becomes stale.
+                        mark.retry_on_change = false;
+                        queue.mark_import(path.clone(), path.clone(), mark);
                     }
                     if let Some(parent) = path.parent()
                         && !verified.contains(&path)
@@ -2307,15 +2347,15 @@ impl DiskThread {
                         } else {
                             None
                         };
-                        let number = imports
+                        let import = imports
                             .into_iter()
                             .flatten()
-                            .filter_map(|(source, number)| {
+                            .filter_map(|(source, mark)| {
                                 source
                                     .parent()
                                     .zip(path.parent())
                                     .filter(|(source, parent)| same_local_dir(source, parent))
-                                    .map(|_| number)
+                                    .map(|_| mark)
                             })
                             .max();
                         let summary = summaries.remove(path).flatten();
@@ -2346,7 +2386,7 @@ impl DiskThread {
                                 });
                             }
                         }
-                        records.push((path.clone(), stamp.clone(), record, number));
+                        records.push((path.clone(), stamp.clone(), record, import));
                         if records.len() == WRITE_BATCH
                             && !self.send_records(item, &mut records, &mut thumbnails)
                         {
@@ -5714,6 +5754,97 @@ mod tests {
                 [(root.path, "import.jpg".into())]
             );
         }
+    }
+
+    #[test]
+    fn rereads_an_import_that_changes_during_an_active_check() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("Photos", "one");
+        let image = Fixture::put(&root, "second.jpg");
+        fixture.begin_import(1);
+        fixture.block();
+        fixture.index.start(vec![root.clone()], false);
+        fixture.wait_for_reads(1);
+        fs::write(&image, b"imported image with a different size").unwrap();
+        fixture.import(&root, vec![image.clone()], 1);
+        fixture.release();
+        fixture.finish();
+
+        assert!(fixture.image(&root, "second.jpg").is_some());
+        assert_eq!(
+            fixture.last_import(&root),
+            [(root.path, "second.jpg".into())]
+        );
+        assert_eq!(fixture.fake.calls(), [vec![image.clone()], vec![image]]);
+    }
+
+    #[test]
+    fn rereads_a_waiting_import_that_changes_during_a_check() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("Photos", "one");
+        let image = Fixture::put(&root, "second.jpg");
+        fixture.begin_import(1);
+        fixture.block();
+        fixture.index.pause();
+        fixture.index.start(vec![root.clone()], false);
+        fixture.import(&root, vec![image.clone()], 1);
+        fixture.index.resume();
+        fixture.wait_for_reads(1);
+        fs::write(&image, b"imported image with a different size").unwrap();
+        fixture.release();
+        fixture.finish();
+
+        assert!(fixture.image(&root, "second.jpg").is_some());
+        assert_eq!(
+            fixture.last_import(&root),
+            [(root.path, "second.jpg".into())]
+        );
+        assert_eq!(fixture.fake.calls(), [vec![image.clone()], vec![image]]);
+    }
+
+    #[test]
+    fn an_import_removed_during_a_check_finishes_without_a_row_or_error() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("Photos", "one");
+        let image = Fixture::put(&root, "second.jpg");
+        fixture.begin_import(1);
+        fixture.block();
+        fixture.index.start(vec![root.clone()], false);
+        fixture.wait_for_reads(1);
+        fixture.import(&root, vec![image.clone()], 1);
+        fs::remove_file(&image).unwrap();
+        fixture.release();
+
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.image(&root, "second.jpg").is_none());
+        assert!(fixture.last_import(&root).is_empty());
+        assert_eq!(fixture.fake.calls(), [vec![image]]);
+    }
+
+    #[test]
+    fn an_import_that_keeps_changing_is_only_read_once_more() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("Photos", "one");
+        let image = Fixture::put(&root, "second.jpg");
+        fixture.begin_import(1);
+        fixture.fake.set(|paths| {
+            for path in paths {
+                let mut bytes = fs::read(path).unwrap();
+                bytes.push(0);
+                fs::write(path, bytes).unwrap();
+            }
+            Ok(answers(paths))
+        });
+        fixture.block();
+        fixture.index.start(vec![root.clone()], false);
+        fixture.wait_for_reads(1);
+        fixture.import(&root, vec![image.clone()], 1);
+        fixture.release();
+
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.image(&root, "second.jpg").is_none());
+        assert!(fixture.last_import(&root).is_empty());
+        assert_eq!(fixture.fake.calls(), [vec![image.clone()], vec![image]]);
     }
 
     #[test]

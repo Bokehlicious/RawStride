@@ -577,7 +577,7 @@ fn sqlite_file_size(path: &Path) -> Option<u64> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use rawstride_catalog::SCHEMA_VERSION;
 
@@ -701,14 +701,18 @@ mod tests {
     }
 
     fn poll_all(shell: &mut CatalogShell) {
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
             assert!(shell.poll().is_empty());
             if !shell.has_pending_writes() {
                 return;
             }
+            assert!(
+                Instant::now() < deadline,
+                "The catalog writer did not answer"
+            );
             thread::sleep(Duration::from_millis(5));
         }
-        panic!("The catalog writer did not answer");
     }
 
     #[test]

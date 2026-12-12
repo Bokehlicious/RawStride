@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T543](T543-import-after-a-catalog-move-on-ci.md) | An imported image that changes during a catalog reading is left out of the catalog | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
