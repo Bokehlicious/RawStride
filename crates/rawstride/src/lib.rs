@@ -125,8 +125,8 @@ pub use catalog_text::{
     catalog_tab_title_text, catalog_text, catalog_thumbnails_failed_text, catalog_thumbnails_text,
     catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
     missing_cell_text, missing_image_text, missing_refused_text, missing_skipped_text,
-    month_name_text, offline_cell_text, offline_image_text, offline_no_thumbnail_text,
-    remove_missing_question_text, removed_from_catalog_text,
+    month_name_text, offline_cell_text, offline_folder_text, offline_image_text,
+    offline_no_thumbnail_text, remove_missing_question_text, removed_from_catalog_text,
 };
 pub use catalog_thumbs::{CatalogThumbnailRequest, CatalogThumbnails};
 pub use catalog_volumes::{
@@ -213,7 +213,7 @@ pub use loupe_text::{
     ExposureButton, PROFILE_UNUSABLE_TEXT, READING_RATINGS_TEXT, compare_side_text, error_text,
     error_text_with_key, export_shown_text, exposure_button_hover, exposure_button_label,
     failed_cell_text, indicator_text, marked_text, mode_label, mode_label_with_key, no_export_text,
-    no_match_text, no_preview_text, offline_loupe_status_text, position_text,
+    no_match_text, no_preview_text, offline_loupe_status_text, offline_side_text, position_text,
     reading_metadata_text, sharpen_button_label, source_text, status_line, unreadable_images_text,
     zoom_text,
 };

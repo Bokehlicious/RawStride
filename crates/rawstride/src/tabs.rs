@@ -127,11 +127,7 @@ impl Tab {
                         let old = catalog.known.get(current)?;
                         files.paths.iter().position(|path| {
                             (catalog.is_offline(current) || files.offline.contains(path))
-                                && files.known.get(path).is_some_and(|new| {
-                                    new.volume_key == old.volume_key
-                                        && new.folder == old.folder
-                                        && new.file_name == old.file_name
-                                })
+                                && files.known.get(path).is_some_and(|new| new.same_image(old))
                         })
                     })
             })
@@ -156,6 +152,7 @@ impl Tab {
         catalog.offline.clear();
         catalog.offline.extend(files.offline);
         catalog.not_unique = files.not_unique;
+        catalog.disk_names = files.disk_names;
         if catalog.kind == CatalogKind::Missing {
             catalog.missing.extend(self.files.iter().cloned());
         }

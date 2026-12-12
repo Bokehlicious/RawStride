@@ -70,6 +70,7 @@ pub struct CatalogSearch {
     pub missing: HashSet<PathBuf>,
     pub offline: HashSet<PathBuf>,
     pub not_unique: HashSet<String>,
+    pub disk_names: HashMap<String, String>,
     pub labels: HashMap<PathBuf, String>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
 }
@@ -112,6 +113,14 @@ pub struct CatalogFileMetadata {
     pub xmp_capture_time: Option<String>,
 }
 
+impl CatalogFileMetadata {
+    pub fn same_image(&self, other: &Self) -> bool {
+        self.volume_key == other.volume_key
+            && self.folder == other.folder
+            && self.file_name == other.file_name
+    }
+}
+
 /// The paths in query order and the values supplied for each path.
 #[derive(Debug, Default)]
 pub struct CatalogFiles {
@@ -122,6 +131,7 @@ pub struct CatalogFiles {
     pub found: u64,
     pub offline: HashSet<PathBuf>,
     pub not_unique: HashSet<String>,
+    pub disk_names: HashMap<String, String>,
     /// The folder's volume was disconnected, independently of its hit count.
     pub folder_disconnected: bool,
 }

@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T528](T528-offline-image-in-compare-and-inspector.md) | Catalog: an offline image in the compare view and the inspector (K6d, chain 1) | Open | Opus |
-| [T529](T529-offline-images-refused-by-the-commands.md) | Catalog: offline images left out or refused by the commands (K6d, chain 1) | Blocked: waits for T528 | Opus |
+| [T529](T529-offline-images-refused-by-the-commands.md) | Catalog: offline images left out or refused by the commands (K6d, chain 1) | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use camera_data::{CameraAnswer, CameraDataView, copy_text, shown_groups};
 use camera_data_text::{CameraDataText, camera_data_text};
 use eframe::egui;
-use inspector::{ExifInspector, ExifReader, ExifShown, exif_state_text};
+use inspector::{ExifInspector, ExifReader, ExifShown, exif_rows, exif_state_text};
 use inspector_text::{InspectorText, exif_label, file_time_text, inspector_text};
 use metadata::{
     BatchSummary, CaptureAnswer, CaptureBatchDone, DeleteAnswer, EditorEvent, InspectorState,
@@ -126,13 +126,16 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, SavedLibrary};
+use rawstride::{CatalogFileMetadata, offline_folder_text};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
     errors_heading_text, import_done_text, import_route_text, importing_text, pending_write_text,
     pending_writes, tasks_text,
 };
-use rawstride::{Compare, Layout, compare_side_text, follow, open_indexes, sides};
+use rawstride::{
+    Compare, Layout, compare_side_text, follow, offline_side_text, open_indexes, sides,
+};
 use rawstride::{
     DeleteBatch, DeleteStep, delete_button_text, delete_cancel_text, delete_confirm_text,
     delete_failed_text, delete_partly_failed_text, delete_partners_text, delete_refused_text,
@@ -1719,8 +1722,30 @@ struct CompareOpen {
     held_shown_modified: Option<SystemTime>,
     /// The unresolved path in the last drawn held frame, for resetting the other side's steps.
     last_held_path: Option<PathBuf>,
+    /// An offline held side has a frame with no path after it has been drawn.
+    held_frame_followed: bool,
     /// White balance mode in the held side's last drawn frame.
     last_white_balance_mode: WbMode,
+}
+
+impl CompareOpen {
+    fn follow_held_frame(
+        &mut self,
+        path: &Option<PathBuf>,
+        exposure: &mut PreviewExposure,
+        cores: [&ViewCore<NativeBackend>; 2],
+    ) {
+        if self.last_held_path != *path {
+            exposure.pick_event(PickEvent::ImageChanged);
+            if self.held_frame_followed {
+                for core in cores {
+                    core.reset_exposure_steps();
+                }
+            }
+            self.last_held_path.clone_from(path);
+        }
+        self.held_frame_followed = true;
+    }
 }
 
 /// Session adjustments shared by the current and held previews (ADR 0027 W4–W6).
@@ -2118,6 +2143,11 @@ enum CatalogValueList {
     Counts(Vec<(String, usize)>),
     /// The text of the error the request answered with.
     Error(String),
+}
+
+enum CatalogAnswerAction {
+    Defer,
+    Apply { held_path: Option<PathBuf> },
 }
 
 /// Where the filter window's value lists come from (T478).
@@ -4612,7 +4642,6 @@ impl Loupe {
         self.moves.busy()
             || !matches!(self.delete, DeleteStep::Idle)
             || self.capture_window.is_some()
-            || self.compare.is_some()
             || self.metadata_window.as_ref().is_some_and(|window| {
                 self.metadata.editor_saving()
                     || self.metadata.editor_reloading()
@@ -4622,18 +4651,82 @@ impl Loupe {
             })
     }
 
-    fn poll_catalog_queries(&mut self) {
-        if !self.catalog_query_deferred.is_empty() {
-            if self.catalog_answer_held() {
-                let tabs = self.tabs.tabs();
-                self.catalog_query_deferred.retain(|id, _| {
-                    tabs.iter()
-                        .any(|tab| tab.catalog.as_ref().is_some_and(|search| search.id == *id))
-                });
-            } else {
-                for (_, (answer, order)) in std::mem::take(&mut self.catalog_query_deferred) {
-                    self.apply_catalog_answer(answer, order);
+    /// A compare holds the query result in place until closed, except when the result puts
+    /// one of its offline images back on a connected disk.
+    fn catalog_answer_action(&self, answer: &QueryAnswer) -> CatalogAnswerAction {
+        if self.catalog_answer_held() {
+            return CatalogAnswerAction::Defer;
+        }
+        if self.compare.is_none() {
+            return CatalogAnswerAction::Apply { held_path: None };
+        }
+        let (Some(open), Some(tab), Ok((files, _, _))) =
+            (&self.compare, self.tabs.active(), &answer.result)
+        else {
+            return CatalogAnswerAction::Defer;
+        };
+        let Some(search) = tab
+            .catalog
+            .as_ref()
+            .filter(|search| search.id == answer.tab && open.catalog_id == Some(search.id))
+        else {
+            return CatalogAnswerAction::Defer;
+        };
+        let paths = [
+            tab.files.get(tab.current).map(PathBuf::as_path),
+            Some(open.compare.held()),
+        ];
+        let was_offline = paths.map(|path| path.is_some_and(|path| search.is_offline(path)));
+        if !was_offline.contains(&true) {
+            return CatalogAnswerAction::Defer;
+        }
+        let originals = paths.map(|path| search.known.get(path?));
+        let mut found = [None, None];
+        for (path, file) in &files.known {
+            for (matched, original) in found.iter_mut().zip(originals) {
+                if matched.is_none() && original.is_some_and(|old| file.same_image(old)) {
+                    *matched = Some(path);
                 }
+            }
+            if found.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        let reconnects = was_offline.into_iter().zip(found).any(|(offline, path)| {
+            offline && path.is_some_and(|path| !files.offline.contains(path))
+        });
+        if !reconnects {
+            return CatalogAnswerAction::Defer;
+        }
+        let [_, held] = found;
+        CatalogAnswerAction::Apply {
+            held_path: held
+                .filter(|path| path.as_path() != open.compare.held())
+                .cloned(),
+        }
+    }
+
+    fn poll_catalog_queries(&mut self) {
+        let tabs = self.tabs.tabs();
+        self.catalog_query_deferred.retain(|id, _| {
+            tabs.iter()
+                .any(|tab| tab.catalog.as_ref().is_some_and(|search| search.id == *id))
+        });
+        let ready: Vec<_> = self
+            .catalog_query_deferred
+            .iter()
+            .filter_map(
+                |(&id, (answer, _))| match self.catalog_answer_action(answer) {
+                    CatalogAnswerAction::Defer => None,
+                    CatalogAnswerAction::Apply { held_path } => Some((id, held_path)),
+                },
+            )
+            .collect();
+        for (id, held_path) in ready {
+            if let Some((answer, order)) = self.catalog_query_deferred.remove(&id)
+                && let Some(index) = self.catalog_request_tab(answer.tab, answer.number)
+            {
+                self.apply_ready_catalog_answer(answer, order, index, held_path);
             }
         }
         while let Some(answer) = self
@@ -4742,12 +4835,30 @@ impl Loupe {
         let Some(index) = self.catalog_request_tab(answer.tab, answer.number) else {
             return;
         };
+        let held_path = if index == self.tabs.active_index() {
+            match self.catalog_answer_action(&answer) {
+                CatalogAnswerAction::Defer => {
+                    self.catalog_query_deferred
+                        .insert(answer.tab, (answer, order));
+                    return;
+                }
+                CatalogAnswerAction::Apply { held_path } => held_path,
+            }
+        } else {
+            None
+        };
+        self.apply_ready_catalog_answer(answer, order, index, held_path);
+    }
+
+    fn apply_ready_catalog_answer(
+        &mut self,
+        answer: QueryAnswer,
+        order: SortOrder,
+        index: usize,
+        held_path: Option<PathBuf>,
+    ) {
+        self.catalog_value_lists.clear();
         let active = index == self.tabs.active_index();
-        if active && self.catalog_answer_held() {
-            self.catalog_query_deferred
-                .insert(answer.tab, (answer, order));
-            return;
-        }
         self.update_catalog_search(index, |search| search.answered = answer.number);
         match answer.result {
             Ok((files, not_connected, missing)) => {
@@ -4761,6 +4872,14 @@ impl Loupe {
                         self.message = message;
                     }
                     self.loupe_follows_visible();
+                    if let Some(path) = held_path {
+                        if let Some(open) = &mut self.compare {
+                            open.compare.hold(&path);
+                            open.view_pending = true;
+                            open.view_sent = None;
+                        }
+                        self.hold_in_second_core(&path);
+                    }
                     self.follow_catalog_metadata_window();
                 }
             }
@@ -5891,7 +6010,7 @@ impl Loupe {
     }
 
     fn image_edits(&mut self, path: &Path) -> Vec<ProfileMatch> {
-        if !self.profiles_active() {
+        if self.is_catalog_offline(path) || !self.profiles_active() {
             return Vec::new();
         }
         let (Some(name), Some(folder)) = (
@@ -5944,7 +6063,11 @@ impl Loupe {
         if !self.show_export || !self.profiles_active() {
             return (paths, HashMap::new());
         }
-        let Some(folder) = paths.first().and_then(|path| path.parent()) else {
+        let Some(folder) = paths
+            .iter()
+            .find(|path| !self.is_catalog_offline(path))
+            .and_then(|path| path.parent())
+        else {
             return (paths, HashMap::new());
         };
         let (index, read_anew) = self.editor_files_index(folder);
@@ -5956,6 +6079,9 @@ impl Loupe {
         }
         let programs = &self.settings.external_programs;
         shown_paths_with_export_times(paths, |original| {
+            if self.is_catalog_offline(original) {
+                return None;
+            }
             let name = original.file_name()?.to_str()?;
             let matches = confirmed_matches(image_matches(name, programs, files), name, |found| {
                 self.metadata
@@ -7612,22 +7738,49 @@ impl Loupe {
         reader.request(self.thumb_generation, requests, ctx);
     }
 
-    fn request_loupe_stored(&mut self, index: usize, ctx: &egui::Context) {
-        self.request_stored_thumbnails(&[index], ctx);
+    fn offline_loupe_sides(&self) -> [Option<(usize, OfflineKind)>; 2] {
+        let Some(tab) = self.tabs.active() else {
+            return [None, None];
+        };
+        let current = self.offline_current().map(|kind| (tab.current, kind));
+        let held = self.compare.as_ref().and_then(|open| {
+            let path = open.compare.held();
+            let kind = tab.catalog.as_ref()?.offline_kind(path)?;
+            let index = tab.files.iter().position(|file| file == path)?;
+            Some((index, kind))
+        });
+        [current, held]
+    }
+
+    fn request_loupe_stored(&mut self, ctx: &egui::Context) {
+        let indices: Vec<_> = self
+            .offline_loupe_sides()
+            .into_iter()
+            .flatten()
+            .map(|(index, _)| index)
+            .collect();
+        if !indices.is_empty() {
+            self.request_stored_thumbnails(&indices, ctx);
+        }
     }
 
     fn poll_stored_thumbnails(&mut self, ctx: &egui::Context, keep: &[usize]) {
-        let current = self
-            .offline_current()
-            .and_then(|_| self.tabs.active().map(|tab| tab.current));
-        let keep_with_current = current.filter(|index| !keep.contains(index)).map(|index| {
-            let mut indices = keep.to_vec();
-            indices.push(index);
-            indices
-        });
-        let keep = keep_with_current.as_deref().unwrap_or(keep);
         let Some(reader) = self.catalog.thumbnail_reader() else {
             return;
+        };
+        let mut extra = self
+            .offline_loupe_sides()
+            .into_iter()
+            .flatten()
+            .map(|(index, _)| index)
+            .filter(|index| !keep.contains(index))
+            .peekable();
+        let combined;
+        let keep = if extra.peek().is_some() {
+            combined = keep.iter().copied().chain(extra).collect::<Vec<_>>();
+            &combined
+        } else {
+            keep
         };
         update_stored_textures(
             &mut self.stored_textures,
@@ -10384,6 +10537,7 @@ impl Loupe {
             held_shown_path: None,
             held_shown_modified: None,
             last_held_path: None,
+            held_frame_followed: false,
             last_white_balance_mode: WbMode::Shot,
         });
         self.hold_in_second_core(&held);
@@ -10430,7 +10584,12 @@ impl Loupe {
     /// resolved as the first core's are (`resolve_paths`). A changed path or rewritten export
     /// needs the locked view again once its size is known.
     fn hold_in_second_core(&mut self, held: &Path) {
-        if self.is_catalog_offline(held) {
+        if self
+            .tabs
+            .active()
+            .and_then(|tab| tab.catalog.as_ref())
+            .is_some_and(|search| search.is_offline(held))
+        {
             if let Some(open) = &mut self.compare {
                 self.second_core.set_files(Vec::new(), 0);
                 open.held_shown_path = None;
@@ -10625,17 +10784,20 @@ impl Loupe {
         let cwd = std::env::current_dir().ok();
         let tab = self.tabs.active();
         let image = inspector_subject(tab, cwd.as_deref());
-        let folder = catalog_folder(tab, image.as_deref());
-        let missing = image
-            .as_deref()
-            .is_some_and(|path| catalog_image_missing(tab, cwd.as_deref(), path));
         let zoom = self.last_zoom;
         let histogram_path = if self.show_export {
             self.last_preview_path.as_deref()
         } else {
             image.as_deref()
         };
-        let histogram = self.histogram_for(histogram_path);
+        let histogram = if image
+            .as_deref()
+            .is_some_and(|path| self.is_catalog_offline(path))
+        {
+            HistogramPanel::Reading
+        } else {
+            self.histogram_for(histogram_path)
+        };
         let mut anchor_at_pointer = self.anchor_at_pointer;
         // The check boxes show the overlays as they are; a click is done after the column is
         // drawn, by the keys' functions. The line under them is the last frame's clipping state,
@@ -10717,7 +10879,9 @@ impl Loupe {
                                 column_note(ui, &inspector_text(&InspectorText::NoImage));
                                 return;
                             };
-                            draw_inspector_heading(ui, path, folder, missing);
+                            if draw_image_column_heading(ui, tab, path, cwd.as_deref()) {
+                                return;
+                            }
                             let info_title = inspector_text(&InspectorText::Info);
                             let camera_title = camera_data_text(&CameraDataText::Section);
                             let sections = [
@@ -10996,9 +11160,7 @@ impl Loupe {
                 }
             }
 
-            if self.offline_current().is_some() {
-                self.request_loupe_stored(current, &ctx);
-            }
+            self.request_loupe_stored(&ctx);
             self.poll_stored_thumbnails(&ctx, keep_files);
             let painter = ui.painter_at(rect);
             let lab = style_lab_current();
@@ -12766,7 +12928,9 @@ impl Loupe {
             Command::OpenFolder => self.shell_action(ctx, ShellAction::OpenFolder),
             Command::GoToFolder => {
                 let cwd = std::env::current_dir().ok();
-                if let Some(path) = inspector_subject(self.tabs.active(), cwd.as_deref()) {
+                if let Some(path) = inspector_subject(self.tabs.active(), cwd.as_deref())
+                    && !self.is_catalog_offline(&path)
+                {
                     self.open_with_mode(&path, true, Some(ViewMode::Grid));
                 }
             }
@@ -13965,13 +14129,16 @@ impl Loupe {
                 // scroll area.
                 let cwd = std::env::current_dir().ok();
                 let image = inspector_subject(self.tabs.active(), cwd.as_deref());
+                let connected = image
+                    .as_deref()
+                    .filter(|path| !self.is_catalog_offline(path));
                 let edits = if self.profiles_active() {
-                    image.as_deref().map(|path| self.image_edits(path))
+                    connected.map(|path| self.image_edits(path))
                 } else {
                     None
                 };
                 // The inspector's own statistics, the preview's included (U7c-Q1, T144).
-                let histogram = image.as_deref().map_or(HistogramPanel::Reading, |image| {
+                let histogram = connected.map_or(HistogramPanel::Reading, |image| {
                     self.histograms.shown(
                         image,
                         self.display_mode,
@@ -13980,10 +14147,6 @@ impl Loupe {
                 });
                 let (exif, metadata) = (&self.exif, &self.metadata);
                 let tab = self.tabs.active();
-                let folder = catalog_folder(tab, image.as_deref());
-                let missing = image
-                    .as_deref()
-                    .is_some_and(|path| catalog_image_missing(tab, cwd.as_deref(), path));
                 let mut toggled = [false; 5];
                 let shown = egui::Panel::right("right-column")
                     .resizable(true)
@@ -14002,8 +14165,8 @@ impl Loupe {
                                 toggled = draw_inspector(
                                     ui,
                                     image.as_deref(),
-                                    folder,
-                                    missing,
+                                    tab,
+                                    cwd.as_deref(),
                                     &shell,
                                     exif,
                                     metadata,
@@ -14544,14 +14707,14 @@ impl Loupe {
             self.draw_grid(ui, full, rect, scroll_to, commands);
             return;
         }
-        let offline = self.offline_current();
-        let offline_index = offline.and_then(|_| self.tabs.active().map(|tab| tab.current));
-        if let Some(index) = offline_index {
+        let [current_offline, held_offline] = self.offline_loupe_sides();
+        let offline = current_offline.map(|(_, kind)| kind);
+        if current_offline.is_some() || held_offline.is_some() {
             // The filmstrip polls for both itself and the loupe when it is visible. Request
             // here as well, since navigation in this frame may have changed the current index.
-            self.request_loupe_stored(index, &ctx);
+            self.request_loupe_stored(&ctx);
             if !filmstrip_drawn {
-                self.poll_stored_thumbnails(&ctx, &[index]);
+                self.poll_stored_thumbnails(&ctx, &[]);
             }
         }
         // The background first, then the image area (T152): the function draws one view core's
@@ -14665,9 +14828,9 @@ impl Loupe {
             .flatten();
         let shown = ImageAreaShown {
             missing,
-            offline: offline.map(|kind| OfflineShown {
+            offline: current_offline.map(|(index, kind)| OfflineShown {
                 kind,
-                texture: offline_index.and_then(|index| self.stored_textures.get(&index)),
+                texture: self.stored_textures.get(&index),
             }),
             choice: ClipChoice {
                 highlights: self.settings.shell.clip_highlights,
@@ -14714,11 +14877,16 @@ impl Loupe {
             (Some((held_rect, held_frame, held)), Some(open)) => {
                 let held_original = self
                     .show_export
-                    .then(|| metadata_key(open.compare.held(), cwd.as_deref()));
+                    .then_some(open.compare.held())
+                    .filter(|_| held_offline.is_none())
+                    .map(|path| metadata_key(path, cwd.as_deref()));
                 let held_shown = ImageAreaShown {
                     rating_path: held_original.as_deref(),
                     missing: held_missing,
-                    offline: None,
+                    offline: held_offline.map(|(index, kind)| OfflineShown {
+                        kind,
+                        texture: self.stored_textures.get(&index),
+                    }),
                     ..shown
                 };
                 let held_line_bottom = draw_image_area(
@@ -14731,13 +14899,11 @@ impl Loupe {
                     &held,
                     &held_shown,
                 );
-                if open.last_held_path != held_frame.path {
-                    self.exposure.pick_event(PickEvent::ImageChanged);
-                    if open.last_held_path.is_some() {
-                        self.core.reset_exposure_steps();
-                    }
-                }
-                open.last_held_path.clone_from(&held_frame.path);
+                open.follow_held_frame(
+                    &held_frame.path,
+                    &mut self.exposure,
+                    [&self.core, &self.second_core],
+                );
                 if open.last_white_balance_mode != held_frame.white_balance.mode {
                     open.last_white_balance_mode
                         .clone_from(&held_frame.white_balance.mode);
@@ -14753,8 +14919,19 @@ impl Loupe {
                     }
                 }
                 // Each side's line at its top (U6-Q10), and the current side's frame.
-                paint_side_text(ui, held_rect, &compare_side_text(&held_frame));
-                paint_side_text(ui, current_rect, &compare_side_text(&frame));
+                let held_text = if held_offline.is_some() {
+                    offline_side_text(&image_name(open.compare.held()))
+                } else {
+                    compare_side_text(&held_frame)
+                };
+                let current_text = current_offline
+                    .and_then(|(index, _)| tab?.files.get(index))
+                    .map_or_else(
+                        || compare_side_text(&frame),
+                        |path| offline_side_text(&image_name(path)),
+                    );
+                paint_side_text(ui, held_rect, &held_text);
+                paint_side_text(ui, current_rect, &current_text);
                 ui.painter().rect_stroke(
                     current_rect,
                     0.0,
@@ -14772,13 +14949,12 @@ impl Loupe {
                 self.second_focus_overlay.release();
             }
         }
-        let current = frame.path.as_deref();
+        let current = frame.path.as_deref().filter(|_| offline.is_none());
         let held = self
             .compare
             .as_ref()
             .and_then(|open| open.last_held_path.as_deref());
-        if offline.is_none()
-            && self.settings.shell.show_crop
+        if self.settings.shell.show_crop
             && let Some(wait) = self.metadata.editor_crop_request(
                 [current, held],
                 Instant::now(),
@@ -14787,7 +14963,7 @@ impl Loupe {
         {
             ctx.request_repaint_after(wait);
         }
-        if offline.is_none() && self.settings.shell.focus_point {
+        if self.settings.shell.focus_point {
             let held = held.filter(|path| Some(*path) != current);
             let paths = [current, held].into_iter().flatten().collect::<Vec<_>>();
             if let Some(wait) = self
@@ -19941,8 +20117,8 @@ fn draw_folder_list(
 fn draw_inspector(
     ui: &mut egui::Ui,
     image: Option<&Path>,
-    folder: Option<&Path>,
-    missing: bool,
+    tab: Option<&Tab>,
+    cwd: Option<&Path>,
     shell: &ShellSettings,
     exif: &ExifInspector,
     metadata: &MetadataCache,
@@ -19956,7 +20132,9 @@ fn draw_inspector(
         column_note(ui, &inspector_text(&InspectorText::NoImage));
         return [false; 5];
     };
-    draw_inspector_heading(ui, path, folder, missing);
+    if draw_image_column_heading(ui, tab, path, cwd) {
+        return [false; 5];
+    }
     let colours = palette(shell.theme);
     let info_title = inspector_text(&InspectorText::Info);
     let edits_title = inspector_text(&InspectorText::Edits);
@@ -20024,9 +20202,19 @@ fn draw_inspector(
     })
 }
 
-fn catalog_folder<'a>(tab: Option<&Tab>, image: Option<&'a Path>) -> Option<&'a Path> {
-    tab?.catalog.as_ref()?;
-    image?.parent()
+fn catalog_folder<'a>(
+    search: &CatalogSearch,
+    image: &'a Path,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if search.is_offline(image) {
+        let file = search.known.get(image)?;
+        let disk = search
+            .disk_names
+            .get(&file.volume_key)
+            .unwrap_or(&file.volume_key);
+        return Some(offline_folder_text(disk, &file.folder).into());
+    }
+    image.parent().map(Path::to_string_lossy)
 }
 
 fn catalog_image_missing(tab: Option<&Tab>, cwd: Option<&Path>, path: &Path) -> bool {
@@ -20043,7 +20231,62 @@ fn catalog_image_missing(tab: Option<&Tab>, cwd: Option<&Path>, path: &Path) -> 
     search.missing.iter().any(|file| matches(file))
 }
 
-fn draw_inspector_heading(ui: &mut egui::Ui, path: &Path, folder: Option<&Path>, missing: bool) {
+/// Draws the heading shared by the inspector and preview column. An offline image has
+/// only the values already in the catalog.
+fn draw_image_column_heading(
+    ui: &mut egui::Ui,
+    tab: Option<&Tab>,
+    path: &Path,
+    cwd: Option<&Path>,
+) -> bool {
+    let search = tab.and_then(|tab| tab.catalog.as_ref());
+    let folder = search.and_then(|search| catalog_folder(search, path));
+    let missing = catalog_image_missing(tab, cwd, path);
+    draw_inspector_heading(ui, path, folder.as_deref(), missing);
+    let Some((search, kind)) = search.and_then(|search| Some((search, search.offline_kind(path)?)))
+    else {
+        return false;
+    };
+    column_note(ui, offline_image_text(kind));
+    if let Some(file) = search.known.get(path) {
+        draw_offline_catalog_rows(ui, file);
+    }
+    true
+}
+
+fn draw_offline_catalog_rows(ui: &mut egui::Ui, file: &CatalogFileMetadata) {
+    let rating = file.rating.stars.map(|stars| stars.to_string());
+    let rating_label = property_label("xmp:Rating", Language::En);
+    let label_label = property_label("xmp:Label", Language::En);
+    let taken = exif_rows(
+        &rawstride_raw::ImageInfo::default(),
+        file.xmp_capture_time.as_deref(),
+    );
+    let rows = rating
+        .as_deref()
+        .map(|value| (rating_label.as_str(), value, None))
+        .into_iter()
+        .chain(
+            file.rating
+                .label
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .map(|value| (label_label.as_str(), value, None)),
+        )
+        .chain(taken.iter().map(|row| {
+            (
+                exif_label(row.label),
+                row.value.as_str(),
+                row.tooltip.as_deref(),
+            )
+        }))
+        .collect::<Vec<_>>();
+    if !rows.is_empty() {
+        draw_label_value_rows(ui, &rows);
+    }
+}
+
+fn draw_inspector_heading(ui: &mut egui::Ui, path: &Path, folder: Option<&str>, missing: bool) {
     let file_name = image_name(path);
     let missing_text = missing.then(|| missing_image_text(&file_name));
     ui.add(egui::Label::new(egui::RichText::new(file_name).strong()).wrap());
@@ -20055,8 +20298,7 @@ fn draw_inspector_heading(ui: &mut egui::Ui, path: &Path, folder: Option<&Path>,
     ui.add_space(PANEL_ROW_SPACING);
     if let Some(folder) = folder {
         let label = inspector_text(&InspectorText::Folder);
-        let value = folder.to_string_lossy();
-        draw_label_value_rows(ui, &[(label.as_str(), value.as_ref(), None)]);
+        draw_label_value_rows(ui, &[(label.as_str(), folder, None)]);
     }
 }
 
@@ -20594,7 +20836,10 @@ impl eframe::App for Loupe {
             self.apply_search_when_due(&ctx, false);
         }
         self.send_catalog_queries(&ctx);
-        if !self.catalog_query_deferred.is_empty() && !self.catalog_answer_held() {
+        if !self.catalog_query_deferred.is_empty()
+            && self.compare.is_none()
+            && !self.catalog_answer_held()
+        {
             ctx.request_repaint();
         }
         // Apply Template's list is read again at the next opening of the menu (T303).
@@ -28843,6 +29088,607 @@ mod tests {
                                 && !loupe.second_textures.is_empty()
                                 && loupe_has_picture(&shapes)
                         });
+                    }
+
+                    #[test]
+                    fn compare_draws_each_offline_side_and_keeps_its_thumbnail_after_reordering() {
+                        let Some(mut search) = SearchWindow::new("offline-compare-sides") else {
+                            return;
+                        };
+                        let mut first = search.record(0);
+                        let drive = Drive {
+                            volume_key: Some(first.volume_key.clone()),
+                            ..Drive::new(
+                                rawstride::catalog_place(search.paths[0].parent().unwrap())
+                                    .unwrap()
+                                    .letter,
+                                DriveKind::Fixed,
+                                None,
+                            )
+                        };
+                        first.volume_key = "absent".into();
+                        first.file_name = "a-offline.jpg".into();
+                        first.stars = Some(5);
+                        let mut second = first.clone();
+                        second.volume_key = "duplicate".into();
+                        second.file_name = "z-offline.jpg".into();
+                        let jpeg = std::fs::read(&search.paths[0]).unwrap();
+                        search.write_changes(vec![
+                            Change::Upsert(first.clone()),
+                            Change::Upsert(second.clone()),
+                            stored_loupe_thumbnail(&first, &jpeg),
+                            stored_loupe_thumbnail(&second, &jpeg),
+                        ]);
+                        let duplicate = |letter| Drive {
+                            volume_key: Some(second.volume_key.clone()),
+                            ..Drive::new(letter, DriveKind::Fixed, None)
+                        };
+                        search.window.loupe.catalog_opened();
+                        search.open_catalog_with_offline(
+                            CatalogKind::AllPhotos,
+                            &[drive, duplicate('Y'), duplicate('Z')],
+                        );
+                        let first = search.tab().files.first().unwrap().clone();
+                        let second = search.tab().files.last().unwrap().clone();
+                        let connected = search.tab().files[1].clone();
+                        assert!(!search.search().is_offline(&connected));
+                        assert_eq!(first.file_name().unwrap(), "a-offline.jpg");
+                        assert_eq!(second.file_name().unwrap(), "z-offline.jpg");
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.filmstrip = false;
+                        loupe.settings.shell.preview_hidden = true;
+                        loupe.settings.shell.compare_above_below = false;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        loupe.open_compare();
+
+                        let assert_offline = |search: &mut SearchWindow,
+                                              images: &[(
+                            &Path,
+                            bool,
+                            rawstride::OfflineKind,
+                        )]| {
+                            until(|| {
+                                let shapes = search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                images.iter().all(|&(path, held, kind)| {
+                                    let name = path.file_name().unwrap().to_str().unwrap();
+                                    let index = search
+                                        .tab()
+                                        .files
+                                        .iter()
+                                        .position(|file| file == path)
+                                        .unwrap();
+                                    let label = super::super::visible_menu_label(
+                                        &shapes,
+                                        &rawstride::offline_side_text(name),
+                                    );
+                                    let notice = super::super::visible_menu_label(
+                                        &shapes,
+                                        rawstride::offline_image_text(kind),
+                                    );
+                                    let on_side = |center: egui::Pos2| (center.x < 500.0) == held;
+                                    label.is_some_and(on_side)
+                                        && notice.is_some_and(on_side)
+                                        && loupe.stored_textures.get(&index).is_some_and(
+                                            |texture| loupe_mesh(&shapes, texture.id()),
+                                        )
+                                })
+                            });
+                        };
+                        use rawstride::OfflineKind::{NotConnected, NotUnique};
+                        assert_offline(&mut search, &[(&first, true, NotConnected)]);
+                        let loupe = &mut search.window.loupe;
+                        assert_eq!(loupe.compare.as_ref().unwrap().held_shown_path, None);
+                        assert_eq!(
+                            loupe.second_core.frame([400, 300]).status,
+                            crate::Status::Empty
+                        );
+                        assert_eq!(loupe.stored_thumbnails_asked, [0].into());
+
+                        loupe.swap_images();
+                        loupe.settings.shell.show_crop = true;
+                        loupe.settings.shell.focus_point = true;
+                        assert_offline(&mut search, &[(&first, false, NotConnected)]);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let loupe = &mut search.window.loupe;
+                            assert_eq!(
+                                loupe.compare.as_ref().unwrap().held_shown_path.as_ref(),
+                                Some(&connected)
+                            );
+                            loupe.metadata.poll(&mut loupe.metadata_worker);
+                            assert!(loupe.metadata.editor_crop(&first).is_none());
+                            assert!(loupe.metadata.focus_point(&first).is_none());
+                            loupe.metadata.editor_crop(&connected).is_some()
+                                && loupe.metadata.focus_point(&connected).is_some()
+                                && !loupe.second_textures.is_empty()
+                        });
+
+                        let loupe = &mut search.window.loupe;
+                        loupe.hold_current_image();
+                        let held_frame = loupe.second_core.frame([400, 300]);
+                        let open = loupe.compare.as_mut().unwrap();
+                        assert_eq!(open.last_held_path.as_ref(), Some(&connected));
+                        loupe.exposure.picking = true;
+                        open.follow_held_frame(
+                            &held_frame.path,
+                            &mut loupe.exposure,
+                            [&loupe.core, &loupe.second_core],
+                        );
+                        assert!(!loupe.exposure.picking);
+                        loupe.exposure.picking = true;
+                        open.follow_held_frame(
+                            &held_frame.path,
+                            &mut loupe.exposure,
+                            [&loupe.core, &loupe.second_core],
+                        );
+                        assert!(loupe.exposure.picking);
+                        loupe.exposure.picking = false;
+                        loupe.loupe_move(crate::LoupeMove::Last);
+                        assert_offline(
+                            &mut search,
+                            &[(&first, true, NotConnected), (&second, false, NotUnique)],
+                        );
+                        let loupe = &mut search.window.loupe;
+                        assert_eq!(loupe.compare.as_ref().unwrap().last_held_path, None);
+                        assert_eq!(loupe.compare.as_ref().unwrap().held_shown_path, None);
+                        loupe.settings.shell.sort = SortOrder {
+                            key: SortKey::Name,
+                            descending: true,
+                        };
+                        let order = loupe.settings.shell.sort;
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        assert!(matches!(
+                            tab.follow_sort(order, true, &|_| None, &|_| None),
+                            rawstride::SortFollow::Reordered { moved: true }
+                        ));
+                        loupe.active_reordered();
+                        loupe.set_filter(crate::Filter {
+                            stars: rawstride::StarFilter::Stars(5),
+                            ..Default::default()
+                        });
+                        let new_held_index = search.tab().files.len() - 1;
+                        assert_eq!(search.tab().files[new_held_index], first);
+                        assert_offline(
+                            &mut search,
+                            &[(&first, true, NotConnected), (&second, false, NotUnique)],
+                        );
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .stored_textures
+                                .contains_key(&new_held_index)
+                        );
+                    }
+
+                    #[test]
+                    fn offline_paths_keep_their_positions_and_do_not_open_or_read_their_folder() {
+                        let Some(mut search) = SearchWindow::new("offline-folder-commands") else {
+                            return;
+                        };
+                        let (drive, offline) = search.add_offline_image();
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[drive]);
+                        let connected = search.paths[0].clone();
+                        let loupe = &mut search.window.loupe;
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        tab.current = tab.files.iter().position(|path| path == &offline).unwrap();
+                        let current = tab.current;
+                        let count = loupe.tabs.tabs().len();
+                        let active = loupe.tabs.active_index();
+                        let cwd = std::env::current_dir().unwrap();
+                        let resolved =
+                            crate::inspector_subject(loupe.tabs.active(), Some(&cwd)).unwrap();
+                        assert!(offline.is_absolute());
+                        assert_eq!(resolved, offline);
+                        assert_eq!(crate::metadata_key(&offline, Some(&cwd)), offline);
+                        loupe.settings.external_programs.push(ExternalProgram {
+                            name: "Editor".into(),
+                            path: connected.with_file_name("editor.exe"),
+                            profile: dxo_photolab_profile(),
+                        });
+                        loupe.show_export = true;
+                        assert!(loupe.profiles_active());
+                        assert!(loupe.image_edits(&resolved).is_empty());
+                        assert!(loupe.shown_export(&resolved).is_none());
+                        assert!(loupe.editor_files.is_empty());
+                        assert!(loupe.editor_files_read.is_empty());
+                        let paths = vec![resolved.clone(), connected.clone()];
+                        let (shown, exports) = loupe.preview_paths(paths.clone());
+                        assert_eq!(shown, paths);
+                        assert!(exports.is_empty());
+                        assert_eq!(loupe.editor_files.len(), 1);
+                        assert_eq!(loupe.editor_files[0].0, connected.parent().unwrap());
+                        assert_eq!(
+                            loupe.editor_files_read,
+                            [connected.parent().unwrap().to_path_buf()].into()
+                        );
+
+                        let message = loupe.message.clone();
+                        search.command(Command::GoToFolder);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.message, message);
+                        assert_eq!(loupe.tabs.tabs().len(), count);
+                        assert_eq!(loupe.tabs.active_index(), active);
+                        assert_eq!(search.tab().current, current);
+                        assert_eq!(search.tab().files[current], resolved);
+                    }
+
+                    #[test]
+                    fn both_columns_show_catalog_rows_instead_of_waiting_for_offline_files() {
+                        let Some(mut search) = SearchWindow::new("offline-inspector-columns")
+                        else {
+                            return;
+                        };
+                        let mut record = search.record(0);
+                        let archive = "test-archive";
+                        let rootless = "test-rootless";
+                        record.volume_key = archive.into();
+                        record.folder = r"2019\May".into();
+                        record.file_name = "a-folder.jpg".into();
+                        record.stars = Some(5);
+                        record.label = Some("Test label".into());
+                        record.xmp_capture_time = Some("2019:05:01 11:22:33".into());
+                        let mut top = record.clone();
+                        top.folder.clear();
+                        top.file_name = "b-top.jpg".into();
+                        let mut fallback = top.clone();
+                        fallback.volume_key = rootless.into();
+                        fallback.file_name = "c-rootless.jpg".into();
+                        search.write_changes(vec![
+                            Change::AddRoot {
+                                volume_key: archive.into(),
+                                label: Some("Archive".into()),
+                                letter: Some('Y'),
+                                path: String::new(),
+                            },
+                            Change::Upsert(record),
+                            Change::Upsert(top),
+                            Change::Upsert(fallback),
+                        ]);
+                        let duplicate = |letter| Drive {
+                            volume_key: Some(archive.into()),
+                            ..Drive::new(letter, DriveKind::Fixed, None)
+                        };
+                        search.open_catalog_with_offline(
+                            CatalogKind::AllPhotos,
+                            &[duplicate('Y'), duplicate('Z')],
+                        );
+                        let shell = &mut search.window.loupe.settings.shell;
+                        shell.columns_hidden = false;
+                        shell.right_column = ColumnState::Open;
+                        shell.inspector_info = ColumnState::Open;
+                        shell.inspector_edits = ColumnState::Open;
+                        shell.inspector_metadata = ColumnState::Open;
+                        shell.inspector_histogram = ColumnState::Open;
+                        shell.inspector_camera_data = ColumnState::Open;
+                        shell.preview_hidden = false;
+                        shell.preview_column = ColumnState::Open;
+                        shell.preview_info = ColumnState::Open;
+                        shell.preview_zoom = ColumnState::Open;
+                        shell.preview_histogram = ColumnState::Open;
+                        shell.preview_clipping = ColumnState::Open;
+                        shell.preview_camera_data = ColumnState::Open;
+                        search
+                            .window
+                            .loupe
+                            .settings
+                            .external_programs
+                            .push(ExternalProgram {
+                                name: "Editor".into(),
+                                path: search.paths[0].with_file_name("editor.exe"),
+                                profile: dxo_photolab_profile(),
+                            });
+                        for mode in [ViewMode::Grid, ViewMode::Loupe] {
+                            search.window.loupe.switch_mode(mode).unwrap();
+                            for (index, (name, folder, kind)) in [
+                                (
+                                    "a-folder.jpg",
+                                    r"Archive: 2019\May",
+                                    rawstride::OfflineKind::NotUnique,
+                                ),
+                                ("b-top.jpg", "Archive", rawstride::OfflineKind::NotUnique),
+                                (
+                                    "c-rootless.jpg",
+                                    rootless,
+                                    rawstride::OfflineKind::NotConnected,
+                                ),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let loupe = &mut search.window.loupe;
+                                if mode == ViewMode::Loupe {
+                                    loupe.loupe_move(crate::LoupeMove::To(index));
+                                } else {
+                                    loupe.tabs.active_mut().unwrap().current = index;
+                                }
+                                let shapes = search.draw_frame(Vec::new());
+                                let has = |label| {
+                                    super::super::visible_menu_label(&shapes, label).is_some()
+                                };
+                                for text in [
+                                    name,
+                                    "Folder",
+                                    folder,
+                                    "Rating",
+                                    "5",
+                                    "Label",
+                                    "Test label",
+                                    "Taken",
+                                    "2019-05-01 11:22:33",
+                                    rawstride::offline_image_text(kind),
+                                ] {
+                                    assert!(has(text), "{mode:?} did not show {text:?}");
+                                }
+                                for text in [
+                                    "INFO",
+                                    "EDITS",
+                                    "No edits",
+                                    "ALL CAMERA DATA",
+                                    "HISTOGRAM",
+                                    "ZOOM",
+                                    "CLIPPING",
+                                ] {
+                                    assert!(!has(text), "{mode:?} showed {text:?}");
+                                }
+                                assert!(!shapes.iter().any(|shape| {
+                                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("RawStrideOffline"))
+                                }));
+                                let Window { ctx, loupe, .. } = &mut search.window;
+                                loupe.follow_inspector(ctx);
+                                assert!(loupe.editor_files.is_empty());
+                                assert!(loupe.exif_reader.try_recv().is_err());
+                                assert!(loupe.histogram_reader.try_recv().is_err());
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn query_reconnects_both_compare_sides_and_restores_the_preview_column() {
+                        let Some(mut search) = SearchWindow::new("offline-compare-reconnect")
+                        else {
+                            return;
+                        };
+                        let place =
+                            rawstride::catalog_place(search.paths[0].parent().unwrap()).unwrap();
+                        let drive = Drive {
+                            volume_key: Some(place.volume_key),
+                            ..Drive::new(place.letter, DriveKind::Fixed, None)
+                        };
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.preview_hidden = false;
+                        loupe.settings.shell.preview_column = ColumnState::Open;
+                        loupe.settings.shell.preview_info = ColumnState::Open;
+                        loupe.settings.shell.preview_zoom = ColumnState::Open;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        loupe.open_compare();
+                        assert!(search.sees_text("This image's disk is not connected."));
+                        assert!(!search.search().disk_names.is_empty());
+                        let held = search.paths[2].clone();
+                        let current = search.paths[0].clone();
+
+                        search.window.loupe.refresh_catalog_tab();
+                        search.answer_catalog_with_offline(&[drive]);
+                        assert!(search.search().disk_names.is_empty());
+                        assert!(search.search().offline.is_empty());
+                        assert_eq!(search.tab().files[search.tab().current], current);
+                        until(|| {
+                            let shapes = search.draw_frame(Vec::new());
+                            let loupe = &search.window.loupe;
+                            let compare = loupe.compare.as_ref().unwrap();
+                            assert_eq!(compare.compare.held(), held);
+                            assert_eq!(compare.held_shown_path.as_ref(), Some(&held));
+                            let has =
+                                |label| super::super::visible_menu_label(&shapes, label).is_some();
+                            assert!(has(current.file_name().unwrap().to_str().unwrap()));
+                            assert!(has("Folder"));
+                            assert!(has(current.parent().unwrap().to_str().unwrap()));
+                            assert!(has("INFO"));
+                            assert!(has("ZOOM"));
+                            assert!(!has("This image's disk is not connected."));
+                            !loupe.textures.is_empty() && !loupe.second_textures.is_empty()
+                        });
+                    }
+
+                    fn write_compare_disks(
+                        search: &mut SearchWindow,
+                        images: &[PathBuf; 2],
+                    ) -> [Drive; 2] {
+                        let letter = rawstride::catalog_place(images[0].parent().unwrap())
+                            .unwrap()
+                            .letter;
+                        let records = [search.record(0), search.record(1), search.record(2)];
+                        let mut changes = records
+                            .iter()
+                            .map(|record| Change::SetMissing {
+                                volume_key: record.volume_key.clone(),
+                                folder: record.folder.clone(),
+                                file_name: record.file_name.clone(),
+                                missing: true,
+                            })
+                            .collect::<Vec<_>>();
+                        let disks = ["compare-first", "compare-second"];
+                        for ((mut record, image), disk) in
+                            records.into_iter().zip(images).zip(disks)
+                        {
+                            let stamp = stamp_file(image, &record.folder).unwrap();
+                            record.volume_key = disk.into();
+                            record.file_name = stamp.file_name;
+                            record.size = stamp.size;
+                            record.mtime_ns = stamp.mtime_ns;
+                            record.file_type = image
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .map(str::to_uppercase);
+                            changes.push(Change::Upsert(record));
+                        }
+                        search.write_changes(changes);
+                        disks.map(|key| Drive {
+                            volume_key: Some(key.into()),
+                            ..Drive::new(letter, DriveKind::Fixed, None)
+                        })
+                    }
+
+                    fn open_disk_compare(search: &mut SearchWindow, drives: &[Drive]) {
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, drives);
+                        assert_eq!(search.tab().files.len(), 2);
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.filmstrip = false;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        loupe.open_compare();
+                        assert!(loupe.compare.is_some());
+                    }
+
+                    #[test]
+                    fn swapping_which_disk_is_connected_keeps_both_compare_images() {
+                        let Some(mut search) = SearchWindow::new("compare-swapped-disks") else {
+                            return;
+                        };
+                        let images = [search.paths[0].clone(), search.paths[1].clone()];
+                        let drives = write_compare_disks(&mut search, &images);
+                        open_disk_compare(&mut search, &drives[..1]);
+                        let initial_held = images[0].clone();
+                        let initial_current = search.tab().files[search.tab().current].clone();
+                        assert!(search.search().is_offline(&initial_current));
+                        for connected in [1, 0] {
+                            search.window.loupe.refresh_catalog_tab();
+                            search.answer_catalog_with_offline(&drives[connected..=connected]);
+                            search.draw_frame(Vec::new());
+                            let loupe = &search.window.loupe;
+                            let open = loupe.compare.as_ref().unwrap();
+                            let current = &search.tab().files[search.tab().current];
+                            if connected == 1 {
+                                assert_eq!(current, &images[1]);
+                                assert!(search.search().is_offline(open.compare.held()));
+                                assert_eq!(open.held_shown_path, None);
+                                assert_eq!(
+                                    loupe.second_core.frame([400, 300]).status,
+                                    crate::Status::Empty
+                                );
+                            } else {
+                                assert_eq!(current, &initial_current);
+                                assert_eq!(open.compare.held(), initial_held);
+                                assert_eq!(open.held_shown_path.as_ref(), Some(&initial_held));
+                            }
+                            assert_eq!(open.compare.held().file_name(), images[0].file_name());
+                            assert_eq!(current.file_name(), images[1].file_name());
+                        }
+                    }
+
+                    #[test]
+                    fn compare_defers_answers_without_a_reconnection_until_closed() {
+                        for held_offline in [false, true] {
+                            let name = if held_offline {
+                                "compare-defer-offline"
+                            } else {
+                                "compare-defer-connected"
+                            };
+                            let Some(mut search) = SearchWindow::new(name) else {
+                                return;
+                            };
+                            let images = [search.paths[0].clone(), search.paths[1].clone()];
+                            let drives = write_compare_disks(&mut search, &images);
+                            let connected = if held_offline {
+                                &drives[1..]
+                            } else {
+                                &drives[..]
+                            };
+                            open_disk_compare(&mut search, connected);
+                            let applied = search.search().answered;
+                            let tab_id = search.search().id;
+                            search.window.loupe.refresh_catalog_tab();
+                            let request = search.search().request;
+                            assert_ne!(applied, request);
+                            search.answer_catalog_with_offline(connected);
+                            for _ in 0..2 {
+                                search.window.loupe.poll_catalog_queries();
+                                assert_eq!(search.search().answered, applied);
+                                assert!(
+                                    search
+                                        .window
+                                        .loupe
+                                        .catalog_query_deferred
+                                        .contains_key(&tab_id)
+                                );
+                            }
+                            search.window.loupe.close_compare();
+                            search.window.loupe.poll_catalog_queries();
+                            assert_eq!(search.search().answered, request);
+                            assert!(
+                                !search
+                                    .window
+                                    .loupe
+                                    .catalog_query_deferred
+                                    .contains_key(&tab_id)
+                            );
+                        }
+                    }
+
+                    #[test]
+                    #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+                    fn offline_held_image_resets_raw_exposure_once_when_held_again_or_reconnected()
+                    {
+                        let mut search = SearchWindow::new("compare-offline-raw-exposure")
+                            .expect("the temporary folder needs a catalog volume key");
+                        let fixture = PathBuf::from(
+                            std::env::var_os("PW_TESTDATA").expect("set PW_TESTDATA"),
+                        )
+                        .join("P7310404.ORF");
+                        let images = [
+                            search.paths[0].with_extension("ORF"),
+                            search.paths[1].with_extension("ORF"),
+                        ];
+                        for image in &images {
+                            std::fs::copy(&fixture, image).unwrap();
+                        }
+                        let drives = write_compare_disks(&mut search, &images);
+                        open_disk_compare(&mut search, &drives[1..]);
+                        for reconnect in [false, true] {
+                            search.window.loupe.core.set_mode(crate::Source::Raw);
+                            until(|| {
+                                search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                loupe.last_frame_status == crate::Status::Ready
+                                    && loupe.last_preview_source == Some(crate::Source::Raw)
+                            });
+                            search.window.loupe.step_exposure(1);
+                            for _ in 0..2 {
+                                search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                assert_eq!(loupe.core.frame([500, 300]).exposure.steps, 1);
+                                assert_eq!(
+                                    loupe.second_core.frame([500, 300]).status,
+                                    crate::Status::Empty
+                                );
+                            }
+                            let held = if reconnect {
+                                search.window.loupe.refresh_catalog_tab();
+                                search.answer_catalog_with_offline(&drives);
+                                &images[0]
+                            } else {
+                                search.press(egui::Key::K, egui::Modifiers::NONE);
+                                &images[1]
+                            };
+                            until(|| {
+                                search.draw_frame(Vec::new());
+                                let loupe = &search.window.loupe;
+                                !loupe.second_textures.is_empty()
+                            });
+                            let loupe = &search.window.loupe;
+                            let frame = loupe.second_core.frame([500, 300]);
+                            assert_eq!(frame.path.as_ref(), Some(held));
+                            assert_eq!(frame.source, crate::Source::Raw);
+                            assert_eq!(frame.exposure.steps, 0);
+                            assert_eq!(loupe.core.frame([500, 300]).exposure.steps, 0);
+                            if !reconnect {
+                                let loupe = &mut search.window.loupe;
+                                loupe.close_compare();
+                                loupe.loupe_move(crate::LoupeMove::First);
+                                loupe.open_compare();
+                            }
+                        }
                     }
 
                     #[test]

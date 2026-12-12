@@ -174,6 +174,10 @@ pub fn position_text(pos: usize, shown: usize, total: usize) -> String {
     }
 }
 
+pub fn offline_side_text(name: &str) -> String {
+    format!("{name} · Offline")
+}
+
 pub fn offline_loupe_status_text(
     name: &str,
     position: usize,

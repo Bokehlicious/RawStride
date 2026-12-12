@@ -678,6 +678,13 @@ developers" at the end of this file. Sorted by what the user does.
   tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
   *Details:* no drive change runs a tab's query again (K-Q111). Seen by the user first when T529
   lists offline images. (T525.) A task only if seen in use.
+- **A catalog tab while comparing.** *You notice:* with the compare view open, a refreshed list
+  (a rating that no longer fits the filter, a disk taken out) shows only when the compare is
+  closed; a disk connected again shows at once if one of the two images is on it. *Details:*
+  `catalog_answer_action`. (T528.) A task only if seen in use.
+- **A disk given a new name.** *You notice:* the Folder row of an offline image shows the disk's
+  old name until the tab's query runs again. *Details:* the name travels with the query
+  (`CatalogFiles.disk_names`). (T528.) A task only if seen in use.
 - **A folder that was briefly unreadable.** *You notice:* for up to 60 s, changes in that folder
   are not followed by the catalog. *Details:* the failed lookup of its catalog place is kept in the
   cache of places; no folder check starts meanwhile. (T469's review, 2026-12-07.) A task only if

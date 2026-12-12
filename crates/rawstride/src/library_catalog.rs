@@ -238,7 +238,7 @@ pub fn catalog_rows(
     rows
 }
 
-fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> (String, bool) {
+pub(crate) fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> (String, bool) {
     let letter = match state {
         RootState::Connected(letter) | RootState::NotFound(letter) => Some(*letter),
         RootState::NotConnected | RootState::Conflict(_) => None,

@@ -14,7 +14,8 @@ use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files};
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
-use crate::library_catalog::{CatalogRow, catalog_rows};
+use crate::library_catalog::{CatalogRow, catalog_rows, disk_name};
+use crate::library_text::catalog_library_disk_name;
 use crate::meta_filter::{Field, Filter as MetaFilter};
 
 /// Maximum number of hits listed in a catalog tab (ADR 0030 K-Q59).
@@ -91,6 +92,28 @@ pub fn run_query_with(
     let total = hits.total;
     let mut files = catalog_files(hits.hits, &letters);
     files.not_unique = not_unique;
+    if !files.offline.is_empty() {
+        let roots = reader.roots()?;
+        let mut roots_by_key = HashMap::new();
+        for root in &roots {
+            roots_by_key.entry(root.volume_key.as_str()).or_insert(root);
+        }
+        for key in files
+            .offline
+            .iter()
+            .filter_map(|path| files.known.get(path).map(|file| &file.volume_key))
+        {
+            files.disk_names.entry(key.clone()).or_insert_with(|| {
+                roots_by_key.get(key.as_str()).map_or_else(
+                    || catalog_library_disk_name(None, None, key),
+                    |root| {
+                        let state = root_state(key, &root.path, drives, |_| true);
+                        disk_name(root, &state, drives).0
+                    },
+                )
+            });
+        }
+    }
     files.folder_disconnected =
         matches!(scope, Scope::Folder { volume_key, .. } if !letters.contains_key(volume_key));
     files.listed = files.paths.len() as u64;
@@ -502,6 +525,44 @@ mod tests {
         assert_eq!(
             (files.listed, files.found, not_connected, missing),
             (3, 3, 0, 1)
+        );
+    }
+
+    #[test]
+    fn query_names_only_disks_with_offline_hits() {
+        let dir = TestDir::new();
+        let root = |key: &str, label: Option<&str>, letter| Change::AddRoot {
+            volume_key: key.into(),
+            label: label.map(str::to_owned),
+            letter: Some(letter),
+            path: "photos".into(),
+        };
+        let path = dir.catalog(vec![
+            root("connected", Some("Online"), 'E'),
+            root("empty", Some("Empty"), 'F'),
+            root("duplicate", Some("Archive"), 'G'),
+            root("letter-only", None, 'H'),
+            image("connected", "online.jpg"),
+            image("duplicate", "conflict.jpg"),
+            image("letter-only", "offline.jpg"),
+            image("rootless", "rootless.jpg"),
+        ]);
+        let reader = Reader::open(&path).unwrap();
+        let request = request(path, 1, 1);
+        let drives = [
+            drive('E', "connected"),
+            drive('G', "duplicate"),
+            drive('I', "duplicate"),
+        ];
+        let (files, _, _) = run_query_with(&reader, &request, &drives, true).unwrap();
+        assert_eq!(
+            files.disk_names,
+            [
+                ("duplicate".into(), "Archive".into()),
+                ("letter-only".into(), "H:".into()),
+                ("rootless".into(), "rootless".into()),
+            ]
+            .into()
         );
     }
 

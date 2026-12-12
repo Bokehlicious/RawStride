@@ -482,6 +482,13 @@ pub fn offline_cell_text() -> &'static str {
     "Offline"
 }
 
+pub fn offline_folder_text(disk: &str, folder: &str) -> String {
+    if folder.is_empty() {
+        return disk.to_owned();
+    }
+    format!("{disk}: {folder}")
+}
+
 pub fn offline_image_text(kind: OfflineKind) -> &'static str {
     match kind {
         OfflineKind::NotConnected => "This image's disk is not connected.",
@@ -599,6 +606,15 @@ mod tests {
     fn catalog_month_names_cover_the_first_and_last_month() {
         assert_eq!(month_name_text(1), "January");
         assert_eq!(month_name_text(12), "December");
+    }
+
+    #[test]
+    fn offline_folder_names_the_disk_and_omits_the_separator_at_its_top() {
+        assert_eq!(
+            offline_folder_text("Archive", r"2019\May"),
+            r"Archive: 2019\May"
+        );
+        assert_eq!(offline_folder_text("Archive", ""), "Archive");
     }
 
     #[test]
