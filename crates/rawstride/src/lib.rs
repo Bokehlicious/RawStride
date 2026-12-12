@@ -17,6 +17,7 @@ mod catalog_shell;
 mod catalog_tab;
 mod catalog_text;
 mod catalog_thumbs;
+mod catalog_volume_move;
 mod catalog_volumes;
 pub mod clipping;
 mod compare;
@@ -131,9 +132,14 @@ pub use catalog_text::{
     missing_image_text, missing_refused_text, missing_skipped_text, month_name_text,
     offline_cell_text, offline_folder_text, offline_image_text, offline_no_thumbnail_text,
     offline_skipped_text, remove_missing_question_text, removed_from_catalog_text,
-    volume_not_connected_text,
+    volume_checking_text, volume_done_text, volume_move_refusal_text, volume_none_found_text,
+    volume_not_connected_text, volume_question_text,
 };
 pub use catalog_thumbs::{CatalogThumbnailRequest, CatalogThumbnails};
+pub use catalog_volume_move::{
+    VolumeCheck, VolumeFound, VolumeMoveRefusal, new_volume_name, new_volume_text, old_volume_name,
+    volume_move_target,
+};
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,
     moved_path, nesting, relative_path, root_state, volume_key,

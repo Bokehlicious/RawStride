@@ -1,4 +1,4 @@
-# T537. This Volume Moved to…: the target, the check of the images, the open tabs and the texts — Open
+# T537. This Volume Moved to…: the target, the check of the images, the open tabs and the texts — Done
 
 - **Why:** ADR 0030 K-Q92, K-Q113 and K-Q118–K-Q120 (owner, 2026-12-09 to 2026-12-12). T538 adds
   the command This Volume Moved to…; this task makes the parts it needs outside `main.rs`, each
@@ -118,3 +118,5 @@
 | 2026-12-12 | Blocked | Cold read (fresh agent): doable as written, the named files are enough. Changed: the texts say "the old disk" and "the new disk", since both can be named "E:"; a function of its own for the new disk's name in the texts, with tests of the names; the order of the two refusals; equal keys; what keeps its old value until the tab's answer; the derives; where the tests and their helpers are; a tab test that fails without `moved` |
 | 2026-12-12 | Blocked | Chain review (noted in T536): the question says what happens to a whole catalog folder that is not on the new disk |
 | 2026-12-12 | Open | T536 is done. Set Open |
+| 2026-12-12 | Ready for review | Added disk-key validation, the background image check, open row and tab updates, and names and messages. All seven checks are OK on Windows, with 4197 passed, 0 failed and 140 ignored. <br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD e9412bc243bb69a42059421fabf2b0a73f78cddb`<br>`Tested state: files 9ecc03518f8fa550eebfc53e325994c81b6f6ee50764c6c5c9a1e556063a654b`<br>`Tested state at end:`<br>`Tested state: HEAD e9412bc243bb69a42059421fabf2b0a73f78cddb`<br>`Tested state: files 9ecc03518f8fa550eebfc53e325994c81b6f6ee50764c6c5c9a1e556063a654b`<br>`Tested state: unchanged during the run` |
+| 2026-12-12 | Done | Review (reviewer): points 1–7 and the named tests are there; `LocateCheck`'s behaviour and tests are unchanged. Point 4: the old key leaves `not_unique` also when `disk_names` does not hold it (a test shows it); accepted, since no image has the old key after the move and the tab's next answer replaces the set. Reviewer's `.\tools\check.ps1`: all seven steps OK, 4197 passed, 0 failed, 140 ignored, no clippy warnings, `Tested state: unchanged during the run` (HEAD e9412bc, files 9ecc0351…, the same as the agent's run). No leftovers. No `CHANGELOG.md` line: nothing in the program uses it until T538 |

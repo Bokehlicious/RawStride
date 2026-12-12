@@ -108,6 +108,37 @@ impl CatalogSearch {
         }
     }
 
+    pub fn catalog_volume_moved(&mut self, from: &str, to: &str, name: &str) {
+        if from == to {
+            return;
+        }
+        if let CatalogKind::Folder {
+            volume_key,
+            folder,
+            name: folder_name,
+        } = &mut self.kind
+            && volume_key == from
+        {
+            to.clone_into(volume_key);
+            if folder.is_empty() {
+                name.clone_into(folder_name);
+            }
+            self.moved = true;
+        }
+        for file in self
+            .known
+            .values_mut()
+            .filter(|file| file.volume_key == from)
+        {
+            to.clone_into(&mut file.volume_key);
+            self.moved = true;
+        }
+        if self.disk_names.remove(from).is_some() {
+            self.disk_names.insert(to.to_owned(), name.to_owned());
+        }
+        self.not_unique.remove(from);
+    }
+
     pub fn is_offline(&self, path: &Path) -> bool {
         self.offline.contains(path)
     }
@@ -260,6 +291,167 @@ pub fn sort_by(key: SortKey) -> SortBy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_volume_changes_matching_folder_scopes_and_only_renames_the_whole_disk() {
+        let kind = |disk: &str, folder: &str, name: &str| CatalogKind::Folder {
+            volume_key: disk.into(),
+            folder: folder.into(),
+            name: name.into(),
+        };
+        for (before, after) in [
+            (kind("old", "", "Old Disk"), kind("new", "", "New Disk")),
+            (
+                kind("old", r"Photos\Day", "Day"),
+                kind("new", r"Photos\Day", "Day"),
+            ),
+            (kind("other", "", "Other"), kind("other", "", "Other")),
+            (CatalogKind::AllPhotos, CatalogKind::AllPhotos),
+        ] {
+            let mut search = CatalogSearch {
+                kind: before.clone(),
+                ..CatalogSearch::default()
+            };
+            search.catalog_volume_moved("old", "old", "Ignored");
+            assert_eq!(search.kind, before);
+            assert!(!search.moved);
+            search.catalog_volume_moved("old", "new", "New Disk");
+            assert_eq!(search.kind, after);
+            assert_eq!(search.moved, before != after);
+            assert!(search.disk_names.is_empty());
+        }
+    }
+
+    #[test]
+    fn moving_a_volume_changes_known_keys_and_disk_names_in_all_photos() {
+        let offline = offline_image_path("old", "Photos", "a.jpg");
+        let other = offline_image_path("other", "Photos", "a.jpg");
+        let known = |key: &str| CatalogFileMetadata {
+            volume_key: key.into(),
+            folder: "Photos".into(),
+            file_name: "a.jpg".into(),
+            ..CatalogFileMetadata::default()
+        };
+        let mut search = CatalogSearch {
+            kind: CatalogKind::AllPhotos,
+            folder_disconnected: true,
+            offline: HashSet::from([offline.clone(), other.clone()]),
+            not_unique: HashSet::from(["old".into(), "other".into()]),
+            disk_names: HashMap::from([
+                ("old".into(), "Old Disk".into()),
+                ("other".into(), "Other Disk".into()),
+            ]),
+            known: HashMap::from([
+                (offline.clone(), known("old")),
+                (other.clone(), known("other")),
+            ]),
+            ..CatalogSearch::default()
+        };
+
+        let before = search.clone();
+        search.catalog_volume_moved("old", "old", "Ignored");
+        assert_eq!(search, before);
+
+        search.catalog_volume_moved("old", "new", "New Disk");
+        assert_eq!(
+            search,
+            CatalogSearch {
+                known: HashMap::from([(offline, known("new")), (other, known("other"))]),
+                disk_names: HashMap::from([
+                    ("new".into(), "New Disk".into()),
+                    ("other".into(), "Other Disk".into()),
+                ]),
+                not_unique: HashSet::from(["other".into()]),
+                moved: true,
+                ..before
+            }
+        );
+    }
+
+    #[test]
+    fn moving_a_volume_retires_its_conflict_key_even_without_a_disk_name() {
+        let mut search = CatalogSearch {
+            not_unique: HashSet::from(["old".into(), "other".into()]),
+            disk_names: HashMap::from([("new".into(), "Existing Name".into())]),
+            ..CatalogSearch::default()
+        };
+        search.catalog_volume_moved("old", "new", "New Disk");
+        assert_eq!(search.not_unique, HashSet::from(["other".into()]));
+        assert_eq!(
+            search.disk_names,
+            HashMap::from([("new".into(), "Existing Name".into())])
+        );
+        assert!(!search.moved);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_tab_keeps_its_current_image_when_the_moved_volume_gets_new_paths() {
+        use crate::meta_filter::Filter as MetaFilter;
+        use crate::{Filter, SortOrder, Tabs};
+
+        let order = SortOrder {
+            key: SortKey::Name,
+            descending: false,
+        };
+        let files = |key: &str, letter: char, connected| {
+            catalog_files(
+                ["a.jpg", "b.jpg"]
+                    .into_iter()
+                    .map(|file_name| Hit {
+                        volume_key: key.into(),
+                        connected,
+                        folder: "Photos".into(),
+                        file_name: file_name.into(),
+                        stars: None,
+                        label: None,
+                        orientation: None,
+                        xmp_capture_time: None,
+                        values: ImageValues::new(file_name),
+                    })
+                    .collect(),
+                &HashMap::from([(key.into(), letter)]),
+            )
+        };
+        for connected in [false, true] {
+            let mut tabs = Tabs::default();
+            let mut initial = files("old", 'E', connected);
+            initial.folder_disconnected = !connected;
+            tabs.open_catalog(
+                CatalogKind::Folder {
+                    volume_key: "old".into(),
+                    folder: "Photos".into(),
+                    name: "Photos".into(),
+                },
+                Filter::default(),
+                MetaFilter::default(),
+                order,
+                initial,
+                (0, 0),
+            );
+            let tab = tabs.active_mut().unwrap();
+            tab.current = 1;
+            let old_path = tab.files[tab.current].clone();
+            assert_eq!(
+                tab.catalog.as_ref().unwrap().is_offline(&old_path),
+                !connected
+            );
+            tab.catalog
+                .as_mut()
+                .unwrap()
+                .catalog_volume_moved("old", "new", "New Disk");
+
+            tabs.set_catalog_files(0, order, files("new", 'F', true), (0, 0));
+
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.current, 1);
+            assert_eq!(tab.files[tab.current], Path::new(r"F:\Photos\b.jpg"));
+            let search = tab.catalog.as_ref().unwrap();
+            assert!(!search.moved);
+            assert!(!search.folder_disconnected);
+            assert!(search.offline.is_empty());
+        }
+    }
 
     #[test]
     fn moving_a_catalog_folder_updates_only_matching_tab_scopes_and_names() {

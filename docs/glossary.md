@@ -334,6 +334,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Narrow the list, No values match. | the hint of the box above a value list of more than 30 entries, in both kinds of tab, and the text under the picked entries when the box's text matches no other value (ADR 0030 §3.6, T478). |
 | – | Update Catalog | the command that checks the catalog folders for new, changed and missing images (ADR 0030 §5.3, T464). |
 | – | Locate Folder… | the command on a catalog folder shown as not found, used to say where on the same disk the folder is now. It opens the folder dialog Locate a Catalog Folder (ADR 0030 K-Q91, T532). |
+| – | This Volume Moved to… | the command on a catalog disk that is not connected, used to say which connected disk has its files now. It opens the folder dialog Choose the New Disk and then asks for confirmation with the button Use This Disk (ADR 0030 K-Q92, T537). |
 | – | Read Every Image Again… | the command that asks to read all images in the catalog folders again (ADR 0030 §5.3, T464). |
 | – | Read Again | the button that confirms reading every image in the catalog folders again (ADR 0030 §5.3, T464). |
 | – | Pause, Resume (Catalog task) | the buttons in the Tasks list that pause or resume the catalog update (ADR 0030 §5.3, T464). |

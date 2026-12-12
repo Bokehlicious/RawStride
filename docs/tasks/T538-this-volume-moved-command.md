@@ -1,4 +1,4 @@
-# T538. This Volume Moved to… in the library's Catalog section — Blocked
+# T538. This Volume Moved to… in the library's Catalog section — Open
 
 - **Why:** ADR 0030 K-Q92, K-Q113, K-Q114 and K-Q118–K-Q120 (owner, 2026-12-09 to 2026-12-12). A
   disk that was formatted and restored, or replaced by a new one with the same files, has a new
@@ -176,3 +176,4 @@
 | 2026-12-12 | Blocked | Added (K-Q92, K-Q113, K-Q114, K-Q118–K-Q120). Taken up here (`plans/adr-0018-0025-steps.md`, "Taken up when a step is written", K6d chains 2 and 3): (b) every open catalog tab is queried again after the move, point 7; (c) refused while an index or a change check runs, points 2 and 5; (d) that query also turns the images of a disk connected while the tab was open into ordinary ones. Waits for T537, its cold read and the chain review |
 | 2026-12-12 | Blocked | Cold read (fresh agent): doable with the named files; no order of events found that loses rows or leaves the command stuck. Changed: the old disk's name is kept for the question and the done text; the folder in the conflict text; point 8 says what may be marked after Done, with a test that can fail; the setup of the tests for two disks not connected, a running index and images read again; tests for Settings during the check and for the new disk gone; the tests' `draw_frame`. Checked and kept: the order of the steps on Done, the menu's only place, the question over other dialogs |
 | 2026-12-12 | Blocked | Chain review (noted in T536): the accepted limits completed (Refresh after a disk is disconnected, a wrong internal disk, the sample of 200, the compare view) |
+| 2026-12-12 | Open | T537 is done. Set Open |

@@ -38,6 +38,7 @@ pub struct CatalogRow {
     pub action: Option<CatalogRowAction>,
     pub drive: Option<DriveKind>,
     pub not_found_root: bool,
+    pub not_connected_disk: bool,
     children: Vec<CatalogRow>,
 }
 
@@ -49,6 +50,7 @@ impl CatalogRow {
             action: kind.map(CatalogRowAction::Catalog),
             drive: None,
             not_found_root: false,
+            not_connected_disk: false,
             children: Vec::new(),
         }
     }
@@ -110,6 +112,24 @@ impl LibraryCatalog {
                     && let Some(moved) = moved_path(path, from, to)
                 {
                     *path = moved;
+                }
+                id
+            })
+            .collect();
+    }
+
+    pub fn catalog_volume_moved(&mut self, from: &str, to: &str) {
+        self.open = self
+            .open
+            .drain()
+            .map(|mut id| {
+                match &mut id {
+                    CatalogRowId::Disk(volume_key) | CatalogRowId::Folder { volume_key, .. }
+                        if volume_key == from =>
+                    {
+                        to.clone_into(volume_key);
+                    }
+                    _ => {}
                 }
                 id
             })
@@ -208,6 +228,7 @@ pub fn catalog_rows(
                 catalog_row_text(Text::Disk(&name, &disk_state, has_label)),
                 None,
             );
+            row.not_connected_disk = matches!(disk_state, RootState::NotConnected);
             let letter = if let RootState::Connected(letter) = disk_state {
                 row.drive = drives
                     .iter()
@@ -324,6 +345,7 @@ fn folder_row(
         action: Some(action),
         drive: None,
         not_found_root,
+        not_connected_disk: false,
         children: Vec::new(),
     }
 }
@@ -347,6 +369,64 @@ mod tests {
             volume_key: Some(volume_key.into()),
             ..Drive::new(letter, DriveKind::Fixed, None)
         }
+    }
+
+    #[test]
+    fn only_a_disconnected_disks_own_row_is_marked_not_connected() {
+        for (drives, not_connected) in [
+            (vec![], true),
+            (vec![drive("disk", 'E')], false),
+            (vec![drive("disk", 'E'), drive("disk", 'F')], false),
+        ] {
+            let rows = catalog_rows(
+                LibrarySummary {
+                    folders: Vec::new(),
+                    months: Vec::new(),
+                    undated: false,
+                    missing: 0,
+                    unreadable: 0,
+                },
+                vec![root("disk", None, 'E', "Photos")],
+                &drives,
+                |_| true,
+            );
+            let disk = &rows[4];
+            assert_eq!(disk.id, CatalogRowId::Disk("disk".into()));
+            assert_eq!(disk.not_connected_disk, not_connected);
+            assert!(!disk.children[0].not_connected_disk);
+            assert!(rows[..4].iter().all(|row| !row.not_connected_disk));
+        }
+    }
+
+    #[test]
+    fn moving_a_disk_keeps_its_rows_open_under_the_new_key() {
+        let rows = |key: &str| {
+            [
+                CatalogRowId::Disk(key.into()),
+                CatalogRowId::Folder {
+                    volume_key: key.into(),
+                    path: "Photos".into(),
+                },
+                CatalogRowId::Folder {
+                    volume_key: key.into(),
+                    path: r"Photos\Day".into(),
+                },
+            ]
+        };
+        let mut library = LibraryCatalog::default();
+        for row in rows("old").into_iter().chain(rows("other")) {
+            library.toggle(row);
+        }
+
+        library.catalog_volume_moved("old", "new");
+
+        assert!(rows("old").iter().all(|row| !library.is_open(row)));
+        assert!(
+            rows("new")
+                .iter()
+                .chain(&rows("other"))
+                .all(|row| library.is_open(row))
+        );
     }
 
     fn folder_id(volume_key: &str, path: &str) -> CatalogRowId {

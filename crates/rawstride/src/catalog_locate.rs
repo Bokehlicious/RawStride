@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use rawstride_catalog::{CatalogError, Reader, RootRow};
+use rawstride_catalog::{CatalogError, Reader, RootRow, StoredStamp};
 
 use crate::catalog_index::local_stamp;
 use crate::catalog_volumes::{CatalogPlace, Nesting, folder_on_letter, moved_path, nesting};
@@ -106,6 +106,18 @@ fn sample_indexes(len: usize) -> impl Iterator<Item = usize> {
     (0..count).map(move |i| (i as u128 * len as u128 / count as u128) as usize)
 }
 
+pub(crate) fn sample_stamps(stamps: &mut Vec<StoredStamp>) -> impl Iterator<Item = &StoredStamp> {
+    if stamps.iter().any(|stamp| !stamp.missing) {
+        stamps.retain(|stamp| !stamp.missing);
+    }
+    sample_indexes(stamps.len()).filter_map(|index| stamps.get(index))
+}
+
+pub(crate) fn matches_local_size(stamp: &StoredStamp, letter: char, folder: &str) -> bool {
+    let path = folder_on_letter(letter, folder).join(&stamp.file_name);
+    local_stamp(&path, folder).is_some_and(|local| local.size == stamp.size)
+}
+
 fn check_images(
     catalog: PathBuf,
     volume_key: &str,
@@ -117,18 +129,10 @@ fn check_images(
     if stamps.is_empty() {
         return Ok(true);
     }
-    if stamps.iter().any(|stamp| !stamp.missing) {
-        stamps.retain(|stamp| !stamp.missing);
-    }
-    Ok(sample_indexes(stamps.len())
-        .filter_map(|index| stamps.get(index))
-        .any(|stamp| {
-            let Some(folder) = moved_path(&stamp.folder, from, &place.path) else {
-                return false;
-            };
-            let path = folder_on_letter(place.letter, &folder).join(&stamp.file_name);
-            local_stamp(&path, &folder).is_some_and(|local| local.size == stamp.size)
-        }))
+    Ok(sample_stamps(&mut stamps).any(|stamp| {
+        moved_path(&stamp.folder, from, &place.path)
+            .is_some_and(|folder| matches_local_size(stamp, place.letter, &folder))
+    }))
 }
 
 #[cfg(test)]

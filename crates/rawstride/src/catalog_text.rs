@@ -9,6 +9,7 @@ use crate::catalog_locate::LocateRefusal;
 
 use crate::catalog_shell::CatalogState;
 use crate::catalog_tab::{CatalogKind, OfflineKind};
+use crate::catalog_volume_move::{VolumeFound, VolumeMoveRefusal};
 use crate::catalog_volumes::{PlaceRefusal, RootState, folder_on_letter};
 
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +22,9 @@ pub enum CatalogText {
     AddFolderTitle,
     LocateFolder,
     LocateFolderTitle,
+    MoveVolume,
+    MoveVolumeTitle,
+    MoveVolumeConfirm,
     Replace,
     StartNew,
     StartNewQuestion,
@@ -42,6 +46,9 @@ pub fn catalog_text(text: CatalogText) -> &'static str {
         CatalogText::AddFolderTitle => "Add a Catalog Folder",
         CatalogText::LocateFolder => "Locate Folder…",
         CatalogText::LocateFolderTitle => "Locate a Catalog Folder",
+        CatalogText::MoveVolume => "This Volume Moved to…",
+        CatalogText::MoveVolumeTitle => "Choose the New Disk",
+        CatalogText::MoveVolumeConfirm => "Use This Disk",
         CatalogText::Replace => "Replace",
         CatalogText::StartNew => "Start a New Catalog…",
         CatalogText::StartNewQuestion => {
@@ -97,6 +104,48 @@ pub fn locate_done_text(from: &Path, to: &Path) -> String {
     let from = from.display();
     let to = to.display();
     format!("The catalog folder {from} is now {to}. Its images are being checked.")
+}
+
+pub fn volume_move_refusal_text(new: &str, refusal: VolumeMoveRefusal) -> String {
+    match refusal {
+        VolumeMoveRefusal::SameDisk => {
+            format!("{new} is the same disk as before. Nothing was changed.")
+        }
+        VolumeMoveRefusal::Held => {
+            format!(
+                "{new} already has catalog folders. Remove them in Settings, on the page Catalog, and try again."
+            )
+        }
+    }
+}
+
+pub fn volume_checking_text(new: &str) -> String {
+    format!("Looking for the catalog's images on {new}…")
+}
+
+pub fn volume_none_found_text(old: &str, new: &str) -> String {
+    format!(
+        "None of the catalog's images from the old disk {old} were found on the new disk {new}. Nothing was changed."
+    )
+}
+
+pub fn volume_question_text(old: &str, new: &str, found: VolumeFound) -> String {
+    let VolumeFound { looked_for, found } = found;
+    if looked_for == 0 {
+        format!(
+            "The catalog has no images from the old disk {old}. Use the new disk {new} for its catalog folders? No files are moved or changed."
+        )
+    } else {
+        format!(
+            "RawStride looked for {looked_for} of the catalog's images from the old disk {old} on the new disk {new} and found {found}. Use the new disk for all the catalog folders of the old one? Images that are not in their folders there are marked Missing; a catalog folder that is not there is shown as not found. No files are moved or changed."
+        )
+    }
+}
+
+pub fn volume_done_text(old: &str, new: &str) -> String {
+    format!(
+        "The catalog now uses the new disk {new} in place of the old disk {old}. Its images are being checked."
+    )
 }
 
 pub fn catalog_progress_text(progress: &IndexProgress) -> String {
@@ -618,6 +667,75 @@ pub fn catalog_search_failed_text(error: &CatalogError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_move_messages() {
+        assert_eq!(
+            catalog_text(CatalogText::MoveVolume),
+            "This Volume Moved to…"
+        );
+        assert_eq!(
+            catalog_text(CatalogText::MoveVolumeTitle),
+            "Choose the New Disk"
+        );
+        assert_eq!(
+            catalog_text(CatalogText::MoveVolumeConfirm),
+            "Use This Disk"
+        );
+        assert_eq!(
+            volume_move_refusal_text("Photos (F:)", VolumeMoveRefusal::SameDisk),
+            "Photos (F:) is the same disk as before. Nothing was changed."
+        );
+        assert_eq!(
+            volume_move_refusal_text("Photos (F:)", VolumeMoveRefusal::Held),
+            "Photos (F:) already has catalog folders. Remove them in Settings, on the page Catalog, and try again."
+        );
+        assert_eq!(
+            volume_checking_text("Photos (F:)"),
+            "Looking for the catalog's images on Photos (F:)…"
+        );
+        assert_eq!(
+            volume_none_found_text("E:", "E:"),
+            "None of the catalog's images from the old disk E: were found on the new disk E:. Nothing was changed."
+        );
+        assert_eq!(
+            volume_question_text(
+                "Archive",
+                "Photos (F:)",
+                VolumeFound {
+                    looked_for: 6,
+                    found: 4
+                }
+            ),
+            "RawStride looked for 6 of the catalog's images from the old disk Archive on the new disk Photos (F:) and found 4. Use the new disk for all the catalog folders of the old one? Images that are not in their folders there are marked Missing; a catalog folder that is not there is shown as not found. No files are moved or changed."
+        );
+        assert_eq!(
+            volume_question_text(
+                "E:",
+                "E:",
+                VolumeFound {
+                    looked_for: 1,
+                    found: 1
+                }
+            ),
+            "RawStride looked for 1 of the catalog's images from the old disk E: on the new disk E: and found 1. Use the new disk for all the catalog folders of the old one? Images that are not in their folders there are marked Missing; a catalog folder that is not there is shown as not found. No files are moved or changed."
+        );
+        assert_eq!(
+            volume_question_text(
+                "E:",
+                "E:",
+                VolumeFound {
+                    looked_for: 0,
+                    found: 0
+                }
+            ),
+            "The catalog has no images from the old disk E:. Use the new disk E: for its catalog folders? No files are moved or changed."
+        );
+        assert_eq!(
+            volume_done_text("E:", "E:"),
+            "The catalog now uses the new disk E: in place of the old disk E:. Its images are being checked."
+        );
+    }
 
     #[test]
     fn locate_folder_messages() {
