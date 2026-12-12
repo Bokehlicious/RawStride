@@ -23,7 +23,9 @@
      and the name with `disk_name` (it returns `(String, bool)`: the name is the first part), and returns them in `CatalogFiles.disk_names:
      HashMap<String, String>` (T527 sent `not_unique` the same way); `Tab::load_catalog_files`
      copies and clears it into `CatalogSearch.disk_names`. A key with no root row gets
-     `catalog_library_disk_name`'s fallback (the key and the last known letter). The name is as
+     `catalog_library_disk_name(None, None, volume_key)`, the volume key itself: the last known
+     letter is not read and `rawstride-catalog` is not changed (a key with a root row uses
+     `disk_name` as written, with its last known letter). The name is as
      old as the query: a relabelled disk shows its old name until the tab's query runs again
      (accepted).
   2. **Both sides of the compare view.** The held side is a second core (`hold_in_second_core`
@@ -92,7 +94,7 @@
     mixed list reads no made-up folder and keeps every path and position;
   - the inspector's heading and Folder row in the grid's right column and in the loupe's preview
     column: disk and folder, a disk's top (empty folder) shows the disk name only, a disk with no
-    root row shows the fallback name, a `Conflict` disk shows its name, never `RawStrideOffline`;
+    root row shows the volume key, a `Conflict` disk shows its name, never `RawStrideOffline`;
     the hidden sections are not drawn and no read is requested; a connected image's rows are
     unchanged; `offline_folder_text` is one template (an example string is asserted);
   - `run_query` with an offline hit makes `disk_names` for that key only; `load_catalog_files`
@@ -114,3 +116,4 @@
 | 2026-12-11 | Blocked | Cold read (fresh agent): not doable as written. Fixed: the disk's name travels in `CatalogFiles.disk_names` (the inspector has no roots or drives; `disk_name` becomes `pub(crate)`, `run_query` reads `reader.roots()`); the current side's compare line needs `offline_side_text` (the old function is kept, about twelve tests use it); the held side sets `offline` explicitly; `held_shown_path` is reset; `request_loupe_stored` takes the held index too; the inspector's Edits, Info, camera, histogram and the preview column's Zoom and Clipping are hidden for an offline image; `preview_paths` skips offline paths only when choosing the folder; `read_editor_files` needs no edit; the caller lists are corrected; files added: `catalog_tab.rs`, `catalog_query.rs`, `tabs.rs`, `library_catalog.rs`; tests added (the grid's inspector, swap, hold, the `..shown` case) |
 | 2026-12-11 | Blocked | Chain review (fresh agent): the early return of `hold_in_second_core` for an offline path moved to T527 (a compare on an offline current image must not load the made-up path between the commits); `disk_name` returns `(String, bool)`; a test with the compare view or the inspector open while the query runs again
 | 2026-12-12 | Open | T527 is Done; the cold read and the chain review are noted above. Added from T527's review: the crop and focus-point requests for a connected held image beside an offline current one (point 2, with a test). Set Open |
+| 2026-12-12 | Open | The task agent stopped at point 1 before changing anything: `Reader::roots()` gives only volumes with a root, so the last known letter of a disk without one needs a change in `rawstride-catalog`. Settled with the owner's yes: such a disk is named by its volume key alone. `remove_root` deletes the volume's images and its row with the last root, so the case arises only when an image is written just after its root was removed, and that new row has no letter until the disk is seen connected. Point 1 and its test corrected; the file list is unchanged |
