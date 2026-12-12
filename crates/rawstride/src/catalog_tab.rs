@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rawstride_catalog::{Hit, Scope, SortBy};
@@ -60,11 +61,16 @@ pub struct CatalogSearch {
     pub folder_disconnected: bool,
     /// Missing images noticed while showing this tab's current query answer.
     pub missing: HashSet<PathBuf>,
+    pub offline: HashSet<PathBuf>,
     pub labels: HashMap<PathBuf, String>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
 }
 
 impl CatalogSearch {
+    pub fn is_offline(&self, path: &Path) -> bool {
+        self.offline.contains(path)
+    }
+
     /// Keeps the rating and turn to use when the tab is loaded again after a write.
     pub fn note_written(&mut self, path: &Path, rating: Rating, turn: Option<u16>) {
         if let Some(known) = self.known.get_mut(path) {
@@ -92,20 +98,38 @@ pub struct CatalogFiles {
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
     pub listed: u64,
     pub found: u64,
-    /// Hits whose disk lost its drive letter after the query.
-    pub not_connected: u64,
+    pub offline: HashSet<PathBuf>,
     /// The folder's volume was disconnected, independently of its hit count.
     pub folder_disconnected: bool,
+}
+
+pub fn offline_image_path(volume_key: &str, folder: &str, file_name: &str) -> PathBuf {
+    let mut path = String::from(r"\\?\RawStrideOffline\");
+    for byte in volume_key.bytes() {
+        let _ = write!(path, "{byte:02x}");
+    }
+    if !folder.is_empty() {
+        path.push('\\');
+        path.push_str(folder);
+    }
+    path.push('\\');
+    path.push_str(file_name);
+    PathBuf::from(path)
 }
 
 pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> CatalogFiles {
     let mut files = CatalogFiles::default();
     for hit in hits {
-        let Some(&letter) = letters.get(&hit.volume_key) else {
-            files.not_connected += 1;
-            continue;
+        let path = match letters.get(&hit.volume_key) {
+            Some(&letter) if hit.connected => {
+                folder_on_letter(letter, &hit.folder).join(&hit.file_name)
+            }
+            _ => {
+                let path = offline_image_path(&hit.volume_key, &hit.folder, &hit.file_name);
+                files.offline.insert(path.clone());
+                path
+            }
         };
-        let path = folder_on_letter(letter, &hit.folder).join(&hit.file_name);
         files.values.insert(path.clone(), hit.values);
         files.known.insert(
             path.clone(),
@@ -187,7 +211,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn catalog_files_follow_hit_order_across_volumes_and_skip_a_lost_disk() {
+    fn offline_paths_are_distinct_and_fail_quickly() {
+        let path = offline_image_path("{1234-ABCD}", "", "a.jpg");
+        assert_eq!(
+            path,
+            Path::new(r"\\?\RawStrideOffline\7b313233342d414243447d\a.jpg")
+        );
+        let paths = HashSet::from([
+            path.clone(),
+            offline_image_path("[1234-ABCD]", "", "a.jpg"),
+            offline_image_path("{1234-ABCD}", r"photos\one", "a.jpg"),
+            offline_image_path("{1234-ABCD}", r"photos\two", "a.jpg"),
+            offline_image_path("{1234-ABCD}", "", "b.jpg"),
+        ]);
+        assert_eq!(paths.len(), 5);
+        let start = std::time::Instant::now();
+        assert!(std::fs::metadata(&path).is_err());
+        assert!(std::fs::canonicalize(&path).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn catalog_files_follow_hit_order_and_keep_offline_hits_with_their_values() {
         use crate::meta_filter::{Field, Value};
 
         let hit = |disk: &str, folder: &str, title: &str, stars, label: &str, turn, time: &str| {
@@ -206,22 +252,26 @@ mod tests {
                 values,
             }
         };
+        let mut offline = hit("offline", "b", "Eagle", 2, "Red", 1, "2023:02:03 04:05:06");
+        offline.connected = false;
         let hits = vec![
             hit("first", "a", "Osprey", 4, "Green", 6, "2024:02:03 04:05:06"),
-            hit("lost", "b", "Eagle", 2, "Red", 1, "2023:02:03 04:05:06"),
-            hit("second", "", "Hawk", 3, "Blue", 8, "2019:02:03 04:05:06"),
+            offline,
+            hit("lost", "", "Hawk", 3, "Blue", 8, "2019:02:03 04:05:06"),
         ];
         let files = catalog_files(
             hits,
-            &HashMap::from([("first".into(), 'E'), ("second".into(), 'G')]),
+            &HashMap::from([("first".into(), 'E'), ("offline".into(), 'G')]),
         );
-        assert_eq!(files.not_connected, 1);
+        let offline = offline_image_path("offline", "b", "x.arw");
+        let lost = offline_image_path("lost", "", "x.arw");
         assert_eq!(
             files.paths,
-            [PathBuf::from(r"E:\a\x.arw"), PathBuf::from(r"G:\x.arw")]
+            [PathBuf::from(r"E:\a\x.arw"), offline.clone(), lost.clone()]
         );
-        assert_eq!(files.values.len(), 2);
-        assert_eq!(files.known.len(), 2);
+        assert_eq!(files.offline, HashSet::from([offline, lost]));
+        assert_eq!(files.values.len(), 3);
+        assert_eq!(files.known.len(), 3);
         for (path, disk, folder, title, stars, label, turn, time) in [
             (
                 &files.paths[0],
@@ -235,7 +285,17 @@ mod tests {
             ),
             (
                 &files.paths[1],
-                "second",
+                "offline",
+                "b",
+                "Eagle",
+                2,
+                "Red",
+                1,
+                "2023:02:03 04:05:06",
+            ),
+            (
+                &files.paths[2],
+                "lost",
                 "",
                 "Hawk",
                 3,

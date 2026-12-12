@@ -466,6 +466,14 @@ pub fn catalog_search_not_connected_text(count: u64) -> String {
     }
 }
 
+pub fn catalog_offline_listed_text(count: usize) -> String {
+    if count == 1 {
+        format!("{count} image on a disk not connected")
+    } else {
+        format!("{count} images on disks not connected")
+    }
+}
+
 pub fn missing_cell_text() -> &'static str {
     "Missing"
 }
@@ -626,6 +634,18 @@ mod tests {
         assert_eq!(
             catalog_search_capped_text(10000, 48213),
             "Showing 10000 of 48213 images"
+        );
+    }
+
+    #[test]
+    fn offline_listed_text_uses_singular_and_plural() {
+        assert_eq!(
+            catalog_offline_listed_text(1),
+            "1 image on a disk not connected"
+        );
+        assert_eq!(
+            catalog_offline_listed_text(12),
+            "12 images on disks not connected"
         );
     }
 

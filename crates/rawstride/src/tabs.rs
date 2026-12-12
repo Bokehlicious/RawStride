@@ -136,6 +136,8 @@ impl Tab {
         (catalog.not_connected, catalog.missing_hits) = counts;
         catalog.folder_disconnected = files.folder_disconnected;
         catalog.missing.clear();
+        catalog.offline.clear();
+        catalog.offline.extend(files.offline);
         if catalog.kind == CatalogKind::Missing {
             catalog.missing.extend(self.files.iter().cloned());
         }
@@ -355,6 +357,10 @@ impl Tabs {
             };
             let mut kept = Vec::new();
             for file in &tab.files {
+                if catalog.is_offline(file) {
+                    kept.push(file);
+                    continue;
+                }
                 let removed = exact.contains(file.as_path())
                     || file
                         .file_name()
@@ -580,7 +586,12 @@ impl Tabs {
         let mut matches = Self::matching_file(cwd, path);
         for tab in &mut self.tabs {
             for file in &tab.files {
-                if matches(file) {
+                if !tab
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|search| search.is_offline(file))
+                    && matches(file)
+                {
                     apply(&mut tab.filter_values, file);
                 }
             }
@@ -884,7 +895,6 @@ mod tests {
     fn catalog_hits(paths: &[PathBuf]) -> CatalogFiles {
         let mut files = CatalogFiles {
             paths: paths.to_vec(),
-            not_connected: 1,
             ..CatalogFiles::default()
         };
         for path in paths {

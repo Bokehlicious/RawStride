@@ -667,6 +667,10 @@ developers" at the end of this file. Sorted by what the user does.
   the catalog is off, in another RawStride window, or just before closing stays in the catalog as
   Missing, and nothing removes it (K7's drift check may). (T468's review.) A task only if seen in
   use.
+- **A disk connected while a catalog tab is open.** *You notice:* its images stay offline in the
+  tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
+  *Details:* no drive change runs a tab's query again (K-Q111). Seen by the user first when T529
+  lists offline images. (T525.) A task only if seen in use.
 - **A folder that was briefly unreadable.** *You notice:* for up to 60 s, changes in that folder
   are not followed by the catalog. *Details:* the failed lookup of its catalog place is kept in the
   cache of places; no folder check starts meanwhile. (T469's review, 2026-12-07.) A task only if

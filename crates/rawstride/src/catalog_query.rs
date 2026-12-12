@@ -19,6 +19,7 @@ use crate::meta_filter::{Field, Filter as MetaFilter};
 
 /// Maximum number of hits listed in a catalog tab (ADR 0030 K-Q59).
 pub const CATALOG_HIT_LIMIT: usize = 10_000;
+pub(crate) const LIST_OFFLINE_IMAGES: bool = false;
 
 #[derive(Debug)]
 pub struct QueryRequest {
@@ -45,6 +46,15 @@ pub fn run_query(
     request: &QueryRequest,
     drives: &[Drive],
 ) -> Result<(CatalogFiles, u64, u64), CatalogError> {
+    run_query_with(reader, request, drives, LIST_OFFLINE_IMAGES)
+}
+
+pub fn run_query_with(
+    reader: &Reader,
+    request: &QueryRequest,
+    drives: &[Drive],
+    list_offline: bool,
+) -> Result<(CatalogFiles, u64, u64), CatalogError> {
     let letters: HashMap<_, _> = drives
         .iter()
         .filter_map(|drive| {
@@ -58,7 +68,7 @@ pub fn run_query(
         .collect();
     let connected = letters.keys().cloned().collect::<Vec<_>>();
     let scope = request.kind.scope();
-    let hits = reader.query(&Query {
+    let query = Query {
         scope,
         filter: &request.meta_filter,
         rating: &request.filter,
@@ -66,14 +76,20 @@ pub fn run_query(
         descending: request.descending,
         connected: &connected,
         limit: Some(request.limit),
-    })?;
+    };
+    let list_offline = list_offline && !matches!(scope, Scope::Missing | Scope::Unreadable);
+    let hits = if list_offline {
+        reader.query_with_offline(&query)?
+    } else {
+        reader.query(&query)?
+    };
     let total = hits.total;
     let mut files = catalog_files(hits.hits, &letters);
     files.folder_disconnected =
         matches!(scope, Scope::Folder { volume_key, .. } if !letters.contains_key(volume_key));
     files.listed = files.paths.len() as u64;
-    files.found = total - files.not_connected;
-    let not_connected = hits.not_connected + files.not_connected;
+    files.found = total;
+    let not_connected = if list_offline { 0 } else { hits.not_connected };
     Ok((files, not_connected, hits.missing))
 }
 
@@ -306,6 +322,7 @@ mod tests {
 
     use rawstride_catalog::{Change, ImageRecord, Writer};
 
+    use crate::catalog_tab::offline_image_path;
     use crate::catalog_volumes::folder_on_letter;
     use crate::library::DriveKind;
 
@@ -458,6 +475,26 @@ mod tests {
         );
         assert_eq!(not_connected, 2);
         assert_eq!(missing, 1);
+        assert!(files.offline.is_empty());
+        assert_eq!((files.listed, files.found), (1, 1));
+
+        let (files, not_connected, missing) =
+            run_query_with(&reader, &request, &drives, true).unwrap();
+        let conflict = offline_image_path("duplicate", "photos", "conflict.jpg");
+        let offline = offline_image_path("absent", "photos", "offline.jpg");
+        assert_eq!(
+            files.paths,
+            [
+                conflict.clone(),
+                folder_on_letter('E', "photos").join("connected.jpg"),
+                offline.clone()
+            ]
+        );
+        assert_eq!(files.offline, [conflict, offline].into());
+        assert_eq!(
+            (files.listed, files.found, not_connected, missing),
+            (3, 3, 0, 1)
+        );
     }
 
     #[test]
@@ -482,6 +519,104 @@ mod tests {
         let (files, not_connected, _) = run_query(&reader, &request, &drives).unwrap();
         assert_eq!(files.paths, [folder.join("b.jpg"), folder.join("c.jpg")]);
         assert_eq!((files.listed, files.found, not_connected), (2, 2, 1));
+    }
+
+    #[test]
+    fn run_query_caps_the_newest_hits_across_disks_and_in_an_offline_whole_disk_folder() {
+        let dir = TestDir::new();
+        let dated = |disk, name, capture| {
+            let Change::Upsert(mut image) = image(disk, name) else {
+                unreachable!()
+            };
+            image.capture_time = Some(capture);
+            Change::Upsert(image)
+        };
+        let path = dir.catalog(vec![
+            dated("online", "b.jpg", 2),
+            dated("offline", "z.jpg", 3),
+            dated("offline", "a.jpg", 1),
+        ]);
+        let reader = Reader::open(&path).unwrap();
+        let mut request = request(path, 1, 1);
+        let drives = [drive('E', "online")];
+        let newest = offline_image_path("offline", "photos", "z.jpg");
+        let b = folder_on_letter('E', "photos").join("b.jpg");
+
+        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
+        assert_eq!(
+            files.paths,
+            [
+                offline_image_path("offline", "photos", "a.jpg"),
+                b.clone(),
+                newest.clone()
+            ]
+        );
+        assert_eq!((files.listed, files.found, not_connected), (3, 3, 0));
+
+        request.limit = 2;
+        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
+        assert_eq!(files.paths, [b, newest.clone()]);
+        assert_eq!((files.listed, files.found, not_connected), (2, 3, 0));
+
+        request.kind = CatalogKind::Folder {
+            volume_key: "offline".into(),
+            folder: String::new(),
+            name: "Archive".into(),
+        };
+        request.limit = 1;
+        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
+        assert_eq!(files.paths, [newest]);
+        assert_eq!((files.listed, files.found, not_connected), (1, 2, 0));
+        assert!(files.folder_disconnected);
+    }
+
+    #[test]
+    fn missing_and_unreadable_keep_their_connected_only_results_with_listing_enabled() {
+        let dir = TestDir::new();
+        let mut changes = Vec::new();
+        for disk in ["online", "offline"] {
+            let Change::Upsert(mut unreadable) = image(disk, "unreadable.jpg") else {
+                unreachable!()
+            };
+            unreadable.unreadable = true;
+            changes.extend([
+                Change::Upsert(unreadable),
+                image(disk, "missing.jpg"),
+                Change::SetMissing {
+                    volume_key: disk.into(),
+                    folder: "photos".into(),
+                    file_name: "missing.jpg".into(),
+                    missing: true,
+                },
+            ]);
+        }
+        let path = dir.catalog(changes);
+        let reader = Reader::open(&path).unwrap();
+        let mut request = request(path, 1, 1);
+        for (kind, name) in [
+            (CatalogKind::Missing, "missing.jpg"),
+            (CatalogKind::Unreadable, "unreadable.jpg"),
+        ] {
+            request.kind = kind;
+            for drives in [vec![drive('E', "online")], vec![]] {
+                let (files, not_connected, _) =
+                    run_query_with(&reader, &request, &drives, true).unwrap();
+                let (previous, previous_not_connected, _) =
+                    run_query(&reader, &request, &drives).unwrap();
+                assert!(files.offline.is_empty());
+                assert_eq!(
+                    files.paths,
+                    drives
+                        .iter()
+                        .map(|_| folder_on_letter('E', "photos").join(name))
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(files.found, previous.found);
+                assert_eq!(files.found, drives.len() as u64);
+                assert_eq!(not_connected, previous_not_connected);
+                assert_eq!(not_connected, 2 - drives.len() as u64);
+            }
+        }
     }
 
     #[test]

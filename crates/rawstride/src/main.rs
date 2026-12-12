@@ -93,10 +93,10 @@ use rawstride::{
 use rawstride::{
     CATALOG_HIT_LIMIT, CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch,
     QueryAnswer, QueryRequest, catalog_files, catalog_folder_not_connected_text,
-    catalog_missing_hits_text, catalog_search_capped_text, catalog_search_error_text,
-    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
-    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
-    catalog_searching_text, sort_by,
+    catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_capped_text,
+    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
+    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
+    catalog_search_updating_text, catalog_searching_text, sort_by,
 };
 use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
@@ -3887,8 +3887,12 @@ impl Loupe {
         }
     }
 
-    /// Returns whether the image is marked Missing, or None while a safe write is pending.
+    /// Returns whether the image is marked Missing, or None while a safe write is pending or when
+    /// the image is on a disk not connected.
     fn mark_missing(&mut self, path: &Path, volumes: &mut VolumeCache) -> Option<bool> {
+        if self.is_catalog_offline(path) {
+            return None;
+        }
         let cwd = std::env::current_dir().ok();
         if tab_pending(&self.metadata, cwd.as_deref())(path) {
             return None;
@@ -3902,7 +3906,11 @@ impl Loupe {
                 .files
                 .iter()
                 .find(|file| file.as_path() == path)
-                .or_else(|| tab.files.iter().find(|file| matches(file)))
+                .or_else(|| {
+                    tab.files
+                        .iter()
+                        .find(|file| !search.is_offline(file) && matches(file))
+                })
             else {
                 continue;
             };
@@ -3966,11 +3974,22 @@ impl Loupe {
     }
 
     fn mark_missing_after_failure(&mut self, path: &Path, volumes: &mut VolumeCache) {
+        if self.is_catalog_offline(path) {
+            return;
+        }
         if std::fs::symlink_metadata(path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         {
             self.mark_missing(path, volumes);
         }
+    }
+
+    fn is_catalog_offline(&self, path: &Path) -> bool {
+        self.tabs.tabs().iter().any(|tab| {
+            tab.catalog
+                .as_ref()
+                .is_some_and(|search| search.is_offline(path))
+        })
     }
 
     fn clear_missing(&mut self, path: &Path, file: &Path) {
@@ -5326,10 +5345,15 @@ impl Loupe {
         let (filter_order, folder_order) = {
             let ratings_ready = self.ratings_ready();
             let rating_of = tab_rating(&self.metadata, cwd);
-            let filter_order = (exif == ReadScope::Filter || iptc == ReadScope::Filter)
+            let mut filter_order = (exif == ReadScope::Filter || iptc == ReadScope::Filter)
                 .then(|| filter_read_order(tab, ratings_ready, &rating_of));
-            let folder_order = (exif == ReadScope::Folder || iptc == ReadScope::Folder)
+            let mut folder_order = (exif == ReadScope::Folder || iptc == ReadScope::Folder)
                 .then(|| folder_read_order(tab, ratings_ready, &rating_of));
+            if let Some(search) = &tab.catalog {
+                for paths in filter_order.iter_mut().chain(folder_order.iter_mut()) {
+                    paths.retain(|path| !search.is_offline(path));
+                }
+            }
             (filter_order, folder_order)
         };
         let order = |scope| match scope {
@@ -5548,6 +5572,9 @@ impl Loupe {
         }
         if search.found > search.listed {
             parts.push(catalog_search_capped_text(search.listed, search.found));
+        }
+        if !search.offline.is_empty() {
+            parts.push(catalog_offline_listed_text(search.offline.len()));
         }
         if search.not_connected > 0 {
             parts.push(catalog_search_not_connected_text(search.not_connected));
@@ -7714,7 +7741,12 @@ impl Loupe {
                     .set_visible(index_span(visible_files.iter().copied()));
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
                 for index in self.thumb_grid.to_request_indexes(visible_files, cell) {
-                    if let Some(path) = tab.files.get(index) {
+                    if let Some(path) = tab.files.get(index)
+                        && !tab
+                            .catalog
+                            .as_ref()
+                            .is_some_and(|search| search.is_offline(path))
+                    {
                         if self.added_files.contains(path) {
                             self.added_files.note_requested(path, file_stamp(path));
                         }
@@ -9979,7 +10011,8 @@ impl Loupe {
     /// by a key is followed in the same frame.
     fn follow_inspector(&mut self, ctx: &egui::Context) {
         let cwd = std::env::current_dir().ok();
-        let image = inspector_subject(self.tabs.active(), cwd.as_deref());
+        let image = inspector_subject(self.tabs.active(), cwd.as_deref())
+            .filter(|path| !self.is_catalog_offline(path));
         let shell = self.settings.shell.clone();
         let column_open = !shell.columns_hidden && shell.right_column == ColumnState::Open;
         // In the preview its own column's Info is read with the same rules, and there is no
@@ -10907,7 +10940,9 @@ impl Loupe {
                 // The contact sheet's cell size, so the same cached thumbnails are used.
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
                 for index in self.thumb_grid.to_request_indexes(keep_files, cell) {
-                    if let Some((_, path, ..)) = cell_of(index) {
+                    if let Some((_, path, ..)) = cell_of(index)
+                        && !self.is_catalog_offline(path)
+                    {
                         if self.added_files.contains(path) {
                             self.added_files.note_requested(path, file_stamp(path));
                         }
@@ -11049,7 +11084,13 @@ impl Loupe {
                 tab.selection
                     .targets(&tab.visible, tab.current, tab.mode)
                     .into_iter()
-                    .filter_map(|index| tab.files.get(index).cloned())
+                    .filter_map(|index| tab.files.get(index))
+                    .filter(|path| {
+                        !tab.catalog
+                            .as_ref()
+                            .is_some_and(|search| search.is_offline(path))
+                    })
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default()
@@ -13989,7 +14030,14 @@ impl Loupe {
         let Some(active_file) = self
             .tabs
             .active()
-            .and_then(|tab| tab.files.iter().find(|file| matches(file)))
+            .and_then(|tab| {
+                tab.files.iter().find(|file| {
+                    !tab.catalog
+                        .as_ref()
+                        .is_some_and(|search| search.is_offline(file))
+                        && matches(file)
+                })
+            })
             .cloned()
         else {
             return;
@@ -13999,8 +14047,10 @@ impl Loupe {
         };
         let turn = read_orientation(&self.metadata, cwd, &active_file);
         for (files, catalog) in self.tabs.catalog_tabs_mut() {
-            for file in files.iter().filter(|file| matches(file)) {
-                catalog.note_written(file, rating.clone(), turn);
+            for file in files {
+                if !catalog.is_offline(file) && matches(file) {
+                    catalog.note_written(file, rating.clone(), turn);
+                }
             }
         }
     }
@@ -14738,13 +14788,17 @@ impl Loupe {
         self.last_clipping = frame.clipping.clone();
         // The statistics of the shown image, for the Histogram sections (T142); the path as
         // `inspector_subject` resolves it, so the sections can tell whose they are.
-        self.last_statistics = frame.path.as_deref().map(|path| {
-            let path = match cwd.as_deref() {
-                Some(cwd) => resolve_path(cwd, path),
-                None => path.to_path_buf(),
-            };
-            (path, frame.statistics.clone())
-        });
+        self.last_statistics = frame
+            .path
+            .as_deref()
+            .filter(|path| !self.is_catalog_offline(path))
+            .map(|path| {
+                let path = match cwd.as_deref() {
+                    Some(cwd) => resolve_path(cwd, path),
+                    None => path.to_path_buf(),
+                };
+                (path, frame.statistics.clone())
+            });
         // The inspector can reuse the preview's statistics (U7c-Q1, T144).
         self.display_mode = frame.mode;
         if let Some((path, Some(statistics))) = &self.last_statistics {
@@ -19850,6 +19904,9 @@ fn catalog_image_missing(tab: Option<&Tab>, cwd: Option<&Path>, path: &Path) -> 
     let Some(search) = tab.and_then(|tab| tab.catalog.as_ref()) else {
         return false;
     };
+    if search.is_offline(path) {
+        return false;
+    }
     if search.missing.is_empty() || search.known.contains_key(path) {
         return search.missing.contains(path);
     }
@@ -27055,11 +27112,14 @@ mod tests {
 
                 mod search {
                     use super::{Window, until};
+                    use crate::inspector::ExifSubmit;
                     use crate::{
                         CameraAnswer, CatalogDraft, Command, DeleteStep, FilterDraft, FilterField,
                         KeyAction, MetaFilter, Row, SEARCH_DELAY, SortKey, ViewMode, WindowBody,
                         delete_button_text, load_key_map,
                     };
+                    use rawstride::HistogramSubmit;
+                    use rawstride::library::{Drive, DriveKind};
                     use rawstride::meta_filter::{Condition, ConditionKind};
                     use rawstride::{
                         CatalogKind, CatalogSearch, CatalogState, CellState, ColumnState,
@@ -27573,44 +27633,373 @@ mod tests {
                     }
 
                     #[test]
-                    fn disconnected_catalog_folders_show_the_disk_message_even_without_images() {
+                    fn disconnected_catalog_folders_list_images_and_show_the_disk_message_when_empty()
+                     {
                         let Some(mut search) = SearchWindow::new("catalog-folder-offline") else {
                             return;
                         };
                         let mut offline = search.record(0);
                         offline.volume_key = "t499-disconnected-test-disk".into();
-                        offline.folder = "photos".into();
                         let volume_key = offline.volume_key.clone();
+                        let photo_folder = offline.folder.clone();
                         search.write_changes(vec![Change::Upsert(offline)]);
-                        for (folder, name, count, text) in [
-                            (
-                                "photos",
-                                "Photos",
-                                1,
-                                "Photos is on a disk that is not connected.",
-                            ),
-                            (
-                                "",
-                                "Archive",
-                                1,
-                                "Archive is on a disk that is not connected.",
-                            ),
-                            (
-                                "empty",
-                                "Empty",
-                                0,
-                                "Empty is on a disk that is not connected.",
-                            ),
-                        ] {
-                            search.open_kind(CatalogKind::Folder {
+                        for (folder, name) in [(&*photo_folder, "Photos"), ("", "Archive")] {
+                            let kind = CatalogKind::Folder {
                                 volume_key: volume_key.clone(),
                                 folder: folder.into(),
                                 name: name.into(),
-                            });
-                            assert!(search.tab().files.is_empty());
-                            assert_eq!(search.search().not_connected, count);
-                            assert!(search.sees_text(text));
+                            };
+                            search.open_catalog_with_offline(kind.clone(), &[]);
+                            assert_eq!(search.tab().files.len(), 1);
+                            assert!(search.search().is_offline(&search.tab().files[0]));
+                            assert_eq!(search.search().not_connected, 0);
+                            search.draw_frame(Vec::new());
+                            let status = &search.window.loupe.next_status.line;
+                            assert!(
+                                status.contains("1 image on a disk not connected"),
+                                "{status}"
+                            );
+                            assert!(!status.contains("not shown"), "{status}");
+                            assert!(
+                                !search
+                                    .sees_text(&rawstride::catalog_folder_not_connected_text(name))
+                            );
+
+                            let id = search.search().id;
+                            let letter =
+                                rawstride::catalog_place(search.paths[0].parent().unwrap())
+                                    .unwrap()
+                                    .letter;
+                            let drive = Drive {
+                                volume_key: Some(volume_key.clone()),
+                                ..Drive::new(letter, DriveKind::Fixed, None)
+                            };
+                            search.open_catalog_with_offline(kind, &[drive]);
+                            assert_eq!(search.search().id, id);
+                            assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                            assert!(search.search().offline.is_empty());
+                            assert!(!search.search().folder_disconnected);
                         }
+                        search.open_catalog_with_offline(
+                            CatalogKind::Folder {
+                                volume_key,
+                                folder: "empty".into(),
+                                name: "Empty".into(),
+                            },
+                            &[],
+                        );
+                        assert!(search.tab().files.is_empty());
+                        assert_eq!(search.search().not_connected, 0);
+                        assert!(search.sees_text("Empty is on a disk that is not connected."));
+                    }
+
+                    impl SearchWindow {
+                        fn open_catalog_with_offline(
+                            &mut self,
+                            kind: CatalogKind,
+                            drives: &[Drive],
+                        ) {
+                            let Window { loupe, .. } = &mut self.window;
+                            loupe.open_catalog_kind(kind);
+                            self.answer_catalog_with_offline(drives);
+                        }
+
+                        fn answer_catalog_with_offline(&mut self, drives: &[Drive]) {
+                            let Window { loupe, .. } = &mut self.window;
+                            let tab = loupe.tabs.active().unwrap();
+                            let search = tab.catalog.as_ref().unwrap();
+                            let order = loupe.settings.shell.sort;
+                            let request = rawstride::QueryRequest {
+                                path: loupe.catalog.path().unwrap().to_owned(),
+                                kind: search.kind.clone(),
+                                tab: search.id,
+                                number: search.request,
+                                meta_filter: tab.meta_filter.clone(),
+                                filter: tab.filter,
+                                sort: rawstride::sort_by(order.key),
+                                descending: order.descending,
+                                limit: loupe.catalog_hit_limit,
+                            };
+                            let reader = Reader::open(&request.path).unwrap();
+                            let result = rawstride::run_query_with(&reader, &request, drives, true);
+                            assert!(loupe.catalog_query_dirty.remove(&request.tab));
+                            loupe.apply_catalog_answer(
+                                rawstride::QueryAnswer {
+                                    tab: request.tab,
+                                    number: request.number,
+                                    result,
+                                },
+                                order,
+                            );
+                        }
+                    }
+
+                    #[test]
+                    fn failed_offline_image_is_never_marked_missing() {
+                        let Some(mut search) = SearchWindow::new("offline-missing") else {
+                            return;
+                        };
+                        let record = search.record(0);
+                        let (key, folder, name) = (
+                            record.volume_key.clone(),
+                            record.folder.clone(),
+                            record.file_name.clone(),
+                        );
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        let path = rawstride::offline_image_path(&key, &folder, &name);
+                        assert!(search.search().is_offline(&path));
+                        assert!(!search.draws_missing_cell());
+
+                        let loupe = &mut search.window.loupe;
+                        let mut volumes = crate::VolumeCache::new();
+                        assert_eq!(loupe.mark_missing(&path, &mut volumes), None);
+                        loupe.mark_missing_after_failure(&path, &mut volumes);
+                        let mut frame = loupe.core.frame([320, 240]);
+                        frame.path = Some(path);
+                        frame.status = crate::Status::Error(rawstride_viewcore::DecodeError::new(
+                            "test failure",
+                        ));
+                        assert!(!loupe.preview_missing(&frame, false));
+                        assert_eq!(loupe.catalog_missing_writes, 0);
+                        search.window.finish();
+                        assert!(search.search().missing.is_empty());
+
+                        let loupe = &search.window.loupe;
+                        let catalog = loupe.catalog.path().unwrap();
+                        let reader = Reader::open(catalog).unwrap();
+                        let request = rawstride::QueryRequest {
+                            path: catalog.to_owned(),
+                            kind: CatalogKind::Missing,
+                            tab: 0,
+                            number: 0,
+                            meta_filter: MetaFilter::default(),
+                            filter: Default::default(),
+                            sort: rawstride_catalog::SortBy::Name,
+                            descending: false,
+                            limit: 10,
+                        };
+                        let (_, not_connected, _) =
+                            rawstride::run_query_with(&reader, &request, &[], true).unwrap();
+                        assert_eq!(not_connected, 0);
+                    }
+
+                    impl SearchWindow {
+                        fn add_offline_image(&mut self) -> (Drive, PathBuf) {
+                            let mut record = self.record(2);
+                            let place =
+                                rawstride::catalog_place(self.paths[2].parent().unwrap()).unwrap();
+                            let mark_original_missing = Change::SetMissing {
+                                volume_key: record.volume_key.clone(),
+                                folder: record.folder.clone(),
+                                file_name: record.file_name.clone(),
+                                missing: true,
+                            };
+                            record.volume_key = "offline-mixed-test-disk".into();
+                            record.stars = Some(5);
+                            let path = rawstride::offline_image_path(
+                                &record.volume_key,
+                                &record.folder,
+                                &record.file_name,
+                            );
+                            self.write_changes(vec![mark_original_missing, Change::Upsert(record)]);
+                            let drive = Drive {
+                                volume_key: Some(place.volume_key),
+                                ..Drive::new(place.letter, DriveKind::Fixed, None)
+                            };
+                            (drive, path)
+                        }
+                    }
+
+                    #[test]
+                    fn mixed_catalog_tab_sorts_online_and_offline_images_using_catalog_values() {
+                        let Some(mut search) = SearchWindow::new("offline-sort") else {
+                            return;
+                        };
+                        let (drive, offline) = search.add_offline_image();
+                        let drives = [drive];
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &drives);
+                        let [alder, birch, _] = search.paths.clone();
+                        for (key, descending, expected) in [
+                            (
+                                SortKey::Name,
+                                false,
+                                [offline.clone(), alder.clone(), birch.clone()],
+                            ),
+                            (
+                                SortKey::Rating,
+                                false,
+                                [alder.clone(), birch.clone(), offline.clone()],
+                            ),
+                            (SortKey::Capture, true, [alder, offline.clone(), birch]),
+                        ] {
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            loupe.set_sort(ctx, SortOrder { key, descending });
+                            search.answer_catalog_with_offline(&drives);
+                            let tab = search.tab();
+                            let shown: Vec<_> = tab
+                                .visible
+                                .iter()
+                                .map(|&index| tab.files[index].clone())
+                                .collect();
+                            assert_eq!(shown, expected);
+                            assert!(search.search().is_offline(&offline));
+                            assert!(
+                                search
+                                    .window
+                                    .loupe
+                                    .capture_reads
+                                    .capture_in_flight
+                                    .is_empty()
+                            );
+                        }
+                    }
+
+                    #[test]
+                    fn rating_key_writes_only_the_connected_images_in_the_marked_set() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("offline-rating-key", false)
+                        else {
+                            return;
+                        };
+                        let (drive, offline) = search.add_offline_image();
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[drive]);
+                        let [alder, birch, _] = search.paths.clone();
+                        let loupe = &mut search.window.loupe;
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        tab.current = tab.files.iter().position(|path| path == &offline).unwrap();
+                        let current = tab.current;
+                        tab.selection.all(&tab.visible);
+                        assert_eq!(loupe.key_targets(), [alder.clone(), birch.clone()]);
+
+                        search.press(egui::Key::Num2, egui::Modifiers::NONE);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let metadata = &search.window.loupe.metadata;
+                            !metadata.write_pending(&alder) && !metadata.write_pending(&birch)
+                        });
+                        assert_eq!(read_written_tag(&alder, "-XMP:Rating"), "2");
+                        assert_eq!(read_written_tag(&birch, "-XMP:Rating"), "2");
+                        let loupe = &mut search.window.loupe;
+                        assert_eq!(loupe.metadata.current_rating(&offline).stars, Some(5));
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        tab.selection.all(&[current]);
+                        assert!(loupe.key_targets().is_empty());
+
+                        search.press(egui::Key::Num1, egui::Modifiers::NONE);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.metadata.pending_writes(), 0);
+                        assert_eq!(loupe.metadata.current_rating(&offline).stars, Some(5));
+                        assert_eq!(read_written_tag(&alder, "-XMP:Rating"), "2");
+                        assert_eq!(read_written_tag(&birch, "-XMP:Rating"), "2");
+                    }
+
+                    #[test]
+                    fn offline_cells_and_inspector_send_no_file_reads_or_repaints() {
+                        let mut window = Window::new("offline-cell-reads");
+                        let Window { ctx, loupe, .. } = &mut window;
+                        let path = rawstride::offline_image_path("offline", "photos", "a.jpg");
+                        loupe.tabs.open_catalog(
+                            CatalogKind::AllPhotos,
+                            Default::default(),
+                            MetaFilter::default(),
+                            SortOrder::default(),
+                            rawstride::CatalogFiles {
+                                paths: vec![path.clone()],
+                                offline: [path.clone()].into(),
+                                listed: 1,
+                                found: 1,
+                                ..Default::default()
+                            },
+                            (0, 0),
+                        );
+                        loupe.load_active_tab();
+                        loupe.last_frame_status = crate::Status::Ready;
+                        loupe.added_files.add(std::slice::from_ref(&path));
+                        let shell = &mut loupe.settings.shell;
+                        shell.columns_hidden = false;
+                        shell.right_column = ColumnState::Open;
+                        shell.inspector_info = ColumnState::Open;
+                        shell.inspector_metadata = ColumnState::Open;
+                        shell.inspector_histogram = ColumnState::Open;
+                        shell.inspector_camera_data = ColumnState::Open;
+                        shell.preview_column = ColumnState::Open;
+                        shell.preview_info = ColumnState::Open;
+                        shell.preview_camera_data = ColumnState::Open;
+                        let draw = |loupe: &mut crate::Loupe, filmstrip| {
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(1000.0, 700.0),
+                                    )),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    if filmstrip {
+                                        loupe.draw_filmstrip(ui, false);
+                                    } else {
+                                        let rect = ui.max_rect();
+                                        loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
+                                    }
+                                    loupe.follow_inspector(ctx);
+                                    loupe.follow_filter_values(ctx);
+                                },
+                            );
+                            output.textures_delta.clear();
+                            output
+                        };
+                        let stamp = Some(rawstride::FileStamp {
+                            len: 1,
+                            modified: None,
+                        });
+                        for filtered in [false, true] {
+                            if filtered {
+                                let tab = loupe.tabs.active_mut().unwrap();
+                                tab.meta_filter.set_rows(vec![
+                                    Row::new(
+                                        FilterField::Camera,
+                                        Condition::Contains("Nikon".into()),
+                                    )
+                                    .unwrap(),
+                                    Row::new(
+                                        FilterField::City,
+                                        Condition::Contains("Stockholm".into()),
+                                    )
+                                    .unwrap(),
+                                ]);
+                            }
+                            for filmstrip in [false, true] {
+                                // Exercise the filmstrip without opening files in the preview core.
+                                loupe.tabs.set_mode(if filmstrip {
+                                    ViewMode::Loupe
+                                } else {
+                                    ViewMode::Grid
+                                });
+                                // Let egui settle its layout before measuring ten frames.
+                                for _ in 0..3 {
+                                    draw(loupe, filmstrip);
+                                }
+                                for _ in 0..10 {
+                                    let frame = draw(loupe, filmstrip);
+                                    assert_eq!(
+                                        frame.viewport_output[&egui::ViewportId::ROOT]
+                                            .repaint_delay,
+                                        std::time::Duration::MAX
+                                    );
+                                    assert_eq!(loupe.thumb_grid.state(0), CellState::Missing);
+                                    assert!(!loupe.thumbs_waiting);
+                                    assert!(loupe.stored_textures.is_empty());
+                                    assert!(!loupe.added_files.is_stale(&path, stamp));
+                                    assert!(loupe.filter_read_paths.is_empty());
+                                    assert!(loupe.capture_reads.capture_in_flight.is_empty());
+                                }
+                            }
+                        }
+                        assert!(loupe.thumb_worker.try_recv().is_err());
+                        assert!(loupe.exif_reader.try_recv().is_err());
+                        assert!(loupe.histogram_reader.try_recv().is_err());
+                        loupe.metadata.poll(&mut loupe.metadata_worker);
+                        assert!(loupe.metadata.camera_data(&path).is_none());
                     }
 
                     #[test]

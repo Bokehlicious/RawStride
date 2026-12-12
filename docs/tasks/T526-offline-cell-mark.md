@@ -1,4 +1,4 @@
-# T526. An offline image's cell: the Offline mark over the stored thumbnail — Blocked: waits for T525
+# T526. An offline image's cell: the Offline mark over the stored thumbnail — Open
 
 - **Why:** ADR 0030 K-Q90 and K-Q109 (owner, 2026-12-09 and 2026-12-11). T525 lists the images of
   disks not connected and shows their stored thumbnail. This task, the third of chain 1, marks
@@ -85,3 +85,4 @@
 | 2026-12-11 | Blocked | Added (K-Q90, K-Q109); waits for T525, its cold read and the chain review |
 | 2026-12-11 | Blocked | Cold read (fresh agent): doable once fixed. Fixed in the text: `CellState` is in `thumbs.rs` (CellMark goes beside `cell_picture`); `cell_picture`'s return type and the derives; `folder_labels` gets a second argument (it runs before `known` is set) and its disk-top and two-disk behaviour is settled; the existing `cell_picture` tests and the `folder_labels` test are named as changed; the filmstrip shows no folder name (the Why says so); the hover buttons are T529's; tests added for `cell_picture` with `Offline`, `offline_cell_text`, the Offline-before-Missing order. **Leftover for `known-limits.md` when the chain is done:** the same folder name on two disks not connected is not told apart in the contact sheet's folder label |
 | 2026-12-11 | Blocked | Chain review (fresh agent): the refusals of rotate and Metadata are T529's, Preview is T527's; the new argument of `folder_labels` is built from `files.known` for the paths in `offline`; the tests use `run_query_with(.., true)` (T525's switch is off for the program until T529)
+| 2026-12-12 | Open | T525 is Done; the cold read and the chain review are noted above. Set Open |

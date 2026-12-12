@@ -383,7 +383,7 @@ fn run(
     let start = Instant::now();
     let files = catalog_files(hits.hits, letters);
     let files_seconds = start.elapsed().as_secs_f64();
-    assert_eq!(files.not_connected, 0, "every volume has a letter");
+    assert!(files.offline.is_empty(), "every volume has a letter");
     let hit_count = files.paths.len();
 
     let start = Instant::now();

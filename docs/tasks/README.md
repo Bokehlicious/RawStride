@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T525](T525-catalog-tab-lists-offline-images.md) | Catalog: a tab lists offline images, and nothing reads or changes them (K6d, chain 1) | Open | Opus |
-| [T526](T526-offline-cell-mark.md) | Catalog: an offline image's cell with the Offline mark (K6d, chain 1) | Blocked: waits for T525 | Opus |
+| [T526](T526-offline-cell-mark.md) | Catalog: an offline image's cell with the Offline mark (K6d, chain 1) | Open | Opus |
 | [T527](T527-offline-image-in-the-loupe.md) | Catalog: an offline image in the loupe, the enlarged thumbnail and a text (K6d, chain 1) | Blocked: waits for T526 | Opus |
 | [T528](T528-offline-image-in-compare-and-inspector.md) | Catalog: an offline image in the compare view and the inspector (K6d, chain 1) | Blocked: waits for T527 | Opus |
 | [T529](T529-offline-images-refused-by-the-commands.md) | Catalog: offline images left out or refused by the commands (K6d, chain 1) | Blocked: waits for T528 | Opus |
