@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "preview-bench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "jpeg-decoder",
  "zune-jpeg 0.4.21",
@@ -2652,14 +2652,14 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raw-decode-bench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "raw-engine-bench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawler",
  "rawstride-libraw",
@@ -2707,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "rawstride"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "rawstride-catalog"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawstride-core",
  "rusqlite",
@@ -2737,18 +2737,18 @@ dependencies = [
 
 [[package]]
 name = "rawstride-colour"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "moxcms",
 ]
 
 [[package]]
 name = "rawstride-core"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "rawstride-imagecheck"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawstride-libraw",
  "rawstride-metadata",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "rawstride-ingest"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawstride-raw",
  "windows-sys 0.61.2",
@@ -2765,21 +2765,21 @@ dependencies = [
 
 [[package]]
 name = "rawstride-libjpeg"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawstride-raw",
 ]
 
 [[package]]
 name = "rawstride-libraw"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "rawstride-metadata"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawstride-core",
  "serde_json",
@@ -2788,14 +2788,14 @@ dependencies = [
 
 [[package]]
 name = "rawstride-raw"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rawstride-core",
 ]
 
 [[package]]
 name = "rawstride-render"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "egui",
  "rawstride-viewcore",
@@ -2803,11 +2803,11 @@ dependencies = [
 
 [[package]]
 name = "rawstride-resample"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "rawstride-thumbcache"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "moxcms",
  "rawstride-colour",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "rawstride-tiff"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "moxcms",
  "rawstride-colour",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "rawstride-viewcore"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "moxcms",
  "rawstride-colour",
@@ -2863,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "rea-probe"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "read-fonts"

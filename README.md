@@ -9,13 +9,13 @@
 A fast and lightweight photo culling and ingest program for Windows: copy the photos off the card,
 step through them quickly, rate and label them, and add IPTC metadata.
 
-> **Status: in development; latest release `0.10.0` (2026-12-05), an early version, with an
+> **Status: in development; latest release `0.11.0` (2026-12-12), an early version, with an
 > installer and a portable zip for Windows on the
 > [Releases page](https://github.com/Bokehlicious/RawStride/releases/latest).** The program
 > (`rawstride.exe`, built from the crate `rawstride`; eframe + egui) has the loupe and preview, the
 > contact sheet, folder tabs, the import dialog, ratings and labels, filter and multi-selection, TIFF
-> viewing, colour management and the metadata window. See [Planned](#planned) for what is not
-> there yet.
+> viewing, colour management, the metadata window and a catalog across folders (off until turned
+> on). See [Planned](#planned) for what is not there yet.
 
 The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-product-name-rawstride.md)).
 
