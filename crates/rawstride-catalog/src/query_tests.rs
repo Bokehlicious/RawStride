@@ -1124,6 +1124,280 @@ fn hit_names(hits: &Hits) -> Vec<&str> {
     hits.hits.iter().map(|hit| hit.file_name.as_str()).collect()
 }
 
+fn assert_offline_query(hits: &Hits, expected: &[(&str, bool)], counts: (u64, u64, u64)) {
+    let names_and_connections: Vec<_> = hits
+        .hits
+        .iter()
+        .map(|hit| (hit.file_name.as_str(), hit.connected))
+        .collect();
+    assert_eq!(names_and_connections, expected);
+    assert_eq!((hits.total, hits.not_connected, hits.missing), counts);
+}
+
+#[test]
+fn all_photos_lists_offline_images_in_capture_order() {
+    let directory = TestDir::new("all-photos-offline");
+    let records = common_images().into_iter().take(3).map(|mut record| {
+        if record.file_name == "asa.raw" {
+            record.volume_key = OTHER_VOLUME.into();
+        }
+        Change::Upsert(record)
+    });
+    let reader = directory.write(records.collect());
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Capture,
+        descending: true,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    assert_offline_query(
+        &reader.query_with_offline(&query).unwrap(),
+        &[("asa.raw", false), ("åsa.raw", true), ("ÅSA.RAW", true)],
+        (3, 1, 0),
+    );
+    assert_offline_query(
+        &reader
+            .query_with_offline(&Query {
+                connected: &[],
+                ..query
+            })
+            .unwrap(),
+        &[("asa.raw", false), ("åsa.raw", false), ("ÅSA.RAW", false)],
+        (3, 3, 0),
+    );
+    assert_offline_query(
+        &reader.query(&query).unwrap(),
+        &[("åsa.raw", true), ("ÅSA.RAW", true)],
+        (2, 1, 0),
+    );
+}
+
+#[test]
+fn offline_query_caps_the_combined_set_before_display_sorting() {
+    let directory = TestDir::new("offline-cap");
+    let reader = directory.write(
+        [
+            ("newest.raw", OTHER_VOLUME, 5),
+            ("middle.raw", VOLUME, 4),
+            ("first-by-name.raw", OTHER_VOLUME, 3),
+            ("a-cut-offline.raw", OTHER_VOLUME, 2),
+            ("a-cut-online.raw", VOLUME, 1),
+        ]
+        .into_iter()
+        .map(|(name, volume, capture)| {
+            Change::Upsert(ImageRecord {
+                volume_key: volume.into(),
+                capture_time: Some(capture),
+                ..image(name)
+            })
+        })
+        .collect(),
+    );
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Capture,
+        descending: true,
+        connected: &[VOLUME.into()],
+        limit: Some(3),
+    };
+    assert_offline_query(
+        &reader.query_with_offline(&query).unwrap(),
+        &[
+            ("newest.raw", false),
+            ("middle.raw", true),
+            ("first-by-name.raw", false),
+        ],
+        (5, 3, 0),
+    );
+    assert_offline_query(
+        &reader
+            .query_with_offline(&Query {
+                sort: SortBy::Name,
+                descending: false,
+                ..query
+            })
+            .unwrap(),
+        &[
+            ("first-by-name.raw", false),
+            ("middle.raw", true),
+            ("newest.raw", false),
+        ],
+        (5, 3, 0),
+    );
+}
+
+#[test]
+fn offline_folder_scope_includes_only_that_folder_and_its_descendants() {
+    let directory = TestDir::new("offline-folder");
+    let reader = directory.write(
+        [
+            (OTHER_VOLUME, "photos", "photo.raw"),
+            (OTHER_VOLUME, r"photos\child\grandchild", "descendant.raw"),
+            (OTHER_VOLUME, "photos2", "sibling.raw"),
+            (VOLUME, "photos", "connected.raw"),
+        ]
+        .into_iter()
+        .map(|(volume, folder, name)| {
+            Change::Upsert(ImageRecord {
+                volume_key: volume.into(),
+                folder: folder.into(),
+                ..image(name)
+            })
+        })
+        .collect(),
+    );
+    let hits = reader
+        .query_with_offline(&Query {
+            scope: Scope::Folder {
+                volume_key: OTHER_VOLUME,
+                folder: "photos",
+            },
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: None,
+        })
+        .unwrap();
+    assert_offline_query(
+        &hits,
+        &[("descendant.raw", false), ("photo.raw", false)],
+        (2, 2, 0),
+    );
+}
+
+#[test]
+fn missing_and_unreadable_scopes_keep_the_connected_only_results() {
+    let directory = TestDir::new("offline-status-scopes");
+    let reader = scoped_catalog(&directory);
+    for (scope, name) in [
+        (Scope::Missing, "gone.raw"),
+        (Scope::Unreadable, "broken.raw"),
+    ] {
+        let query = Query {
+            scope,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: None,
+        };
+        let connected = reader.query(&query).unwrap();
+        let offline = reader.query_with_offline(&query).unwrap();
+        assert_offline_query(&connected, &[(name, true)], (1, 1, 0));
+        assert_offline_query(
+            &offline,
+            &[(name, true)],
+            (connected.total, connected.not_connected, connected.missing),
+        );
+    }
+}
+
+#[test]
+fn offline_missing_images_do_not_appear_or_count_in_all_photos() {
+    let directory = TestDir::new("offline-missing");
+    let reader = scoped_catalog(&directory);
+    let hits = reader
+        .query_with_offline(&Query {
+            scope: Scope::Search,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: None,
+        })
+        .unwrap();
+    assert_offline_query(
+        &hits,
+        &[
+            ("broken.raw", true),
+            ("dawn-case.raw", true),
+            ("dawn-child.raw", true),
+            ("dawn.raw", true),
+            ("offline-broken.raw", false),
+            ("offline-undated.raw", false),
+            ("undated.raw", true),
+        ],
+        (7, 2, 1),
+    );
+}
+
+#[test]
+fn search_can_find_an_unreadable_offline_image_by_name() {
+    let directory = TestDir::new("offline-unreadable-search");
+    let reader = scoped_catalog(&directory);
+    let mut filter = Filter::default();
+    filter.set_search("offline broken");
+    let hits = reader
+        .query_with_offline(&Query {
+            scope: Scope::Search,
+            filter: &filter,
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: None,
+        })
+        .unwrap();
+    assert_offline_query(&hits, &[("offline-broken.raw", false)], (1, 1, 0));
+}
+
+#[test]
+fn text_and_rating_filters_apply_independently_to_offline_images() {
+    let directory = TestDir::new("offline-filters");
+    let records = common_images()
+        .into_iter()
+        .filter(|record| matches!(record.file_name.as_str(), "ridge.jpg" | "coast.jpg"))
+        .map(|mut record| {
+            record.volume_key = OTHER_VOLUME.into();
+            Change::Upsert(record)
+        });
+    let reader = directory.write(records.collect());
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let mut filter = Filter::default();
+    filter.set_search("Coast");
+    let rating = rating_filter::Filter {
+        stars: StarFilter::Rejected,
+        ..Default::default()
+    };
+    assert_offline_query(
+        &reader
+            .query_with_offline(&Query {
+                filter: &filter,
+                ..query
+            })
+            .unwrap(),
+        &[("coast.jpg", false)],
+        (1, 1, 0),
+    );
+    assert_offline_query(
+        &reader
+            .query_with_offline(&Query {
+                rating: &rating,
+                ..query
+            })
+            .unwrap(),
+        &[("ridge.jpg", false)],
+        (1, 1, 0),
+    );
+}
+
 #[test]
 fn scopes_apply_before_filters_and_classify_omissions() {
     let directory = TestDir::new("scopes");

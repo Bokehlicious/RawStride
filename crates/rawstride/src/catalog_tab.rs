@@ -196,6 +196,7 @@ mod tests {
             values.set_iptc(vec![(Field::Title, Value::Text(title.into()))]);
             Hit {
                 volume_key: disk.into(),
+                connected: true,
                 folder: folder.into(),
                 file_name: "x.arw".into(),
                 stars: Some(stars),

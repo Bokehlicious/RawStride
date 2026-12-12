@@ -531,3 +531,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T522](T522-catalog-disks-in-drive-letter-order.md) | Catalog: the catalog's disks are listed in drive-letter order (ADR 0030 K-Q107) |
 | [T523](T523-start-new-catalog-test-waits-for-readers.md) | Catalog: the test of Start a New Catalog waits for the window's catalog readers |
 | [T530](T530-restored-thumbnail-test-keeps-write-pending.md) | The restored-thumbnail test keeps the safe write pending until it has looked |
+| [T524](T524-catalog-query-lists-offline-images.md) | Catalog: the query can list the images of disks not connected (ADR 0030 K6d, chain 1) |

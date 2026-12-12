@@ -51,6 +51,7 @@ pub struct Query<'a> {
 #[derive(Debug)]
 pub struct Hit {
     pub volume_key: String,
+    pub connected: bool,
     pub folder: String,
     pub file_name: String,
     pub stars: Option<i8>,
@@ -207,11 +208,20 @@ fn set_texts(values: &mut ImageValues, field: Field, mut texts: Vec<String>) {
 impl Reader {
     /// Reads the ordered matches up to the limit, their filter values and the counts in one snapshot.
     pub fn query(&self, query: &Query<'_>) -> Result<Hits, CatalogError> {
+        self.query_in_snapshot(query, false)
+    }
+
+    /// Also includes matches on disconnected volumes, except in Missing and Unreadable scopes.
+    pub fn query_with_offline(&self, query: &Query<'_>) -> Result<Hits, CatalogError> {
+        self.query_in_snapshot(query, true)
+    }
+
+    fn query_in_snapshot(&self, query: &Query<'_>, offline: bool) -> Result<Hits, CatalogError> {
         let transaction = self
             .connection
             .unchecked_transaction()
             .map_err(from_sqlite)?;
-        let hits = read_hits(&transaction, query).map_err(from_sqlite)?;
+        let hits = read_hits(&transaction, query, offline).map_err(from_sqlite)?;
         transaction.commit().map_err(from_sqlite)?;
         Ok(hits)
     }
@@ -314,20 +324,22 @@ pub(crate) const UNDATED: &str = "i.unreadable = 0 AND i.capture_time IS NULL";
 pub(crate) const UNREADABLE: &str = "i.unreadable = 1 AND i.missing = 0";
 pub(crate) const MISSING: &str = "i.missing = 1";
 
-fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hits> {
+fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusqlite::Result<Hits> {
+    let offline = offline && !matches!(query.scope, Scope::Missing | Scope::Unreadable);
     let connected = if query.connected.is_empty() {
         "0".to_owned()
     } else {
         format!("v.volume_key IN ({})", placeholders(query.connected.len()))
     };
+    let connected_params: Vec<_> = query
+        .connected
+        .iter()
+        .cloned()
+        .map(SqlValue::Text)
+        .collect();
     let mut conditions = Conditions {
         clauses: Vec::new(),
-        params: query
-            .connected
-            .iter()
-            .cloned()
-            .map(SqlValue::Text)
-            .collect(),
+        params: Vec::new(),
     };
     conditions.push_scope(query.scope);
     conditions.push_filter(query.filter);
@@ -341,14 +353,19 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
     } else {
         "i.missing = 0"
     };
+    let total_condition = if offline {
+        "eligible"
+    } else {
+        "connected AND eligible"
+    };
     let (not_connected, missing, total) = connection.query_row(
         &format!(
             "SELECT COUNT(CASE WHEN NOT connected AND eligible THEN 1 END),
                     COUNT(CASE WHEN connected AND NOT eligible THEN 1 END),
-                    COUNT(CASE WHEN connected AND eligible THEN 1 END)
+                    COUNT(CASE WHEN {total_condition} THEN 1 END)
              FROM (SELECT {connected} AS connected, {eligible} AS eligible {FROM} WHERE {filter})"
         ),
-        params_from_iter(&conditions.params),
+        params_from_iter(connected_params.iter().chain(&conditions.params)),
         |row| {
             Ok((
                 read_count(row, 0)?,
@@ -357,10 +374,15 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
             ))
         },
     )?;
+    let (connected_clause, hits_connected_params) = if offline {
+        (String::new(), &[][..])
+    } else {
+        (format!("({connected}) AND "), connected_params.as_slice())
+    };
     let hits_cte = format!(
         "WITH hits AS (
              SELECT i.*, v.volume_key, f.path {FROM}
-             WHERE ({connected}) AND {eligible} AND {filter}
+             WHERE {connected_clause}{eligible} AND {filter}
          )"
     );
     let order = order_by(query.sort, query.descending);
@@ -386,7 +408,8 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
         format!("{hits_cte} {select_hits} ORDER BY {order}")
     };
     let mut statement = connection.prepare(&hits_sql)?;
-    let mut rows = statement.query(params_from_iter(&conditions.params))?;
+    let hit_params = || params_from_iter(hits_connected_params.iter().chain(&conditions.params));
+    let mut rows = statement.query(hit_params())?;
     let mut hits = Vec::new();
     let mut ids = Vec::new();
     let mut indexes = HashMap::new();
@@ -413,8 +436,10 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
         } else {
             indexes.insert(id, hits.len());
         }
+        let volume_key = row.get("volume_key")?;
         hits.push(Hit {
-            volume_key: row.get("volume_key")?,
+            connected: query.connected.contains(&volume_key),
+            volume_key,
             folder: row.get("path")?,
             file_name,
             stars: row.get("stars")?,
@@ -462,7 +487,7 @@ fn read_hits(connection: &Connection, query: &Query<'_>) -> rusqlite::Result<Hit
          WHERE h.unreadable = 0 AND v.field <> 'file_name'
          ORDER BY v.image_id, v.field, v.position"
         ))?;
-        let mut rows = statement.query(params_from_iter(&conditions.params))?;
+        let mut rows = statement.query(hit_params())?;
         let mut pending = None;
         let mut merge = |id, name: &str, texts| {
             if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name)
