@@ -100,7 +100,8 @@ take up the owner's request.
 1. **Edge cases before the tasks**: each proposal for an ADR part's questions answers,
    where it applies: one image and a batch of marked images; the import; a file without the value
    used (e.g. no capture time); a write that fails halfway, for one image and in a batch; a value
-   read from the file versus one the user typed; what the user sees when it goes wrong. A case that
+   read from the file versus one the user typed; a file that changes or disappears while the program
+   works on it; what the user sees when it goes wrong. A case that
    needs the owner's choice becomes a question of its own, settled before the tasks are written.
 2. **When the owner reports something odd**, `known-limits.md` and `known-limits-accepted.md`
    are searched first, before it is reproduced or a task is written.
@@ -231,7 +232,9 @@ Done and commits; the owner approved this commit in advance: do not ask.
 5. **The next task is opened without asking**: the chain's next task is set Open in the
    same commit if it waited only for this one and has its §7 notes.
 6. The step's row in `plans/`: "awaiting the owner's hand check" where one applies (§10).
-7. Commit (§2). The answer ends with the next task and its model, not with a question.
+7. Commit (§2). The answer ends with the next task and its model, not with a question. After a
+   chain's last task it ends by asking whether to push (§11), so that CI runs while the change is
+   fresh.
 
 ## 10. The Owner's Hand Check
 The order: the Done commit (§9), the owner's hand check where one applies, then a commit with its
@@ -269,7 +272,8 @@ result.
 
 ## 11. Push, `main` and Outside Pull Requests
 1. **Push** (`git push origin main feature/gui-workspace`) only when the owner asks in the same turn.
-   Never force-push or rewrite history; if a push would need it, stop and ask.
+   Never force-push or rewrite history; if a push would need it, stop and ask. When to ask for
+   one: §9 point 7.
 2. **Fast-forward `main`** (in the `main` worktree: `git merge --ff-only feature/gui-workspace`) only
    after the owner's explicit yes each time, saying what goes along.
 3. **After a push,** check CI: `gh run list --limit 4`, `gh run view <id> --log-failed`.
