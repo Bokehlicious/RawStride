@@ -70,6 +70,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   found)", and Locate Folder… in the row's right-click menu tells the catalog where the folder is
   now. The images keep what the catalog knows about them and are not read again; only changed
   and new files are.
+- When a disk was formatted and restored, or replaced by a new one with the same files, This
+  Volume Moved to… in the right-click menu of the old disk's row, shown when that disk is not
+  connected, tells the catalog which disk has the files now. RawStride first looks for the
+  catalog's images there and asks before it changes anything in the catalog.
 
 #### Missing images
 

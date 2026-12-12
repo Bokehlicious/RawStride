@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T538](T538-this-volume-moved-command.md) | This Volume Moved to… in the library's Catalog section | Open | Opus |
+| – | None | – | – |
 
 ## Writing a task (owner and reviewer)
 

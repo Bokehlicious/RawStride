@@ -683,9 +683,10 @@ developers" at the end of this file. Sorted by what the user does.
   tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
   *Details:* no drive change runs a tab's query again (K-Q111). (T525.) A task only if seen in use.
 - **A catalog tab while comparing.** *You notice:* with the compare view open, a refreshed list
-  (a rating that no longer fits the filter, a disk taken out, a folder moved by Locate Folder…)
-  shows only when the compare is closed; a disk connected again shows at once if one of the two
-  images is on it. *Details:* `catalog_answer_action`. (T528, T533.) A task only if seen in use.
+  (a rating that no longer fits the filter, a disk taken out, a folder moved by Locate Folder…, a
+  disk moved by This Volume Moved to…) shows only when the compare is closed; a disk connected
+  again shows at once if one of the two images is on it. *Details:* `catalog_answer_action`.
+  (T528, T533, T538.) A task only if seen in use.
 - **A disk given a new name.** *You notice:* the Folder row of an offline image shows the disk's
   old name until the tab's query runs again. *Details:* the name travels with the query
   (`CatalogFiles.disk_names`). (T528.) A task only if seen in use.
@@ -705,6 +706,26 @@ developers" at the end of this file. Sorted by what the user does.
   name and size of one of the images, for example a copy on the same disk, is accepted, and the
   images not in it are marked Missing. The way back: rename that folder outside RawStride; the row
   is "(not found)" again, and Locate Folder… can be used once more. (T533.) Accepted by K-Q117.
+- **This Volume Moved to… is missing after a disk is taken out.** *You notice:* a disk taken out
+  while RawStride runs is shown as not connected, and has the command, only after Refresh in the
+  Catalog section's menu or F5 over the left column. (T538.) A task only if seen in use.
+- **This Volume Moved to… refuses the right disk.** *You notice:* "None of the catalog's images
+  from the old disk … were found", although the disk holds images from the old one. *Details:*
+  either every catalog folder has another path on the new disk (the way out: put a folder with
+  many of the images where it was), or the disk holds only a few of them: at most 200 images,
+  spread over the whole disk, are looked for. (T537, T538.) A task only if seen in use.
+- **This Volume Moved to… accepts a wrong disk.** *You notice:* a disk that holds some of the
+  images, for example a backup, can be confirmed, and the images not on it are marked Missing.
+  The way back: disconnect that disk, press Refresh in the Catalog section and use the command on
+  its row. A disk that cannot be disconnected (an internal one) has no such way back: its catalog
+  folders are removed in Settings and the right disk's are added again, which reads the images
+  again and loses Last Import. (T538.) Accepted by K-Q119.
+- **Every image is read again after This Volume Moved to….** *You notice:* the catalog reads the
+  whole disk again when the copy did not keep the files' times, or when the new disk's file
+  system keeps them less exactly (exFAT). (T538.) Accepted by K-Q120.
+- **An import before This Volume Moved to….** *You notice:* images an import placed on the new
+  disk before the command was used are in the catalog but not in Last Import. *Details:* the
+  change check finds them. (T538.) A task only if seen in use.
 - **A folder moved while the catalog opens.** *You notice:* a folder moved or deleted while the
   catalog is opening is recorded as missing files and new files, not as a move (as with the
   catalog off). (T486.) A task only if seen in use.

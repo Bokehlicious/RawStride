@@ -71,18 +71,20 @@ use rawstride::{
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
     CatalogState, CatalogText, CatalogThumbnailRequest, IndexNotice, IndexProgress, IndexRoot,
-    LocateCheck, LocateTarget, OfflineKind, OwnWrite, RootState, WorkerReads,
-    catalog_being_updated_text, catalog_conflict_text, catalog_disk_text, catalog_error_text,
-    catalog_file_text, catalog_folder_text, catalog_inside_text, catalog_opening_text,
-    catalog_place, catalog_place_conflict, catalog_place_refusal_text, catalog_replace_text,
-    catalog_start_new_result_text, catalog_state_text, catalog_text, catalog_thumbnails_text,
-    catalog_write_error_text, folder_on_letter, index_reads_folder, is_listed, lies_under,
-    local_date_text, local_offset_seconds, locate_checking_text, locate_done_text,
-    locate_link_text, locate_none_found_text, locate_refusal_text, locate_target,
+    LocateCheck, LocateTarget, OfflineKind, OwnWrite, RootState, VolumeCheck, VolumeFound,
+    WorkerReads, catalog_being_updated_text, catalog_conflict_text, catalog_disk_text,
+    catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text,
+    catalog_opening_text, catalog_place, catalog_place_conflict, catalog_place_refusal_text,
+    catalog_replace_text, catalog_start_new_result_text, catalog_state_text, catalog_text,
+    catalog_thumbnails_text, catalog_write_error_text, folder_on_letter, index_reads_folder,
+    is_listed, lies_under, local_date_text, local_offset_seconds, locate_checking_text,
+    locate_done_text, locate_link_text, locate_none_found_text, locate_refusal_text, locate_target,
     missing_cell_text, missing_change, missing_image_text, missing_refused_text,
-    missing_skipped_text, offline_cell_text, offline_image_text, offline_loupe_status_text,
-    offline_no_thumbnail_text, offline_skipped_text, plan_own_writes, remove_missing_question_text,
-    removed_from_catalog_text, root_state, volume_matches, volume_not_connected_text,
+    missing_skipped_text, new_volume_name, new_volume_text, offline_cell_text, offline_image_text,
+    offline_loupe_status_text, offline_no_thumbnail_text, offline_skipped_text, old_volume_name,
+    plan_own_writes, remove_missing_question_text, removed_from_catalog_text, root_state,
+    volume_checking_text, volume_done_text, volume_matches, volume_move_refusal_text,
+    volume_move_target, volume_none_found_text, volume_not_connected_text, volume_question_text,
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
@@ -2207,6 +2209,22 @@ struct LocateWrite {
     folder: PathBuf,
 }
 
+struct MoveVolumeQuestion {
+    volume_key: String,
+    place: CatalogPlace,
+    found: VolumeFound,
+    old_name: String,
+    focus_cancel: bool,
+}
+
+struct MoveVolumeWrite {
+    number: u64,
+    volume_key: String,
+    place: CatalogPlace,
+    paths: Vec<String>,
+    old_name: String,
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
@@ -2233,7 +2251,10 @@ struct Loupe {
     /// Locate Folder…'s search for the catalog's images in the chosen folder (T533).
     locate_check: Option<LocateCheck>,
     locate_pending: Option<LocateWrite>,
-    /// The last text Locate Folder… put in `message`, so only its own text is cleared.
+    move_volume_check: Option<VolumeCheck>,
+    move_volume_question: Option<MoveVolumeQuestion>,
+    move_volume_pending: Option<MoveVolumeWrite>,
+    /// The last text either catalog move put in `message`, so only its own text is cleared.
     locate_shown: Option<String>,
     catalog_volumes_write_pending: Option<u64>,
     remove_missing_question: Option<RemoveMissingQuestion>,
@@ -2843,6 +2864,8 @@ impl Loupe {
         if self.metadata_window.is_none()
             && self.settings_window.is_none()
             && self.locate_pending.is_none()
+            && self.move_volume_pending.is_none()
+            && self.move_volume_question.is_none()
         {
             self.settings_window = Some(self.settings.clone());
             self.settings_page = page;
@@ -3917,8 +3940,7 @@ impl Loupe {
         self.catalog_index.start(connected, full);
     }
 
-    /// Shows a text of Locate Folder… in the status line, or clears its last one if that is still
-    /// shown.
+    /// Shows a catalog move's text in the status line, or clears its last one if still shown.
     fn show_locate_text(&mut self, text: Option<String>) {
         if text.is_some() || self.message == self.locate_shown {
             self.message = text.clone();
@@ -3930,11 +3952,7 @@ impl Loupe {
     /// located now: looked up again, since the row or the folder dialog may be old. What stops it
     /// is shown here, and a folder that is back in its place is checked for changes instead.
     fn locatable_root(&mut self, volume_key: &str, path: &str) -> Option<(RootRow, char)> {
-        if self.dialog_open()
-            || self.catalog.state() != &CatalogState::Open
-            || self.locate_check.is_some()
-            || self.locate_pending.is_some()
-        {
+        if self.catalog_move_blocked() {
             return None;
         }
         if self.catalog_index.counting() {
@@ -4164,16 +4182,7 @@ impl Loupe {
                 &mut self.catalog_query_dirty,
             );
         }
-        if let Some(volume) = self
-            .import_catalog
-            .as_ref()
-            .map(|import| import.volume_key.clone())
-        {
-            let roots = self.import_catalog_roots(&volume).unwrap_or_default();
-            if let Some(import) = &mut self.import_catalog {
-                import.roots = roots;
-            }
-        }
+        self.refresh_import_catalog_roots();
         let old = folder_on_letter(place.letter, &from);
         self.start_catalog_index(
             Some(vec![RootRow {
@@ -4187,6 +4196,290 @@ impl Loupe {
         );
         self.request_library_catalog();
         self.show_locate_text(Some(locate_done_text(&old, &folder)));
+    }
+
+    fn refresh_import_catalog_roots(&mut self) {
+        if let Some(import) = &self.import_catalog {
+            let roots = self
+                .import_catalog_roots(&import.volume_key)
+                .unwrap_or_default();
+            if let Some(import) = &mut self.import_catalog {
+                import.roots = roots;
+            }
+        }
+    }
+
+    fn catalog_move_blocked(&self) -> bool {
+        self.dialog_open()
+            || self.catalog.state() != &CatalogState::Open
+            || self.locate_check.is_some()
+            || self.locate_pending.is_some()
+            || self.move_volume_check.is_some()
+            || self.move_volume_pending.is_some()
+    }
+
+    fn movable_volume(&mut self, volume_key: &str) -> Option<Vec<RootRow>> {
+        if self.catalog_move_blocked() {
+            return None;
+        }
+        if self.catalog_index.counting() {
+            self.show_locate_text(Some(catalog_being_updated_text().to_owned()));
+            return None;
+        }
+        let roots: Vec<_> = self
+            .catalog
+            .roots()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|root| root.volume_key == volume_key)
+            .collect();
+        if roots.is_empty() {
+            self.request_library_catalog();
+            return None;
+        }
+        self.check_old_volume(volume_key, roots, &read_drives())
+    }
+
+    fn check_old_volume(
+        &mut self,
+        volume_key: &str,
+        roots: Vec<RootRow>,
+        drives: &[Drive],
+    ) -> Option<Vec<RootRow>> {
+        match root_state(volume_key, "", drives, |_| true) {
+            RootState::NotConnected => Some(roots),
+            RootState::Connected(_) => {
+                self.start_catalog_index(Some(roots), false);
+                self.request_library_catalog();
+                self.show_locate_text(None);
+                None
+            }
+            RootState::Conflict(_) | RootState::NotFound(_) => {
+                self.request_library_catalog();
+                self.show_locate_text(Some(volume_not_connected_text().to_owned()));
+                None
+            }
+        }
+    }
+
+    fn move_catalog_volume(&mut self, volume_key: &str) {
+        if self.movable_volume(volume_key).is_some()
+            && let Some(folder) = pick_folder(
+                catalog_text(CatalogText::MoveVolumeTitle),
+                <&str>::default(),
+                None,
+            )
+        {
+            self.move_catalog_volume_to(volume_key, &folder);
+        }
+    }
+
+    fn move_catalog_volume_to(&mut self, volume_key: &str, folder: &Path) {
+        if self.movable_volume(volume_key).is_none() {
+            return;
+        }
+        let place = match locate_place(folder) {
+            Ok(place) => CatalogPlace {
+                path: String::new(),
+                ..place
+            },
+            Err(text) => {
+                self.show_locate_text(Some(text));
+                return;
+            }
+        };
+        let roots = match self.catalog.roots() {
+            Ok(roots) => roots,
+            Err(error) => {
+                self.show_locate_text(Some(catalog_error_text(&error)));
+                return;
+            }
+        };
+        let new = new_volume_text(&place);
+        if let Err(refusal) = volume_move_target(&roots, volume_key, &place) {
+            self.show_locate_text(Some(volume_move_refusal_text(&new, refusal)));
+            return;
+        }
+        let Some(catalog) = self.catalog.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let text = match VolumeCheck::start(catalog, volume_key.to_owned(), place) {
+            Ok(check) => {
+                self.move_volume_check = Some(check);
+                volume_checking_text(&new)
+            }
+            Err(error) => catalog_write_error_text(&CatalogError::Thread(error.to_string())),
+        };
+        self.show_locate_text(Some(text));
+    }
+
+    /// Revalidates both disks and the stored folders after the check and again after the question.
+    fn checked_volume_move(
+        &mut self,
+        volume_key: &str,
+        place: &CatalogPlace,
+    ) -> Option<Vec<RootRow>> {
+        let roots = if self.catalog.state() == &CatalogState::Open {
+            self.catalog.roots().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let old_roots: Vec<_> = roots
+            .iter()
+            .filter(|root| root.volume_key == volume_key)
+            .cloned()
+            .collect();
+        if old_roots.is_empty() {
+            self.show_locate_text(None);
+            return None;
+        }
+        if self.catalog_index.counting() {
+            self.show_locate_text(Some(catalog_being_updated_text().to_owned()));
+            return None;
+        }
+        let drives = read_drives();
+        let old_roots = self.check_old_volume(volume_key, old_roots, &drives)?;
+        if !volume_matches(&IndexRoot {
+            volume_key: place.volume_key.clone(),
+            label: place.label.clone(),
+            letter: place.letter,
+            path: String::new(),
+        }) {
+            self.show_locate_text(Some(volume_not_connected_text().to_owned()));
+            return None;
+        }
+        if let Some(letters) = catalog_place_conflict(&drives, place) {
+            let top = folder_on_letter(place.letter, "");
+            self.show_locate_text(Some(catalog_conflict_text(&top, &letters)));
+            return None;
+        }
+        if let Err(refusal) = volume_move_target(&roots, volume_key, place) {
+            self.show_locate_text(Some(volume_move_refusal_text(
+                &new_volume_text(place),
+                refusal,
+            )));
+            return None;
+        }
+        Some(old_roots)
+    }
+
+    fn poll_move_volume(&mut self) {
+        if self.dialog_open() || self.catalog_root_write_pending.is_some() {
+            return;
+        }
+        let Some(found) = self.move_volume_check.as_ref().and_then(VolumeCheck::poll) else {
+            return;
+        };
+        let Some(VolumeCheck {
+            volume_key, place, ..
+        }) = self.move_volume_check.take()
+        else {
+            return;
+        };
+        let Some(roots) = self.checked_volume_move(&volume_key, &place) else {
+            return;
+        };
+        let Some(old_name) = roots.first().map(old_volume_name) else {
+            return;
+        };
+        match found {
+            Err(error) => self.show_locate_text(Some(catalog_write_error_text(&error))),
+            Ok(found) if found.looked_for != 0 && found.found == 0 => {
+                self.show_locate_text(Some(volume_none_found_text(
+                    &old_name,
+                    &new_volume_text(&place),
+                )));
+            }
+            Ok(found) => {
+                self.move_volume_question = Some(MoveVolumeQuestion {
+                    volume_key,
+                    place,
+                    found,
+                    old_name,
+                    focus_cancel: true,
+                });
+                self.show_locate_text(None);
+            }
+        }
+    }
+
+    fn confirm_move_volume(&mut self) {
+        let Some(MoveVolumeQuestion {
+            volume_key,
+            place,
+            old_name,
+            ..
+        }) = self.move_volume_question.take()
+        else {
+            return;
+        };
+        let Some(roots) = self.checked_volume_move(&volume_key, &place) else {
+            return;
+        };
+        match self.catalog.write(vec![CatalogChange::MoveVolume {
+            from: volume_key.clone(),
+            to: place.volume_key.clone(),
+            label: place.label.clone(),
+            letter: Some(place.letter),
+        }]) {
+            Ok(number) => {
+                self.move_volume_pending = Some(MoveVolumeWrite {
+                    number,
+                    volume_key,
+                    place,
+                    paths: roots.into_iter().map(|root| root.path).collect(),
+                    old_name,
+                })
+            }
+            Err(error) => {
+                self.show_locate_text(Some(catalog_write_error_text(&error)));
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+            }
+        }
+    }
+
+    fn catalog_volume_moved(&mut self, moved: MoveVolumeWrite) {
+        let MoveVolumeWrite {
+            volume_key,
+            place,
+            paths,
+            old_name,
+            ..
+        } = moved;
+        for path in &paths {
+            self.catalog_index.forget_root(&volume_key, path);
+        }
+        self.catalog_places = None;
+        self.library_catalog
+            .catalog_volume_moved(&volume_key, &place.volume_key);
+        let name = new_volume_name(&place);
+        for (_, search) in self.tabs.catalog_tabs_mut() {
+            search.catalog_volume_moved(&volume_key, &place.volume_key, &name);
+            Self::queue_catalog_query(
+                search,
+                &mut self.catalog_query_deferred,
+                &mut self.catalog_query_dirty,
+            );
+        }
+        self.refresh_import_catalog_roots();
+        self.start_catalog_index(
+            Some(
+                paths
+                    .into_iter()
+                    .map(|path| RootRow {
+                        volume_key: place.volume_key.clone(),
+                        label: place.label.clone(),
+                        last_letter: Some(place.letter),
+                        last_seen: None,
+                        path,
+                    })
+                    .collect(),
+            ),
+            false,
+        );
+        self.request_library_catalog();
+        self.show_locate_text(Some(volume_done_text(&old_name, &new_volume_text(&place))));
     }
 
     fn catalog_places(&mut self) -> Option<&mut CatalogPlaces> {
@@ -4562,6 +4855,15 @@ impl Loupe {
             {
                 match &result {
                     Ok(_) => self.catalog_folder_moved(moved),
+                    Err(error) => self.show_locate_text(Some(catalog_write_error_text(error))),
+                }
+            }
+            if let Some(moved) = self
+                .move_volume_pending
+                .take_if(|pending| pending.number == number)
+            {
+                match &result {
+                    Ok(_) => self.catalog_volume_moved(moved),
                     Err(error) => self.show_locate_text(Some(catalog_write_error_text(error))),
                 }
             }
@@ -5318,6 +5620,8 @@ impl Loupe {
             || self.catalog_index.needs_poll()
             || self.locate_check.is_some()
             || self.locate_pending.is_some()
+            || self.move_volume_check.is_some()
+            || self.move_volume_pending.is_some()
     }
 
     fn draw_settings_card(
@@ -10210,6 +10514,7 @@ impl Loupe {
         self.other_dialog_open()
             || matches!(self.delete, DeleteStep::Confirming(_))
             || self.remove_missing_question.is_some()
+            || self.move_volume_question.is_some()
     }
 
     /// Whether a dialog other than the confirmation of a delete is open: the metadata window, the
@@ -12674,6 +12979,42 @@ impl Loupe {
         }
     }
 
+    fn draw_move_volume_question(&mut self, ctx: &egui::Context) {
+        if self.other_dialog_open() || self.delete_window_shown() {
+            return;
+        }
+        let Some(question) = &mut self.move_volume_question else {
+            return;
+        };
+        let modal =
+            egui::Modal::new(egui::Id::unique("move-volume-confirmation")).show(ctx, |ui| {
+                ui.set_max_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+                ui.label(volume_question_text(
+                    &question.old_name,
+                    &new_volume_text(&question.place),
+                    question.found,
+                ));
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.horizontal(|ui| {
+                    let confirm = ui.button(catalog_text(CatalogText::MoveVolumeConfirm));
+                    let cancel = ui.button(catalog_text(CatalogText::Cancel));
+                    if std::mem::take(&mut question.focus_cancel) {
+                        cancel.request_focus();
+                    }
+                    (confirm.clicked(), cancel.clicked())
+                })
+                .inner
+            });
+        let (confirm, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            self.move_volume_question = None;
+            ctx.request_repaint();
+        } else if confirm {
+            self.confirm_move_volume();
+            ctx.request_repaint();
+        }
+    }
+
     /// The confirmation of a delete (T189 point 4), an `egui::Modal` drawn while the step is
     /// `Confirming` and no other dialog is open, and dropped when the active tab is no longer of
     /// the delete's folder: the question, the refused images and the image files that go along,
@@ -14403,6 +14744,7 @@ impl Loupe {
             LibraryAction::LocateFolder { volume_key, path } => {
                 self.locate_catalog_folder(&volume_key, &path);
             }
+            LibraryAction::MoveVolume { volume_key } => self.move_catalog_volume(&volume_key),
             LibraryAction::RefreshCatalog => self.request_library_catalog(),
             LibraryAction::AddFavourite(folder) => {
                 if self.library.favourites.add(folder) {
@@ -14812,6 +15154,7 @@ impl Loupe {
             && !matches!(self.open, OpenStep::Confirming(_))
             && self.capture_summary.is_none()
             && self.remove_missing_question.is_none()
+            && self.move_volume_question.is_none()
         {
             if self.in_preview() {
                 self.switch_mode(ViewMode::Grid);
@@ -14930,7 +15273,9 @@ impl Loupe {
                 }
                 continue;
             }
-            if self.remove_missing_question.is_some() && !self.other_dialog_open() {
+            if (self.remove_missing_question.is_some() || self.move_volume_question.is_some())
+                && !self.other_dialog_open()
+            {
                 // The modal handles Escape and focused buttons.
                 continue;
             }
@@ -19630,6 +19975,10 @@ enum LibraryAction {
         volume_key: String,
         path: String,
     },
+    /// "This Volume Moved to…" on a disk that is not connected (T538).
+    MoveVolume {
+        volume_key: String,
+    },
     AddFavourite(PathBuf),
     RemoveFavourite(PathBuf),
     ClearRecent,
@@ -20098,6 +20447,18 @@ fn draw_catalog_rows(
                     actions.push(LibraryAction::LocateFolder {
                         volume_key: volume_key.clone(),
                         path: path.clone(),
+                    });
+                    ui.close();
+                }
+            });
+        }
+        if row.not_connected_disk
+            && let CatalogRowId::Disk(volume_key) = &row.id
+        {
+            whole_row.context_menu(|ui| {
+                if ui.button(catalog_text(CatalogText::MoveVolume)).clicked() {
+                    actions.push(LibraryAction::MoveVolume {
+                        volume_key: volume_key.clone(),
                     });
                     ui.close();
                 }
@@ -21209,6 +21570,7 @@ impl eframe::App for Loupe {
         self.poll_update_check(&ctx);
         self.poll_catalog();
         self.poll_locate_folder();
+        self.poll_move_volume();
         self.poll_catalog_queries();
         let working = input_work
             || thumbs_waiting
@@ -21306,6 +21668,7 @@ impl eframe::App for Loupe {
         self.draw_capture_window(&ctx);
         self.draw_delete_window(&ctx);
         self.draw_remove_missing_question(&ctx);
+        self.draw_move_volume_question(&ctx);
         self.draw_open_window(&ctx);
         self.draw_capture_summary(&ctx);
         if !commands.is_empty() {
@@ -21923,6 +22286,9 @@ fn prepare_loupe(
             catalog_root_write_pending: None,
             locate_check: None,
             locate_pending: None,
+            move_volume_check: None,
+            move_volume_question: None,
+            move_volume_pending: None,
             locate_shown: None,
             catalog_volumes_write_pending: None,
             remove_missing_question: None,
@@ -28307,6 +28673,7 @@ mod tests {
                                     loupe.draw_capture_window(ctx);
                                     loupe.draw_delete_window(ctx);
                                     loupe.draw_remove_missing_question(ctx);
+                                    loupe.draw_move_volume_question(ctx);
                                 },
                             );
                             for command in commands {
@@ -32555,6 +32922,988 @@ mod tests {
                             locate.finish_locate();
                             locate.assert_done();
                             locate.search.window.finish();
+                        }
+
+                        mod volume_move {
+                            use super::*;
+                            use crate::MoveVolumeWrite;
+                            use rawstride::{
+                                VolumeFound, VolumeMoveRefusal, new_volume_name, new_volume_text,
+                                old_volume_name, volume_checking_text, volume_done_text,
+                                volume_move_refusal_text, volume_none_found_text,
+                                volume_question_text,
+                            };
+
+                            const OFFLINE: &str = "NTFS:0000-0001";
+                            const OTHER_OFFLINE: &str = "NTFS:0000-0002";
+                            const CONFIRM: &str = "Use This Disk";
+                            const MENU: &str = "This Volume Moved to…";
+
+                            struct MoveVolume(Locate);
+
+                            impl MoveVolume {
+                                fn new(name: &str) -> Option<Self> {
+                                    let mut locate = Locate::new(name)?;
+                                    Self::make_offline(&mut locate, OFFLINE);
+                                    Some(Self(locate))
+                                }
+
+                                fn make_offline(locate: &mut Locate, key: &str) {
+                                    let place = locate.place.clone();
+                                    locate.search.write_changes(vec![Change::MoveVolume {
+                                        from: place.volume_key,
+                                        to: key.into(),
+                                        label: Some(format!("Test disk {key}")),
+                                        letter: Some(place.letter),
+                                    }]);
+                                    locate.loupe().catalog_places = None;
+                                }
+
+                                fn loupe(&mut self) -> &mut crate::Loupe {
+                                    self.0.loupe()
+                                }
+
+                                fn pick(&mut self, folder: &Path) {
+                                    self.loupe().move_catalog_volume_to(OFFLINE, folder);
+                                }
+
+                                fn start(&mut self) {
+                                    self.pick(&self.0.old.clone());
+                                    assert!(self.loupe().move_volume_check.is_some());
+                                    assert!(self.loupe().catalog_needs_poll());
+                                    self.assert_text(&volume_checking_text(&new_volume_text(
+                                        &self.0.place,
+                                    )));
+                                }
+
+                                fn answer_check(&mut self) {
+                                    let loupe = self.loupe();
+                                    until(|| {
+                                        loupe.poll_move_volume();
+                                        loupe.move_volume_check.is_none()
+                                    });
+                                }
+
+                                fn ask(&mut self) {
+                                    self.start();
+                                    self.answer_check();
+                                    assert!(self.loupe().move_volume_question.is_some());
+                                    assert!(self.0.message().is_none());
+                                }
+
+                                fn confirm(&mut self) {
+                                    self.0.search.click_label(CONFIRM);
+                                }
+
+                                fn answer_write(&mut self) {
+                                    let loupe = self.loupe();
+                                    assert!(loupe.move_volume_pending.is_some());
+                                    assert!(loupe.catalog_needs_poll());
+                                    until(|| {
+                                        loupe.poll_catalog();
+                                        loupe.move_volume_pending.is_none()
+                                    });
+                                }
+
+                                fn assert_text(&self, text: &str) {
+                                    assert_eq!(self.0.message(), Some(text));
+                                }
+
+                                fn assert_offline(&mut self) {
+                                    let path = self.0.place.path.clone();
+                                    assert!(self.loupe().catalog.roots().unwrap().iter().any(
+                                        |root| { root.volume_key == OFFLINE && root.path == path }
+                                    ));
+                                    assert!(self.loupe().move_volume_question.is_none());
+                                    assert!(self.loupe().move_volume_pending.is_none());
+                                }
+
+                                fn folder_kind(path: String, key: &str) -> CatalogKind {
+                                    CatalogKind::Folder {
+                                        volume_key: key.into(),
+                                        folder: path,
+                                        name: "Photos".into(),
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn only_a_disconnected_disk_has_the_move_menu() {
+                                let mut window = Window::new("volume-move-menu");
+                                window.open();
+                                let roots = [
+                                    ("here", "Present"),
+                                    ("here", "Gone"),
+                                    ("away", "Offline"),
+                                    ("conflict", "Conflicting"),
+                                ]
+                                .map(|(key, path)| RootRow {
+                                    volume_key: key.into(),
+                                    label: Some(format!("Disk {key}")),
+                                    last_letter: None,
+                                    last_seen: None,
+                                    path: path.into(),
+                                });
+                                let drives = [('Q', "here"), ('R', "conflict"), ('S', "conflict")]
+                                    .map(|(letter, key)| Drive {
+                                        volume_key: Some(key.into()),
+                                        label: Some(format!("Disk {key}")),
+                                        ..Drive::new(letter, DriveKind::Fixed, None)
+                                    });
+                                let rows = catalog_rows(
+                                    LibrarySummary {
+                                        folders: Vec::new(),
+                                        months: Vec::new(),
+                                        undated: false,
+                                        missing: 0,
+                                        unreadable: 0,
+                                    },
+                                    roots.into(),
+                                    &drives,
+                                    |path| path.ends_with("Present"),
+                                );
+                                let disk_text = |key: &str| {
+                                    rows.iter()
+                                        .find(|row| row.id == CatalogRowId::Disk(key.into()))
+                                        .unwrap()
+                                        .text
+                                        .clone()
+                                };
+                                let (here, away, conflict) =
+                                    (disk_text("here"), disk_text("away"), disk_text("conflict"));
+                                window.loupe.library_catalog_rows = Some(Ok(rows));
+                                for key in ["here", "away"] {
+                                    window
+                                        .loupe
+                                        .library_catalog
+                                        .toggle(CatalogRowId::Disk(key.into()));
+                                }
+                                let item = |window: &mut Window, label| {
+                                    (0..4).fold(None, |_, _| {
+                                        visible_menu_label(
+                                            &window.library_frame_actions(Vec::new()).0,
+                                            label,
+                                        )
+                                    })
+                                };
+                                for row in [
+                                    "All Photos",
+                                    "Present",
+                                    "Offline",
+                                    &here,
+                                    &conflict,
+                                    "Gone (not found)",
+                                ] {
+                                    window.right_click_library_row(row);
+                                    assert_eq!(item(&mut window, MENU), None, "{row}");
+                                    assert_eq!(
+                                        item(&mut window, "Locate Folder…").is_some(),
+                                        row == "Gone (not found)"
+                                    );
+                                }
+                                // Click Locate Folder… to close its popup before opening the disk's menu.
+                                let locate = window.locate_item().unwrap();
+                                window.library_frame_actions(pointer_event(locate, true));
+                                window.library_frame_actions(pointer_event(locate, false));
+                                for _ in 0..4 {
+                                    window.library_frame_actions(Vec::new());
+                                }
+                                window.right_click_library_row(&away);
+                                assert!(window.locate_item().is_none());
+                                let moved = item(&mut window, MENU).unwrap();
+                                assert!(
+                                    window
+                                        .library_frame_actions(pointer_event(moved, true))
+                                        .1
+                                        .is_empty()
+                                );
+                                assert_eq!(
+                                    window.library_frame_actions(pointer_event(moved, false)).1,
+                                    [LibraryAction::MoveVolume {
+                                        volume_key: "away".into()
+                                    }]
+                                );
+                            }
+
+                            #[test]
+                            fn all_unchanged_images_move_without_rereading_even_when_picking_a_deep_folder()
+                             {
+                                let Some(mut moved) = MoveVolume::new("volume-move-whole") else {
+                                    return;
+                                };
+                                let old_name =
+                                    old_volume_name(&moved.loupe().catalog.roots().unwrap()[0]);
+                                let ids = moved.0.ids();
+                                let calls = moved.0.search.window.reads.calls.load(Relaxed);
+                                let paths = moved.0.roots();
+                                let disk = CatalogRowId::Disk(OFFLINE.into());
+                                moved.loupe().library_catalog.toggle(disk);
+                                moved.pick(&moved.0.old.join(r"Other\Photos"));
+                                moved.answer_check();
+                                let counts = VolumeFound {
+                                    looked_for: 4,
+                                    found: 4,
+                                };
+                                let question = moved.loupe().move_volume_question.as_ref().unwrap();
+                                assert_eq!(question.found, counts);
+                                assert_eq!(question.old_name, old_name);
+                                let text = volume_question_text(
+                                    &old_name,
+                                    &new_volume_text(&moved.0.place),
+                                    counts,
+                                );
+                                assert!((0..4).any(|_| moved.0.search.sees_text(&text)), "{text}");
+                                moved.confirm();
+                                moved.answer_write();
+                                moved.0.search.window.finish();
+                                assert_eq!(moved.0.roots(), paths);
+                                assert_eq!(moved.0.ids(), ids);
+                                assert_eq!(moved.0.missing(), 0);
+                                assert_eq!(moved.0.search.window.reads.calls.load(Relaxed), calls);
+                                let place = moved.0.place.clone();
+                                let roots = moved.loupe().catalog.roots().unwrap();
+                                assert!(
+                                    roots.iter().all(|root| root.volume_key == place.volume_key)
+                                );
+                                let name = if place
+                                    .label
+                                    .as_ref()
+                                    .is_some_and(|label| !label.is_empty())
+                                {
+                                    rawstride::catalog_disk_text(
+                                        &new_volume_name(&place),
+                                        &rawstride::RootState::Connected(place.letter),
+                                    )
+                                } else {
+                                    new_volume_text(&place)
+                                };
+                                moved.0.search.window.wait_for_library_row(&name);
+                                let rows = moved
+                                    .loupe()
+                                    .library_catalog_rows
+                                    .as_ref()
+                                    .unwrap()
+                                    .as_ref()
+                                    .unwrap();
+                                let disks: Vec<_> = rows
+                                    .iter()
+                                    .filter(|row| matches!(row.id, CatalogRowId::Disk(_)))
+                                    .collect();
+                                assert_eq!(disks.len(), 1);
+                                assert_eq!(
+                                    disks[0].id,
+                                    CatalogRowId::Disk(place.volume_key.clone())
+                                );
+                                assert!(!disks[0].not_connected_disk);
+                                moved.assert_text(&volume_done_text(
+                                    &old_name,
+                                    &new_volume_text(&place),
+                                ));
+                            }
+
+                            #[test]
+                            fn cancel_escape_and_the_backdrop_leave_the_disk_unmoved_and_can_be_retried()
+                             {
+                                let Some(mut moved) = MoveVolume::new("volume-move-cancel") else {
+                                    return;
+                                };
+                                let ids = moved.0.ids();
+                                for cancel in [0, 1, 2, 3] {
+                                    moved.ask();
+                                    moved.0.search.draw_frame(Vec::new());
+                                    match cancel {
+                                        0 => moved.0.search.click_label("Cancel"),
+                                        1 => moved
+                                            .0
+                                            .search
+                                            .press(egui::Key::Escape, egui::Modifiers::NONE),
+                                        2 => moved.0.search.click_at(egui::pos2(10.0, 10.0)),
+                                        _ => moved
+                                            .0
+                                            .search
+                                            .press(egui::Key::Enter, egui::Modifiers::NONE),
+                                    }
+                                    moved.assert_offline();
+                                    assert_eq!(moved.0.ids(), ids);
+                                }
+                                moved.ask();
+                                moved.confirm();
+                                moved.answer_write();
+                                moved.0.search.window.finish();
+                            }
+
+                            #[test]
+                            fn a_move_checks_changes_in_size_mtime_and_missing_files() {
+                                let Some(mut moved) = MoveVolume::new("volume-move-stamps") else {
+                                    return;
+                                };
+                                let [time_changed, size_changed, missing] =
+                                    moved.0.search.paths.clone();
+                                let place = moved.0.place.clone();
+                                let before = stamp_file(&time_changed, &place.path).unwrap();
+                                let file = std::fs::OpenOptions::new()
+                                    .write(true)
+                                    .open(&time_changed)
+                                    .unwrap();
+                                file.set_modified(
+                                    std::time::SystemTime::now() - Duration::from_secs(60),
+                                )
+                                .unwrap();
+                                drop(file);
+                                let after = stamp_file(&time_changed, &place.path).unwrap();
+                                assert_eq!(after.size, before.size);
+                                assert_ne!(after.mtime_ns, before.mtime_ns);
+                                let mut bytes = std::fs::read(&size_changed).unwrap();
+                                bytes.extend_from_slice(b"larger");
+                                std::fs::write(&size_changed, &bytes).unwrap();
+                                std::fs::remove_file(missing).unwrap();
+                                let calls = moved.0.search.window.reads.calls.load(Relaxed);
+                                moved.ask();
+                                moved.confirm();
+                                moved.answer_write();
+                                moved.0.search.window.finish();
+                                let reader =
+                                    Reader::open(moved.loupe().catalog.path().unwrap()).unwrap();
+                                let stamps = reader.stamps(&place.volume_key, &place.path).unwrap();
+                                assert!(moved.0.search.window.reads.calls.load(Relaxed) > calls);
+                                assert_eq!(moved.0.missing(), 1);
+                                assert_eq!(stamps.len(), 4);
+                                for stamp in stamps {
+                                    assert_eq!(stamp.missing, stamp.file_name == "cedar.jpg");
+                                    match stamp.file_name.as_str() {
+                                        "sample-alder.jpg" => {
+                                            assert_eq!(stamp.mtime_ns, after.mtime_ns);
+                                            assert_eq!(stamp.size, before.size);
+                                        }
+                                        "sample-birch.jpg" => {
+                                            assert_eq!(stamp.size, bytes.len() as i64)
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn none_of_the_old_images_on_the_new_disk_refuses_the_move() {
+                                let Some(mut moved) = MoveVolume::new("volume-move-none") else {
+                                    return;
+                                };
+                                let roots = moved.loupe().catalog.roots().unwrap();
+                                let ids = moved.0.ids();
+                                rename(&moved.0.old, &moved.0.new);
+                                moved.pick(&moved.0.new.clone());
+                                moved.answer_check();
+                                moved.assert_text(&volume_none_found_text(
+                                    &old_volume_name(&roots[0]),
+                                    &new_volume_text(&moved.0.place),
+                                ));
+                                moved.assert_offline();
+                                assert_eq!(moved.0.ids(), ids);
+                            }
+
+                            #[test]
+                            fn a_missing_root_moves_too_and_can_be_located() {
+                                let Some(mut locate) = Locate::new("volume-move-missing-root")
+                                else {
+                                    return;
+                                };
+                                let archive = locate.search.window.archive();
+                                locate.search.window.store(&archive);
+                                let absent = locate.search.window.dir.0.join("Archive");
+                                std::fs::remove_dir(&absent).unwrap();
+                                MoveVolume::make_offline(&mut locate, OFFLINE);
+                                let mut moved = MoveVolume(locate);
+                                let paths = moved.0.roots();
+                                moved
+                                    .loupe()
+                                    .library_catalog
+                                    .toggle(CatalogRowId::Disk(OFFLINE.into()));
+                                moved.ask();
+                                moved.confirm();
+                                moved.answer_write();
+                                let notice = format!(
+                                    "The catalog folder {} was not found and was skipped.",
+                                    absent.display()
+                                );
+                                let loupe = moved.loupe();
+                                assert_eq!(
+                                    loupe
+                                        .tasks
+                                        .errors()
+                                        .map(|error| error.text.as_str())
+                                        .collect::<Vec<_>>(),
+                                    [notice.as_str()]
+                                );
+                                loupe.tasks.clear_errors();
+                                moved.0.search.window.finish();
+                                assert_eq!(moved.0.roots(), paths);
+                                let key = moved.0.place.volume_key.clone();
+                                assert!(
+                                    moved
+                                        .loupe()
+                                        .catalog
+                                        .roots()
+                                        .unwrap()
+                                        .iter()
+                                        .all(|root| root.volume_key == key)
+                                );
+                                let window = &mut moved.0.search.window;
+                                window.wait_for_library_row("Archive (not found)");
+                                window.right_click_library_row("Archive (not found)");
+                                assert!(window.locate_item().is_some());
+                            }
+
+                            #[test]
+                            fn a_disk_without_catalog_images_asks_without_counts_and_moves() {
+                                let mut window = Window::new("volume-move-empty");
+                                window.open();
+                                let archive = window.archive();
+                                window.store(&archive);
+                                let old = window.dir.0.join("Archive");
+                                let mut locate = Locate {
+                                    search: SearchWindow {
+                                        window,
+                                        paths: std::array::from_fn(|_| PathBuf::new()),
+                                    },
+                                    place: archive.clone(),
+                                    old: old.clone(),
+                                    new: old,
+                                };
+                                MoveVolume::make_offline(&mut locate, OFFLINE);
+                                let mut moved = MoveVolume(locate);
+                                moved.ask();
+                                let question = moved.loupe().move_volume_question.as_ref().unwrap();
+                                assert_eq!(
+                                    question.found,
+                                    VolumeFound {
+                                        looked_for: 0,
+                                        found: 0
+                                    }
+                                );
+                                let text = volume_question_text(
+                                    &question.old_name,
+                                    &new_volume_text(&archive),
+                                    question.found,
+                                );
+                                assert!((0..4).any(|_| moved.0.search.sees_text(&text)), "{text}");
+                                moved.confirm();
+                                moved.answer_write();
+                                moved.0.search.window.finish();
+                                let roots = moved.loupe().catalog.roots().unwrap();
+                                assert_eq!(roots.len(), 1);
+                                assert_eq!(roots[0].volume_key, archive.volume_key);
+                                assert_eq!(roots[0].path, archive.path);
+                            }
+
+                            #[test]
+                            fn a_target_with_catalog_folders_is_refused_at_the_pick_and_confirmation()
+                             {
+                                for after_check in [false, true] {
+                                    let name = if after_check {
+                                        "volume-move-held-late"
+                                    } else {
+                                        "volume-move-held"
+                                    };
+                                    let Some(mut moved) = MoveVolume::new(name) else {
+                                        return;
+                                    };
+                                    if after_check {
+                                        moved.ask();
+                                    }
+                                    let archive = moved.0.search.window.archive();
+                                    moved.0.search.window.store(&archive);
+                                    if after_check {
+                                        moved.confirm();
+                                    } else {
+                                        moved.pick(&moved.0.old.clone());
+                                        assert!(moved.loupe().move_volume_check.is_none());
+                                    }
+                                    moved.assert_text(&volume_move_refusal_text(
+                                        &new_volume_text(&moved.0.place),
+                                        VolumeMoveRefusal::Held,
+                                    ));
+                                    moved.assert_offline();
+                                }
+                            }
+
+                            #[test]
+                            fn moving_a_disk_waits_for_an_index_at_the_menu_answer_and_confirmation()
+                             {
+                                for (name, stage) in [
+                                    ("volume-move-count-menu", 0),
+                                    ("volume-move-count-answer", 1),
+                                    ("volume-move-count-confirm", 2),
+                                ] {
+                                    let Some(mut moved) = MoveVolume::new(name) else {
+                                        return;
+                                    };
+                                    match stage {
+                                        1 => moved.start(),
+                                        2 => moved.ask(),
+                                        _ => {}
+                                    }
+                                    let archive = moved.0.store_archive();
+                                    moved.0.block_archive_check(&archive);
+                                    match stage {
+                                        0 => moved.loupe().library_action(
+                                            LibraryAction::MoveVolume {
+                                                volume_key: OFFLINE.into(),
+                                            },
+                                        ),
+                                        1 => moved.answer_check(),
+                                        _ => moved.confirm(),
+                                    }
+                                    assert!(moved.loupe().move_volume_check.is_none());
+                                    moved.assert_text(catalog_being_updated_text());
+                                    moved.assert_offline();
+                                    moved.0.unblock();
+                                }
+                            }
+
+                            #[test]
+                            fn the_disk_check_waits_for_settings_and_respects_removed_roots() {
+                                for (name, remove) in [
+                                    ("volume-move-settings", false),
+                                    ("volume-move-settings-remove", true),
+                                ] {
+                                    let Some(mut moved) = MoveVolume::new(name) else {
+                                        return;
+                                    };
+                                    moved.start();
+                                    moved.loupe().open_settings_window(SettingsPage::Catalog);
+                                    assert!(moved.loupe().settings_window.is_some());
+                                    for _ in 0..50 {
+                                        moved.loupe().poll_catalog();
+                                        moved.loupe().poll_move_volume();
+                                        std::thread::sleep(Duration::from_millis(2));
+                                    }
+                                    assert!(moved.loupe().move_volume_check.is_some());
+                                    assert!(moved.loupe().move_volume_question.is_none());
+                                    let loupe = moved.loupe();
+                                    let stored = loupe.catalog.roots().unwrap();
+                                    loupe.settings_window = None;
+                                    loupe.close_key_page();
+                                    if remove {
+                                        let mut draft = CatalogDraft::new(true, &stored);
+                                        draft.remove(0);
+                                        loupe.save_catalog_page(draft, &stored, true);
+                                        assert!(loupe.catalog_root_write_pending.is_some());
+                                        loupe.poll_move_volume();
+                                        assert!(loupe.move_volume_check.is_some());
+                                        moved.0.search.window.finish();
+                                    }
+                                    moved.answer_check();
+                                    if remove {
+                                        assert!(moved.loupe().move_volume_question.is_none());
+                                        assert!(moved.loupe().move_volume_pending.is_none());
+                                        assert!(moved.0.roots().is_empty());
+                                        assert!(moved.0.message().is_none());
+                                    } else {
+                                        assert!(moved.loupe().move_volume_question.is_some());
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn disconnecting_the_target_before_the_answer_or_confirmation_refuses_the_move()
+                             {
+                                for (name, at_confirm) in [
+                                    ("volume-move-gone-answer", false),
+                                    ("volume-move-gone-confirm", true),
+                                ] {
+                                    let Some(mut moved) = MoveVolume::new(name) else {
+                                        return;
+                                    };
+                                    moved.start();
+                                    if at_confirm {
+                                        moved.answer_check();
+                                        moved
+                                            .loupe()
+                                            .move_volume_question
+                                            .as_mut()
+                                            .unwrap()
+                                            .place
+                                            .volume_key = OTHER_OFFLINE.into();
+                                        moved.confirm();
+                                    } else {
+                                        moved
+                                            .loupe()
+                                            .move_volume_check
+                                            .as_mut()
+                                            .unwrap()
+                                            .place
+                                            .volume_key = OTHER_OFFLINE.into();
+                                        moved.answer_check();
+                                    }
+                                    moved.assert_text(volume_not_connected_text());
+                                    moved.assert_offline();
+                                }
+                            }
+
+                            #[test]
+                            fn a_stale_disk_row_for_a_returned_or_removed_disk_opens_no_dialog() {
+                                let Some(mut locate) = Locate::new("volume-move-stale") else {
+                                    return;
+                                };
+                                let connected = locate.place.volume_key.clone();
+                                let number = locate.loupe().library_catalog_number;
+                                for volume_key in [OFFLINE.into(), connected] {
+                                    locate
+                                        .loupe()
+                                        .library_action(LibraryAction::MoveVolume { volume_key });
+                                }
+                                assert_eq!(locate.loupe().library_catalog_number, number + 2);
+                                assert!(locate.loupe().catalog_index.running());
+                                assert!(locate.loupe().move_volume_check.is_none());
+                                assert!(locate.message().is_none());
+                                locate.search.window.finish();
+                            }
+
+                            #[test]
+                            fn every_catalog_tab_refreshes_and_the_current_image_and_tab_ids_survive()
+                             {
+                                let Some(mut moved) = MoveVolume::new("volume-move-tab-paths")
+                                else {
+                                    return;
+                                };
+                                let archive = moved.0.search.window.archive();
+                                moved.0.search.window.store(&archive);
+                                let archived =
+                                    moved.0.search.window.dir.0.join(r"Archive\archived.jpg");
+                                moved.0.search.window.place_image(&archived);
+                                moved.0.search.command(Command::UpdateCatalog);
+                                moved.0.search.window.finish();
+                                MoveVolume::make_offline(&mut moved.0, OTHER_OFFLINE);
+                                let place = moved.0.place.clone();
+                                let nested = format!(r"{}\Other\Photos", place.path);
+                                let mut ids = Vec::new();
+                                for kind in [
+                                    MoveVolume::folder_kind(archive.path, OTHER_OFFLINE),
+                                    CatalogKind::AllPhotos,
+                                    MoveVolume::folder_kind(nested, OFFLINE),
+                                    MoveVolume::folder_kind(place.path, OFFLINE),
+                                ] {
+                                    moved.0.search.open_kind(kind);
+                                    ids.push(moved.0.search.search().id);
+                                    assert!(!moved.0.search.tab().files.is_empty());
+                                    assert!(
+                                        moved.0.search.tab().files.iter().all(|file| moved
+                                            .0
+                                            .search
+                                            .search()
+                                            .is_offline(file))
+                                    );
+                                }
+                                let active = moved.0.search.tab();
+                                let index = active.visible[1];
+                                let hit = &moved.0.search.search().known[&active.files[index]];
+                                let original_image =
+                                    rawstride::folder_on_letter(place.letter, &hit.folder)
+                                        .join(&hit.file_name);
+                                moved.loupe().click(index, false, false);
+                                moved.ask();
+                                moved.confirm();
+                                moved.answer_write();
+                                moved.0.answer_tabs();
+                                let tabs = moved.loupe().tabs.tabs();
+                                assert_eq!(
+                                    tabs.iter().filter(|tab| tab.catalog.is_some()).count(),
+                                    ids.len()
+                                );
+                                for (index, id) in ids.into_iter().enumerate() {
+                                    let tab = tabs
+                                        .iter()
+                                        .find(|tab| {
+                                            tab.catalog
+                                                .as_ref()
+                                                .is_some_and(|search| search.id == id)
+                                        })
+                                        .unwrap();
+                                    let search = tab.catalog.as_ref().unwrap();
+                                    let ordinary = tab
+                                        .files
+                                        .iter()
+                                        .filter(|file| !search.is_offline(file))
+                                        .count();
+                                    assert_eq!(ordinary, [0, 4, 1, 4][index]);
+                                    assert_eq!(tab.files.len() - ordinary, usize::from(index <= 1));
+                                    assert!(
+                                        tab.files
+                                            .iter()
+                                            .filter(|file| !search.is_offline(file))
+                                            .all(|file| file.is_file())
+                                    );
+                                }
+                                let active = moved.0.search.tab();
+                                assert_eq!(active.files[active.current], original_image);
+                                moved.0.search.window.finish();
+                            }
+
+                            #[test]
+                            fn a_thumbnail_failure_marks_only_a_file_missing_from_the_new_disk_after_done()
+                             {
+                                let Some(mut locate) = Locate::new("volume-move-failed-thumbnail")
+                                else {
+                                    return;
+                                };
+                                locate.search.open_kind(CatalogKind::AllPhotos);
+                                let [gone, _, kept] = locate.search.paths.clone();
+                                let key = locate.place.volume_key.clone();
+                                MoveVolume::make_offline(&mut locate, OFFLINE);
+                                locate
+                                    .loupe()
+                                    .tabs
+                                    .active_mut()
+                                    .unwrap()
+                                    .catalog
+                                    .as_mut()
+                                    .unwrap()
+                                    .catalog_volume_moved(&key, OFFLINE, "Offline");
+                                std::fs::remove_file(&gone).unwrap();
+                                let mut moved = MoveVolume(locate);
+                                moved.ask();
+                                moved.confirm();
+                                for after in [false, true] {
+                                    if after {
+                                        moved.answer_write();
+                                    }
+                                    let loupe = moved.loupe();
+                                    let mut volumes = VolumeCache::new();
+                                    loupe.mark_missing_after_failure(&gone, &mut volumes);
+                                    loupe.mark_missing_after_failure(&kept, &mut volumes);
+                                    let search = moved.0.search.search();
+                                    assert_eq!(search.missing.contains(&gone), after);
+                                    assert!(!search.missing.contains(&kept));
+                                    assert_eq!(
+                                        moved.loupe().catalog_missing_writes,
+                                        usize::from(after)
+                                    );
+                                }
+                                moved.0.search.window.finish();
+                            }
+
+                            #[test]
+                            fn the_question_holds_keys_drops_and_settings_and_the_write_holds_settings()
+                             {
+                                let Some(mut moved) = MoveVolume::new("volume-move-modal") else {
+                                    return;
+                                };
+                                moved.ask();
+                                let original = moved.0.search.tab().folder.clone();
+                                assert_eq!(moved.0.search.tab().mode, ViewMode::Grid);
+                                let count = moved.loupe().tabs.tabs().len();
+                                let window = &mut moved.0.search.window;
+                                #[derive(Debug)]
+                                struct Dropped(PathBuf);
+
+                                impl egui::DroppedFile for Dropped {
+                                    fn path(&self) -> &Path {
+                                        &self.0
+                                    }
+
+                                    fn bytes(&self) -> Result<Vec<u8>, String> {
+                                        std::fs::read(&self.0).map_err(|error| error.to_string())
+                                    }
+                                }
+                                let drop = std::sync::Arc::new(Dropped(window.dir.0.join("a.jpg")));
+                                let key = egui::Event::Key {
+                                    key: egui::Key::Space,
+                                    physical_key: None,
+                                    pressed: true,
+                                    repeat: false,
+                                    modifiers: egui::Modifiers::NONE,
+                                };
+                                let mut output = window.ctx.run_ui(
+                                    egui::RawInput {
+                                        events: vec![key],
+                                        dropped_files: vec![drop],
+                                        ..Default::default()
+                                    },
+                                    |ui| {
+                                        let mut commands = Vec::new();
+                                        window.loupe.draw(ui, &mut commands, false);
+                                        assert!(commands.is_empty());
+                                    },
+                                );
+                                output.textures_delta.clear();
+                                moved.loupe().open_settings_window(SettingsPage::Catalog);
+                                assert!(moved.loupe().settings_window.is_none());
+                                assert!(moved.loupe().move_volume_question.is_some());
+                                assert_eq!(moved.0.search.tab().folder, original);
+                                assert_eq!(moved.0.search.tab().mode, ViewMode::Grid);
+                                assert_eq!(moved.loupe().tabs.tabs().len(), count);
+                                moved.confirm();
+                                moved.loupe().open_settings_window(SettingsPage::Catalog);
+                                assert!(moved.loupe().settings_window.is_none());
+                                moved.answer_write();
+                                moved.loupe().open_settings_window(SettingsPage::Catalog);
+                                assert!(moved.loupe().settings_window.is_some());
+                                moved.0.search.window.finish();
+                            }
+
+                            #[test]
+                            fn locate_and_move_volume_exclude_each_other_while_a_check_or_write_waits()
+                             {
+                                let Some(mut moved) = MoveVolume::new("volume-move-exclusion")
+                                else {
+                                    return;
+                                };
+                                let archive = moved.0.search.window.archive();
+                                let missing = moved.0.search.window.dir.0.join("Archive");
+                                moved.start();
+                                moved.0.search.window.store(&archive);
+                                let relocated = moved.0.search.window.dir.0.join("MovedArchive");
+                                rename(&missing, &relocated);
+                                let locate = |moved: &mut MoveVolume| {
+                                    moved.loupe().locate_catalog_folder_at(
+                                        &archive.volume_key,
+                                        &archive.path,
+                                        &relocated,
+                                    );
+                                };
+                                locate(&mut moved);
+                                assert!(moved.loupe().locate_check.is_none());
+                                moved.answer_check();
+                                assert!(moved.loupe().move_volume_question.is_none());
+                                locate(&mut moved);
+                                assert!(moved.loupe().locate_check.is_some());
+                                moved.pick(&moved.0.old.clone());
+                                assert!(moved.loupe().move_volume_check.is_none());
+                                until(|| {
+                                    moved.loupe().poll_locate_folder();
+                                    moved.loupe().locate_check.is_none()
+                                });
+                                assert!(moved.loupe().locate_pending.is_some());
+                                moved.pick(&moved.0.old.clone());
+                                assert!(moved.loupe().move_volume_check.is_none());
+                                moved.0.finish_locate();
+                                moved.0.search.window.finish();
+                                // Remove the target's temporary catalog folder so the disk move can proceed.
+                                let loupe = moved.loupe();
+                                let roots = loupe.catalog.roots().unwrap();
+                                let mut draft = CatalogDraft::new(true, &roots);
+                                draft.remove(
+                                    roots
+                                        .iter()
+                                        .position(|root| root.volume_key == archive.volume_key)
+                                        .unwrap(),
+                                );
+                                loupe.save_catalog_page(draft, &roots, true);
+                                moved.0.search.window.finish();
+                                moved.ask();
+                                moved.confirm();
+                                locate(&mut moved);
+                                assert!(moved.loupe().locate_check.is_none());
+                                moved.answer_write();
+                                moved.0.search.window.finish();
+                            }
+
+                            #[test]
+                            fn a_failed_disk_move_leaves_the_roots_and_images_in_place() {
+                                let Some(mut moved) = MoveVolume::new("volume-move-failure") else {
+                                    return;
+                                };
+                                let ids = moved.0.ids();
+                                let roots = moved.loupe().catalog.roots().unwrap();
+                                moved.ask();
+                                let loupe = moved.loupe();
+                                let question = loupe.move_volume_question.take().unwrap();
+                                let number = loupe
+                                    .catalog
+                                    .write(vec![Change::MoveVolume {
+                                        from: OFFLINE.into(),
+                                        to: String::new(),
+                                        label: None,
+                                        letter: Some(question.place.letter),
+                                    }])
+                                    .unwrap();
+                                loupe.move_volume_pending = Some(MoveVolumeWrite {
+                                    number,
+                                    volume_key: OFFLINE.into(),
+                                    place: question.place,
+                                    paths: vec![roots[0].path.clone()],
+                                    old_name: question.old_name,
+                                });
+                                moved.answer_write();
+                                let error = catalog_write_error_text(&CatalogError::InvalidRecord(
+                                    "volume_key".into(),
+                                ));
+                                moved.assert_text(&error);
+                                assert_eq!(moved.loupe().catalog.roots().unwrap(), roots);
+                                assert_eq!(moved.0.ids(), ids);
+                            }
+
+                            #[test]
+                            fn a_disk_move_answer_while_the_catalog_is_off_keeps_the_folder_tab_working()
+                             {
+                                let Some(mut moved) = MoveVolume::new("volume-move-turned-off")
+                                else {
+                                    return;
+                                };
+                                let path = moved.0.place.path.clone();
+                                moved
+                                    .0
+                                    .search
+                                    .open_kind(MoveVolume::folder_kind(path, OFFLINE));
+                                moved.ask();
+                                moved.confirm();
+                                assert!(moved.loupe().catalog.turn_off().is_empty());
+                                moved.answer_write();
+                                assert!(!moved.loupe().catalog_index.running());
+                                moved.loupe().catalog.turn_on();
+                                assert_eq!(moved.loupe().catalog.state(), &CatalogState::Open);
+                                moved.loupe().catalog_opened();
+                                moved.0.answer_tabs();
+                                assert_eq!(moved.0.search.tab().files.len(), 4);
+                                assert!(
+                                    moved
+                                        .0
+                                        .search
+                                        .tab()
+                                        .files
+                                        .iter()
+                                        .all(|file| file.starts_with(&moved.0.old))
+                                );
+                            }
+
+                            #[test]
+                            fn an_import_to_the_new_disk_joins_the_index_after_the_move() {
+                                let Some(mut moved) = MoveVolume::new("volume-move-import") else {
+                                    return;
+                                };
+                                let folder = moved.0.old.clone();
+                                let window = &mut moved.0.search.window;
+                                window.import(folder.clone(), &[folder.join("first.jpg")]);
+                                assert!(
+                                    window
+                                        .loupe
+                                        .import_catalog
+                                        .as_ref()
+                                        .unwrap()
+                                        .roots
+                                        .is_empty()
+                                );
+                                moved.ask();
+                                moved.confirm();
+                                moved.answer_write();
+                                let place = moved.0.place.clone();
+                                let window = &mut moved.0.search.window;
+                                let import = window.loupe.import_catalog.as_ref().unwrap();
+                                assert_eq!(import.roots.len(), 1);
+                                assert_eq!(import.roots[0].path, place.path);
+                                let second = folder.join("second.jpg");
+                                window.place_image(&second);
+                                window.loupe.import_shot_placed(&window.ctx, &[second]);
+                                window.loupe.import_ended();
+                                window.finish();
+                                assert!(window.stored(&place.volume_key, &place.path, "first.jpg"));
+                                assert!(window.stored(
+                                    &place.volume_key,
+                                    &place.path,
+                                    "second.jpg"
+                                ));
+                                assert_eq!(window.last_import(&place), ["second.jpg"]);
+                            }
                         }
                     }
 
