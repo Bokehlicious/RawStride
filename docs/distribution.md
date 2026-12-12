@@ -107,6 +107,11 @@ program) is fixed only in the unreleased commit `d270dbf`; CVE-2026-135176 (open
 894) needs wavelet denoising or chromatic aberration correction. Also not taken in: libjpeg-turbo
 3.2.1, whose fixes are in functions or settings that RawStride was not found to use.
 
+**Exception for 0.11.0** (the owner, 2026-12-12): it too is released with LibRaw 0.22.3 and the
+same libjpeg-turbo, since LibRaw has made no release since. The two CVEs above are still open, and
+LibRaw's later checks against crafted files (among them in the CR3 decoder) are not released.
+ExifTool 13.68, a security update, is taken in first (T542).
+
 1. The `[Unreleased]` section of [`CHANGELOG.md`](../CHANGELOG.md) is renamed to
    `[<version>] - <date>`, with an empty `[Unreleased]` above it.
 2. `main` is fast-forwarded to that commit and pushed, and its CI run is green. The release
