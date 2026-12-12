@@ -3,11 +3,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rawstride_catalog::{Hit, Scope, SortBy};
+use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
 use rawstride_metadata::Rating;
 
 use crate::catalog_volumes::{folder_on_letter, moved_path};
 use crate::library::list_names;
-use crate::meta_filter::ImageValues;
+use crate::meta_filter::{Condition, Field, ImageValues, Row};
 use crate::sort::SortKey;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -31,6 +32,16 @@ pub enum CatalogKind {
 }
 
 impl CatalogKind {
+    /// The kind shown by the tab with its applied filter rows.
+    pub fn shown(&self, rows: &[Row]) -> CatalogKind {
+        if let Self::Month { year, month } = *self
+            && month_capture_row(year, month).is_none_or(|row| !rows.contains(&row))
+        {
+            return Self::AllPhotos;
+        }
+        self.clone()
+    }
+
     pub fn scope(&self) -> Scope<'_> {
         match self {
             Self::Search | Self::AllPhotos | Self::Month { .. } => Scope::Search,
@@ -43,6 +54,23 @@ impl CatalogKind {
             Self::Unreadable => Scope::Unreadable,
         }
     }
+}
+
+pub(crate) fn month_capture_range(year: i32, month: u8) -> Option<(i64, i64)> {
+    let (year, month) = (i64::from(year), i64::from(month));
+    let first = day_number(year, month, 1)?;
+    let next = day_number(year + month / 12, month % 12 + 1, 1)?;
+    Some((first * SECONDS_PER_DAY, next * SECONDS_PER_DAY - 1))
+}
+
+/// The Capture Date row of a month's catalog tab, from its first second to its last.
+pub fn month_capture_row(year: i32, month: u8) -> Option<Row> {
+    let (first, last) = month_capture_range(year, month)?;
+    Row::new(
+        Field::CaptureDate,
+        Condition::Between(first as f64, last as f64),
+    )
+    .ok()
 }
 
 /// Why an offline catalog image's disk is unavailable.
@@ -305,6 +333,35 @@ pub fn sort_by(key: SortKey) -> SortBy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_month_is_shown_only_with_its_own_capture_date_row() {
+        let december = CatalogKind::Month {
+            year: 2026,
+            month: 12,
+        };
+        let row = month_capture_row(2026, 12).unwrap();
+        let november = month_capture_row(2026, 11).unwrap();
+        assert_eq!(december.shown(std::slice::from_ref(&row)), december);
+        assert_eq!(december.shown(&[november.clone(), row]), december);
+        assert_eq!(december.shown(&[november]), CatalogKind::AllPhotos);
+        assert_eq!(december.shown(&[]), CatalogKind::AllPhotos);
+
+        let folder = CatalogKind::Folder {
+            volume_key: "disk".into(),
+            folder: "photos".into(),
+            name: "Photos".into(),
+        };
+        assert_eq!(folder.shown(&[]), folder);
+    }
+
+    #[test]
+    fn the_december_capture_range_ends_one_second_before_january() {
+        assert_eq!(
+            month_capture_range(2026, 12),
+            Some((1_796_083_200, 1_798_761_599))
+        );
+    }
 
     #[test]
     fn moving_a_volume_changes_matching_folder_scopes_and_only_renames_the_whole_disk() {

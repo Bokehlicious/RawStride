@@ -792,7 +792,8 @@ impl Tabs {
             .iter()
             .map(|tab| {
                 if let Some(catalog) = &tab.catalog {
-                    return catalog_tab_title_text(&catalog.kind, tab.meta_filter.search());
+                    let kind = catalog.kind.shown(tab.meta_filter.rows());
+                    return catalog_tab_title_text(&kind, tab.meta_filter.search());
                 }
                 tab.folder
                     .as_deref()
@@ -934,10 +935,38 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::catalog_tab::CatalogFileMetadata;
+    use crate::catalog_tab::{CatalogFileMetadata, month_capture_row};
     use crate::meta_filter::{Field, ImageValues, Value};
     use crate::shell_text::sorting_text;
     use crate::sort::SortKey;
+
+    #[test]
+    fn the_month_tab_title_follows_its_applied_capture_date_and_search() {
+        let row = month_capture_row(2024, 3).unwrap();
+        for (rows, search, title) in [
+            (vec![row.clone()], "", "March 2024"),
+            (vec![row], "alder", "March 2024: alder"),
+            (vec![], "", "All Photos"),
+            (vec![], "alder", "All Photos: alder"),
+        ] {
+            let mut tabs = Tabs::default();
+            let mut filter = MetaFilter::default();
+            filter.set_rows(rows);
+            filter.set_search(search);
+            tabs.open_catalog(
+                CatalogKind::Month {
+                    year: 2024,
+                    month: 3,
+                },
+                Filter::default(),
+                filter,
+                SortOrder::default(),
+                CatalogFiles::default(),
+                (0, 0),
+            );
+            assert_eq!(tabs.titles()[tabs.active_index()], title);
+        }
+    }
 
     fn files(prefix: &str, count: usize) -> Vec<PathBuf> {
         (0..count)

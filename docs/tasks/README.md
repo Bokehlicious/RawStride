@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T540](T540-value-counts-and-month-name-follow-the-tab.md) | Catalog tabs: value lists count the tab's images, and a month tab without its month is All Photos | Open | Opus |
+| – | None | – | – |
 
 ## Writing a task (owner and reviewer)
 

@@ -102,7 +102,7 @@ use rawstride::{
     catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_capped_text,
     catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
     catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
-    catalog_search_updating_text, catalog_searching_text, sort_by,
+    catalog_search_updating_text, catalog_searching_text, month_capture_row, sort_by,
 };
 use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
@@ -564,22 +564,6 @@ fn set_tab_rows(tabs: &mut Tabs, rows: Vec<Row>) -> bool {
     };
     tab.meta_filter.set_rows(rows);
     true
-}
-
-/// The Capture Date row of a month's catalog tab: from the month's first second to its last;
-/// `None` for a date outside the calendar's range.
-fn month_capture_row(year: i32, month: u8) -> Option<Row> {
-    use rawstride::meta_filter::Condition;
-    use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
-
-    let (year, month) = (i64::from(year), i64::from(month));
-    let first = day_number(year, month, 1)?;
-    let next = day_number(year + month / 12, month % 12 + 1, 1)?;
-    let condition = Condition::Between(
-        (first * SECONDS_PER_DAY) as f64,
-        (next * SECONDS_PER_DAY - 1) as f64,
-    );
-    Row::new(FilterField::CaptureDate, condition).ok()
 }
 
 /// The rows with the month's row back (ADR 0030 K-Q81): every Capture Date row removed, the
@@ -2166,7 +2150,7 @@ impl DiskUse {
     }
 }
 
-/// One field's value list over the whole catalog (T478).
+/// One field's value list for a catalog tab's shown kind (T540).
 #[derive(Debug, Clone, PartialEq)]
 enum CatalogValueList {
     /// Asked for with this request number; the answer has not come.
@@ -2189,7 +2173,7 @@ enum ValueLists<'a> {
     Folder,
     /// A catalog tab while the catalog is not open.
     CatalogOff,
-    /// A catalog tab: the whole catalog's counts.
+    /// A catalog tab: counts in its shown kind.
     Catalog(&'a HashMap<FilterField, CatalogValueList>),
 }
 
@@ -2238,10 +2222,10 @@ struct Loupe {
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
     catalog_query_running: Option<(u64, u64, SortOrder)>,
     catalog_query_deferred: HashMap<u64, (QueryAnswer, SortOrder)>,
-    /// The whole catalog's value lists for the filter window of a catalog tab (ADR 0030 K-Q60,
-    /// T478), per field; a field not here has not been asked for. Emptied by a query answer, F5
-    /// and the catalog turned off or on.
+    /// Value lists for the filter window of a catalog tab (ADR 0030 K-Q122), per field.
+    /// Emptied on a change of shown kind, a query answer, F5 or when toggling the catalog.
     catalog_value_lists: HashMap<FilterField, CatalogValueList>,
+    catalog_value_kind: Option<CatalogKind>,
     /// The number of the last value-count request; only its answer is kept.
     catalog_value_number: u64,
     catalog_search_error: Option<String>,
@@ -5436,14 +5420,22 @@ impl Loupe {
         self.catalog_value_lists.insert(field, list);
     }
 
-    /// Asks for the whole catalog's counts of each value list the active catalog tab's draft
-    /// shows and that has none yet: one request per field.
+    fn active_catalog_kind(&self) -> Option<CatalogKind> {
+        let tab = self.tabs.active()?;
+        Some(tab.catalog.as_ref()?.kind.shown(tab.meta_filter.rows()))
+    }
+
+    /// Asks for each field's value counts in the active catalog tab's shown kind.
     fn ask_catalog_values(&mut self, ctx: &egui::Context) {
         let Some(window) = &self.filter_window else {
             return;
         };
-        if self.tabs.active().is_none_or(|tab| tab.catalog.is_none()) {
+        let Some(kind) = self.active_catalog_kind() else {
             return;
+        };
+        if self.catalog_value_kind.as_ref() != Some(&kind) {
+            self.catalog_value_lists.clear();
+            self.catalog_value_kind = Some(kind.clone());
         }
         let Some(path) = self
             .catalog
@@ -5467,6 +5459,7 @@ impl Loupe {
                     queries.send(CatalogRequest::ValueCounts {
                         field,
                         path: path.to_owned(),
+                        kind: kind.clone(),
                         number,
                     });
                     CatalogValueList::Asked(number)
@@ -14838,9 +14831,7 @@ impl Loupe {
                 let mut task_actions = Vec::new();
                 let active = self.tabs.active();
                 let active_folder = active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
-                let active_kind = active
-                    .and_then(|tab| tab.catalog.as_ref())
-                    .map(|tab| &tab.kind);
+                let active_kind = self.active_catalog_kind();
                 let library = &self.library;
                 let tasks = &self.tasks;
                 let catalog_progress = self.catalog_index.progress();
@@ -14864,7 +14855,7 @@ impl Loupe {
                                 state: self.catalog.state(),
                                 rows: self.library_catalog_rows.as_ref(),
                                 expansion: &self.library_catalog,
-                                active_kind,
+                                active_kind: active_kind.as_ref(),
                                 active_folder: active_folder.as_deref(),
                             },
                             &refresh_hover,
@@ -18604,7 +18595,7 @@ fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: Valu
 
 /// Draws a row's value: one text field, two in the order of `between_parts`, the file types'
 /// check boxes, or the value list (S4-Q6, S4-Q7): in a folder tab counted from what the tab has
-/// read, in a catalog tab the whole catalog's counts (T478). A list of more than
+/// read, in a catalog tab the counts for its shown kind (T540). A list of more than
 /// `NARROW_ABOVE` entries gets a box that narrows it.
 fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: ValueLists) {
     let field = row.field();
@@ -22292,6 +22283,7 @@ fn prepare_loupe(
             catalog_query_running: None,
             catalog_query_deferred: HashMap::new(),
             catalog_value_lists: HashMap::new(),
+            catalog_value_kind: None,
             catalog_value_number: 0,
             catalog_search_error: None,
             catalog_index,
@@ -27275,9 +27267,7 @@ mod tests {
                     let active = self.loupe.tabs.active();
                     let active_folder =
                         active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
-                    let active_kind = active
-                        .and_then(|tab| tab.catalog.as_ref())
-                        .map(|tab| &tab.kind);
+                    let active_kind = self.loupe.active_catalog_kind();
                     let mut output = self.ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
@@ -27296,7 +27286,7 @@ mod tests {
                                     state: self.loupe.catalog.state(),
                                     rows: self.loupe.library_catalog_rows.as_ref(),
                                     expansion: &self.loupe.library_catalog,
-                                    active_kind,
+                                    active_kind: active_kind.as_ref(),
                                     active_folder: active_folder.as_deref(),
                                 },
                                 "",
@@ -33961,6 +33951,66 @@ mod tests {
                     }
 
                     #[test]
+                    fn show_all_changes_a_month_tabs_title_and_library_highlight_until_reopened() {
+                        use crate::{CatalogRowId, FilterMenuChoice, palette};
+                        let Some(mut search) = SearchWindow::new("catalog-month-show-all") else {
+                            return;
+                        };
+                        let mut record = search.record(0);
+                        record.capture_time =
+                            Some(day_number(2024, 3, 15).unwrap() * SECONDS_PER_DAY);
+                        search.write_changes(vec![Change::Upsert(record)]);
+
+                        let month = CatalogKind::Month {
+                            year: 2024,
+                            month: 3,
+                        };
+                        search.open_kind(month.clone());
+                        search.wait_for_library_answer();
+                        for row in [CatalogRowId::AllPhotos, CatalogRowId::Year(2024)] {
+                            search.window.loupe.library_catalog.toggle(row);
+                        }
+                        let tab_id = search.search().id;
+                        let tab_count = search.window.loupe.tabs.tabs().len();
+                        let title = |search: &SearchWindow| {
+                            let tabs = &search.window.loupe.tabs;
+                            tabs.titles()[tabs.active_index()].clone()
+                        };
+                        let highlighted = |window: &Window, label| {
+                            let (shapes, _) = window.library_frame_actions(Vec::new());
+                            let text = super::super::library_row_text(&shapes, label);
+                            let selection = palette(window.loupe.settings.shell.theme).selection;
+                            shapes.iter().any(|shape| {
+                                matches!(&shape.shape, egui::Shape::Rect(fill)
+                                    if fill.fill == selection
+                                        && fill.rect.contains_rect(text.visual_bounding_rect()))
+                            })
+                        };
+                        assert_eq!(title(&search), "March 2024");
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert!(highlighted(&search.window, "March"));
+                        assert!(!highlighted(&search.window, "All Photos"));
+
+                        search.window.loupe.apply_filter_menu_choice(
+                            &search.window.ctx,
+                            FilterMenuChoice::ShowAll,
+                        );
+                        assert_eq!(title(&search), "All Photos");
+                        assert_eq!(search.search().kind, month);
+                        assert!(!highlighted(&search.window, "March"));
+                        assert!(highlighted(&search.window, "All Photos"));
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().files.len(), search.paths.len());
+
+                        search.open_kind(month);
+                        assert_eq!(search.search().id, tab_id);
+                        assert_eq!(search.window.loupe.tabs.tabs().len(), tab_count);
+                        assert_eq!(title(&search), "March 2024");
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                    }
+
+                    #[test]
                     fn searching_all_photos_narrows_hits_and_updates_its_title() {
                         let Some(mut search) = SearchWindow::new("all-photos-search") else {
                             return;
@@ -36486,6 +36536,64 @@ mod tests {
                                 ("Örn".into(), 1)
                             ])
                         );
+                    }
+
+                    #[test]
+                    fn catalog_value_lists_follow_folder_tabs_when_switching_with_tab_actions() {
+                        use crate::TabAction;
+                        let Some(mut search) = SearchWindow::new("catalog-folder-value-lists")
+                        else {
+                            return;
+                        };
+                        let mut kinds = Vec::new();
+                        let mut changes = Vec::new();
+                        for (name, keyword) in [("North", "Hawk"), ("South", "Owl")] {
+                            let folder = search.paths[0].parent().unwrap().join(name);
+                            std::fs::create_dir(&folder).unwrap();
+                            let mut record = search.record(0);
+                            std::fs::copy(&search.paths[0], folder.join(&record.file_name))
+                                .unwrap();
+                            record.folder = rawstride::catalog_place(&folder).unwrap().path;
+                            record.keywords = vec![keyword.into()];
+                            kinds.push(CatalogKind::Folder {
+                                volume_key: record.volume_key.clone(),
+                                folder: record.folder.clone(),
+                                name: name.into(),
+                            });
+                            changes.push(Change::Upsert(record));
+                        }
+                        search.write_changes(changes);
+                        for kind in kinds.iter().cloned() {
+                            search.open_kind(kind);
+                        }
+
+                        let open_keywords = |search: &mut SearchWindow| {
+                            search.command(Command::FilterWindow);
+                            let draft =
+                                &mut search.window.loupe.filter_window.as_mut().unwrap().draft;
+                            draft.add();
+                            draft.rows_mut()[0].set_field(FilterField::Keywords);
+                            draft.rows_mut()[0].set_kind(ConditionKind::OneOf);
+                        };
+                        search.window.loupe.tab_action(TabAction::Previous);
+                        assert_eq!(search.search().kind, kinds[0]);
+                        open_keywords(&mut search);
+                        until(|| {
+                            search.window.loupe.poll_catalog_queries();
+                            search.sees_text("Hawk (1)")
+                        });
+                        search.click_label("Cancel");
+
+                        search.window.loupe.tab_action(TabAction::Next);
+                        assert_eq!(search.search().kind, kinds[1]);
+                        open_keywords(&mut search);
+                        assert!((0..4).all(|_| !search.sees_text("Hawk (1)")));
+                        assert!(search.sees_text("Reading the values…"));
+                        until(|| {
+                            search.window.loupe.poll_catalog_queries();
+                            search.sees_text("Owl (1)")
+                        });
+                        assert!(!search.sees_text("Hawk (1)"));
                     }
 
                     #[test]

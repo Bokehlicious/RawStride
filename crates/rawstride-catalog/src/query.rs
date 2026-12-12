@@ -231,13 +231,24 @@ impl Reader {
     /// counted once per image and shown in the spelling most images have (ties by byte order),
     /// in the order of the normalised value.
     pub fn value_counts(&self, field: Field) -> Result<Vec<(String, u64)>, CatalogError> {
+        self.value_counts_in(field, Scope::Search, None)
+    }
+
+    /// Counts values in a catalog scope, optionally within an inclusive capture-time range.
+    /// Unreadable images are excluded, and missing images count only in the Missing scope.
+    pub fn value_counts_in(
+        &self,
+        field: Field,
+        scope: Scope<'_>,
+        captured: Option<(i64, i64)>,
+    ) -> Result<Vec<(String, u64)>, CatalogError> {
         let Some((_, name)) = TEXT_FIELDS
             .iter()
             .find(|(candidate, _)| field.has_value_list() && *candidate == field)
         else {
             return Ok(Vec::new());
         };
-        read_value_counts(&self.connection, name).map_err(from_sqlite)
+        read_value_counts(&self.connection, name, scope, captured).map_err(from_sqlite)
     }
 }
 
@@ -272,9 +283,49 @@ impl ValueCount {
     }
 }
 
-fn read_value_counts(connection: &Connection, name: &str) -> rusqlite::Result<Vec<(String, u64)>> {
-    let mut statement = connection.prepare(VALUE_COUNT_ROWS)?;
-    let mut rows = statement.query([name])?;
+fn read_value_counts(
+    connection: &Connection,
+    name: &str,
+    scope: Scope<'_>,
+    captured: Option<(i64, i64)>,
+) -> rusqlite::Result<Vec<(String, u64)>> {
+    let mut conditions = Conditions {
+        clauses: vec!["i.unreadable = 0".into()],
+        params: vec![SqlValue::Text(name.to_owned())],
+    };
+    let scoped_sql;
+    let sql = if scope == Scope::Search && captured.is_none() {
+        VALUE_COUNT_ROWS
+    } else {
+        if scope != Scope::Missing {
+            conditions.clauses.push("i.missing = 0".into());
+        }
+        conditions.push_scope(scope);
+        if let Some((first, last)) = captured {
+            conditions
+                .clauses
+                .push("i.capture_time BETWEEN ? AND ?".into());
+            conditions
+                .params
+                .extend([SqlValue::Integer(first), SqlValue::Integer(last)]);
+        }
+        let joins = if matches!(scope, Scope::Folder { .. }) {
+            FOLDER_JOINS
+        } else {
+            ""
+        };
+        let where_clause = conditions.clauses.join(" AND ");
+        scoped_sql = format!(
+            "SELECT iv.image_id, iv.normalized, iv.text
+             FROM images AS i {joins}
+             CROSS JOIN image_values AS iv ON iv.image_id = i.id AND iv.field = ?1
+             WHERE {where_clause}
+             ORDER BY i.id"
+        );
+        &scoped_sql
+    };
+    let mut statement = connection.prepare(sql)?;
+    let mut rows = statement.query(params_from_iter(&conditions.params))?;
     let mut values = HashMap::<String, ValueCount>::new();
     while let Some(row) = rows.next()? {
         let text_column = |column| {
@@ -323,6 +374,8 @@ pub(crate) const VALUES_BY_ID: &str =
 pub(crate) const UNDATED: &str = "i.unreadable = 0 AND i.capture_time IS NULL";
 pub(crate) const UNREADABLE: &str = "i.unreadable = 1 AND i.missing = 0";
 pub(crate) const MISSING: &str = "i.missing = 1";
+const FOLDER_JOINS: &str = "JOIN folders AS f ON f.id = i.folder_id
+                            JOIN volumes AS v ON v.id = f.volume_id";
 
 fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusqlite::Result<Hits> {
     let offline = offline && !matches!(query.scope, Scope::Missing | Scope::Unreadable);
@@ -346,8 +399,6 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
     conditions.push_rating(query.rating);
     let filter = conditions.clauses.join(" AND ");
     let filter = if filter.is_empty() { "1" } else { &filter };
-    const FROM: &str = "FROM images AS i JOIN folders AS f ON f.id = i.folder_id
-                        JOIN volumes AS v ON v.id = f.volume_id";
     let eligible = if query.scope == Scope::Missing {
         "1"
     } else {
@@ -363,7 +414,8 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
             "SELECT COUNT(CASE WHEN NOT connected AND eligible THEN 1 END),
                     COUNT(CASE WHEN connected AND NOT eligible THEN 1 END),
                     COUNT(CASE WHEN {total_condition} THEN 1 END)
-             FROM (SELECT {connected} AS connected, {eligible} AS eligible {FROM} WHERE {filter})"
+             FROM (SELECT {connected} AS connected, {eligible} AS eligible
+                   FROM images AS i {FOLDER_JOINS} WHERE {filter})"
         ),
         params_from_iter(connected_params.iter().chain(&conditions.params)),
         |row| {
@@ -381,7 +433,7 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
     };
     let hits_cte = format!(
         "WITH hits AS (
-             SELECT i.*, v.volume_key, f.path {FROM}
+             SELECT i.*, v.volume_key, f.path FROM images AS i {FOLDER_JOINS}
              WHERE {connected_clause}{eligible} AND {filter}
          )"
     );

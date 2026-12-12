@@ -1925,6 +1925,108 @@ fn value_counts_cover_the_whole_catalog_and_merge_spellings_per_image() {
 }
 
 #[test]
+fn value_counts_follow_folder_disk_and_library_scopes() {
+    let directory = TestDir::new("value-counts-scope");
+    let record = |name: &str, volume: &str, folder: &str, keywords: &[&str]| ImageRecord {
+        volume_key: volume.into(),
+        folder: folder.into(),
+        capture_time: Some(20),
+        keywords: keywords.iter().map(|text| (*text).to_owned()).collect(),
+        ..image(name)
+    };
+    let parent = record("parent.raw", VOLUME, "Photos", &["Hawk", "hawk"]);
+    let missing = record("missing.raw", VOLUME, "Photos", &["Gone"]);
+    let reader = directory.write(vec![
+        Change::Upsert(parent.clone()),
+        Change::Upsert(record("child.raw", VOLUME, r"Photos\Child", &["Hawk"])),
+        Change::Upsert(ImageRecord {
+            capture_time: None,
+            ..record("sibling.raw", VOLUME, "Photos2", &["Hawk", "Undated"])
+        }),
+        Change::Upsert(record(
+            "other.raw",
+            OTHER_VOLUME,
+            "Photos",
+            &["Hawk", "Other"],
+        )),
+        Change::Upsert(ImageRecord {
+            unreadable: true,
+            ..record("unreadable.raw", VOLUME, "Photos", &["Unreadable"])
+        }),
+        Change::Upsert(missing.clone()),
+        Change::BeginImport { number: 1 },
+        Change::AddToLastImport {
+            number: 1,
+            volume_key: parent.volume_key,
+            folder: parent.folder,
+            file_name: parent.file_name,
+        },
+        Change::AddToLastImport {
+            number: 1,
+            volume_key: missing.volume_key.clone(),
+            folder: missing.folder.clone(),
+            file_name: missing.file_name.clone(),
+        },
+        Change::SetMissing {
+            volume_key: missing.volume_key,
+            folder: missing.folder,
+            file_name: missing.file_name,
+            missing: true,
+        },
+    ]);
+
+    let folder = |folder| Scope::Folder {
+        volume_key: VOLUME,
+        folder,
+    };
+    let counts = |scope| {
+        reader
+            .value_counts_in(Field::Keywords, scope, None)
+            .unwrap()
+    };
+    assert_eq!(counts(folder("Photos")), [("Hawk".into(), 2)]);
+    assert_eq!(
+        counts(folder("")),
+        [("Hawk".into(), 3), ("Undated".into(), 1)]
+    );
+    assert_eq!(counts(Scope::LastImport), [("Hawk".into(), 1)]);
+    assert_eq!(
+        counts(Scope::Undated),
+        [("Hawk".into(), 1), ("Undated".into(), 1)]
+    );
+    assert_eq!(counts(Scope::Missing), [("Gone".into(), 1)]);
+    assert!(counts(Scope::Unreadable).is_empty());
+}
+
+#[test]
+fn value_counts_use_both_ends_of_the_capture_time_range() {
+    let directory = TestDir::new("value-counts-captured");
+    let reader = directory.write(
+        [
+            ("before", Some(9)),
+            ("first", Some(10)),
+            ("last", Some(20)),
+            ("after", Some(21)),
+            ("undated", None),
+        ]
+        .map(|(keyword, capture_time)| {
+            Change::Upsert(ImageRecord {
+                capture_time,
+                keywords: vec![keyword.into()],
+                ..image(&format!("{keyword}.raw"))
+            })
+        })
+        .into(),
+    );
+    assert_eq!(
+        reader
+            .value_counts_in(Field::Keywords, Scope::Search, Some((10, 20)))
+            .unwrap(),
+        [("first".into(), 1), ("last".into(), 1)]
+    );
+}
+
+#[test]
 fn value_counts_choose_spellings_by_distinct_images_then_byte_order() {
     let directory = TestDir::new("value-counts-spellings");
     let reader = directory.write(vec![

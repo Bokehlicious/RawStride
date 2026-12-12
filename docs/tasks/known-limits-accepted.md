@@ -492,7 +492,8 @@ under the headings below; not asked about again unless seen in use.
   2026-12-07.) A task only if seen in use.
 - **The value lists in "Filter…" lag behind.** *You notice:* after a keyword or text write in
   RawStride, Update Catalog or a removed catalog folder, the catalog's value lists in "Filter…"
-  show the change only after the next search, F5, or turning the catalog off and on. *Details:*
+  show the change only after the next search, F5, turning the catalog off and on, or "Filter…" in a
+  catalog tab of another folder, month or selection (T540). *Details:*
   kept until a query answer, as a catalog tab's hits (K-Q56). (T478.) A task only if seen in use.
 - **A picked value shows `(0)` for a moment.** *You notice:* until the catalog's counts come, or
   after an error, a picked value is listed with the count 0, as in a folder tab before its reads.

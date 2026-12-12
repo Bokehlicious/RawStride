@@ -1,6 +1,6 @@
 //! A catalog tab with 250,000 hits (ADR 0030 K5k, T479): the time of `Reader::query`,
 //! `catalog_files` and `Tabs::open_catalog`, the memory the tab holds, and the time of
-//! `Reader::value_counts`.
+//! value counts over the catalog and over one disk.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +12,7 @@ use std::{
 
 use rawstride::meta_filter::{Condition, Field, Filter as MetaFilter, Row};
 use rawstride::{CatalogKind, Filter, SortKey, SortOrder, Tabs, catalog_files};
-use rawstride_catalog::{Change, ImageRecord, Query, Reader, SortBy, Writer};
+use rawstride_catalog::{Change, ImageRecord, Query, Reader, Scope, SortBy, Writer};
 
 // From here to `write_made_up_catalog` the made-up images are a copy of
 // `crates/rawstride-catalog/tests/measure.rs`, the original: an integration test of another
@@ -416,15 +416,17 @@ fn run(
     }
 }
 
-fn measure_value_counts(reader: &Reader, field: Field, name: &str) -> f64 {
+fn measure_value_counts(reader: &Reader, field: Field, name: &str, scope: Scope<'_>) -> f64 {
     reader
-        .value_counts(field)
+        .value_counts_in(field, scope, None)
         .expect("warm up the value counts");
     let mut times = [0.0; 5];
     let mut entries = 0;
     for (index, seconds) in times.iter_mut().enumerate() {
         let start = Instant::now();
-        let counts = reader.value_counts(field).expect("count the values");
+        let counts = reader
+            .value_counts_in(field, scope, None)
+            .expect("count the values");
         *seconds = start.elapsed().as_secs_f64();
         entries = counts.len();
         println!(
@@ -538,8 +540,17 @@ fn catalog_tab_with_250000_hits() {
     };
     drop(held);
 
-    let keywords_median = measure_value_counts(&reader, Field::Keywords, "Keywords");
-    let camera_median = measure_value_counts(&reader, Field::Camera, "Camera");
+    let keywords_median = measure_value_counts(&reader, Field::Keywords, "Keywords", Scope::Search);
+    let camera_median = measure_value_counts(&reader, Field::Camera, "Camera", Scope::Search);
+    let disk_keywords_median = measure_value_counts(
+        &reader,
+        Field::Keywords,
+        "Keywords on one disk",
+        Scope::Folder {
+            volume_key: "volume-1",
+            folder: "",
+        },
+    );
 
     println!(
         "Catalog tab median sum limit (1.000 s): {}",
@@ -559,5 +570,9 @@ fn catalog_tab_with_250000_hits() {
     println!(
         "Value counts Camera median: {camera_median:.3} s (limit 1.000 s): {}",
         limit_status(camera_median > 1.000)
+    );
+    println!(
+        "Value counts Keywords on one disk median: {disk_keywords_median:.3} s (limit 1.000 s): {}",
+        limit_status(disk_keywords_median > 1.000)
     );
 }

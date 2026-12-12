@@ -1,5 +1,5 @@
-//! Catalog searches run on one worker, with only the newest waiting query kept; the whole
-//! catalog's value counts are queued behind it.
+//! Catalog searches run on one worker, with only the newest waiting query kept; value counts
+//! for catalog tabs are queued behind it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 
 use rawstride_catalog::{CatalogError, Query, Reader, Scope, SortBy};
 
-use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files};
+use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files, month_capture_range};
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
@@ -127,12 +127,12 @@ pub fn run_query_with(
 pub enum CatalogRequest {
     /// A catalog tab's search; a newer one replaces one still waiting.
     Query(QueryRequest),
-    /// The whole catalog's value counts for a field, run in the order sent; the answer carries
-    /// the request's number. A request for a field and path already waiting is not queued
-    /// again: the waiting one takes the new number.
+    /// The value counts for a field in the tab's shown kind, run in the order sent. A request
+    /// with the same field, catalog path and kind gives the waiting request its number.
     ValueCounts {
         field: Field,
         path: PathBuf,
+        kind: CatalogKind,
         number: u64,
     },
     /// The library's catalog section; only the newest waiting refresh is kept.
@@ -159,6 +159,7 @@ pub enum CatalogAnswer {
 struct WaitingCounts {
     field: Field,
     path: PathBuf,
+    kind: CatalogKind,
     number: u64,
 }
 
@@ -203,6 +204,7 @@ impl Inbox {
                     .map(|waiting| CatalogRequest::ValueCounts {
                         field: waiting.field,
                         path: waiting.path,
+                        kind: waiting.kind,
                         number: waiting.number,
                     })
             })
@@ -231,11 +233,20 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
         CatalogRequest::ValueCounts {
             field,
             path,
+            kind,
             number,
         } => CatalogAnswer::ValueCounts {
             field,
             number,
-            result: Reader::open(&path).and_then(|reader| reader.value_counts(field)),
+            result: Reader::open(&path).and_then(|reader| {
+                let captured = match kind {
+                    CatalogKind::Month { year, month } => {
+                        Some(month_capture_range(year, month).ok_or(CatalogError::InvalidDate)?)
+                    }
+                    _ => None,
+                };
+                reader.value_counts_in(field, kind.scope(), captured)
+            }),
         },
         CatalogRequest::Library { path, number } => CatalogAnswer::Library {
             number,
@@ -288,8 +299,8 @@ impl CatalogQueries {
     }
 
     /// Queues a request. A query replaces the waiting query, leaving one already running to
-    /// finish; value counts are queued behind the earlier ones, and one for a field and path
-    /// already waiting only gives the waiting request its number.
+    /// finish; value counts are queued behind the earlier ones, and one for the same field,
+    /// catalog path and shown kind only gives the waiting request its number.
     pub fn send(&self, request: CatalogRequest) {
         let mut pending = self
             .inbox
@@ -302,18 +313,18 @@ impl CatalogQueries {
             CatalogRequest::ValueCounts {
                 field,
                 path,
+                kind,
                 number,
             } => {
-                if let Some(waiting) = pending
-                    .value_counts
-                    .iter_mut()
-                    .find(|waiting| waiting.field == field && waiting.path == path)
-                {
+                if let Some(waiting) = pending.value_counts.iter_mut().find(|waiting| {
+                    waiting.field == field && waiting.path == path && waiting.kind == kind
+                }) {
                     waiting.number = number;
                 } else {
                     pending.value_counts.push_back(WaitingCounts {
                         field,
                         path,
+                        kind,
                         number,
                     });
                 }
@@ -854,6 +865,7 @@ mod tests {
             queries.send(CatalogRequest::ValueCounts {
                 field,
                 path: path.clone(),
+                kind: CatalogKind::AllPhotos,
                 number,
             });
         }
@@ -901,6 +913,7 @@ mod tests {
             queries.send(CatalogRequest::ValueCounts {
                 field,
                 path: path.clone(),
+                kind: CatalogKind::AllPhotos,
                 number,
             });
         }
@@ -928,6 +941,91 @@ mod tests {
     }
 
     #[test]
+    fn value_count_requests_for_different_folders_wait_separately() {
+        let dir = TestDir::new();
+        let Change::Upsert(mut other_folder) = image_with_keywords("disk", "b.jpg", &["Owl"])
+        else {
+            panic!("expected an image record");
+        };
+        other_folder.folder = "photos2".into();
+        let path = dir.catalog(vec![
+            image_with_keywords("disk", "a.jpg", &["Hawk"]),
+            Change::Upsert(other_folder),
+        ]);
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+
+        queries.send(query(path.clone(), 1, 10));
+        active.recv_timeout(TIMEOUT).unwrap();
+        for (folder, number) in [("photos", 1), ("photos2", 2)] {
+            queries.send(CatalogRequest::ValueCounts {
+                field: Field::Keywords,
+                path: path.clone(),
+                kind: CatalogKind::Folder {
+                    volume_key: "disk".into(),
+                    folder: folder.into(),
+                    name: folder.into(),
+                },
+                number,
+            });
+        }
+
+        assert_eq!(
+            receive(&queries, &release, &woke, 3),
+            [
+                Err(10),
+                Ok((Field::Keywords, 1, vec![("Hawk".into(), 1)])),
+                Ok((Field::Keywords, 2, vec![("Owl".into(), 1)])),
+            ]
+        );
+        drop(queries);
+        drop(release);
+        join_worker(thread);
+    }
+
+    #[test]
+    fn a_month_value_count_request_counts_only_that_month() {
+        let dir = TestDir::new();
+        let path = dir.catalog(
+            [
+                ("march.jpg", "Hawk", 1_709_251_200),
+                ("april.jpg", "Owl", 1_711_929_600),
+            ]
+            .map(|(name, keyword, seconds)| {
+                let Change::Upsert(mut image) = image_with_keywords("disk", name, &[keyword])
+                else {
+                    panic!("expected an image record");
+                };
+                image.capture_time = Some(seconds);
+                Change::Upsert(image)
+            })
+            .into(),
+        );
+        let answer = run_request(CatalogRequest::ValueCounts {
+            field: Field::Keywords,
+            path,
+            kind: CatalogKind::Month {
+                year: 2024,
+                month: 3,
+            },
+            number: 1,
+        });
+        let CatalogAnswer::ValueCounts {
+            field,
+            number,
+            result,
+        } = answer
+        else {
+            panic!("expected value counts");
+        };
+        assert_eq!((field, number), (Field::Keywords, 1));
+        assert_eq!(result.unwrap(), [("Hawk".into(), 1)]);
+    }
+
+    #[test]
     fn library_refresh_coalesces_in_its_own_slot_behind_queries_and_counts() {
         let dir = TestDir::new();
         let path = dir.catalog(Vec::new());
@@ -946,6 +1044,7 @@ mod tests {
         queries.send(CatalogRequest::ValueCounts {
             field: Field::City,
             path: path.clone(),
+            kind: CatalogKind::AllPhotos,
             number: 2,
         });
         queries.send(query(path.clone(), 2, 20));

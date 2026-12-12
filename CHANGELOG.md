@@ -45,9 +45,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A catalog tab works like a folder tab for ratings, labels, metadata, Move to Picked, the reject
   move, Undo Move and Delete; a batch of marked images may span several folders, and moved or
   deleted images leave the tab's list at once.
-- In a catalog tab, the "is one of" lists of Filter… count each value over the whole catalog, so
-  spelling variants stand out; in every tab, a list of more than 30 values gets a box that
-  narrows it.
+- In a catalog tab, the "is one of" lists of Filter… count each value over the tab's folder, month
+  or other selection, and over the whole catalog in Catalog and All Photos, so spelling variants
+  stand out; in every tab, a list of more than 30 values gets a box that narrows it.
 - A catalog tab also lists the images on disks that are not connected, marked "Offline", with the
   catalog's thumbnail in the cell, the preview and the compare view, and the disk and folder in
   the inspector. Ratings, metadata, moves, deletes, "Open in" and the other commands leave them
@@ -65,7 +65,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A click on a catalog folder in the Catalog section opens a catalog tab of the images in that
   folder and in every folder below it, on a connected disk as well as on one not connected.
 - A month clicked again in the Catalog section lists that month again: its tab gets the month's
-  capture date condition back and keeps its other filter conditions.
+  capture date condition back and keeps its other filter conditions. Without that condition, for
+  example after Show All, the tab is named All Photos.
 - When a catalog folder was moved or renamed on its disk outside RawStride, its row says "(not
   found)", and Locate Folder… in the row's right-click menu tells the catalog where the folder is
   now. The images keep what the catalog knows about them and are not read again; only changed

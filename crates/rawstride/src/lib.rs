@@ -112,7 +112,7 @@ pub use catalog_shell::{
 };
 pub use catalog_tab::{
     CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, OfflineKind, catalog_files,
-    folder_labels, offline_image_path, sort_by,
+    folder_labels, month_capture_row, offline_image_path, sort_by,
 };
 pub use catalog_text::{
     CatalogText, catalog_being_updated_text, catalog_conflict_text, catalog_counts_text,
