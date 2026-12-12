@@ -587,7 +587,7 @@ the decisions do not live only in the tasks.
 | U11a-Q1 | U11a in two tasks: Location Created and Location Shown first (T136); Genre, Image Creator, Copyright Owner, Licensor and Image Supplier next |
 | U11a-Q2 | The locations are in Time and Place after the older fields; one framed group per entry with seven sub-fields (Sublocation, City, Province/State, Country Name, Country ISO Code, World Region, Location Identifier) and "Remove"; "Add Location" under each list |
 | U11a-Q3 | An all-empty entry is not written; removing every entry clears the property; no reordering; sub-fields the form does not show are kept (ADR 0007 §8) |
-| U11a-Q4 | "Copy from Location Created" adds a new Location Shown entry from the first Location Created entry and never changes an existing one |
+| U11a-Q4 | "Copy from Location Created" adds a new Location Shown entry from the first Location Created entry and never changes an existing one. **Changed by the owner, 2026-12-12:** the coordinates and the altitude are not copied, since the camera's position is never Location Shown's (ADR 0007 §6.1); an entry with only a position counts as empty (T545) |
 | U11a-Q5 | The two lists join "Copy All Fields", "Paste All Fields" and "Apply to All Marked", each as one field that replaces the whole list; empty lists are not pasted |
 | U11a-Q6 | IPTC's English names (GR14); "Add Location", "Remove" and "Copy from Location Created" in the glossary |
 | U11b-Q1 | The location lists of T136 become one general structure list; Genre and the four PLUS structures use it (T139) |

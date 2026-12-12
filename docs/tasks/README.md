@@ -92,10 +92,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status | Model |
 |---|---|---|---|
 | [T544](T544-location-edits-keep-each-images-position.md) | An edit of Location Created leaves each image's own position alone | Open | Opus |
+| [T545](T545-copy-from-location-created-without-position.md) | "Copy from Location Created" leaves the coordinates out | Blocked: waits for T544 | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T545 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T546 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

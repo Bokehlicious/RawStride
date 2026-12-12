@@ -36,9 +36,10 @@
 
      The four ids stand in one place in the crate (today private constants in `reconcile.rs`;
      `edit.rs` may have its own list if `reconcile.rs` is not to change). `edit.rs` gets public
-     functions that take the position out of a list of entries, put a position into its first
-     entry (that entry then sorted), and compare two lists without their positions; point 4 uses
-     them.
+     functions that (a) take the position out of a list of entries and drop an entry left with no
+     field, keeping the order of the entries and of their fields, (b) put a position into the
+     first entry of a list (that entry then sorted), and (c) compare two lists without their
+     positions; point 4 uses them, and T545 uses (a).
   2. **Variables (`fill_edits`).** First the position is taken out of the edit's entries, and an
      entry left with no field is dropped. If nothing is left **before** filling, the edit is kept
      with no entries: the list was emptied. Otherwise the entries are filled and cleaned by the
@@ -89,7 +90,7 @@
     its comment follows; nothing else in it changes.
 - **Not in this task:** showing or editing a position (ADR 0028 L1); "Copy from Location Created",
   which copies the hidden position into Location Shown of the same image, from where it can
-  follow Location Shown to other images (the owner decides, asked 2026-12-12); Location Shown's coordinates, which are a part of
+  follow Location Shown to other images (T545); Location Shown's coordinates, which are a part of
   the place that is shown; a position already written to other images by this fault.
 - **Rules:** `docs/tasks/README.md`. No new dependency, no new text for the user. A file outside the
   list that does not compile without an arm for the new variant: stop and say which.
