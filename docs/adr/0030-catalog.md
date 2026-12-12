@@ -605,6 +605,9 @@ T529's log.
 2026-12-12 (owner, K6d chain 2's hand check, Locate Folder…, T531–T533): OK, the points in
 T533's log.
 
+2026-12-12 (owner, K6d chain 3's hand check, This Volume Moved to…, T536–T538): OK, the
+points in T538's log. K6 is done.
+
 Split: Opus throughout (more than one crate, background work); each part its own chain, with cold
 reads and a chain review. Edge cases (`docs/tasks/reviewing.md` §6) are answered per part when its
 tasks are written: one image and a batch, the import, a missing value, a write or a move that fails
