@@ -549,14 +549,21 @@ pub(crate) enum MoveAnswer {
     },
 }
 
-/// One answer of RawStride's metadata write (a rating or label key, an editor save, a write of
-/// "Apply to All Marked", a capture-time write): its file and whether it succeeded (U7c-Q7, T145).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WrittenValue {
+    Rating(Rating),
+    Turn(u16),
+}
+
+/// One answer of RawStride's metadata write: its file, whether it succeeded (U7c-Q7, T145),
+/// and the value of a successful rating, label or turn write (T539).
 /// A capture-time write succeeded only when it wrote the time (`CaptureTimeReport::Written`); its
 /// other answers wrote nothing and count as not succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WriteAnswer {
     pub path: PathBuf,
     pub succeeded: bool,
+    pub value: Option<WrittenValue>,
 }
 
 impl MetadataCache {
@@ -1801,6 +1808,7 @@ impl MetadataCache {
         self.written.push(WriteAnswer {
             path: path.clone(),
             succeeded,
+            value: None,
         });
         if let Some(new) = update {
             if let Some(time) = &new {
@@ -2177,6 +2185,11 @@ impl MetadataCache {
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
+                    value: result
+                        .as_ref()
+                        .ok()
+                        .and_then(|()| self.ratings.sent_rating(id, &path))
+                        .map(WrittenValue::Rating),
                 });
                 if let Some(message) =
                     self.ratings
@@ -2196,6 +2209,11 @@ impl MetadataCache {
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
+                    value: result
+                        .as_ref()
+                        .ok()
+                        .and_then(|()| self.orientations.sent_turn(id, &path))
+                        .map(WrittenValue::Turn),
                 });
                 if let Some(message) =
                     self.orientations
@@ -2299,6 +2317,7 @@ impl MetadataCache {
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
+                    value: None,
                 });
                 if self
                     .editor
@@ -3653,7 +3672,8 @@ pub(crate) mod tests {
             cache.take_written(),
             vec![WriteAnswer {
                 path,
-                succeeded: true
+                succeeded: true,
+                value: Some(WrittenValue::Turn(3)),
             }]
         );
         assert_eq!(cache.pending_writes(), 0);
@@ -3692,7 +3712,8 @@ pub(crate) mod tests {
             cache.take_written(),
             vec![WriteAnswer {
                 path: path.clone(),
-                succeeded: false
+                succeeded: false,
+                value: None,
             }]
         );
 
@@ -6550,6 +6571,7 @@ pub(crate) mod tests {
         WriteAnswer {
             path: path.to_path_buf(),
             succeeded,
+            value: None,
         }
     }
 
@@ -6588,7 +6610,16 @@ pub(crate) mod tests {
         worker.write_result = Some(Ok(()));
         let _ = cache.poll(&mut worker);
         let _ = cache.poll(&mut worker);
-        assert_eq!(cache.take_written(), [answer(&rated, true)]);
+        assert_eq!(
+            cache.take_written(),
+            [WriteAnswer {
+                value: Some(WrittenValue::Rating(Rating {
+                    stars: Some(3),
+                    label: None,
+                })),
+                ..answer(&rated, true)
+            }]
+        );
         let failed = std::env::temp_dir().join("rawstride-written-failed.DNG");
         assert!(cache.set_rating(&failed, RatingKey::Stars(1)).is_ok());
         worker.write_result = Some(Err("refused".into()));
@@ -6597,6 +6628,43 @@ pub(crate) mod tests {
         let written = cache.take_written();
         assert_eq!(written, [answer(&failed, false)]);
         assert!(!written.iter().any(|written| written.succeeded));
+    }
+
+    #[test]
+    fn each_rating_answer_carries_its_sent_value_even_with_a_newer_rating_shown() {
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        let path = image_path("rawstride-written-twice.jpg");
+        let first = worker.next_write_id;
+        cache.set_rating(&path, RatingKey::Stars(2)).unwrap();
+        assert!(cache.poll(&mut worker).is_empty());
+        let second = worker.next_write_id;
+        cache.set_rating(&path, RatingKey::Stars(5)).unwrap();
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.write_attempts, [path.clone(), path.clone()]);
+        assert_eq!(cache.current_rating(&path).stars, Some(5));
+
+        for (id, stars) in [(first, 2), (second, 5)] {
+            let rating = Rating {
+                stars: Some(stars),
+                label: None,
+            };
+            worker.events.push_back(WorkerEvent::RatingWritten {
+                id,
+                path: path.clone(),
+                rating: rating.clone(),
+                result: Ok(()),
+            });
+            assert!(cache.poll(&mut worker).is_empty());
+            assert_eq!(
+                cache.take_written(),
+                [WriteAnswer {
+                    value: Some(WrittenValue::Rating(rating)),
+                    ..answer(&path, true)
+                }]
+            );
+            assert_eq!(cache.current_rating(&path).stars, Some(5));
+        }
     }
 
     #[test]
@@ -8847,15 +8915,18 @@ pub(crate) mod tests {
             [
                 WriteAnswer {
                     path: a.clone(),
-                    succeeded: true
+                    succeeded: true,
+                    value: None,
                 },
                 WriteAnswer {
                     path: b,
-                    succeeded: false
+                    succeeded: false,
+                    value: None,
                 },
                 WriteAnswer {
                     path: c,
-                    succeeded: true
+                    succeeded: true,
+                    value: None,
                 },
             ]
         );

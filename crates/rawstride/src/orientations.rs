@@ -211,6 +211,14 @@ impl OrientationStore {
         failures
     }
 
+    /// Returns the turn sent for this request and path.
+    pub fn sent_turn(&self, id: RequestId, path: &Path) -> Option<u16> {
+        self.sent
+            .get(&id)
+            .filter(|write| write.path == path)
+            .map(|write| write.orientation)
+    }
+
     /// Completes a sent write and returns a user-facing message when it failed (then the image
     /// turns back unless a newer write of it is queued or sent).
     pub fn written(

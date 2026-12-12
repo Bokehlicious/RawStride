@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T539](T539-own-changes-show-in-catalog-tabs.md) | A rating, turn or capture time written by RawStride shows in every catalog tab | Open | Opus |
+| – | None | – | – |
 
 ## Writing a task (owner and reviewer)
 

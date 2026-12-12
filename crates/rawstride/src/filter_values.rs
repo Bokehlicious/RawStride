@@ -305,6 +305,18 @@ impl TabValues {
         entry.xmp = Some(time);
         entry.publish_exif(path);
     }
+
+    /// Updates the catalog hit's Capture Date from RawStride's own write.
+    pub fn set_known_capture(&mut self, path: &Path, time: &CaptureTime) {
+        if let Some(entry) = self.entries.get_mut(path).filter(|entry| entry.known)
+            && let Some(seconds) = capture_seconds(time.as_str())
+        {
+            entry
+                .image
+                .set_value(Field::CaptureDate, Some(Value::Date(seconds)));
+        }
+    }
+
     /// Selects the next eligible paths in the given order, including rereads with old IPTC
     /// values still present. Pending writes are held back and a retry travels alone.
     pub fn iptc_chunk(
@@ -988,6 +1000,46 @@ mod tests {
                 Some(&Value::Text("JPEG".into()))
             );
         }
+    }
+
+    #[test]
+    fn a_capture_write_updates_only_the_capture_date_of_known_entries_with_exif() {
+        let dated = Path::new("dated.jpg");
+        let undated = Path::new("undated.jpg");
+        let unread = Path::new("unread.jpg");
+        let folder_file = Path::new("folder.jpg");
+        let mut tab = TabValues::default();
+        let make_values = |path: &Path, date| {
+            let mut image = named_image(path);
+            let mut exif = vec![
+                (Field::Camera, Value::Text("Camera".into())),
+                (Field::Lens, Value::Text("Lens".into())),
+            ];
+            if let Some(date) = date {
+                exif.push((Field::CaptureDate, Value::Date(date)));
+            }
+            image.set_exif(exif);
+            image.set_iptc(vec![(Field::Title, Value::Text("Title".into()))]);
+            image
+        };
+        tab.record_known(dated, make_values(dated, Some(10)));
+        tab.record_known(undated, make_values(undated, None));
+        tab.record_known(unread, named_image(unread));
+        tab.record_exif(folder_file, None);
+        tab.record_xmp_capture(folder_file, None);
+        let folder_before = tab.values(folder_file).unwrap().clone();
+
+        let time = CaptureTime::parse("2024:04:15 10:00:00").unwrap();
+        let seconds = capture_seconds(time.as_str()).unwrap();
+        for path in [dated, undated, unread, folder_file] {
+            tab.set_known_capture(path, &time);
+        }
+
+        for path in [dated, undated] {
+            assert_eq!(tab.values(path), Some(&make_values(path, Some(seconds))));
+        }
+        assert_eq!(tab.values(unread), Some(&named_image(unread)));
+        assert_eq!(tab.values(folder_file), Some(&folder_before));
     }
 
     #[test]

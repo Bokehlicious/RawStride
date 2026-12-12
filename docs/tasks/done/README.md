@@ -545,3 +545,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T536](T536-catalog-moves-a-volume.md) | The catalog moves a disk's rows to another volume key |
 | [T537](T537-this-volume-moved-checks-and-texts.md) | This Volume Moved to…: the target, the check of the images, the open tabs and the texts |
 | [T538](T538-this-volume-moved-command.md) | This Volume Moved to… in the library's Catalog section |
+| [T539](T539-own-changes-show-in-catalog-tabs.md) | A rating, turn or capture time written by RawStride shows in every catalog tab |

@@ -164,6 +164,20 @@ impl CatalogSearch {
             known.turn = turn;
         }
     }
+
+    /// Keeps the rating confirmed by the write for this hit.
+    pub fn note_rating(&mut self, path: &Path, rating: Rating) {
+        if let Some(known) = self.known.get_mut(path) {
+            known.rating = rating;
+        }
+    }
+
+    /// Keeps the turn confirmed by the write for this hit.
+    pub fn note_turn(&mut self, path: &Path, turn: u16) {
+        if let Some(known) = self.known.get_mut(path) {
+            known.turn = Some(turn);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -780,6 +794,34 @@ mod tests {
                 (second, original),
             ])
         );
+    }
+
+    #[test]
+    fn note_rating_and_note_turn_each_change_only_the_written_value() {
+        let path = PathBuf::from("online.arw");
+        let original = CatalogFileMetadata {
+            turn: Some(6),
+            xmp_capture_time: Some("2024:02:03 04:05:06".into()),
+            ..CatalogFileMetadata::default()
+        };
+        let mut search = CatalogSearch {
+            known: HashMap::from([(path.clone(), original.clone())]),
+            ..CatalogSearch::default()
+        };
+        let rating = Rating {
+            stars: Some(4),
+            label: Some("Green".into()),
+        };
+        search.note_rating(&path, rating.clone());
+        let mut expected = CatalogFileMetadata { rating, ..original };
+        assert_eq!(search.known[&path], expected);
+
+        search.note_turn(&path, 3);
+        expected.turn = Some(3);
+        let absent = Path::new("absent.arw");
+        search.note_rating(absent, Rating::default());
+        search.note_turn(absent, 8);
+        assert_eq!(search.known, HashMap::from([(path, expected)]));
     }
 
     #[test]

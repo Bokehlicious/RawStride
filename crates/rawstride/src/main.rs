@@ -21,7 +21,7 @@ use inspector::{ExifInspector, ExifReader, ExifShown, exif_rows, exif_state_text
 use inspector_text::{InspectorText, exif_label, file_time_text, inspector_text};
 use metadata::{
     BatchSummary, CaptureAnswer, CaptureBatchDone, DeleteAnswer, EditorEvent, InspectorState,
-    MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer,
+    MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer, WrittenValue,
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
 use rawstride::file_stamp;
@@ -6105,6 +6105,13 @@ impl Loupe {
             self.exif.written(&answer.path);
         }
         let cwd = std::env::current_dir().ok();
+        for answer in &answers {
+            if let Some(time) = answer.new.as_deref().and_then(CaptureTime::parse) {
+                self.exif_arrived |=
+                    self.tabs
+                        .note_capture_written(cwd.as_deref(), &answer.path, &time);
+            }
+        }
         for path in capture_reread_paths(self.tabs.tabs(), cwd.as_deref(), &answers) {
             self.request_capture(path, true);
         }
@@ -15017,38 +15024,46 @@ impl Loupe {
         }
     }
 
-    /// A succeeded write of a file of the active tab (folder or catalog) updates the known rating
-    /// and turn of that file in every catalog tab listing it, under each tab's own spelling of the
-    /// path (T481 point 4). The cache's shown values belong to the active tab only, so a write
-    /// answered after the user left that tab changes nothing.
-    fn note_catalog_write(&mut self, cwd: Option<&Path>, path: &Path) {
+    /// A rating or turn answer updates that value in every catalog tab listing the online file,
+    /// under each tab's own spelling of the path (T539). Other successful answers use the rating
+    /// and turn shown in the active tab when it lists the file (T481 point 4).
+    fn note_catalog_write(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
         if !self.tabs.tabs().iter().any(|tab| tab.catalog.is_some()) {
             return;
         }
-        let mut matches = Tabs::matching_file(cwd, path);
-        let Some(active_file) = self
-            .tabs
-            .active()
-            .and_then(|tab| {
+        let mut matches = Tabs::matching_file(cwd, &written.path);
+        let shown = if written.value.is_none() {
+            let Some(active_file) = self.tabs.active().and_then(|tab| {
                 tab.files.iter().find(|file| {
                     !tab.catalog
                         .as_ref()
                         .is_some_and(|search| search.is_offline(file))
                         && matches(file)
                 })
-            })
-            .cloned()
-        else {
-            return;
+            }) else {
+                return;
+            };
+            let Some(rating) = shown_rating(&self.metadata, cwd, active_file) else {
+                return;
+            };
+            Some((rating, read_orientation(&self.metadata, cwd, active_file)))
+        } else {
+            None
         };
-        let Some(rating) = shown_rating(&self.metadata, cwd, &active_file) else {
-            return;
-        };
-        let turn = read_orientation(&self.metadata, cwd, &active_file);
         for (files, catalog) in self.tabs.catalog_tabs_mut() {
             for file in files {
                 if !catalog.is_offline(file) && matches(file) {
-                    catalog.note_written(file, rating.clone(), turn);
+                    match &written.value {
+                        Some(WrittenValue::Rating(rating)) => {
+                            catalog.note_rating(file, rating.clone())
+                        }
+                        Some(WrittenValue::Turn(turn)) => catalog.note_turn(file, *turn),
+                        None => {
+                            if let Some((rating, turn)) = shown {
+                                catalog.note_written(file, rating.clone(), turn);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -15083,7 +15098,7 @@ impl Loupe {
                 self.mark_missing_after_failure(&written.path, &mut volumes);
                 continue;
             }
-            self.note_catalog_write(cwd.as_deref(), &written.path);
+            self.note_catalog_write(cwd.as_deref(), &written);
             let Some(kept) = self.added_files.kept_as(&written.path, cwd.as_deref()) else {
                 continue;
             };
@@ -22801,10 +22816,12 @@ mod tests {
                 WriteAnswer {
                     path: "written.jpg".into(),
                     succeeded: true,
+                    value: None,
                 },
                 WriteAnswer {
                     path: "failed.jpg".into(),
                     succeeded: false,
+                    value: None,
                 },
             ];
             assert_eq!(
@@ -28474,8 +28491,8 @@ mod tests {
                     use rawstride::library::{Drive, DriveKind};
                     use rawstride::meta_filter::{Condition, ConditionKind};
                     use rawstride::{
-                        CatalogKind, CatalogSearch, CatalogState, CellState, ColumnState,
-                        ExternalProgram, OpenRequest, OpenStep, RatingKey, SortOrder,
+                        CaptureTime, CatalogKind, CatalogSearch, CatalogState, CellState,
+                        ColumnState, ExternalProgram, OpenRequest, OpenStep, RatingKey, SortOrder,
                         dxo_photolab_profile, stamp_file,
                     };
                     use rawstride_catalog::{Change, ImageRecord, Reader};
@@ -35240,6 +35257,150 @@ mod tests {
                             );
                         }
                         assert!(search.tab().visible.is_empty());
+                    }
+
+                    #[test]
+                    fn a_rating_answer_updates_both_catalog_tabs_from_an_unrelated_folder_tab() {
+                        assert_catalog_write_from_folder(
+                            "catalog-rating-after-switch",
+                            egui::Key::Num2,
+                            egui::Modifiers::NONE,
+                            2,
+                            6,
+                        );
+                    }
+
+                    #[test]
+                    fn a_turn_answer_updates_both_catalog_tabs_from_an_unrelated_folder_tab() {
+                        assert_catalog_write_from_folder(
+                            "catalog-turn-after-switch",
+                            egui::Key::ArrowRight,
+                            egui::Modifiers::CTRL,
+                            3,
+                            3,
+                        );
+                    }
+
+                    fn assert_catalog_write_from_folder(
+                        name: &str,
+                        key: egui::Key,
+                        modifiers: egui::Modifiers,
+                        stars: i8,
+                        turn: u16,
+                    ) {
+                        let Some(mut search) = SearchWindow::with_writes(name, false) else {
+                            return;
+                        };
+                        search.open_hits("birch");
+                        let first = search.window.loupe.tabs.active_index();
+                        search.add_same_search_tab();
+                        let second = search.window.loupe.tabs.active_index();
+                        let path = search.paths[1].clone();
+                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        search.assert_known(1);
+                        let shapes = search.draw_frame(Vec::new());
+                        search.click_at(text_clip(&shapes, "sample-birch.jpg").center());
+
+                        search.press(key, modifiers);
+                        search.command(Command::NextTab);
+                        assert!(search.tab().catalog.is_none());
+                        assert!(!search.tab().files.contains(&path));
+                        assert!(search.window.loupe.metadata.write_pending(&path));
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            !search.window.loupe.metadata.write_pending(&path)
+                        });
+
+                        for index in [first, second] {
+                            let tab = &search.window.loupe.tabs.tabs()[index];
+                            let known = &tab.catalog.as_ref().unwrap().known[&path];
+                            assert_eq!(known.rating.stars, Some(stars));
+                            assert_eq!(known.turn, Some(turn));
+                        }
+                        for index in [first, second] {
+                            search.command(Command::NextTab);
+                            assert_eq!(search.window.loupe.tabs.active_index(), index);
+                            assert_eq!(
+                                search.window.loupe.metadata.current_rating(&path).stars,
+                                Some(stars)
+                            );
+                            assert_eq!(search.window.loupe.metadata.orientation(&path), Some(turn));
+                        }
+                    }
+
+                    #[test]
+                    fn adjusting_capture_time_refilters_the_catalog_month_without_a_query() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-capture-after-write", false)
+                        else {
+                            return;
+                        };
+                        let original = "2024:03:15 10:00:00";
+                        let seconds = day_number(2024, 3, 15).unwrap() * SECONDS_PER_DAY + 36000;
+                        let mut tool = ExifTool::start().unwrap();
+                        let mut changes = Vec::new();
+                        for (index, path) in search.paths.iter().enumerate() {
+                            let result = tool
+                                .execute(&[
+                                    "-overwrite_original".into(),
+                                    format!("-EXIF:DateTimeOriginal={original}"),
+                                    path.display().to_string(),
+                                ])
+                                .unwrap();
+                            assert!(result.contains("1 image files updated"), "{result}");
+                            let mut record = search.record(index);
+                            let stamp = stamp_file(path, &record.folder).unwrap();
+                            record.size = stamp.size;
+                            record.mtime_ns = stamp.mtime_ns;
+                            record.capture_time = Some(seconds);
+                            changes.push(Change::Upsert(record));
+                        }
+                        search.write_changes(changes);
+                        search.open_kind(CatalogKind::Month {
+                            year: 2024,
+                            month: 3,
+                        });
+                        let path = search.tab().files[search.tab().current].clone();
+                        let is_visible = |tab: &rawstride::Tab| {
+                            tab.visible.iter().any(|&index| tab.files[index] == path)
+                        };
+                        assert!(is_visible(search.tab()));
+                        search.click_label("Image");
+                        search.click_label("Adjust Capture Time…");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let dialog = search.window.loupe.capture_window.as_ref().unwrap();
+                            dialog.window.reading().is_none()
+                        });
+                        let dialog = search.window.loupe.capture_window.as_mut().unwrap();
+                        let mut inputs = dialog.window.inputs().clone();
+                        inputs.shift_fields[0] = "31".into();
+                        assert!(dialog.window.update_inputs(inputs));
+                        search.click_label("Apply");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search
+                                .window
+                                .loupe
+                                .metadata
+                                .capture_batch_progress()
+                                .is_none()
+                        });
+
+                        assert!(!is_visible(search.tab()));
+                        assert!(search.tab().files.contains(&path));
+                        let corrected = CaptureTime::parse("2024:04:15 10:00:00").unwrap();
+                        assert_eq!(
+                            search.search().known[&path].xmp_capture_time.as_deref(),
+                            Some(corrected.as_str())
+                        );
+                        search.assert_no_query();
+                        search.command(Command::NextTab);
+                        assert!(search.tab().catalog.is_none());
+                        search.command(Command::NextTab);
+                        assert!(!is_visible(search.tab()));
+                        assert!(search.tab().files.contains(&path));
+                        search.assert_no_query();
                     }
 
                     #[test]

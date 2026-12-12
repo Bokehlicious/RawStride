@@ -322,6 +322,14 @@ impl RatingStore {
         failures
     }
 
+    /// Returns the rating sent for this request and path.
+    pub fn sent_rating(&self, id: RequestId, path: &Path) -> Option<Rating> {
+        self.sent
+            .get(&id)
+            .filter(|write| write.path == path)
+            .map(|write| write.rating.clone())
+    }
+
     /// Completes a sent write and returns a user-facing message when it failed.
     pub fn written(
         &mut self,

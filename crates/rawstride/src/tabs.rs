@@ -602,6 +602,34 @@ impl Tabs {
         exif_needed
     }
 
+    /// Updates matching online catalog hits after a capture-time write. Reports whether the
+    /// active tab's applied filter needs Exif for a matching hit.
+    pub fn note_capture_written(
+        &mut self,
+        cwd: Option<&Path>,
+        path: &Path,
+        time: &CaptureTime,
+    ) -> bool {
+        let mut matches = Self::matching_file(cwd, path);
+        let mut exif_needed = false;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let Some(catalog) = tab.catalog.as_mut() else {
+                continue;
+            };
+            let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
+            for file in &tab.files {
+                if !catalog.is_offline(file) && matches(file) {
+                    if let Some(known) = catalog.known.get_mut(file) {
+                        known.xmp_capture_time = Some(time.as_str().to_owned());
+                    }
+                    tab.filter_values.set_known_capture(file, time);
+                    exif_needed |= needs_exif;
+                }
+            }
+        }
+        exif_needed
+    }
+
     fn for_filter_path(
         &mut self,
         cwd: Option<&Path>,
@@ -1117,6 +1145,67 @@ mod tests {
         assert_eq!(tabs.active(), Some(&Tab::default()));
         tabs.open_new(PathBuf::from("shoot"), paths, 0);
         assert_eq!(tabs.tabs().len(), 1);
+    }
+
+    #[test]
+    fn a_capture_write_updates_online_catalog_hits_and_reports_only_the_active_exif_filter() {
+        use crate::filter_values::capture_seconds;
+        use crate::meta_filter::{Condition, Row};
+
+        let cwd = std::env::temp_dir();
+        let relative = PathBuf::from("album/a.jpg");
+        let absolute = cwd.join(&relative);
+        let time = CaptureTime::parse("2024:04:15 10:00:00").unwrap();
+        let date = Value::Date(capture_seconds(time.as_str()).unwrap());
+        let mut filter = MetaFilter::default();
+        filter.push(Row::new(Field::CaptureDate, Condition::AtLeast(0.0)).unwrap());
+
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("folder".into(), vec![absolute.clone()], 0);
+        tabs.active_mut().unwrap().meta_filter = filter.clone();
+        tabs.record_capture(&absolute, None, None);
+        tabs.record_xmp_captures(Some(&cwd), vec![(absolute.clone(), None)]);
+        let folder_values = tabs.active().unwrap().filter_values.clone();
+
+        for (path, meta_filter, offline) in [
+            (&relative, filter.clone(), false),
+            (&absolute, MetaFilter::default(), false),
+            (&absolute, filter, true),
+        ] {
+            let mut hits = catalog_hits(std::slice::from_ref(path));
+            if offline {
+                hits.offline.insert(path.clone());
+            }
+            tabs.open_catalog(
+                CatalogKind::AllPhotos,
+                Filter::default(),
+                meta_filter,
+                SortOrder::default(),
+                hits,
+                (1, 1),
+            );
+        }
+
+        assert!(!tabs.note_capture_written(Some(&cwd), &absolute, &time));
+        for (index, path) in [(1, &relative), (2, &absolute), (3, &absolute)] {
+            let tab = &tabs.tabs()[index];
+            let known = &tab.catalog.as_ref().unwrap().known[path];
+            let image = tab.filter_values.values(path).unwrap();
+            let online = index != 3;
+            assert_eq!(
+                known.xmp_capture_time.as_deref(),
+                online.then_some(time.as_str())
+            );
+            assert_eq!(image.value(Field::CaptureDate), online.then_some(&date));
+        }
+        assert!(tabs.activate(2));
+        assert!(!tabs.note_capture_written(Some(&cwd), &absolute, &time));
+        assert!(tabs.activate(0));
+        assert!(!tabs.note_capture_written(Some(&cwd), &absolute, &time));
+        assert_eq!(tabs.active().unwrap().filter_values, folder_values);
+        assert!(tabs.activate(1));
+        assert!(!tabs.note_capture_written(Some(&cwd), &cwd.join("absent.jpg"), &time));
+        assert!(tabs.note_capture_written(Some(&cwd), &absolute, &time));
     }
 
     #[test]
