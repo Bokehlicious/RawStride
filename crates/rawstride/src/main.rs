@@ -5177,6 +5177,7 @@ impl Loupe {
 
     /// Takes the final conditions for the frame. Only one request per tab can wait for the worker;
     /// dispatch one at a time so its shared inbox cannot displace a different tab's request.
+    /// Drops waiting counts before dispatch because the query answer will empty their lists.
     fn send_catalog_queries(&mut self, ctx: &egui::Context) {
         let dirty = std::mem::take(&mut self.catalog_query_dirty);
         let order = self.settings.shell.sort;
@@ -5258,6 +5259,7 @@ impl Loupe {
             match &self.catalog_queries {
                 Ok(queries) => {
                     self.catalog_query_running = Some((request.tab, request.number, order));
+                    queries.drop_waiting_counts();
                     queries.send(CatalogRequest::Query(request));
                 }
                 Err(error) => {
@@ -5425,7 +5427,15 @@ impl Loupe {
         Some(tab.catalog.as_ref()?.kind.shown(tab.meta_filter.rows()))
     }
 
-    /// Asks for each field's value counts in the active catalog tab's shown kind.
+    fn catalog_queries_pending(&self) -> bool {
+        !self.catalog_query_dirty.is_empty()
+            || !self.catalog_query_queue.is_empty()
+            || self.catalog_query_running.is_some()
+    }
+
+    /// Drops waiting counts for a previous kind. Asks for counts in the active tab's
+    /// shown kind once all tabs' pending queries have answered, since any answer empties
+    /// the lists. A deferred answer can be held for longer and does not delay counts.
     fn ask_catalog_values(&mut self, ctx: &egui::Context) {
         let Some(window) = &self.filter_window else {
             return;
@@ -5436,6 +5446,12 @@ impl Loupe {
         if self.catalog_value_kind.as_ref() != Some(&kind) {
             self.catalog_value_lists.clear();
             self.catalog_value_kind = Some(kind.clone());
+            if let Ok(queries) = &self.catalog_queries {
+                queries.drop_waiting_counts();
+            }
+        }
+        if self.catalog_queries_pending() {
+            return;
         }
         let Some(path) = self
             .catalog
@@ -10489,8 +10505,12 @@ impl Loupe {
                         && row.field().has_value_list()
                         && !self.catalog_value_lists.contains_key(&row.field())
                 });
-            if window.draft.list_groups() != list_groups || unasked {
+            if window.draft.list_groups() != list_groups
+                || (unasked && !self.catalog_queries_pending())
+            {
                 ctx.request_repaint();
+            } else if unasked {
+                ctx.request_repaint_after(CATALOG_VALUES_POLL_INTERVAL);
             }
             self.filter_window = Some(window);
         }
@@ -36594,6 +36614,66 @@ mod tests {
                             search.sees_text("Owl (1)")
                         });
                         assert!(!search.sees_text("Hawk (1)"));
+                    }
+
+                    fn open_filter_during_folder_query(name: &str) -> Option<SearchWindow> {
+                        let mut search = SearchWindow::new(name)?;
+                        let mut record = search.record(0);
+                        record.keywords = vec!["Hawk".into()];
+                        let kind = CatalogKind::Folder {
+                            volume_key: record.volume_key.clone(),
+                            folder: record.folder.clone(),
+                            name: "Photos".into(),
+                        };
+                        search.write_changes(vec![Change::Upsert(record)]);
+                        search.window.loupe.open_catalog_kind(kind);
+                        search.draw_frame(Vec::new());
+                        assert!(search.window.loupe.catalog_query_running.is_some());
+
+                        search.command(Command::FilterWindow);
+                        let draft = &mut search.window.loupe.filter_window.as_mut().unwrap().draft;
+                        draft.add();
+                        draft.rows_mut()[0].set_field(FilterField::Keywords);
+                        draft.rows_mut()[0].set_kind(ConditionKind::OneOf);
+                        Some(search)
+                    }
+
+                    #[test]
+                    fn catalog_value_list_is_counted_once_after_the_folder_query() {
+                        let Some(mut search) =
+                            open_filter_during_folder_query("catalog-count-after-query")
+                        else {
+                            return;
+                        };
+                        let number = search.window.loupe.catalog_value_number;
+                        until(|| search.sees_text("Reading the values…"));
+                        for _ in 0..3 {
+                            assert!(search.sees_text("Reading the values…"));
+                            assert!(search.window.loupe.catalog_value_lists.is_empty());
+                            assert_eq!(search.window.loupe.catalog_value_number, number);
+                        }
+
+                        search.wait_for_reply();
+                        until(|| {
+                            search.window.loupe.poll_catalog_queries();
+                            search.sees_text("Hawk (1)")
+                        });
+                        assert_eq!(search.window.loupe.catalog_value_number, number + 1);
+                    }
+
+                    #[test]
+                    fn catalog_value_list_waits_without_an_immediate_repaint() {
+                        let Some(mut search) =
+                            open_filter_during_folder_query("catalog-count-repaint")
+                        else {
+                            return;
+                        };
+                        until(|| search.sees_text("Reading the values…"));
+                        until(|| {
+                            assert!(search.sees_text("Reading the values…"));
+                            !search.window.ctx.requested_repaint_last_pass()
+                        });
+                        assert!(search.window.loupe.catalog_query_running.is_some());
                     }
 
                     #[test]

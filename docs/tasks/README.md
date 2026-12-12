@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T541](T541-value-lists-wait-for-the-query.md) | Catalog tabs: a value list is counted once, after the tab's query | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

@@ -547,3 +547,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T538](T538-this-volume-moved-command.md) | This Volume Moved to… in the library's Catalog section |
 | [T539](T539-own-changes-show-in-catalog-tabs.md) | A rating, turn or capture time written by RawStride shows in every catalog tab |
 | [T540](T540-value-counts-and-month-name-follow-the-tab.md) | Catalog tabs: value lists count the tab's images, and a month tab without its month is All Photos |
+| [T541](T541-value-lists-wait-for-the-query.md) | Catalog tabs: a value list is counted once, after the tab's query |

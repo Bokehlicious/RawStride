@@ -129,6 +129,7 @@ pub enum CatalogRequest {
     Query(QueryRequest),
     /// The value counts for a field in the tab's shown kind, run in the order sent. A request
     /// with the same field, catalog path and kind gives the waiting request its number.
+    /// The window can discard counts still waiting when their lists are invalidated.
     ValueCounts {
         field: Field,
         path: PathBuf,
@@ -331,6 +332,17 @@ impl CatalogQueries {
             }
         }
         self.inbox.changed.notify_one();
+    }
+
+    /// Drops all waiting value counts, leaving any running request and the waiting
+    /// query and library refresh in place.
+    pub fn drop_waiting_counts(&self) {
+        self.inbox
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .value_counts
+            .clear();
     }
 
     pub fn try_recv(&self) -> Option<CatalogAnswer> {
@@ -928,6 +940,68 @@ mod tests {
             ]
         );
         // The two later requests started; no fourth one waits.
+        for _ in 0..2 {
+            active.recv_timeout(TIMEOUT).unwrap();
+        }
+        assert!(matches!(
+            active.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(queries);
+        drop(release);
+        join_worker(thread);
+    }
+
+    #[test]
+    fn dropping_waiting_counts_keeps_the_running_query_and_allows_new_counts() {
+        let dir = TestDir::new();
+        let Change::Upsert(mut other_folder) = image_with_keywords("disk", "b.jpg", &["Owl"])
+        else {
+            panic!("expected an image record");
+        };
+        other_folder.folder = "photos2".into();
+        let path = dir.catalog(vec![
+            image_with_keywords("disk", "a.jpg", &["Hawk"]),
+            Change::Upsert(other_folder),
+        ]);
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+        let folder_kind = |folder: &str| CatalogKind::Folder {
+            volume_key: "disk".into(),
+            folder: folder.into(),
+            name: folder.into(),
+        };
+
+        queries.send(query(path.clone(), 1, 10));
+        active.recv_timeout(TIMEOUT).unwrap();
+        for (field, number) in [(Field::Keywords, 1), (Field::City, 2)] {
+            queries.send(CatalogRequest::ValueCounts {
+                field,
+                path: path.clone(),
+                kind: folder_kind("photos"),
+                number,
+            });
+        }
+        queries.drop_waiting_counts();
+        queries.send(query(path.clone(), 2, 20));
+        queries.send(CatalogRequest::ValueCounts {
+            field: Field::Keywords,
+            path,
+            kind: folder_kind("photos2"),
+            number: 3,
+        });
+
+        assert_eq!(
+            receive(&queries, &release, &woke, 3),
+            [
+                Err(10),
+                Err(20),
+                Ok((Field::Keywords, 3, vec![("Owl".into(), 1)])),
+            ]
+        );
         for _ in 0..2 {
             active.recv_timeout(TIMEOUT).unwrap();
         }
