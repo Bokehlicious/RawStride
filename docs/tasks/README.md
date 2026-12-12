@@ -94,7 +94,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T531](T531-catalog-moves-a-folder.md) | The catalog moves a folder's rows to a new path on the same volume | Open | Opus |
 | [T532](T532-locate-folder-checks-and-texts.md) | Locate Folder…: the target, the check of the images, the open tabs and the texts | Blocked: waits for T531 | Opus |
 | [T533](T533-locate-folder-command.md) | Locate Folder… in the library's Catalog section | Blocked: waits for T532 | Opus |
-| [T534](T534-open-in-says-what-was-skipped.md) | Open in {name} says how many offline images were skipped | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

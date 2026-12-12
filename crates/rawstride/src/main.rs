@@ -189,9 +189,9 @@ use rawstride::{LabValues, apply_shapes};
 use rawstride::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
-    open_in_another_text, open_in_text, open_many_question_text, opened_text, plan_open,
-    program_missing_text, show_in_explorer, start_failed_text, start_program, too_long_text,
-    waiting_for_writes_text,
+    open_in_another_text, open_in_text, open_many_question_text, opened_with_skipped_text,
+    plan_open, program_missing_text, show_in_explorer, start_failed_text, start_program,
+    too_long_text, waiting_for_writes_text,
 };
 use rawstride::{
     Relisted, anchored_offset, folder_changed_text, folder_gone_text, inside_lexically,
@@ -2506,6 +2506,9 @@ struct Loupe {
     /// Where "Open in {name}" is (ADR 0019 §2.3–§2.6, T202): nothing, the question above 100
     /// images, or a request waiting for the images' writes; one request at a time.
     open: OpenStep,
+    /// Offline images left out of the Open in request, kept beside it through confirmation and
+    /// waiting.
+    open_skipped: usize,
     /// The question's Cancel gets the focus on the first frame it is shown (ADR 0019 §2.5): set
     /// when `open` becomes `Confirming`, cleared when the window is first drawn or the step
     /// leaves `Confirming`.
@@ -12424,7 +12427,8 @@ impl Loupe {
         let Some(program) = self.settings.external_programs.get(index).cloned() else {
             return;
         };
-        let paths = self.connected_targets();
+        let (paths, skipped) = self.key_targets_split();
+        self.say_offline(skipped, paths.len());
         if paths.is_empty() {
             return;
         }
@@ -12451,10 +12455,14 @@ impl Loupe {
             }
             OpenPlan::Ask(request) => {
                 self.open = OpenStep::Confirming(request);
+                self.open_skipped = skipped;
                 self.open_focus_cancel = true;
                 self.open_button = None;
             }
-            OpenPlan::Start(request) => self.open_wait(request),
+            OpenPlan::Start(request) => {
+                self.open_skipped = skipped;
+                self.open_wait(request);
+            }
         }
     }
 
@@ -12476,6 +12484,7 @@ impl Loupe {
     /// by a request the question replaced is cleared.
     fn open_cancelled(&mut self) {
         self.open = OpenStep::Idle;
+        self.open_skipped = 0;
         self.open_focus_cancel = false;
         self.open_button = None;
         if self.message.as_deref() == Some(waiting_for_writes_text()) {
@@ -12548,6 +12557,7 @@ impl Loupe {
         let OpenStep::Waiting(request) = std::mem::take(&mut self.open) else {
             return;
         };
+        let skipped = std::mem::take(&mut self.open_skipped);
         let OpenRequest { program, images } = request;
         let now = ClockTime::now();
         let mut left = Vec::with_capacity(images.len());
@@ -12589,7 +12599,13 @@ impl Loupe {
         #[cfg(not(test))]
         let result = start_program(&request);
         match result {
-            Ok(()) => self.message = Some(opened_text(request.images.len(), name)),
+            Ok(()) => {
+                self.message = Some(opened_with_skipped_text(
+                    request.images.len(),
+                    name,
+                    skipped,
+                ));
+            }
             Err(error) => {
                 let text = match error {
                     StartError::Missing => {
@@ -21697,6 +21713,7 @@ fn prepare_loupe(
             delete_focus_cancel: false,
             delete_button: None,
             open: OpenStep::Idle,
+            open_skipped: 0,
             open_focus_cancel: false,
             open_button: None,
             indicator_after,
@@ -27728,7 +27745,8 @@ mod tests {
                     use rawstride::meta_filter::{Condition, ConditionKind};
                     use rawstride::{
                         CatalogKind, CatalogSearch, CatalogState, CellState, ColumnState,
-                        ExternalProgram, RatingKey, SortOrder, dxo_photolab_profile, stamp_file,
+                        ExternalProgram, OpenRequest, OpenStep, RatingKey, SortOrder,
+                        dxo_photolab_profile, stamp_file,
                     };
                     use rawstride_catalog::{Change, ImageRecord, Reader};
                     use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
@@ -30254,8 +30272,13 @@ mod tests {
                         let requests = batch.loupe().open_requests.as_ref().unwrap();
                         assert_eq!(requests.len(), 1);
                         assert_eq!(requests[0].images, connected);
-                        // The start's own text replaces the offline one.
-                        assert_eq!(batch.message(), Some("2 images opened in Editor."));
+                        // The start's own text replaces the offline one and says what was skipped too.
+                        assert_eq!(
+                            batch.message(),
+                            Some(
+                                "2 images opened in Editor; 1 image skipped: its disk is not connected."
+                            )
+                        );
 
                         let gone = program.with_file_name("gone.exe");
                         batch.add_program(gone.clone());
@@ -30265,6 +30288,81 @@ mod tests {
                             crate::program_missing_text("Editor", &gone.display().to_string());
                         batch.assert_said(&text);
                         assert!(batch.loupe().open_requests.as_ref().unwrap().is_empty());
+                    }
+
+                    #[test]
+                    fn open_in_forgets_the_skipped_images_after_the_start() {
+                        let Some(mut batch) = OfflineBatch::new("offline-open-in-again") else {
+                            return;
+                        };
+                        let program = batch.search.paths[2].clone();
+                        batch.add_program(program);
+                        batch.mark_mixed();
+                        batch.search.press(egui::Key::E, CTRL);
+                        batch.search.draw_frame(Vec::new());
+                        assert_eq!(
+                            batch.message(),
+                            Some(
+                                "2 images opened in Editor; 1 image skipped: its disk is not connected."
+                            )
+                        );
+
+                        let connected = batch.connected();
+                        batch.mark(&connected, &connected[0]);
+                        batch.search.press(egui::Key::E, CTRL);
+                        batch.search.draw_frame(Vec::new());
+                        assert_eq!(batch.message(), Some("2 images opened in Editor."));
+                    }
+
+                    #[test]
+                    fn refused_open_in_keeps_the_waiting_request_and_its_skipped_count() {
+                        let Some(mut batch) = OfflineBatch::with_writes("offline-open-in-wait")
+                        else {
+                            return;
+                        };
+                        let program = batch.search.paths[2].clone();
+                        batch.add_program(program);
+
+                        batch.mark_connected();
+                        batch.search.command(Command::Stars(2));
+                        batch.mark_mixed();
+                        batch.search.command(Command::OpenIn(0));
+                        assert!(matches!(batch.loupe().open, OpenStep::Waiting(_)));
+
+                        batch.mark_offline();
+                        batch.search.command(Command::OpenIn(0));
+                        batch.assert_said("Volume not connected.");
+                        assert!(matches!(batch.loupe().open, OpenStep::Waiting(_)));
+
+                        batch.wait_for_writes();
+                        assert_eq!(
+                            batch.message(),
+                            Some(
+                                "2 images opened in Editor; 1 image skipped: its disk is not connected."
+                            )
+                        );
+                    }
+
+                    #[test]
+                    fn open_cancelled_clears_the_skipped_count() {
+                        let Some(mut batch) = OfflineBatch::new("offline-open-in-cancel") else {
+                            return;
+                        };
+                        let alder = batch.alder.clone();
+                        let program_path = batch.search.paths[2].clone();
+                        let loupe = batch.loupe();
+                        loupe.open = OpenStep::Confirming(OpenRequest {
+                            program: ExternalProgram {
+                                name: "Editor".into(),
+                                path: program_path,
+                                profile: dxo_photolab_profile(),
+                            },
+                            images: vec![alder],
+                        });
+                        loupe.open_skipped = 1;
+                        loupe.open_cancelled();
+                        assert!(matches!(loupe.open, OpenStep::Idle));
+                        assert_eq!(loupe.open_skipped, 0);
                     }
 
                     #[test]

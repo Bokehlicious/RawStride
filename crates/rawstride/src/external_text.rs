@@ -46,6 +46,24 @@ pub fn opened_text(count: usize, name: &str) -> String {
     }
 }
 
+/// The status-line text after the program was started, with offline images left out.
+pub fn opened_with_skipped_text(count: usize, name: &str, skipped: usize) -> String {
+    if skipped == 0 {
+        return opened_text(count, name);
+    }
+    if count == 1 && skipped == 1 {
+        format!("1 image opened in {name}; 1 image skipped: its disk is not connected.")
+    } else if count == 1 {
+        format!("1 image opened in {name}; {skipped} images skipped: their disk is not connected.")
+    } else if skipped == 1 {
+        format!("{count} images opened in {name}; 1 image skipped: its disk is not connected.")
+    } else {
+        format!(
+            "{count} images opened in {name}; {skipped} images skipped: their disk is not connected."
+        )
+    }
+}
+
 /// The status-line text when the command line for `count` images would be longer than Windows
 /// allows; `fit` is how many of them would fit.
 pub fn too_long_text(count: usize, name: &str, fit: usize) -> String {
@@ -157,6 +175,30 @@ mod tests {
     fn opened_counts_images() {
         assert_eq!(opened_text(1, "Editor"), "1 image opened in Editor.");
         assert_eq!(opened_text(3, "Editor"), "3 images opened in Editor.");
+    }
+
+    #[test]
+    fn opened_with_skipped_counts_both_sides() {
+        assert_eq!(
+            opened_with_skipped_text(1, "Editor", 1),
+            "1 image opened in Editor; 1 image skipped: its disk is not connected."
+        );
+        assert_eq!(
+            opened_with_skipped_text(1, "Editor", 2),
+            "1 image opened in Editor; 2 images skipped: their disk is not connected."
+        );
+        assert_eq!(
+            opened_with_skipped_text(3, "Editor", 1),
+            "3 images opened in Editor; 1 image skipped: its disk is not connected."
+        );
+        assert_eq!(
+            opened_with_skipped_text(3, "Editor", 2),
+            "3 images opened in Editor; 2 images skipped: their disk is not connected."
+        );
+        assert_eq!(
+            opened_with_skipped_text(2, "Editor", 0),
+            "2 images opened in Editor."
+        );
     }
 
     #[test]

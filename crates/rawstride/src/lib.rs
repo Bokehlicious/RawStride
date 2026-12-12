@@ -167,8 +167,8 @@ pub use external::{
 pub use external_text::{
     explorer_failed_text, explorer_missing_text, image_gone_text, nothing_to_open_text,
     open_button_text, open_cancel_text, open_in_another_text, open_in_text,
-    open_many_question_text, opened_text, program_missing_text, program_number_text,
-    start_failed_text, too_long_text, waiting_for_writes_text,
+    open_many_question_text, opened_text, opened_with_skipped_text, program_missing_text,
+    program_number_text, start_failed_text, too_long_text, waiting_for_writes_text,
 };
 pub use field_values::{
     FIELD_VALUES_FILE, FieldValues, RECENT_LIMIT, ValueChoice, ValueList, field_id,
