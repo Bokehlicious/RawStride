@@ -42,6 +42,9 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
 - **Search and filter:** a search box (Ctrl+F) over the file name and the IPTC text fields, and a
   "Filter…" window with conditions on camera, lens, exposure, capture date, file type and IPTC
   fields, together with the star and label filter.
+- **A catalog across folders:** turned on in Settings, it lists and searches the images of all the
+  folders you choose, by year and month, by folder or by a search, also on drives that are not
+  connected. It is an index only: your metadata stays in the image files and sidecars.
 - **Correcting the capture time:** shift the capture time for one camera or several, or set it
   from one image's known time, for example when a camera's clock was wrong, with an optional
   time zone.
@@ -78,8 +81,6 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **A catalog across folders:** search all indexed images, including folders on drives that are
-  not connected.
 - **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to
   capture times.
 - **Rename, copy and move** selected images, with their sidecars, also by dragging them to a

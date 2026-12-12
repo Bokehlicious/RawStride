@@ -4,8 +4,8 @@ Limits and leftovers that were accepted when a task was done or at a backlog sor
 anything the owner has seen. They are records of how RawStride behaves, not work waiting to be
 done. Each becomes a task only if it is seen in use, or it is taken up when its area is next
 changed (the item says which). They are read when a task in the same area is written, not at
-every hand check, and an area's items are gone through with the owner when an ADR there is
-finished (`reviewing.md`, "Known limits after an ADR"). An item accepted for good is not asked about
+every hand check, and an area's items are sorted when an ADR there is finished; the owner is
+shown the doubtful ones (`reviewing.md` §10, "Known limits after an ADR"). An item accepted for good is not asked about
 again and is kept in [`known-limits-accepted.md`](known-limits-accepted.md), under the same area.
 
 Ordered by area. Each item names where it came from (the task or review) and the date. Leftovers
@@ -561,238 +561,31 @@ only if it is seen in use.)
   file refused by `request` is released, so the sort after the batch and Image ▸ Adjust Capture
   Time… (T388) wait until the program is started again. A task only if it is seen in use.
 
-## The catalog and its search (ADR 0030 K1–K5)
+## The catalog and its search (ADR 0030 K1–K6)
 
-Trial form (2026-12-09, not yet a rule): each item starts with what a user notices, in plain
-words; the details and where it came from follow. Items a user cannot notice are under "For
-developers" at the end of this file. Sorted by what the user does.
+Each item starts with what a user notices, in plain words; the details and where it came from
+follow (`reviewing.md` §9). Items a user cannot notice are under "For developers" at the end of
+this file. Sorted by what the user does.
 
 ### Searching and filtering in a catalog tab
 
-- **A search of very many short words fails.** *You notice:* a search with about 1,000 or more
-  words of one or two letters shows an SQL error, where a folder tab searches. *Details:* the
-  expression depth limit. (Review of T453, 2026-12-05; not run.)
-- **Only the first value of some list fields.** *You notice:* a filter on the second value of a
-  Headline, City, Country or Location (or of a Title, Description or Copyright Notice stored as a
-  plain list, not in languages) finds the image in a folder tab but not in a catalog tab.
-  *Details:* the catalog keeps one value of these (K3, `catalog_values.rs`), a folder tab every
-  value. (T472, 2026-12-08.) A task only if seen in use.
-- **Unreadable images have no file type.** *You notice:* a File Type filter in a catalog tab does
-  not find an image the catalog could not read. *Details:* the catalog stores no file type for it;
-  a folder tab takes the type from the path. (T474.) A task only if seen in use.
-- **Capture Date stays old after a capture-time change.** *You notice:* after Adjust Capture
-  Time…, a catalog tab's Capture Date filter still uses the old time until F5. *Details:* a catalog
-  tab keeps the catalog's Exif filter values; a known entry's Exif is not rebuilt from the file.
-  (T475.) A task only if seen in use.
-- **Older images lack the XMP turn and XMP capture time.** *You notice:* images stored in the
-  catalog before schema 3 have neither in a catalog tab until the catalog reads them again.
-  (T475.) A task only if seen in use.
-- **No folder name in the filmstrip.** *You notice:* a catalog tab's contact sheet names each
-  image's folder, its filmstrip does not. (T477.) A task only if seen in use.
-- **Offline folders with the same name.** *You notice:* in a catalog tab's contact sheet, images on
-  disks not connected can show the same folder name though they lie in different folders.
-  *Details:* three cases are not told apart: the same folder on two disks (the catalog's `known`
-  holds no disk name); `2019` at a disk's top and `Backup\2019` (`list_names` leaves out a folder
-  without a parent); and an offline folder and a connected one of the same name (named separately
-  in `folder_labels`). (T526.) A task only if seen in use.
-- **Offline images fill the list.** *You notice:* a catalog tab's 10,000 newest images count the
-  offline ones too, so connected images can be left out of a large list. *Details:* one limit for
-  both (K-Q94, K-Q97). (T529.) A task only if seen in use.
-- **No edit marks, and exports are not hidden.** *You notice:* a catalog tab's cells (contact
-  sheet and filmstrip) show no edit marks, and its exports show beside their originals.
-  *Details:* the editor files would be read per folder on the window thread. (T477, owner
-  2026-12-07.) A task only if seen in use.
-- **The value lists in "Filter…" lag behind.** *You notice:* after a keyword or text write in
-  RawStride, Update Catalog or a removed catalog folder, the catalog's value lists in "Filter…"
-  show the change only after the next search, F5, or turning the catalog off and on. *Details:*
-  kept until a query answer, as a catalog tab's hits (K-Q56). (T478.) A task only if seen in use.
 - **"The catalog is turned off." when it is on.** *You notice:* a catalog tab's value list says
   the catalog is turned off also when it is on but its file could not be opened. *Details:* the
-  text is shown in every state but `Open`. (T478's independent review.) A task only if seen in
-  use.
-- **A picked value shows `(0)` for a moment.** *You notice:* until the catalog's counts come, or
-  after an error, a picked value is listed with the count 0, as in a folder tab before its reads.
-  (T478's independent review.) A task only if seen in use.
-- **"Showing … of … images" lags behind.** *You notice:* the listed and found counts stay as the
-  last search gave them after a refilter in the tab, a rating that takes an image out, a move or
-  delete, or a failed search; during a new search "Searching the catalog…" stands beside the old
-  count. (T483, K-Q59.) A task only if seen in use.
-- **The next hits past 10,000 come only with F5.** *You notice:* in a catalog tab capped at 10,000
-  hits (the newest by capture time, whatever the sort, K-Q94), a rating or label that takes images
-  out of the tab's star or label filter does not bring in the next newest hits until F5. (T483;
-  brought up to date by T497.) A task only if seen in use.
-- **Very large searches are slow.** *You notice:* a catalog tab with over 250,000 hits takes 1.13 s,
-  over the 1 s limit. *Details:* the count and hits statements read every hit, and the hits
-  statement looks up each hit's normalized name also when it sorts by another field. (T487,
-  accepted by the owner 2026-12-08, ADR 0030 §5.5.) All Photos' query on 250,000 images took
-  1.066 s (T497), measured only sorted by Capture Date, newest first; the other sorts first keep
-  the newest 10,000 and then sort them, which is not measured. A task only if seen in use.
-- **An ö written as two characters.** *You notice:* a text whose ö (or å, ä, é) was saved by
-  another program as a letter followed by a separate accent mark is found by a search for "o" but
-  not for "ö", in a folder tab and a catalog tab alike. *Details:* `normalized_text` does not
-  normalise Unicode forms (NFC/NFD). (Chain review of T451–T454, 2026-12-05; moved from the step
-  plan when K5's items were removed, 2026-12-10.) A task only if seen in use.
-
-### Rating, moving and deleting in a catalog tab
-
-- **An old rating or turn after a quick new search.** *You notice:* a rating or turn just made in
-  a catalog tab shows its old value if the search is changed within a few seconds, before the
-  catalog has stored the write. (T480, owner 2026-12-07.) A task only if seen in use.
-- **A rating or turn after leaving the tab.** *You notice:* if you leave a catalog tab before a
-  rating or turn is written, the new value shows in catalog tabs only after F5. *Details:* the
-  known rating and turn of catalog tabs change only while the written file is in the active tab.
-  (T481.) A task only if seen in use.
-- **A moved or deleted file comes back as unreadable.** *You notice:* right after a move or delete,
-  a search can list the file again, shown as unreadable, until F5. *Details:* a query sent before
-  the move or delete, or answered before the catalog stored it. (T481.) A task only if seen in
-  use.
-- **Undo Move does not bring the file back into the tab.** *You notice:* a file moved back by Undo
-  Move shows in the catalog tab only after F5. (T481, K-Q64.) Accepted by K-Q64.
-- **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
-  with the star filter Rejected, all marked, and Delete. (T481, owner 2026-12-07.) Accepted by the
-  owner.
-- **Two connected disks with the same id.** *You notice:* a command on an image of such a disk is
-  refused with "Volume not connected.", though the preview says the disk is not unique. *Details:*
-  one refusal text (K-Q110). (T529.) A task only if seen in use.
-
-### When the catalog is behind the disk
-
-- **Changes made outside RawStride.** *You notice:* a change made in another program reaches a
-  catalog tab only at F5 or a new search. A file deleted outside shows "Missing" in its cell and
-  in the preview once its thumbnail or preview cannot be read, and is left out after F5. (T480,
-  K-Q56; T494.) Accepted by K-Q56.
-- **A move that failed halfway.** *You notice:* the catalog still has the files at the old place,
-  and not the ones that reached the new place, until the next change check marks the old ones
-  Missing and reads the new ones. *Details:* the answer's error is a text, so the files left at the
-  new place are not known. (T468's review, 2026-12-07; kept at the sort after K4.) A task only if
-  seen in use.
-- **An image opened with a path in another case.** *You notice:* for an image opened with a path
-  spelled in another case than the disk's (for example from the command line), a write is not
-  passed to the catalog, and a removed or moved file stays in it, until the next change check.
-  *Details:* the index's `exact_local_file` refuses the path. (T468's review.) A task only if seen
-  in use.
-- **The first minute after a disk is plugged in.** *You notice:* for up to 60 s after a disk is
-  plugged in or gets another letter, writes on it are not passed to the catalog; the next change
-  check reads them. *Details:* the cache of connected catalog folders. (T468's review.) A task only
-  if seen in use.
-- **A move or delete while the catalog cannot follow.** *You notice:* a file moved or deleted while
-  the catalog is off, in another RawStride window, or just before closing stays in the catalog as
-  Missing, and nothing removes it (K7's drift check may). (T468's review.) A task only if seen in
-  use.
-- **A disk connected while a catalog tab is open.** *You notice:* its images stay offline in the
-  tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
-  *Details:* no drive change runs a tab's query again (K-Q111). (T525.) A task only if seen in use.
-- **A catalog tab while comparing.** *You notice:* with the compare view open, a refreshed list
-  (a rating that no longer fits the filter, a disk taken out, a folder moved by Locate Folder…, a
-  disk moved by This Volume Moved to…) shows only when the compare is closed; a disk connected
-  again shows at once if one of the two images is on it. *Details:* `catalog_answer_action`.
-  (T528, T533, T538.) A task only if seen in use.
-- **A disk given a new name.** *You notice:* the Folder row of an offline image shows the disk's
-  old name until the tab's query runs again. *Details:* the name travels with the query
-  (`CatalogFiles.disk_names`). (T528.) A task only if seen in use.
-- **A folder that was briefly unreadable.** *You notice:* for up to 60 s, changes in that folder
-  are not followed by the catalog. *Details:* the failed lookup of its catalog place is kept in the
-  cache of places; no folder check starts meanwhile. (T469's review, 2026-12-07.) A task only if
-  seen in use.
-- **A folder with a file that cannot be read.** *You notice:* the catalog does not follow changes
-  in that folder (no marks, no notice) until the next change check, which reports the folder as
-  unreadable. *Details:* `list_folder` fails for the whole folder. Not covered by a test. (T469's
-  review.) A task only if seen in use.
-- **Locate Folder… refuses the right folder.** *You notice:* "None of the catalog's images were
-  found", although the folder holds a few of them. *Details:* at most 200 of the folder's images,
-  spread over the whole list, are looked for (`LOCATE_SAMPLE`). (T532, T533.) A task only if seen
-  in use.
-- **Locate Folder… accepts a wrong folder.** *You notice:* a folder that holds a file with the
-  name and size of one of the images, for example a copy on the same disk, is accepted, and the
-  images not in it are marked Missing. The way back: rename that folder outside RawStride; the row
-  is "(not found)" again, and Locate Folder… can be used once more. (T533.) Accepted by K-Q117.
-- **This Volume Moved to… is missing after a disk is taken out.** *You notice:* a disk taken out
-  while RawStride runs is shown as not connected, and has the command, only after Refresh in the
-  Catalog section's menu or F5 over the left column. (T538.) A task only if seen in use.
-- **This Volume Moved to… refuses the right disk.** *You notice:* "None of the catalog's images
-  from the old disk … were found", although the disk holds images from the old one. *Details:*
-  either every catalog folder has another path on the new disk (the way out: put a folder with
-  many of the images where it was), or the disk holds only a few of them: at most 200 images,
-  spread over the whole disk, are looked for. (T537, T538.) A task only if seen in use.
-- **This Volume Moved to… accepts a wrong disk.** *You notice:* a disk that holds some of the
-  images, for example a backup, can be confirmed, and the images not on it are marked Missing.
-  The way back: disconnect that disk, press Refresh in the Catalog section and use the command on
-  its row. A disk that cannot be disconnected (an internal one) has no such way back: its catalog
-  folders are removed in Settings and the right disk's are added again, which reads the images
-  again and loses Last Import. (T538.) Accepted by K-Q119.
-- **Every image is read again after This Volume Moved to….** *You notice:* the catalog reads the
-  whole disk again when the copy did not keep the files' times, or when the new disk's file
-  system keeps them less exactly (exFAT). (T538.) Accepted by K-Q120.
-- **An import before This Volume Moved to….** *You notice:* images an import placed on the new
-  disk before the command was used are in the catalog but not in Last Import. *Details:* the
-  change check finds them. (T538.) A task only if seen in use.
-- **A folder moved while the catalog opens.** *You notice:* a folder moved or deleted while the
-  catalog is opening is recorded as missing files and new files, not as a move (as with the
-  catalog off). (T486.) A task only if seen in use.
-- **An imported subfolder spelled in another case.** *You notice:* when an import names a
-  subfolder (`Wedding`) that already exists on the disk in another case (`wedding`), the catalog
-  shows the import's spelling until the next Update Catalog. (T465's review, 2026-12-06.) A task
-  only if seen in use.
-- **A narrowed catalog folder is read again.** *You notice:* a catalog folder replaced by a folder
-  inside it (`A` by `A\x`) makes the catalog read the images under `A\x` again. *Details:* the old
-  folder is removed before the new one is added. (T458 point 1, 2026-12-06; said at K2's hand
-  check.)
-- **A file back while the filmstrip is hidden.** *You notice:* in a catalog tab with the filmstrip
-  hidden, the preview of an image marked Missing whose file is back keeps saying "Missing" until a
-  write on it or F5. *Details:* the mark goes when the image's thumbnail is made in the contact sheet
-  or the filmstrip (K-Q106); `preview_missing` only sets marks. (T520,
-  2026-12-11.) A task only if seen in use.
+  text is shown in every state but `Open`. (T478's independent review.) Corrected the
+  next time that code is changed (owner, 2026-12-12).
 
 ### Settings ▸ Catalog
 
-- **An editable, empty list after a read error.** *You notice:* when the catalog is off and its
-  file cannot be read (only an older schema, and none exists yet), the page shows the error and
-  "No catalog folders yet.", and the list can be changed once Use the Catalog is ticked; a folder
-  added then can be stored above a hidden one, or make the save fail with `NestedRoot`. Taken up
-  with the first schema change of the catalog (grey the list while a roots error is shown).
-  (T458's independent review, 2026-12-06; kept at the sort after K2.) **Draft note:** the code now
-  greys the list while a roots error is shown (`catalog_list_editable`, K-Q40), so this item looks
-  solved; to be confirmed at the sort.
-- **Disk names and letters for a new catalog.** *You notice:* after Start a New Catalog…, or a
-  Save that turns the catalog on, the disk rows get their label and letter only when Settings is
-  opened again or at the next start. *Details:* `see_volumes` is called when the Settings window
-  opens. (T458's independent review.) A task only if seen in use.
-- **Settings opened again before a save is written.** *You notice:* a folder saved a moment ago is
-  missing from the list; adding it again gives a write error in the Tasks list. Harmless.
-  (T458's independent review.) A task only if seen in use.
 - **A slow page with a large catalog.** *You notice:* the Catalog page may be slow to open, and
   after each add, remove or Start a New Catalog…, with a large catalog. *Details:*
   `refresh_catalog_page` counts every image per catalog folder (`root_counts`) on the UI thread;
   K3's hand check used a small folder only. (T464's review, 2026-12-06.) A task only if the page
   is slow with a large catalog.
-- **The page's Missing count while it is open.** *You notice:* an image found again (K-Q106) or
-  marked Missing while Settings ▸ Catalog is open changes the page's Missing count only when the
-  page is opened again; the library's count follows at once. *Details:* the counts come from
-  `refresh_catalog_page`, which runs only when the page opens. (T520, 2026-12-11.) A task only if
-  seen in use.
 - **A folder on a network drive not checked by hand.** *You notice:* nothing yet; a folder on a
   network drive should be refused. *Details:* a `\\server\share` path is refused by a test; a
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
-
-### Starting RawStride and upgrading the catalog
-
-- **A catalog made before T460, turned on from Settings.** *You notice:* the page shows the error
-  `OlderSchema` and an empty list; Save turns the catalog on (and upgrades it) but does not read
-  its folders until the next start or Update Catalog. Only catalogs made before T460. (T464's
-  review, 2026-12-06.) A task only if seen in use.
-- **An older RawStride refuses the catalog.** *You notice:* RawStride 0.10.0 and before refuse a
-  catalog at schema 3 (`NewerSchema`). (T472.) Accepted: versions move forward only.
-- **A second RawStride during the upgrade.** *You notice:* a second RawStride started while the
-  first upgrades the catalog to schema 3 says the catalog is in use (`InUse`), and its Settings
-  catalog page shows an older-schema error until the upgrade is done. (T486.) A task only if seen
-  in use.
-- **A thumbnails file in use at start.** *You notice:* when another program holds
-  `thumbnails.sqlite` as RawStride starts, the catalog makes and keeps no thumbnails until the
-  next start; the Tasks list shows the thumbnails' usual failure line once per run of the fill, without
-  saying that the file is in use. *Details:* the writer keeps the file and does not try again within the session
-  (K-Q102, T521, 2026-12-11). A task only if seen in use.
 
 ## LibRaw (`pw-libraw`)
 
@@ -912,7 +705,7 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
 
 ## For developers
 
-Items a user cannot notice (trial form, 2026-12-09). Read when a task in the area is written.
+Items a user cannot notice. Read when a task in the area is written.
 
 ### The catalog (ADR 0030 K1–K5)
 

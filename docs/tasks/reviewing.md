@@ -102,7 +102,9 @@ take up the owner's request.
    used (e.g. no capture time); a write that fails halfway, for one image and in a batch; a value
    read from the file versus one the user typed; what the user sees when it goes wrong. A case that
    needs the owner's choice becomes a question of its own, settled before the tasks are written.
-2. **A failed hand-check point is reproduced first**: ask for the file names, the
+2. **When the owner reports something odd**, `known-limits.md` and `known-limits-accepted.md`
+   are searched first, before it is reproduced or a task is written.
+3. **A failed hand-check point is reproduced first**: ask for the file names, the
    folder and the steps, try it on copies, and write a task only when the fault is seen or its cause
    is in the code.
 
@@ -204,10 +206,20 @@ When the review approves the task and the checks of its "Done when" are all OK, 
 Done and commits; the owner approved this commit in advance: do not ask.
 1. The task's owner decisions are in their ADR or requirement (§1).
 2. **Leftovers:** everything the log calls left, not covered, noted or not changed gets a home: a new
-   task; "Taken up when a step is written" in `plans/` (for a planned step);
-   `known-limits.md` under its area (accepted, a task only if seen in use); `backlog.md` (needs the
-   owner's decision, an ADR or a dependency); or a line in `docs/test-inventory.md`. The Done row
-   says where: a done task's log is not read again.
+   task (§10 point 4 says when); "Taken up when a step is written" in `plans/` (for a planned
+   step); `known-limits.md` under its area, **only what a user can notice and what can confuse or
+   cost them something**; `known-limits-accepted.md` at once for a consequence of a decision the
+   owner has already made; `backlog.md` (needs the owner's decision, an ADR or a dependency); or a
+   line in `docs/test-inventory.md`. A test that fails now and then goes to `known-limits.md`,
+   "Tests that fail now and then". A theoretical case stays in the log. The Done row says where:
+   a done task's log is not read again.
+   - **A known limit is written for the owner as a photographer**, not for a developer: a short
+     bold title, then "*You notice:*" in one plain sentence; the details and where it came from
+     follow. An area's items are sorted by what the user does.
+   - An item a user cannot notice, when it is kept at all, goes under "For developers" at the
+     end of `known-limits.md`.
+   - The areas of `known-limits.md` not yet in this form are rewritten one at a time between
+     tasks.
 3. The Done row; `git mv` the file to `done/`; its row to `done/README.md`.
 4. **The change log** (ADR 0031 RL-Q3): if the task changes what a user sees or gets (a
    feature, a fix, a file format, a requirement on the PC), one line for users, in English, under
@@ -235,16 +247,24 @@ result.
 3. **The README's Planned list**: when the check finishes an item's last step, remove it
    in the commit that records the check, and add it to "What it does" or the status box if worth
    naming.
-4. **Backlog sort after each hand check**: with the owner, go through
-   the items the step's tasks added to `known-limits.md` and `backlog.md` and what the check found:
-   each becomes a task, stays, or is removed. Removed or finished items are deleted, not struck.
-   `known-limits.md` is otherwise read only by area, when a task there is written. One commit:
-   `Backlog: sorted after <step>`.
+4. **Backlog sort after each hand check**: the reviewer sorts the items the step's tasks added to
+   `known-limits.md` and `backlog.md` and what the check found.
+   - **Accepted for good is the normal outcome** of a known limit: marked
+     "Accepted for good, <date>", it moves to `known-limits-accepted.md` under the same area and is
+     not asked about again unless seen in use; it can still become a task then.
+   - **A task only if** the owner has met it; or it can harm or lose data, or shows something
+     wrong; or it is in the way of what the owner does every day.
+   - **Small faults are gathered** in at most one task per step, or corrected the next time that
+     code is changed (the item says so). A serious fault, such as lost data, always gets a task of
+     its own at once.
+   - **The owner is shown only the doubtful items**, in Swedish, normally five at most, each
+     with a proposal, and one line saying how many the reviewer proposes to accept; the whole list if the owner asks.
+   - Removed or finished items are deleted, not struck. `known-limits.md` is otherwise read only by
+     area, when a task there is written. One commit, after the owner's answer:
+     `Backlog: sorted after <step>`.
 5. **Known limits after an ADR**: when the check finishes an ADR's (or ADR part's) last
-   step, the sort covers every item of that area in `known-limits.md`, not only the new ones. Each
-   becomes a task, is removed, or is accepted for good ("Accepted for good, <date>"); an accepted
-   item is not asked about again unless seen in use, and moves to `known-limits-accepted.md` under
-   the same area in the sort's commit.
+   step, the sort covers every item of that area in `known-limits.md`, not only the new ones, by
+   the rules of point 4.
 6. Commit (§2).
 
 ## 11. Push, `main` and Outside Pull Requests
@@ -274,13 +294,3 @@ New ways of working are tried on one task or chain before they become a rule in 
   2. Two or three such issues are kept open; when one is solved, the reviewer proposes the next to
      the owner (more grow stale against the code). Each text is shown to the owner before it is
      published.
-- **Known limits in a plain form** (2026-12-09), tried on `known-limits.md`'s catalog area
-  (ADR 0030 K1–K5). Judged at K6's hand check: if the owner recognised items there, the form moves
-  to §9 and §10 and the other areas are rewritten one at a time between tasks; otherwise struck.
-  1. An item a user can notice starts with a short bold title and "*You notice:*" in one plain
-     sentence; the details and where it came from follow. An area's items are sorted by what the
-     user does.
-  2. An item a user cannot notice goes under "For developers" at the end of `known-limits.md`.
-  3. When the owner reports something odd, the reviewer searches `known-limits.md` first, before
-     it is reproduced or a task is written (§6).
-  4. At a sort, the items are shown to the owner in Swedish.
