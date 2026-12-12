@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T532](T532-locate-folder-checks-and-texts.md) | Locate Folder…: the target, the check of the images, the open tabs and the texts | Open | Opus |
-| [T533](T533-locate-folder-command.md) | Locate Folder… in the library's Catalog section | Blocked: waits for T532 | Opus |
+| [T533](T533-locate-folder-command.md) | Locate Folder… in the library's Catalog section | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

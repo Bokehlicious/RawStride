@@ -216,6 +216,22 @@ pub fn lies_under(path: &str, root: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('\\'))
 }
 
+/// Rebase a stored path from one folder to another on the same volume.
+pub fn moved_path(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = if path == from {
+        ""
+    } else if from.is_empty() {
+        path
+    } else {
+        path.strip_prefix(from)?.strip_prefix('\\')?
+    };
+    Some(match (to.is_empty(), rest.is_empty()) {
+        (true, _) => rest.to_owned(),
+        (_, true) => to.to_owned(),
+        _ => format!("{to}\\{rest}"),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Nesting {
     Same,
@@ -345,6 +361,28 @@ mod tests {
         assert!(!lies_under("foto\\2024", "Foto"));
         assert!(lies_under("Foto", ""));
         assert!(lies_under("", ""));
+    }
+
+    #[test]
+    fn moved_paths_replace_only_the_exact_folder_prefix() {
+        for (path, from, to, expected) in [
+            ("Photos", "Photos", "New", Some("New")),
+            (r"Photos\Day", "Photos", "New", Some(r"New\Day")),
+            ("Photos2", "Photos", "New", None),
+            (r"Photos\Day", "Photos", "", Some("Day")),
+            ("Photos", "Photos", "", Some("")),
+            (r"Photos\Day", "", "New", Some(r"New\Photos\Day")),
+            ("", "", "New", Some("New")),
+            (
+                r"Fåglar\Day",
+                "Fåglar",
+                "Någonstans",
+                Some(r"Någonstans\Day"),
+            ),
+            (r"photos\Day", "Photos", "New", None),
+        ] {
+            assert_eq!(moved_path(path, from, to).as_deref(), expected, "{path}");
+        }
     }
 
     #[test]

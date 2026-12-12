@@ -1,4 +1,4 @@
-# T533. Locate Folder… in the library's Catalog section — Blocked: waits for T532
+# T533. Locate Folder… in the library's Catalog section — Open
 
 - **Why:** ADR 0030 K-Q91, K-Q112, K-Q114 and K-Q115–K-Q117 (owner, 2026-12-09 to 2026-12-12). A
   catalog folder (a root) moved within its disk outside RawStride is shown as "Photos (not
@@ -168,3 +168,4 @@
 | 2026-12-12 | Blocked | Added (K-Q91, K-Q112, K-Q114, K-Q115–K-Q117). Taken up here (`plans/adr-0018-0025-steps.md`, "Taken up when a step is written", K6d chains 2 and 3): (b) every open catalog tab is queried again after the move; (c) refused while an index or a change check runs. Waits for T532, its cold read and the chain review |
 | 2026-12-12 | Blocked | Cold read (fresh agent): not doable as first written. Fixed: the answer of a write drained by turning the catalog off is handled as any other (the tabs would have asked for the old folder); a Settings draft opened while the write waits follows the move; every end of a check clears the checking text; the letter and a row that is old; the menu's test opens no dialog, the failing write is an invalid one the test queues, ids through `Reader::search`, the read count taken after an Update Catalog, a polling helper. Checked and kept: one menu is enough (the library is drawn in one place), `counting()`, the order of the steps on Done, point 6 |
 | 2026-12-12 | Blocked | Chain review (noted in T531): Settings does not open while the write waits (replaces the cold read's change of the draft); a running import gets the new catalog folders; a folder reached through a link is refused; a row whose folder is back opens no dialog; the way back from a wrong folder is a known limit (owner, K-Q117) |
+| 2026-12-12 | Open | T532 is done; cold read and chain review noted above. Set Open |

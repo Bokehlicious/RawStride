@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rawstride_catalog::{LibrarySummary, RootRow};
 
 use crate::catalog_tab::CatalogKind;
-use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, root_state};
+use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, moved_path, root_state};
 use crate::library::{Drive, DriveKind, folder_key};
 use crate::library_text::{
     CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
@@ -37,6 +37,7 @@ pub struct CatalogRow {
     pub text: String,
     pub action: Option<CatalogRowAction>,
     pub drive: Option<DriveKind>,
+    pub not_found_root: bool,
     children: Vec<CatalogRow>,
 }
 
@@ -47,6 +48,7 @@ impl CatalogRow {
             text,
             action: kind.map(CatalogRowAction::Catalog),
             drive: None,
+            not_found_root: false,
             children: Vec::new(),
         }
     }
@@ -96,6 +98,22 @@ impl LibraryCatalog {
         let mut visible = Vec::new();
         self.collect_visible(rows, 0, &mut visible);
         visible
+    }
+
+    pub fn catalog_folder_moved(&mut self, volume: &str, from: &str, to: &str) {
+        self.open = self
+            .open
+            .drain()
+            .map(|mut id| {
+                if let CatalogRowId::Folder { volume_key, path } = &mut id
+                    && volume_key == volume
+                    && let Some(moved) = moved_path(path, from, to)
+                {
+                    *path = moved;
+                }
+                id
+            })
+            .collect();
     }
 
     fn collect_visible<'a>(
@@ -285,11 +303,8 @@ fn folder_row(
     disk_name: &str,
     is_root: bool,
 ) -> CatalogRow {
-    let text = catalog_folder_row_text(
-        &path,
-        disk_name,
-        is_root && matches!(state, RootState::NotFound(_)),
-    );
+    let not_found_root = is_root && matches!(state, RootState::NotFound(_));
+    let text = catalog_folder_row_text(&path, disk_name, not_found_root);
     let action = match state {
         RootState::NotFound(letter) => CatalogRowAction::Open(folder_on_letter(*letter, &path)),
         RootState::Connected(_) | RootState::NotConnected | RootState::Conflict(_) => {
@@ -308,6 +323,7 @@ fn folder_row(
         text,
         action: Some(action),
         drive: None,
+        not_found_root,
         children: Vec::new(),
     }
 }
@@ -654,6 +670,46 @@ mod tests {
         let disconnected = catalog_rows(summary, vec![root], &[], |_| false);
         assert_eq!(disconnected[4].text, "Label (not connected)");
         assert_eq!(disconnected[4].drive, None);
+    }
+
+    #[test]
+    fn moved_catalog_folders_keep_their_open_rows() {
+        let mut library = LibraryCatalog::default();
+        let same_prefix = folder_id("disk", "Photos2");
+        let other_disk = folder_id("other", "Photos");
+        for id in [
+            folder_id("disk", "Photos"),
+            folder_id("disk", r"Photos\Day"),
+            same_prefix.clone(),
+            other_disk.clone(),
+        ] {
+            library.toggle(id);
+        }
+        library.catalog_folder_moved("disk", "Photos", r"Photos\New");
+        assert_eq!(
+            library.open,
+            HashSet::from([
+                folder_id("disk", r"Photos\New"),
+                folder_id("disk", r"Photos\New\Day"),
+                same_prefix,
+                other_disk,
+            ])
+        );
+    }
+
+    #[test]
+    fn only_a_not_found_root_row_is_marked_not_found() {
+        for state in [
+            RootState::Connected('D'),
+            RootState::NotFound('D'),
+            RootState::NotConnected,
+            RootState::Conflict(vec!['D', 'F']),
+        ] {
+            let root = folder_row("disk", "Photos".into(), &state, "Disk", true);
+            assert_eq!(root.not_found_root, state == RootState::NotFound('D'));
+            let child = folder_row("disk", r"Photos\Day".into(), &state, "Day", false);
+            assert!(!child.not_found_root);
+        }
     }
 
     #[test]

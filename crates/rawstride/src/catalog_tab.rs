@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rawstride_catalog::{Hit, Scope, SortBy};
 use rawstride_metadata::Rating;
 
-use crate::catalog_volumes::folder_on_letter;
+use crate::catalog_volumes::{folder_on_letter, moved_path};
 use crate::library::list_names;
 use crate::meta_filter::ImageValues;
 use crate::sort::SortKey;
@@ -73,9 +73,41 @@ pub struct CatalogSearch {
     pub disk_names: HashMap<String, String>,
     pub labels: HashMap<PathBuf, String>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
+    /// The next query answer should match the current image by its updated identity.
+    pub moved: bool,
 }
 
 impl CatalogSearch {
+    pub fn catalog_folder_moved(&mut self, volume: &str, from: &str, to: &str) {
+        if let CatalogKind::Folder {
+            volume_key,
+            folder,
+            name,
+        } = &mut self.kind
+            && volume_key == volume
+            && let Some(moved) = moved_path(folder, from, to)
+            && moved != *folder
+        {
+            if folder == from
+                && !to.is_empty()
+                && let Some(last) = to.rsplit('\\').next()
+            {
+                *name = last.to_owned();
+            }
+            *folder = moved;
+            self.moved = true;
+        }
+        for file in self.known.values_mut() {
+            if file.volume_key == volume
+                && let Some(moved) = moved_path(&file.folder, from, to)
+                && moved != file.folder
+            {
+                file.folder = moved;
+                self.moved = true;
+            }
+        }
+    }
+
     pub fn is_offline(&self, path: &Path) -> bool {
         self.offline.contains(path)
     }
@@ -228,6 +260,83 @@ pub fn sort_by(key: SortKey) -> SortBy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_catalog_folder_updates_only_matching_tab_scopes_and_names() {
+        for (disk, folder, to, expected_folder, expected_name, moved) in [
+            (
+                "one",
+                "Old",
+                r"Somewhere\New",
+                r"Somewhere\New",
+                "New",
+                true,
+            ),
+            (
+                "one",
+                r"Old\Day",
+                r"Somewhere\New",
+                r"Somewhere\New\Day",
+                "Kept",
+                true,
+            ),
+            ("one", "Old", "", "", "Kept", true),
+            ("one", r"Old\Day", "", "Day", "Kept", true),
+            ("one", "Old2", "New", "Old2", "Kept", false),
+            ("two", "Old", "New", "Old", "Kept", false),
+            ("one", "Old", "Old", "Old", "Kept", false),
+        ] {
+            let kind = |folder: &str, name: &str| CatalogKind::Folder {
+                volume_key: disk.into(),
+                folder: folder.into(),
+                name: name.into(),
+            };
+            let mut search = CatalogSearch {
+                kind: kind(folder, "Kept"),
+                ..CatalogSearch::default()
+            };
+            search.catalog_folder_moved("one", "Old", to);
+            assert_eq!(search.kind, kind(expected_folder, expected_name));
+            assert_eq!(search.moved, moved);
+        }
+    }
+
+    #[test]
+    fn moving_a_catalog_folder_updates_known_identities_under_their_old_keys() {
+        let cases = [
+            ("root.jpg", "one", "Old", "New"),
+            ("child.jpg", "one", r"Old\Day", r"New\Day"),
+            ("similar.jpg", "one", "Old2", "Old2"),
+            ("other.jpg", "two", "Old", "Old"),
+        ];
+        let mut search = CatalogSearch {
+            known: cases
+                .into_iter()
+                .map(|(name, disk, folder, _)| {
+                    (
+                        PathBuf::from(name),
+                        CatalogFileMetadata {
+                            volume_key: disk.into(),
+                            folder: folder.into(),
+                            file_name: name.into(),
+                            ..CatalogFileMetadata::default()
+                        },
+                    )
+                })
+                .collect(),
+            ..CatalogSearch::default()
+        };
+        search.catalog_folder_moved("one", "Old", "New");
+        assert!(search.moved);
+        assert_eq!(search.kind, CatalogKind::Search);
+        assert_eq!(search.known.len(), cases.len());
+        for (name, disk, _, expected_folder) in cases {
+            let file = &search.known[Path::new(name)];
+            assert_eq!(file.folder, expected_folder);
+            assert_eq!(file.volume_key, disk);
+            assert_eq!(file.file_name, name);
+        }
+    }
 
     #[test]
     fn catalog_kinds_give_their_query_scopes() {

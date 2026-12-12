@@ -118,18 +118,22 @@ impl Tab {
             .files
             .get(self.current)
             .and_then(|current| {
-                files
-                    .paths
-                    .iter()
-                    .position(|path| path == current)
-                    .or_else(|| {
-                        // Connecting or disconnecting a disk changes the path of the catalog image.
-                        let old = catalog.known.get(current)?;
-                        files.paths.iter().position(|path| {
-                            (catalog.is_offline(current) || files.offline.contains(path))
-                                && files.known.get(path).is_some_and(|new| new.same_image(old))
-                        })
+                let equal_path = || files.paths.iter().position(|path| path == current);
+                let same_image = || {
+                    // A move or a disk connection change can give the same image another path.
+                    let old = catalog.known.get(current)?;
+                    files.paths.iter().position(|path| {
+                        (catalog.moved
+                            || catalog.is_offline(current)
+                            || files.offline.contains(path))
+                            && files.known.get(path).is_some_and(|new| new.same_image(old))
                     })
+                };
+                if catalog.moved {
+                    same_image().or_else(equal_path)
+                } else {
+                    equal_path().or_else(same_image)
+                }
             })
             .unwrap_or_default();
         self.files = files.paths;
@@ -169,6 +173,7 @@ impl Tab {
         );
         if let Some(catalog) = &mut self.catalog {
             catalog.known = files.known;
+            catalog.moved = false;
         }
     }
 
@@ -934,6 +939,50 @@ mod tests {
             );
         }
         files
+    }
+
+    #[test]
+    fn catalog_tab_keeps_the_current_image_when_its_folder_moves() {
+        let order = SortOrder {
+            key: SortKey::Name,
+            descending: false,
+        };
+        let hits = |folders: [&str; 2]| {
+            let paths = folders.map(|folder| crate::folder_on_letter('E', folder).join("x.jpg"));
+            let mut hits = catalog_hits(&paths);
+            for (path, folder) in paths.iter().zip(folders) {
+                let file = hits.known.get_mut(path).unwrap();
+                file.volume_key = "disk".into();
+                file.folder = folder.into();
+                file.file_name = "x.jpg".into();
+            }
+            hits
+        };
+
+        for (to, new_folders) in [("New", [r"New\2024", "New"]), ("P", [r"P\2024", "P"])] {
+            let mut tabs = Tabs::default();
+            tabs.open_catalog(
+                CatalogKind::Search,
+                Filter::default(),
+                MetaFilter::default(),
+                order,
+                hits([r"P\2024\2024", r"P\2024"]),
+                (0, 0),
+            );
+            let tab = tabs.active_mut().unwrap();
+            tab.current = 1;
+            let catalog = tab.catalog.as_mut().unwrap();
+            catalog.catalog_folder_moved("disk", r"P\2024", to);
+            assert!(catalog.moved);
+            tabs.set_catalog_files(0, order, hits(new_folders), (0, 0));
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.current, 1, "{to}");
+            assert_eq!(
+                tab.files[tab.current],
+                crate::folder_on_letter('E', to).join("x.jpg")
+            );
+            assert!(!tab.catalog.as_ref().unwrap().moved);
+        }
     }
 
     #[test]

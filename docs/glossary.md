@@ -333,6 +333,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Reading the values…, The values could not be read: {error}, No values in the catalog. | the texts of an "is one of" value list in a catalog tab's filter window, which counts over the whole catalog, Missing images left out: while the counts are read, when they could not be read, and when the catalog has none (ADR 0030 K-Q60, T478). |
 | – | Narrow the list, No values match. | the hint of the box above a value list of more than 30 entries, in both kinds of tab, and the text under the picked entries when the box's text matches no other value (ADR 0030 §3.6, T478). |
 | – | Update Catalog | the command that checks the catalog folders for new, changed and missing images (ADR 0030 §5.3, T464). |
+| – | Locate Folder… | the command on a catalog folder shown as not found, used to say where on the same disk the folder is now. It opens the folder dialog Locate a Catalog Folder (ADR 0030 K-Q91, T532). |
 | – | Read Every Image Again… | the command that asks to read all images in the catalog folders again (ADR 0030 §5.3, T464). |
 | – | Read Again | the button that confirms reading every image in the catalog folders again (ADR 0030 §5.3, T464). |
 | – | Pause, Resume (Catalog task) | the buttons in the Tasks list that pause or resume the catalog update (ADR 0030 §5.3, T464). |

@@ -10,6 +10,7 @@ mod capture_time_text;
 mod capture_window;
 mod catalog_follow;
 mod catalog_index;
+mod catalog_locate;
 mod catalog_query;
 mod catalog_scan;
 mod catalog_shell;
@@ -95,9 +96,10 @@ pub use capture_time_text::{
 pub use capture_window::{CaptureApply, CaptureInputs, CaptureLeftOut, CaptureWindow};
 pub use catalog_follow::{CatalogReadGroups, OwnWrite, plan_own_writes};
 pub use catalog_index::{
-    CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads, missing_change,
-    volume_matches,
+    CatalogIndex, CatalogReads, IndexNotice, IndexProgress, IndexRoot, WorkerReads,
+    index_reads_folder, missing_change, volume_matches,
 };
+pub use catalog_locate::{LocateCheck, LocateRefusal, LocateTarget, locate_target};
 pub use catalog_query::{
     CATALOG_HIT_LIMIT, CatalogAnswer, CatalogQueries, CatalogRequest, QueryAnswer, QueryRequest,
     run_query, run_query_with,
@@ -112,27 +114,29 @@ pub use catalog_tab::{
     folder_labels, offline_image_path, sort_by,
 };
 pub use catalog_text::{
-    CatalogText, catalog_conflict_text, catalog_counts_text, catalog_disk_gone_text,
-    catalog_disk_text, catalog_error_text, catalog_file_text, catalog_folder_not_connected_text,
-    catalog_folder_text, catalog_index_notice_text, catalog_inside_text,
-    catalog_listing_failed_text, catalog_missing_hits_text, catalog_no_folder_text,
-    catalog_offline_listed_text, catalog_opening_text, catalog_place_refusal_text,
-    catalog_progress_text, catalog_reads_failed_text, catalog_replace_text,
-    catalog_root_not_found_text, catalog_search_capped_text, catalog_search_error_text,
-    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
-    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
-    catalog_searching_text, catalog_start_new_result_text, catalog_state_text, catalog_status_text,
-    catalog_tab_title_text, catalog_text, catalog_thumbnails_failed_text, catalog_thumbnails_text,
-    catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
-    missing_cell_text, missing_image_text, missing_refused_text, missing_skipped_text,
-    month_name_text, offline_cell_text, offline_folder_text, offline_image_text,
-    offline_no_thumbnail_text, offline_skipped_text, remove_missing_question_text,
-    removed_from_catalog_text, volume_not_connected_text,
+    CatalogText, catalog_being_updated_text, catalog_conflict_text, catalog_counts_text,
+    catalog_disk_gone_text, catalog_disk_text, catalog_error_text, catalog_file_text,
+    catalog_folder_not_connected_text, catalog_folder_text, catalog_index_notice_text,
+    catalog_inside_text, catalog_listing_failed_text, catalog_missing_hits_text,
+    catalog_no_folder_text, catalog_offline_listed_text, catalog_opening_text,
+    catalog_place_refusal_text, catalog_progress_text, catalog_reads_failed_text,
+    catalog_replace_text, catalog_root_not_found_text, catalog_search_capped_text,
+    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
+    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
+    catalog_search_updating_text, catalog_searching_text, catalog_start_new_result_text,
+    catalog_state_text, catalog_status_text, catalog_tab_title_text, catalog_text,
+    catalog_thumbnails_failed_text, catalog_thumbnails_text, catalog_unreadable_folders_text,
+    catalog_unreadable_text, catalog_write_error_text, locate_checking_text, locate_done_text,
+    locate_link_text, locate_none_found_text, locate_refusal_text, missing_cell_text,
+    missing_image_text, missing_refused_text, missing_skipped_text, month_name_text,
+    offline_cell_text, offline_folder_text, offline_image_text, offline_no_thumbnail_text,
+    offline_skipped_text, remove_missing_question_text, removed_from_catalog_text,
+    volume_not_connected_text,
 };
 pub use catalog_thumbs::{CatalogThumbnailRequest, CatalogThumbnails};
 pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,
-    nesting, relative_path, root_state, volume_key,
+    moved_path, nesting, relative_path, root_state, volume_key,
 };
 pub use compare::{Compare, Layout, follow, open_indexes, sides};
 pub use deletes::{

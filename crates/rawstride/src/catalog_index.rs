@@ -120,7 +120,12 @@ fn exact_local_file(path: &Path) -> bool {
         && disk_file_name(path).is_ok_and(|name| Some(name.as_os_str()) == path.file_name())
 }
 
-fn local_stamp(path: &Path, folder: &str) -> Option<ListedImage> {
+/// Whether the folder is reachable by the index without following links.
+pub fn index_reads_folder(path: &Path) -> bool {
+    local_dir(path).is_ok()
+}
+
+pub(crate) fn local_stamp(path: &Path, folder: &str) -> Option<ListedImage> {
     if !exact_local_file(path) {
         return None;
     }
@@ -3880,6 +3885,20 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn index_reads_only_local_folders() {
+        let fixture = Fixture::new();
+        let target = fixture.dir.join("target");
+        fs::create_dir_all(target.join("child")).unwrap();
+        let link = fixture.dir.join("junction");
+        let _junction = Junction::new(link.clone(), &target);
+
+        assert!(index_reads_folder(&target));
+        assert!(!index_reads_folder(&fixture.dir.join("missing")));
+        assert!(!index_reads_folder(&link));
+        assert!(!index_reads_folder(&link.join("child")));
     }
 
     #[test]

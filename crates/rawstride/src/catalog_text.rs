@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use rawstride_catalog::{CatalogError, RootCounts};
 
 use crate::catalog_index::{IndexNotice, IndexProgress, IndexRoot};
+use crate::catalog_locate::LocateRefusal;
 
 use crate::catalog_shell::CatalogState;
 use crate::catalog_tab::{CatalogKind, OfflineKind};
@@ -18,6 +19,8 @@ pub enum CatalogText {
     Remove,
     AddFolder,
     AddFolderTitle,
+    LocateFolder,
+    LocateFolderTitle,
     Replace,
     StartNew,
     StartNewQuestion,
@@ -37,6 +40,8 @@ pub fn catalog_text(text: CatalogText) -> &'static str {
         CatalogText::Remove => "Remove",
         CatalogText::AddFolder => "Add Folder…",
         CatalogText::AddFolderTitle => "Add a Catalog Folder",
+        CatalogText::LocateFolder => "Locate Folder…",
+        CatalogText::LocateFolderTitle => "Locate a Catalog Folder",
         CatalogText::Replace => "Replace",
         CatalogText::StartNew => "Start a New Catalog…",
         CatalogText::StartNewQuestion => {
@@ -51,6 +56,47 @@ pub fn catalog_text(text: CatalogText) -> &'static str {
         CatalogText::Pause => "Pause",
         CatalogText::Resume => "Resume",
     }
+}
+
+pub fn catalog_being_updated_text() -> &'static str {
+    "The catalog is being updated."
+}
+
+pub fn locate_refusal_text(folder: &Path, refusal: &LocateRefusal, letter: char) -> String {
+    let folder = folder.display();
+    match refusal {
+        LocateRefusal::OtherDisk => {
+            format!("{folder} is on another disk. Pick a folder on the same disk.")
+        }
+        LocateRefusal::Held(root) => {
+            let root = folder_on_letter(letter, root);
+            let root = root.display();
+            format!("{folder} cannot be used: the catalog already holds {root}.")
+        }
+    }
+}
+
+pub fn locate_link_text(folder: &Path) -> String {
+    let folder = folder.display();
+    format!(
+        "{folder} is reached through a link, which the catalog does not follow. Pick the folder itself."
+    )
+}
+
+pub fn locate_checking_text(folder: &Path) -> String {
+    let folder = folder.display();
+    format!("Looking for the catalog's images in {folder}…")
+}
+
+pub fn locate_none_found_text(folder: &Path) -> String {
+    let folder = folder.display();
+    format!("None of the catalog's images were found in {folder}. Nothing was changed.")
+}
+
+pub fn locate_done_text(from: &Path, to: &Path) -> String {
+    let from = from.display();
+    let to = to.display();
+    format!("The catalog folder {from} is now {to}. Its images are being checked.")
 }
 
 pub fn catalog_progress_text(progress: &IndexProgress) -> String {
@@ -574,6 +620,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn locate_folder_messages() {
+        let folder = Path::new(r"E:\New");
+        assert_eq!(
+            catalog_being_updated_text(),
+            "The catalog is being updated."
+        );
+        assert_eq!(
+            locate_refusal_text(folder, &LocateRefusal::OtherDisk, 'E'),
+            r"E:\New is on another disk. Pick a folder on the same disk."
+        );
+        let held = if cfg!(windows) {
+            r"E:\New cannot be used: the catalog already holds E:\Existing."
+        } else {
+            r"E:\New cannot be used: the catalog already holds E:\/Existing."
+        };
+        assert_eq!(
+            locate_refusal_text(folder, &LocateRefusal::Held("Existing".into()), 'E'),
+            held
+        );
+        assert_eq!(
+            locate_link_text(folder),
+            r"E:\New is reached through a link, which the catalog does not follow. Pick the folder itself."
+        );
+        assert_eq!(
+            locate_checking_text(folder),
+            r"Looking for the catalog's images in E:\New…"
+        );
+        assert_eq!(
+            locate_none_found_text(folder),
+            r"None of the catalog's images were found in E:\New. Nothing was changed."
+        );
+        assert_eq!(
+            locate_done_text(Path::new(r"E:\Old"), folder),
+            r"The catalog folder E:\Old is now E:\New. Its images are being checked."
+        );
+    }
+
+    #[test]
     fn catalog_thumbnails_size_or_none_yet() {
         assert_eq!(
             catalog_thumbnails_text(Some(1_572_864)),
@@ -990,6 +1074,8 @@ mod tests {
             (CatalogText::Remove, "Remove"),
             (CatalogText::AddFolder, "Add Folder…"),
             (CatalogText::AddFolderTitle, "Add a Catalog Folder"),
+            (CatalogText::LocateFolder, "Locate Folder…"),
+            (CatalogText::LocateFolderTitle, "Locate a Catalog Folder"),
             (CatalogText::Replace, "Replace"),
             (CatalogText::StartNew, "Start a New Catalog…"),
             (CatalogText::StartNewConfirm, "Start a New Catalog"),
