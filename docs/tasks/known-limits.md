@@ -654,9 +654,6 @@ developers" at the end of this file. Sorted by what the user does.
 - **Two connected disks with the same id.** *You notice:* a command on an image of such a disk is
   refused with "Volume not connected.", though the preview says the disk is not unique. *Details:*
   one refusal text (K-Q110). (T529.) A task only if seen in use.
-- **Open in with offline images marked.** *You notice:* the status line ends with "N images opened
-  in …", not with how many were skipped. *Details:* the start's text replaces the skipped text a
-  frame later. (T529.) A task only if seen in use.
 
 ### When the catalog is behind the disk
 
@@ -931,17 +928,12 @@ Items a user cannot notice (trial form, 2026-12-09). Read when a task in the are
 
 ### Tests that fail now and then
 
-- *Three tests of the catalog search under load* (`main.rs`, `connected::search`; T530,
+- *Two tests of the catalog search under load* (`main.rs`, `connected::search`; T530,
   2026-12-12): when the whole `search` module was run many times,
-  `last_import_tab_lists_the_imported_images` failed in 2 of 100 runs and later in 3 of 10,
-  `undo_drops_a_catalog_hit_in_the_picked_folder` in 1 of 10, and
-  `rating_a_deleted_raw_from_a_folder_leaves_its_sidecar_bytes_unchanged` in 1 of 100. Another
-  project was compiling during part of the runs. The messages were not kept and the cause is not
-  known. If one fails again, keep its message; a task then.
-  **Failed again, a task to be written:** `rating_a_deleted_raw_…` failed in one of three
-  `check.ps1` runs of T527's review (2026-12-12) at its `std::fs::remove_file(&raw).unwrap()`:
-  `Os { code: 32 }`, the file is used by another process. The test removes the file right after
-  `loupe.open(&raw, false)`; what held it open was not shown.
+  `last_import_tab_lists_the_imported_images` failed in 2 of 100 runs and later in 3 of 10, and
+  `undo_drops_a_catalog_hit_in_the_picked_folder` in 1 of 10. Another project was compiling during
+  part of the runs. The messages were not kept and the cause is not known. If one fails again,
+  keep its message; a task then. (The third, `rating_a_deleted_raw_…`, is T535.)
 - *A 5 s wait that ran out:* `interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker`
   (`rawstride-metadata`, `worker.rs`) failed once in a `check.ps1` run of T530 (2026-12-12) and
   passed in the next two. Which of its waits ran out was not noted. A task if it fails again.
