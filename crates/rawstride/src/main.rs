@@ -20794,6 +20794,8 @@ enum TaskAction {
 
 /// The least height of the error list's scroll area, in points, when the column is full.
 const TASKS_ERRORS_MIN_HEIGHT: f32 = 80.0;
+/// The height of the Tasks area's progress bars, in points (ADR 0017 U5-Q8).
+const TASKS_PROGRESS_HEIGHT: f32 = 6.0;
 
 /// The Tasks area (ADR 0017 §2.1, U5, T140), a collapsible section under the library as `shell`
 /// says: the catalog and import rows, the pending writes and the error list.
@@ -20838,9 +20840,10 @@ fn draw_tasks(
             }
         });
         if progress.total > 0 {
-            ui.add(egui::ProgressBar::new(
-                progress.done as f32 / progress.total as f32,
-            ));
+            ui.add(
+                egui::ProgressBar::new(progress.done as f32 / progress.total as f32)
+                    .desired_height(TASKS_PROGRESS_HEIGHT),
+            );
         }
     }
     if let Some(row) = tasks.import() {
@@ -20903,7 +20906,7 @@ fn draw_import_row(ui: &mut egui::Ui, row: &ImportRow, actions: &mut Vec<TaskAct
         .on_hover_text(tasks_text(TasksText::ShowImport))
         .clicked();
     if row.running() {
-        ui.add(egui::ProgressBar::new(row.fraction()));
+        ui.add(egui::ProgressBar::new(row.fraction()).desired_height(TASKS_PROGRESS_HEIGHT));
     }
     ui.horizontal_wrapped(|ui| {
         let line = ui.add(egui::Label::new(step).sense(egui::Sense::click()).wrap());
@@ -27899,8 +27902,9 @@ mod tests {
             };
             use crate::{
                 CatalogAnswer, CatalogKind, CatalogLibraryView, CatalogRowId, FilterField,
-                LibraryAction, Row, TaskAction, catalog_list_editable, draw_library, draw_tasks,
-                folder_key, icon_and_name_x, palette,
+                LibraryAction, Row, TASKS_PROGRESS_HEIGHT, TaskAction, Tasks,
+                catalog_list_editable, draw_library, draw_tasks, folder_key, icon_and_name_x,
+                palette,
             };
             use rawstride::icons::{LibraryIcon, icon_colour, icon_shapes};
             use rawstride::library::{Drive, DriveKind, FolderTree, TreeRowKind, read_drives};
@@ -27917,6 +27921,49 @@ mod tests {
                 atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
             };
             use std::time::{Duration, Instant};
+
+            #[test]
+            fn the_tasks_import_progress_bar_is_thin() {
+                let ctx = egui::Context::default();
+                let mut tasks = Tasks::new();
+                tasks.import_started(1, "E:\\", "D:\\Pictures");
+                let shell = ShellSettings {
+                    library_tasks: ColumnState::Open,
+                    ..ShellSettings::default()
+                };
+                let mut actions = Vec::new();
+                let mut has_focus = false;
+                let mut extreme_bg_color = None;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    extreme_bg_color = Some(ui.visuals().extreme_bg_color);
+                    draw_tasks(ui, &tasks, &shell, &[], None, &mut actions, &mut has_focus);
+                });
+                output.textures_delta.clear();
+
+                let extreme_bg_color =
+                    extreme_bg_color.unwrap_or_else(|| panic!("the Tasks frame was drawn"));
+                let bars = output
+                    .shapes
+                    .iter()
+                    .filter(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect) => {
+                            rect.fill == extreme_bg_color
+                                && rect.corner_radius != egui::CornerRadius::ZERO
+                                && rect.rect.width() > rect.rect.height()
+                        }
+                        _ => false,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(bars.len(), 1);
+                let egui::Shape::Rect(bar) = &bars[0].shape else {
+                    panic!("expected a progress bar background");
+                };
+                assert!(
+                    (bar.rect.height() - TASKS_PROGRESS_HEIGHT).abs() <= 0.01,
+                    "progress bar height: {}",
+                    bar.rect.height()
+                );
+            }
 
             struct TestFolder(PathBuf);
 

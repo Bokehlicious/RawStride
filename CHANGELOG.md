@@ -25,6 +25,7 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   The catalog reads its images with a position again once for this, those on a disk that is not
   connected at the first check after it is back. An older RawStride cannot open the catalog
   afterwards.
+- The progress bars in the Tasks area, for an import and for the catalog, are thinner.
 
 ### Fixed
 

@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T554](T554-thin-progress-bars-in-tasks.md) | Thin progress bars in the Tasks area | Open | Sonnet |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

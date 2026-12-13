@@ -1,4 +1,4 @@
-# T554. Thin progress bars in the Tasks area — Open
+# T554. Thin progress bars in the Tasks area — Done
 
 - **Why:** ADR 0017 U5-Q8 (owner, 2026-12-13): the progress bars in the Tasks area under the
   library are as tall as a button (egui's default, `interact_size.y`) and look far too thick in the
@@ -43,3 +43,5 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (the owner: the bar under a running task is far too thick). Waits for its cold read |
 | 2026-12-13 | Open | Cold read: doable with the named files; the bars are reached through the Tasks band under the library during an import and while the catalog index runs. Changed: the test's place (`catalog_window` itself, as the Tasks tests in `connected` are Windows-only and need test files) and its imports; the colour read with `ui.visuals()` inside the closure (`Context` has no `visuals()`); a non-zero corner radius added to the shape filter, since the Tasks band's background can have the same fill; the context kept unstyled |
+| 2026-12-13 | Ready for review | Set `TASKS_PROGRESS_HEIGHT` to 6 points and applied it to both Tasks progress bars. Added the cold-read UI regression for the running import bar and updated `docs/test-inventory.md`. `.\tools\check.ps1`: all seven summaries OK (ordinary; `PW_TESTDATA: set`; state `445ed27fddfc44e9fc2c59723a38dc9de72015b1`, files `f53a53e27bb695af89e9cc99c94cd0fbf75988f668a4ab38bfb4537f928d991d`, unchanged during the run). |
+| 2026-12-13 | Done | Review: the constant, both bars and the test are as the task says; the test finds exactly the bar's background (fill, rounded corners, wider than high) and fails at egui's default height. The reviewer's `.\tools\check.ps1`: all OK, 4339 passed, 0 failed, 142 ignored, no clippy warnings, `Mode: ordinary`, `PW_TESTDATA: set`, HEAD `445ed27f…`, files `f53a53e2…`, unchanged during the run. The reviewer added the test's description to `docs/test-inventory.md` (the agent had changed only the count). No ignored run, no independent review: one file of code. The decision is in ADR 0017 U5-Q8. No leftovers. A line in `CHANGELOG.md`, under Changed |
