@@ -657,6 +657,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K5** | A catalog tab with ADR 0022's search box and filter; value lists over the catalog | K3, ADR 0022 S1–S4 |
 | **K6** | The library's Catalog section; offline images; Locate Folder and This Volume Moved | K5 |
 | **K7** | The drift check and the keyword report | K4 |
+| **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13) | K6, ADR 0029 P4 |
 
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.
@@ -675,6 +676,13 @@ order, each with the owner's hand check: **K6a** the check when an image is show
 the library's Catalog section, with the contact sheets of Missing images and of images that could
 not be read (K-Q70, K-Q71, K-Q73, K-Q74); **K6b** the catalog's thumbnails (K-Q72); **K6d** offline
 images, Locate Folder and This Volume Moved. K7 still waits until the catalog has been used.
+
+**K8 before ADR 0028 L3 (owner, 2026-12-13):** a catalog tab shows an original and its export as
+one image, as a folder tab does (ADR 0029 P4), so the Map view in a catalog tab has one pin per
+subject (ADR 0028 L-Q20). K8 holds points 1–3 and 6–9 of `backlog.md`'s "Original and export as
+one image, also in the catalog"; its walkthrough is there, agreed by the owner 2026-12-13, and its
+questions are written from it as K-Q. Points 4 and 5 (the export as the thumbnail, the three
+filter rows) wait until after the map.
 
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects

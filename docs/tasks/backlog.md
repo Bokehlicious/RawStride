@@ -179,11 +179,10 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     | 9 | Edge cases | An export deleted: the original loses the mark at the next check. An original missing while its export exists: the export is shown as an image of its own. A RAW+JPEG whose export names the RAW: linked to the RAW (P-Q26). With the catalog off only the folder tab's part applies (points 4 and 5) |
   - **On the map** (decided, owner, 2026-12-13, ADR 0028 L-Q20): the pair is one pin, the
     original's, and a position is written to the original only.
-  - **Where and how large:** points 4 and 5 for folder tabs become an addition to ADR 0029 (P-Q);
-    the catalog's part (points 1–3 and 5–9) a step of ADR 0030 (K8, K-Q). After ADR 0028 L9
-    (owner, 2026-12-13); point 4 for folder tabs can be built on its own, without the catalog, if
-    the owner wants it earlier. About 12–20 Opus tasks, a schema change and one re-read of every
-    image (estimate, unmeasured).
+  - **Where and when (owner, 2026-12-13):** points 1–3 and 6–9 are ADR 0030 step K8, before ADR
+    0028 L3, so the map in a catalog tab has one pin per subject (L-Q20). Points 4 and 5, also for
+    folder tabs (an addition to ADR 0029), wait until after the map. The whole is about 12–20 Opus
+    tasks, a schema change and one re-read of every image (estimate, unmeasured).
 
 ## Technical work
 
