@@ -610,6 +610,7 @@ the decisions do not live only in the tasks.
 | U5-Q5 | Failed rating writes and reads, an import's failed files and errors; newest first with the time; at most 200; "Clear"; not saved at exit |
 | U5-Q6 | Only background errors go to the list; the boxes that need an answer (ExifTool missing or too old, unfinished writes at the last exit) stay |
 | U5-Q7 | Tasks, No tasks, Stop, Errors ({n}), Clear, Writing ratings: {n}, Writing rotations: {n} (owner, 2026-11-20, T239), Saving metadata (: {i} of {n}); English (GR14), in the glossary |
+| U5-Q8 | (owner, 2026-12-13) The progress bars in the Tasks area (the catalog's and the import's) are thin, 6 points high, not as tall as a button; the import dialog's bar, with its text inside, keeps its height (T554) |
 | U12a-Q1 | Every editable one-line text and list field (contact fields included); not the multi-line fields, the date, the check box, the choice lists or the structure lists' sub-fields |
 | U12a-Q2 | What a successful write (OK, Save and Next, Apply to All Marked) put in the field; the last 10, newest first, no duplicates; a list field's entries one by one, only those the write adds (reviewer, T141) |
 | U12a-Q3 | "Add to My Values" in the ▼ list adds the field's text; "×" removes one; no limit; alphabetical |
