@@ -1,4 +1,6 @@
 use super::*;
+use std::cell::Cell as Counter;
+use std::time::{Duration, Instant};
 
 fn point(x: f64, y: f64) -> WorldPoint {
     WorldPoint { x, y }
@@ -770,4 +772,361 @@ fn map_reader_checks_payload_counts_codes_and_indices_lazily() {
         let map = MapData::read(&damaged).unwrap();
         assert_eq!(map.cell(cell).unwrap_err(), error);
     }
+}
+
+fn all_clusters(index: &ClusterIndex, zoom: f64) -> Vec<ClusterItem> {
+    index.query(zoom, point(0.0, 0.0), point(1.0, 1.0))
+}
+
+#[test]
+fn map_clusters_group_nearby_positions_and_keep_equal_positions_together() {
+    let a = point(0.5, 0.5);
+    let b = point(a.x + 10.0 / (TILE_SIZE * 2.0_f64.powi(5)), a.y);
+    let index = ClusterIndex::build(&[a, b], &|| false).unwrap();
+    let clusters = all_clusters(&index, 5.0);
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters[0].count, 2);
+    let separate = all_clusters(&index, 8.0);
+    assert_eq!(separate.len(), 2);
+    assert!(separate.iter().all(|item| item.count == 1));
+
+    let duplicates = ClusterIndex::build(&[a, a, a], &|| false).unwrap();
+    let clusters = all_clusters(&duplicates, 19.0);
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters[0].position, a);
+    assert_eq!(clusters[0].count, 3);
+    assert_eq!(duplicates.members(clusters[0].key), [0, 1, 2]);
+    assert!(
+        duplicates
+            .members(all_clusters(&index, 19.0)[1].key)
+            .is_empty()
+    );
+}
+
+#[test]
+fn map_clusters_use_seed_distance_and_count_weighted_centres() {
+    let a = point(0.5, 0.5);
+    let spacing = 30.0 / (TILE_SIZE * 2.0_f64.powi(5));
+    let b = point(a.x + spacing, a.y);
+    let c = point(a.x + 2.0 * spacing, a.y);
+    let index = ClusterIndex::build(&[a, c, b, b], &|| false).unwrap();
+    let clusters = all_clusters(&index, 5.0);
+    assert_eq!(clusters.len(), 2);
+    assert_eq!(clusters[0].position, point((a.x + 2.0 * b.x) / 3.0, a.y));
+    assert_eq!(clusters[0].count, 3);
+    assert_eq!(index.members(clusters[0].key), [0, 2, 3]);
+    assert_eq!(clusters[1].position, c);
+    assert_eq!(index.members(clusters[1].key), [1]);
+
+    // The world edges are distinct even when displayed at the lowest zoom.
+    let edges = ClusterIndex::build(&[point(0.0, 0.5), point(1.0, 0.5)], &|| false).unwrap();
+    assert_eq!(all_clusters(&edges, 0.0).len(), 2);
+}
+
+#[test]
+fn map_cluster_members_partition_the_input_at_every_level() {
+    let mut random = SplitMix64(0x5EED);
+    let positions: Vec<_> = (0..5_000)
+        .map(|i| {
+            if i % 10 == 0 {
+                point(0.5, 0.5)
+            } else {
+                point(random.uniform(0.0, 1.0), random.uniform(0.0, 1.0))
+            }
+        })
+        .collect();
+    let index = ClusterIndex::build(&positions, &|| false).unwrap();
+    assert_eq!(index.len(), positions.len());
+    for zoom in 0..=17 {
+        let items = all_clusters(&index, f64::from(zoom));
+        assert_eq!(
+            items.iter().map(|item| item.count as usize).sum::<usize>(),
+            index.len()
+        );
+        let mut numbers = Vec::new();
+        for item in items {
+            let members = index.members(item.key);
+            assert_eq!(members.len(), item.count as usize);
+            assert!(members.windows(2).all(|pair| pair[0] < pair[1]));
+            numbers.extend(members);
+        }
+        numbers.sort_unstable();
+        assert!(numbers.into_iter().eq(0..positions.len() as u32));
+    }
+}
+
+#[test]
+fn map_cluster_items_and_keys_are_deterministic() {
+    let mut random = SplitMix64(0x5EED);
+    let mut positions: Vec<_> = (0..500)
+        .map(|_| point(random.uniform(0.25, 0.75), random.uniform(0.25, 0.75)))
+        .collect();
+    positions.push(positions[42]);
+    let a = ClusterIndex::build(&positions, &|| false).unwrap();
+    let b = ClusterIndex::build(&positions, &|| false).unwrap();
+    for zoom in 0..=17 {
+        assert_eq!(
+            all_clusters(&a, f64::from(zoom)),
+            all_clusters(&b, f64::from(zoom))
+        );
+    }
+}
+
+#[test]
+fn map_cluster_queries_select_the_level_and_filter_inclusive_rectangles() {
+    let a = point(0.5, 0.5);
+    let b = point(a.x + 20.0 / (TILE_SIZE * 2.0_f64.powi(16)), a.y);
+    let mut random = SplitMix64(0x5EED);
+    let mut positions: Vec<_> = (0..1_000)
+        .map(|_| point(random.uniform(0.1, 0.9), random.uniform(0.1, 0.9)))
+        .collect();
+    positions.extend([a, b, point(0.0, 0.0), point(1.0, 1.0)]);
+    let index = ClusterIndex::build(&positions, &|| false).unwrap();
+    for zoom in 0..=17 {
+        let zoom = f64::from(zoom);
+        let all = all_clusters(&index, zoom);
+        for (min, max) in [
+            (point(0.2, 0.25), point(0.6, 0.75)),
+            (point(0.0, 0.0), a),
+            (a, a),
+            (point(1.0, 1.0), point(2.0, 5.0)),
+            (point(0.9, 0.0), point(1.0, 1.0)),
+        ] {
+            let expected: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|item| {
+                    (min.x..=max.x).contains(&item.position.x)
+                        && (min.y..=max.y).contains(&item.position.y)
+                })
+                .collect();
+            assert_eq!(index.query(zoom, min, max), expected);
+        }
+    }
+    assert_eq!(all_clusters(&index, -1.0), all_clusters(&index, 0.0));
+    assert_eq!(all_clusters(&index, 16.5), all_clusters(&index, 16.0));
+    assert_eq!(all_clusters(&index, 17.0).len(), positions.len());
+    assert_eq!(all_clusters(&index, 16.5).len(), positions.len() - 1);
+    assert!(all_clusters(&index, f64::NAN).is_empty());
+    assert!(all_clusters(&index, f64::INFINITY).is_empty());
+    assert!(
+        index
+            .query(0.0, point(0.7, 0.5), point(0.1, 1.0))
+            .is_empty()
+    );
+    assert!(
+        index
+            .query(0.0, point(0.1, 0.5), point(0.7, 0.0))
+            .is_empty()
+    );
+}
+
+#[test]
+fn map_clusters_skip_invalid_positions_without_renumbering() {
+    let index = ClusterIndex::build(
+        &[
+            point(f64::NAN, 0.0),
+            point(-0.0, 0.0),
+            point(1.5, 0.0),
+            point(0.0, 0.0),
+        ],
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(index.len(), 2);
+    let items = all_clusters(&index, 17.0);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].count, 2);
+    assert_eq!(index.members(items[0].key), [1, 3]);
+}
+
+#[test]
+fn map_cluster_build_can_be_cancelled_before_and_during_work() {
+    let positions = vec![point(0.5, 0.5); 140_000];
+    assert!(ClusterIndex::build(&positions, &|| true).is_none());
+    let calls = Counter::new(0);
+    assert!(
+        ClusterIndex::build(&positions, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 3
+        })
+        .is_none()
+    );
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn empty_map_cluster_index_still_checks_for_cancellation() {
+    let calls = Counter::new(0);
+    let index = ClusterIndex::build(&[], &|| {
+        calls.set(calls.get() + 1);
+        false
+    })
+    .unwrap();
+    assert!(calls.get() >= 18);
+    assert_eq!(index.len(), 0);
+    assert!(index.is_empty());
+    for zoom in 0..=17 {
+        assert!(all_clusters(&index, f64::from(zoom)).is_empty());
+    }
+}
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^ (value >> 31)
+    }
+
+    fn uniform(&mut self, min: f64, max: f64) -> f64 {
+        let unit = (self.next() >> 11) as f64 / (1u64 << 53) as f64;
+        min + (max - min) * unit
+    }
+
+    fn index(&mut self, len: usize) -> usize {
+        let len = len as u64;
+        let threshold = len.wrapping_neg() % len;
+        loop {
+            let value = self.next();
+            if value >= threshold {
+                return (value % len) as usize;
+            }
+        }
+    }
+}
+
+fn map_cluster_timing_positions() -> (Vec<WorldPoint>, WorldPoint) {
+    let mut random = SplitMix64(0x5EED);
+    let places: Vec<_> = (0..300)
+        .map(|_| LatLon {
+            lat: random.uniform(35.0, 70.0),
+            lon: random.uniform(-10.0, 30.0),
+        })
+        .collect();
+    let mut counts = vec![0; places.len()];
+    let mut sources = Vec::with_capacity(460_000);
+    let mut positions = Vec::with_capacity(500_000);
+    let offset = |random: &mut SplitMix64| {
+        (0..3)
+            .map(|_| random.uniform(-0.02 / 3.0, 0.02 / 3.0))
+            .sum::<f64>()
+    };
+    for _ in 0..450_000 {
+        let index = random.index(places.len());
+        let place = places[index];
+        positions.push(
+            to_world(LatLon {
+                lat: place.lat + offset(&mut random),
+                lon: place.lon + offset(&mut random),
+            })
+            .unwrap(),
+        );
+        counts[index] += 1;
+        sources.push(index);
+    }
+    for _ in 0..10_000 {
+        let earlier = random.index(positions.len());
+        positions.push(positions[earlier]);
+        let index = sources[earlier];
+        counts[index] += 1;
+        sources.push(index);
+    }
+    for _ in 0..40_000 {
+        positions.push(
+            to_world(LatLon {
+                lat: random.uniform(-60.0, 70.0),
+                lon: random.uniform(-180.0, 180.0),
+            })
+            .unwrap(),
+        );
+    }
+    let (busiest, _) = counts
+        .into_iter()
+        .enumerate()
+        .max_by_key(|&(_, count)| count)
+        .unwrap();
+    (positions, to_world(places[busiest]).unwrap())
+}
+
+fn slowest_cluster_read(
+    index: &ClusterIndex,
+    zoom: f64,
+    min: WorldPoint,
+    max: WorldPoint,
+) -> Duration {
+    (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            let items = std::hint::black_box(index.query(zoom, min, max));
+            let elapsed = start.elapsed();
+            drop(items);
+            elapsed
+        })
+        .max()
+        .unwrap()
+}
+
+fn milliseconds(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1_000.0
+}
+
+#[test]
+#[ignore = "release performance measurement"]
+fn timing_of_map_clusters_500000() {
+    let (positions, busiest) = map_cluster_timing_positions();
+    let mut slowest_build = Duration::ZERO;
+    let mut index = None;
+    for _ in 0..3 {
+        let start = Instant::now();
+        let build = ClusterIndex::build(&positions, &|| false).unwrap();
+        slowest_build = slowest_build.max(start.elapsed());
+        index = Some(build);
+    }
+    let index = index.unwrap();
+    println!(
+        "Build (slowest of 3): {:.3} ms",
+        milliseconds(slowest_build)
+    );
+    println!("Index memory: {} bytes", index.memory_bytes());
+    for zoom in [0.0, 2.0, 4.0] {
+        let elapsed = slowest_cluster_read(&index, zoom, point(0.0, 0.0), point(1.0, 1.0));
+        println!("Whole world z{zoom}: {:.3} ms", milliseconds(elapsed));
+    }
+    for zoom in [6.0, 10.0, 13.0, 16.0, 17.0, 19.0] {
+        let mut view = MapView::new(1920.0, 1080.0, 19.0).unwrap();
+        view.zoom = zoom;
+        view.centre = busiest;
+        let (min, max) = view.visible_world_rect();
+        let elapsed = slowest_cluster_read(&index, zoom, min, max);
+        println!("1920×1080 view z{zoom}: {:.3} ms", milliseconds(elapsed));
+    }
+    for zoom in [8.0, 12.0] {
+        let mut view = MapView::new(1920.0, 1080.0, 19.0).unwrap();
+        view.zoom = zoom;
+        view.centre = busiest;
+        let mut slowest_step = Duration::ZERO;
+        for _ in 0..20 {
+            view.centre.x += 200.0 / view.world_size();
+            let (min, max) = view.visible_world_rect();
+            slowest_step = slowest_step.max(slowest_cluster_read(&index, zoom, min, max));
+        }
+        println!(
+            "20-step eastward pan z{zoom} (slowest step): {:.3} ms",
+            milliseconds(slowest_step)
+        );
+    }
+
+    for zoom in 0..=17 {
+        let count = all_clusters(&index, f64::from(zoom))
+            .iter()
+            .map(|item| item.count)
+            .sum::<u32>();
+        assert_eq!(count, 500_000, "zoom {zoom}");
+    }
+    let item = all_clusters(&index, 0.0)[0];
+    assert_eq!(index.members(item.key).len(), item.count as usize);
 }

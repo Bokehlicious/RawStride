@@ -566,3 +566,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T557](T557-natural-earth-conversion.md) | Natural Earth's data converted and built in |
 | [T560](T560-wider-import-template-fields.md) | The import window's template fields are wider |
 | [T561](T561-import-error-line-stays.md) | The import window's error line stays while typing |
+| [T558](T558-map-clusters.md) | The map's clusters and their measurement |

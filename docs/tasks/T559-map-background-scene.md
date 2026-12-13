@@ -1,4 +1,4 @@
-# T559. ADR 0028 L2: source A's background as shapes for a view — Blocked: waits for T558
+# T559. ADR 0028 L2: source A's background as shapes for a view — Open
 
 - **Why:** ADR 0028 step L2, §2.5 (source A), §2.6, L2-Q1, L2-Q3, L2-Q6 and L2-Q9 (decided by the
   owner 2026-12-13, ADR 0028 §4.5). The map's plain part works out, for one view, the shapes the
@@ -104,3 +104,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (ADR 0028 L2, L2-Q1, L2-Q3, L2-Q6, L2-Q9); waits for T558 |
 | 2026-12-13 | Blocked | Cold read: the API names match T555–T558; `f64`/`f32` casts named; the tests' views made through T555's methods (the clamp applies) with their centres and sizes; one `measure`; the level-by-zoom, 0.5-point and broken-cell tests made exact; the label rule's gap, inclusive bounds and the line's last point defined; index overflow skips the cell; "stop and ask" if T557 shipped another number of levels |
+| 2026-12-13 | Open | T558 done |

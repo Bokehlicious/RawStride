@@ -306,6 +306,7 @@ try {
             'timing_of_channel_view'
             'timing_of_sharpening'
             'timing_of_a_61_mpix_half_size_render_reduced_to_fit'
+            'timing_of_map_clusters_500000'
             'a_read_in_a_large_folder'
             'the_filter_read_of_a_real_folder'
             'catalog_size_and_search_time_with_250000_images'
