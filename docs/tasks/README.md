@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T555](T555-rawstride-map-projection.md) | ADR 0028 L2: the crate rawstride-map, Web Mercator, the view and tiles | Open | Sonnet |
-| [T556](T556-map-data-format-and-geometry.md) | ADR 0028 L2: the map's data format and its geometry | Blocked: waits for T555 | Opus |
+| [T556](T556-map-data-format-and-geometry.md) | ADR 0028 L2: the map's data format and its geometry | Open | Opus |
 | [T557](T557-natural-earth-conversion.md) | ADR 0028 L2: Natural Earth's data converted and built in | Blocked: waits for T556 | Opus |
 | [T558](T558-map-clusters.md) | ADR 0028 L2: the map's clusters and their measurement | Blocked: waits for T557 | Opus |
 | [T559](T559-map-background-scene.md) | ADR 0028 L2: source A's background as shapes for a view | Blocked: waits for T558 | Sonnet |

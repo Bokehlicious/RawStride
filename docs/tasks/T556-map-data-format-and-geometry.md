@@ -1,4 +1,4 @@
-# T556. ADR 0028 L2: the map's data format and its geometry — Blocked: waits for T555
+# T556. ADR 0028 L2: the map's data format and its geometry — Open
 
 - **Why:** ADR 0028 step L2, §2.5 (source A), L2-Q3 and L2-Q4 (decided by the owner 2026-12-13,
   ADR 0028 §4.5). Natural Earth's coastlines, lakes and borders are built into the program in a
@@ -176,3 +176,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (ADR 0028 L2, L2-Q3, L2-Q4); waits for T555 |
 | 2026-12-13 | Blocked | Cold read: fills are triangulated whole, then the triangles clipped per cell (clipping a polygon with holes per cell is not sound); the file's part order, the quantisation formula, layer order in a payload, trailing bytes refused; the ear clipping's steps, bridges, inside rule and pass; untrusted counts never allocate; writer and reader refusals completed; `Debug` derives; the `TooManyPoints` test made of many fills; the truncation range and the round trip's tolerance |
+| 2026-12-13 | Open | T555 done |

@@ -1,0 +1,13 @@
+[package]
+name = "rawstride-map"
+description = "The map's plain part: Web Mercator, the view, tiles, clusters and the built-in background (ADR 0028)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

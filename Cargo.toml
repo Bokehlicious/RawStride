@@ -27,6 +27,7 @@ rawstride-tiff = { path = "crates/rawstride-tiff" }
 rawstride-colour = { path = "crates/rawstride-colour" }
 rawstride-imagecheck = { path = "crates/rawstride-imagecheck" }
 rawstride-resample = { path = "crates/rawstride-resample" }
+rawstride-map = { path = "crates/rawstride-map" }
 # External dependencies are added here (pinned once) when implementation starts.
 # eframe/egui 0.37.0, pinned exactly; features as approved (GUI_REQUIREMENTS §6, ADR 0009 §6.1).
 egui = { version = "=0.37.0", default-features = false }

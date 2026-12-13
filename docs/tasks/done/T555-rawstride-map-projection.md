@@ -1,4 +1,4 @@
-# T555. ADR 0028 L2: the crate rawstride-map, Web Mercator, the view and tiles — Open
+# T555. ADR 0028 L2: the crate rawstride-map, Web Mercator, the view and tiles — Done
 
 - **Why:** ADR 0028 step L2, §2.6, L2-Q1 and L2-Q6 (decided by the owner 2026-12-13, ADR 0028
   §4.5). The map's plain part gets a crate of its own without egui and without dependencies: the
@@ -138,3 +138,5 @@
 |---|---|---|
 | 2026-12-13 | Open | Added (ADR 0028 L2, L2-Q1, L2-Q6) |
 | 2026-12-13 | Open | Cold read (the formulas and test values computed and right): `y` capped below 1 like `x`; `to_lat_lon` outside 0–1; `fit` clamped, a too-large margin gives zoom 0, the world clamp wins; tiles overlap strictly, the world half-open for `containing`, `tiles_in_view` empty above `tile_zoom + 1`; arrays destructured; the tile test moved to zoom 3.5 so some tiles fall outside; the pan, `zoom_at` and `fit` tests made exact. No chain review: the chain is one crate's plain part, with nothing across layers or running while the user works (`reviewing.md` §7.2) |
+| 2026-12-13 | Ready for review | Added the dependency-free map crate and nine unit tests. All seven checks passed. Mode: ordinary; PW_TESTDATA: set; Tested state: HEAD 399af862efc981701d8e1e0b11c3f6a523bc0f74; Tested state: files 74af32018c5abc2cf71db7cf7ef8d574c150abe67b44edfff4bdc7859e047e24; Tested state: unchanged during the run. |
+| 2026-12-13 | Done | Review: every point of What and every test of Tests to add is there and as specified; no panic paths (arrays destructured, `checked_shl`, float-to-integer casts only on values within 0–2^30); no dependencies, the root `Cargo.toml` changed by the one line. Small things, not sent back: the `docs/architecture.md` row was reworded by the agent and is set back to the task's text by the reviewer; `SOURCE_A_MAX_ZOOM` lacks its `// L2-Q6` comment; `pan_by` and `fit` ignore input that is not finite or a rectangle with min above max, beyond the task's text and harmless. The inventory's total went from 4338 to 4348 for nine new tests, matching the run (the earlier total was one short). Reviewer's `.\tools\check.ps1`: all seven checks OK, 4348 passed, 142 ignored, `rawstride-map` 9 passed, no warnings; Tested state as the agent's row. Leftovers: none. T556 set Open |
