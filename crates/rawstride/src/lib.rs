@@ -7,6 +7,10 @@
 mod browse;
 mod capture_shift;
 mod capture_time_text;
+
+#[allow(dead_code)] // used by T550
+mod position_text;
+
 mod capture_window;
 mod catalog_follow;
 mod catalog_index;

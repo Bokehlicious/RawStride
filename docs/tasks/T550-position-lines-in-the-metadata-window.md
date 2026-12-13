@@ -1,4 +1,4 @@
-# T550. The position's lines in the metadata window — Blocked: waits for T549
+# T550. The position's lines in the metadata window — Open
 
 - **Why:** ADR 0028 L1-Q1, L1-Q4, L1-Q6, L1-Q8, L1-Q10, L1-Q11 (ADR 0028 §2.3 lifts ADR 0017
   §2.3.1's "read-only until the GPS ADR"). Two lines under Location Created: the coordinates, and
@@ -109,3 +109,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (waits for T549) |
 | 2026-12-13 | Blocked | Cold read: the lines get their own error path, not `EditorField`s (layout untouched); the position-only entry is left out of the form's entries and start value; Remove goes through `remove_entry`, so the rule is on every Location Created edit; the camera's position is not put back; no duplicate fields; `Edit::Position` added in `edits()`, not `list_edits_at`; the lines drawn in `draw_structure_list` only (the template window shares the body); the named test's both assertions; tests through `insert_position` and `measured()`; the label names wait for the owner |
+| 2026-12-13 | Open | T549 is done; the cold read and the chain review (T546's log) are done |
