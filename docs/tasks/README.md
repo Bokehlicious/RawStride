@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T559](T559-map-background-scene.md) | ADR 0028 L2: source A's background as shapes for a view | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

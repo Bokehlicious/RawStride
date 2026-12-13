@@ -13,6 +13,12 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
+fn rectangles_intersect(a: ([f32; 2], [f32; 2]), b: ([f32; 2], [f32; 2])) -> bool {
+    let (a_min, a_max) = a;
+    let (b_min, b_max) = b;
+    a_min[0] <= b_max[0] && b_min[0] <= a_max[0] && a_min[1] <= b_max[1] && b_min[1] <= a_max[1]
+}
+
 #[test]
 fn projection_and_input_limits() {
     let project = |lat, lon| to_world(LatLon { lat, lon });
@@ -1129,4 +1135,351 @@ fn timing_of_map_clusters_500000() {
     }
     let item = all_clusters(&index, 0.0)[0];
     assert_eq!(index.members(item.key).len(), item.count as usize);
+}
+
+fn map_test_view(width: f64, height: f64, zoom: f64, centre: WorldPoint) -> MapView {
+    let mut view = MapView::new(width, height, SOURCE_A_MAX_ZOOM).unwrap();
+    view.zoom_at(zoom, [width / 2.0, height / 2.0]);
+    view.fit(centre, centre, 0.0);
+    view.zoom_at(zoom, [width / 2.0, height / 2.0]);
+    view
+}
+
+fn measure_fixed(name: &str) -> [f32; 2] {
+    [7.0 * name.chars().count() as f32, 12.0]
+}
+
+fn mesh_bounds(mesh: &SceneMesh) -> ([f32; 2], [f32; 2]) {
+    let mut min = [f32::INFINITY, f32::INFINITY];
+    let mut max = [f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for vertex in &mesh.vertices {
+        min[0] = min[0].min(vertex[0]);
+        min[1] = min[1].min(vertex[1]);
+        max[0] = max[0].max(vertex[0]);
+        max[1] = max[1].max(vertex[1]);
+    }
+    (min, max)
+}
+
+#[test]
+fn built_in_map_background_has_three_levels_and_stockholm() {
+    let data = built_in().unwrap();
+    assert_eq!(data.level_count(), 3);
+    assert!(data.places().len() >= 5_000);
+    let stockholm = data
+        .places()
+        .iter()
+        .find(|place| place.name == "Stockholm")
+        .expect("built-in map places include Stockholm");
+    let stockholm_latlon = to_lat_lon(stockholm.position);
+    near(stockholm_latlon.lat, 59.33, 0.05);
+    near(stockholm_latlon.lon, 18.07, 0.05);
+}
+
+#[test]
+fn map_background_level_changes_at_zoom_boundaries() {
+    let point_at_centre = point(0.5, 0.5);
+    let sizes = [0.005, 0.015, 0.002];
+    let levels = [(0.0, 0), (4.0, 4), (8.0, 8)]
+        .into_iter()
+        .zip(sizes)
+        .map(|((min_zoom, grid_zoom), size)| LevelIn {
+            min_zoom,
+            grid_zoom,
+            fills: vec![FillIn {
+                layer: Layer::Land,
+                outer: square(0.5 - size, 0.5 - size, 0.5 + size, 0.5 + size),
+                holes: vec![],
+            }],
+            lines: vec![],
+        })
+        .collect::<Vec<_>>();
+    let bytes = write(&levels, &[]).unwrap();
+    let data = MapData::read(&bytes).unwrap();
+    for (zoom, size) in [3.9, 4.0, 8.0].into_iter().zip(sizes) {
+        let view = map_test_view(800.0, 600.0, zoom, point_at_centre);
+        let scene = scene(&data, &view, &measure_fixed);
+        let mesh = scene
+            .fills
+            .iter()
+            .find(|mesh| mesh.layer == Layer::Land)
+            .expect("the selected level has a Land mesh");
+        let (min, max) = mesh_bounds(mesh);
+        near(
+            f64::from(max[0] - min[0]),
+            2.0 * size * view.world_size(),
+            1.0,
+        );
+    }
+}
+
+#[test]
+fn stockholm_map_background_has_land_lake_coast_and_label() {
+    let data = built_in().unwrap();
+    let stockholm = to_world(LatLon {
+        lat: 59.3293,
+        lon: 18.0686,
+    })
+    .unwrap();
+    let view = map_test_view(800.0, 600.0, 9.0, stockholm);
+    let scene = scene(&data, &view, &measure_fixed);
+    assert!(scene.fills.iter().any(|mesh| mesh.layer == Layer::Land));
+    assert!(scene.fills.iter().any(|mesh| mesh.layer == Layer::Lake));
+    assert!(scene.lines.iter().any(|line| line.layer == Layer::Coast));
+    for mesh in &scene.fills {
+        for index in &mesh.indices {
+            assert!((*index as usize) < mesh.vertices.len());
+        }
+    }
+    assert!(scene.labels.iter().any(|label| label.name == "Stockholm"));
+}
+
+#[test]
+fn mid_atlantic_map_background_has_no_land() {
+    let data = built_in().unwrap();
+    let atlantic = to_world(LatLon {
+        lat: 30.0,
+        lon: -40.0,
+    })
+    .unwrap();
+    let view = map_test_view(800.0, 600.0, 8.0, atlantic);
+    let scene = scene(&data, &view, &measure_fixed);
+    assert!(!scene.fills.iter().any(|mesh| mesh.layer == Layer::Land));
+}
+
+#[test]
+fn map_background_labels_stay_inside_without_overlap() {
+    let data = built_in().unwrap();
+    let origin = to_world(LatLon { lat: 0.0, lon: 0.0 }).unwrap();
+    let view = map_test_view(800.0, 600.0, 2.0, origin);
+    let scene = scene(&data, &view, &measure_fixed);
+    let boxes: Vec<_> = scene
+        .labels
+        .iter()
+        .map(|label| {
+            let min = label.text_min;
+            let max = [min[0] + label.text_size[0], min[1] + label.text_size[1]];
+            (min, max)
+        })
+        .collect();
+    for &(min, max) in &boxes {
+        assert!(min[0] >= 0.0 && min[1] >= 0.0);
+        assert!(max[0] <= view.width as f32);
+        assert!(max[1] <= view.height as f32);
+    }
+    for (a, box_a) in boxes.iter().enumerate() {
+        let expanded_a = (
+            [box_a.0[0] - 2.0, box_a.0[1] - 2.0],
+            [box_a.1[0] + 2.0, box_a.1[1] + 2.0],
+        );
+        for box_b in boxes.iter().skip(a + 1) {
+            let expanded_b = (
+                [box_b.0[0] - 2.0, box_b.0[1] - 2.0],
+                [box_b.1[0] + 2.0, box_b.1[1] + 2.0],
+            );
+            assert!(!rectangles_intersect(expanded_a, expanded_b));
+        }
+    }
+}
+
+#[test]
+fn map_background_rank_precedes_population() {
+    let view = map_test_view(800.0, 600.0, 2.0, point(0.5, 0.5));
+    let level = LevelIn {
+        min_zoom: 0.0,
+        grid_zoom: 0,
+        fills: vec![],
+        lines: vec![],
+    };
+    let places = [
+        PlaceIn {
+            position: point(0.5, 0.5),
+            name: "A".into(),
+            min_zoom: 2.0,
+            rank: 1,
+            population: 10,
+        },
+        PlaceIn {
+            position: point(0.5 + 3.0 / view.world_size(), 0.5),
+            name: "Much Bigger".into(),
+            min_zoom: 2.0,
+            rank: 2,
+            population: 1_000,
+        },
+    ];
+    let bytes = write(&[level], &places).unwrap();
+    let data = MapData::read(&bytes).unwrap();
+    let scene = scene(&data, &view, &measure_fixed);
+    assert_eq!(scene.labels.len(), 1);
+    assert_eq!(scene.labels[0].name, "A");
+}
+
+#[test]
+fn map_background_drops_points_closer_than_half_a_point() {
+    let level = LevelIn {
+        min_zoom: 0.0,
+        grid_zoom: 8,
+        fills: vec![],
+        lines: vec![LineIn {
+            layer: Layer::Coast,
+            points: (0..100)
+                .map(|index| {
+                    point(
+                        0.5 + f64::from(index) * 0.1 / (TILE_SIZE * 2.0_f64.powi(10)),
+                        0.5,
+                    )
+                })
+                .collect(),
+        }],
+    };
+    let bytes = write(&[level], &[]).unwrap();
+    let data = MapData::read(&bytes).unwrap();
+    let view = map_test_view(800.0, 600.0, 10.0, point(0.5, 0.5));
+    let scene = scene(&data, &view, &measure_fixed);
+    let line = scene
+        .lines
+        .iter()
+        .find(|line| line.layer == Layer::Coast)
+        .expect("the half-point test has a Coast line");
+    assert!(line.points.len() < 100);
+
+    let cell_ref = data
+        .cells_intersecting(0, view.visible_world_rect().0, view.visible_world_rect().1)
+        .into_iter()
+        .next()
+        .expect("the line has a cell");
+    let decoded = data.cell(cell_ref).unwrap();
+    let source = &decoded.lines[0].points;
+    let first = view.to_screen(source[0]);
+    let last = view.to_screen(*source.last().unwrap());
+    near(f64::from(line.points[0][0]), first[0] as f64, 1e-4);
+    near(f64::from(line.points[0][1]), first[1] as f64, 1e-4);
+    near(
+        f64::from(line.points.last().unwrap()[0]),
+        last[0] as f64,
+        1e-4,
+    );
+    near(
+        f64::from(line.points.last().unwrap()[1]),
+        last[1] as f64,
+        1e-4,
+    );
+}
+
+#[test]
+fn map_background_counts_a_broken_cell() {
+    let level = LevelIn {
+        min_zoom: 0.0,
+        grid_zoom: 0,
+        fills: vec![FillIn {
+            layer: Layer::Land,
+            outer: square(0.0, 0.0, 1.0, 1.0),
+            holes: vec![],
+        }],
+        lines: vec![],
+    };
+    let mut bytes = write(&[level], &[]).unwrap();
+    // RSMAP: after the 14-byte header and 9-byte level record, x and y precede the offset.
+    let offset_field = 14 + 9 + 2 * size_of::<u32>();
+    let offset_bytes = bytes[offset_field..offset_field + size_of::<u64>()]
+        .try_into()
+        .unwrap();
+    let payload = usize::try_from(u64::from_le_bytes(offset_bytes)).unwrap();
+    bytes[payload] = 0;
+    let data = MapData::read(&bytes).unwrap();
+    let view = map_test_view(800.0, 600.0, 2.0, point(0.5, 0.5));
+    let scene = scene(&data, &view, &measure_fixed);
+    assert_eq!(scene.skipped_cells, 1);
+    assert!(scene.fills.is_empty());
+}
+
+#[test]
+#[ignore]
+fn timing_of_map_background_scene() {
+    let data = built_in().unwrap();
+    let cases = [
+        (
+            LatLon {
+                lat: 59.3293,
+                lon: 18.0686,
+            },
+            2.0,
+        ),
+        (
+            LatLon {
+                lat: 59.3293,
+                lon: 18.0686,
+            },
+            5.0,
+        ),
+        (
+            LatLon {
+                lat: 59.3293,
+                lon: 18.0686,
+            },
+            9.0,
+        ),
+        (
+            LatLon {
+                lat: 59.3293,
+                lon: 18.0686,
+            },
+            12.0,
+        ),
+        (
+            LatLon {
+                lat: 50.0,
+                lon: 10.0,
+            },
+            4.0,
+        ),
+        (
+            LatLon {
+                lat: 50.0,
+                lon: 10.0,
+            },
+            7.0,
+        ),
+    ];
+    for (location, zoom) in cases {
+        let centre = to_world(location).unwrap();
+        let view = map_test_view(1920.0, 1080.0, zoom, centre);
+        let mut times = Vec::with_capacity(5);
+        let mut result = Scene {
+            fills: Vec::new(),
+            lines: Vec::new(),
+            labels: Vec::new(),
+            skipped_cells: 0,
+        };
+        for _ in 0..5 {
+            let start = Instant::now();
+            result = scene(&data, &view, &measure_fixed);
+            times.push(start.elapsed());
+        }
+        times.sort_unstable();
+        let median = times[2];
+        let vertices = result
+            .fills
+            .iter()
+            .map(|mesh| mesh.vertices.len())
+            .sum::<usize>();
+        let line_points = result
+            .lines
+            .iter()
+            .map(|line| line.points.len())
+            .sum::<usize>();
+        assert!(result.fills.iter().any(|mesh| mesh.layer == Layer::Land));
+        println!(
+            "1920×1080 {} ({:.4}, {:.4}) z{zoom}: {:.3} ms, {vertices} vertices, {line_points} line points, {} labels",
+            if location.lat == 59.3293 {
+                "Stockholm"
+            } else {
+                "Europe"
+            },
+            location.lat,
+            location.lon,
+            median.as_secs_f64() * 1000.0,
+            result.labels.len(),
+        );
+    }
 }
