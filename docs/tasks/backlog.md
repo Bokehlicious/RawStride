@@ -106,6 +106,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   field each column shows, since only a few columns fit on a screen (owner, 2026-12-13). Still
   open: how many columns, which fields can be picked (every field of "Filter…", ISO included, or
   fewer), the columns shown at first, and whether the choice is kept between sessions.
+- **Search by place radius** (owner, 2026-12-13, ADR 0028 L-Q21, ADR 0030 §7): find the images
+  taken within a distance of a point, in a folder tab or over the catalog. Taken up after ADR 0028
+  L7, when the owner has used the map; until then a catalog tab's search shown on the map (L-Q19)
+  covers much of the need. Open: how the point and the distance are chosen (on the map or in
+  "Filter…"), and whether it is a row of "Filter…" like the others.
 - **A single moved file suggested by the catalog** (ADR 0030 §3.5, K-Q92, 2026-12-09): a Missing
   image and a new image with the same name, size and capture time are only suggested as one, never
   matched silently. Not in K6; needs the owner's questions on how the suggestion is shown and
@@ -160,6 +165,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     | 7 | Keeping up | The change check sees a new or changed edit file as it sees a sidecar (K-Q31); the watcher of open folders and RawStride's own writes follow as before (K4). An export in a folder outside the catalog folders is not linked (a known limit) |
     | 8 | A profile changed in Settings | The links are counted again at the next change check; the page Catalog says that Update Catalog is needed. No file is read again, only listed |
     | 9 | Edge cases | An export deleted: the original loses the mark at the next check. An original missing while its export exists: the export is shown as an image of its own. A RAW+JPEG whose export names the RAW: linked to the RAW (P-Q26). With the catalog off only the folder tab's part applies (points 4 and 5) |
+  - **On the map** (decided, owner, 2026-12-13, ADR 0028 L-Q20): the pair is one pin, the
+    original's, and a position is written to the original only.
   - **Where and how large:** points 4 and 5 for folder tabs become an addition to ADR 0029 (P-Q);
     the catalog's part (points 1–3 and 5–9) a step of ADR 0030 (K8, K-Q). After ADR 0028 L9
     (owner, 2026-12-13); point 4 for folder tabs can be built on its own, without the catalog, if

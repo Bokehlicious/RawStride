@@ -24,7 +24,7 @@
   - ADR 0029 (editor profiles): split from this ADR on the owner's decision (2026-11-19); a hit
     list is sent to the editing program with ADR 0019's "Open in {name}";
   - ADR 0010 and `pw-ingest` (import): an import into a catalog root adds its files (§3.4);
-  - ADR 0028 (positions; parked when this ADR was written, accepted 2026-11-21): a search by place radius would come from there;
+  - ADR 0028 (positions; parked when this ADR was written, accepted 2026-11-21): the Map view over a catalog tab's hits (ADR 0028 L-Q19, 2026-12-13); a search by place radius is in `docs/tasks/backlog.md` (L-Q21);
   - ADR 0002 (licence `GPL-3.0-or-later`): the new dependency (§3.2);
   - [clean-room.md](../clean-room.md): the functions are described from RawStride's own needs.
 
@@ -730,7 +730,8 @@ hours and is pausable as proposed. K-Q4, K-Q6 and K-Q13 have a note from K0. The
   and smart collections are still later.]
 - A background service, or indexing while RawStride is closed.
 - Hierarchical keywords.
-- Search by place radius (ADR 0028).
+- Search by place radius: not in ADR 0028 either (its L-Q21, owner, 2026-12-13); an item in
+  `docs/tasks/backlog.md`, taken up after ADR 0028 L7.
 
 ## 8. Consequences
 

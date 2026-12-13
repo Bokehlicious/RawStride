@@ -10,6 +10,10 @@
   after ADR 0030 and before ADR 0032 H2–H9; its writes go through ADR 0032 H1's seam, and H2
   takes the `exif:GPS*` fields over with the rest of the sidecar.
 - **Decided by the owner, 2026-12-12:** L1's questions (§4.1) and the order of the steps (§5).
+- **Decided by the owner, 2026-12-13:** the GPX file is used only in the matching dialog, the
+  position's source is worked out and never stored, and no fields of RawStride's own (§4.2); the
+  Map view in a catalog tab, an original and its export on the map, and search by place radius
+  left out (§4.3).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -67,19 +71,21 @@ Two levels, so viewing stays light and editing has room:
 
 1. **A Location section** in the inspector (ADR 0017 §2.1) and in the preview's right column
    (§2.2), collapsible and remembered like the other sections: a small map with a pin, the
-   coordinates, the altitude, where the position came from (camera, GPX, set by hand) and the
-   buttons Show on Map and Copy. An image without a position shows "No position" and Set on Map….
+   coordinates, the altitude, where the position came from (Camera or Added, L-Q17; before
+   2026-12-13: camera, GPX, set by hand) and the buttons Show on Map and Copy. An image without a position shows "No position" and Set on Map….
    It follows the current image with the inspector's rules (200 ms wait, old answers discarded).
 2. **A Map view** in the main area, as an alternative to the contact sheet. It belongs to the
    folder tab: the same folder, filter and selection. A switch Contact Sheet | Map in the command
-   bar (ADR 0017 §2.1) and a key (L-Q13) change between them.
+   bar (ADR 0017 §2.1) and a key (L-Q13) change between them. A catalog tab (ADR 0030) has the
+   same Map view over its hits (owner, 2026-12-13, L-Q19).
    - The map shows the tab's shown images (after the filter, ADR 0014) as pins, grouped into
      numbered clusters where they lie close together.
    - Selection follows both ways: a click on a pin or a cluster selects its images; selecting in
      the filmstrip highlights them on the map. The current image is its own colour.
    - A filmstrip under the map shows the same images, each marked as with or without a position,
      with a check box "Show only images without a position".
-   - A loaded GPX track is drawn as a line.
+   - No GPX track is drawn here (owner, 2026-12-13, L-Q16): a track is shown only in the
+     matching dialog's preview (§2.4).
    - The status line gains "{n} with a position · {m} without".
 
 The GPX matching is a dialog in the Edit menu, beside Metadata… (§2.4; the menu and key are
@@ -107,7 +113,9 @@ list of errors.
 All texts in this ADR are proposals; the final ones follow GR14 and the glossary in each step.
 
 Sketches (illustrations made for this draft, 2026-11-19, not screenshots of RawStride; the map
-background is invented and drawn at street level, which source A in §2.5 does not give):
+background is invented and drawn at street level, which source A in §2.5 does not give). The
+Map view's GPX track and legend and the inspector's "Source: GPX (tur1.gpx)", in the drawing above
+and in the first sketch, are left by L-Q16 and L-Q17 (2026-12-13):
 
 ![The Map view in the main window](images/0028-map-view.png)
 
@@ -144,6 +152,9 @@ background is invented and drawn at street level, which source A in §2.5 does n
 - **Default:** "Don't overwrite existing positions" on, so the camera's GPS and positions set by
   hand are kept (L-Q3). Altitude included or not (L-Q12).
 - **Writing:** a task in Tasks, each file its own write (§9.5), with stop and an error list.
+- **The GPX file is used only here** (owner, 2026-12-13, L-Q16): read when chosen, matched, and
+  not kept, remembered or shown anywhere once the dialog closes. Nothing about it is written into
+  an image.
 - A possible help (L-Q14): "From a photo of the clock…", which works out the offset from an image
   of the GPS device's clock and the time read off it.
 
@@ -218,6 +229,8 @@ The map must not slow down the contact sheet or the preview (V1–V8):
   folder is opened; one batch per folder, visible images first, kept in memory for the tab until
   its folder is listed again; RawStride's own writes update the values. The same pattern and,
   if possible, the same reading as ADR 0022 §2.4 (L-Q11). The status line shows the progress.
+  In a catalog tab the positions come from the catalog with the hits, and no file is read
+  (L-Q19).
 - **Its own worker** for tile loading and decoding, never in the threads of `pw-viewcore` or the
   thumbnails, so an image never waits behind a tile.
 - **Its own GPU budget**, outside the view's texture budget (as U7b-Q8): a tile of 256 × 256 × 4
@@ -282,6 +295,27 @@ Created (the city, for example) and choosing Apply to All Marked also gives the 
 image's coordinates, which the window does not show; Paste All Fields carries them along in the
 same way. Corrected in a task of its own before L1 (T544, done 2026-12-13).
 
+### 4.2 The GPX file, the source and the fields (decided by the owner, 2026-12-13)
+
+| # | Question | Answer |
+|---|---|---|
+| L-Q16 | What happens to a GPX file | It is used only in the Match GPX Track dialog: the images get positions by their capture times, and the file is then no longer needed. RawStride does not keep, remember or show it afterwards; the Map view draws no track (§2.2), only the dialog's preview does (§2.4) |
+| L-Q17 | Where the position came from, in the Location section | Worked out each time from what the image already holds, never stored: **Camera** when the only position is the camera's Exif GPS in the file, or when the one in XMP equals it; **Added** otherwise (a GPX match, the map, the metadata window or another program). The final texts follow GR14 and the glossary (L-Q13) |
+| L-Q18 | Which fields hold a position | Only standard fields: IPTC's Location Created and `exif:GPS*` in XMP (L-Q1 (b), L1-Q2). No field of RawStride's own, for a position, its source or a GPX file |
+
+### 4.3 The catalog and the map (decided by the owner, 2026-12-13)
+
+| # | Question | Answer |
+|---|---|---|
+| L-Q19 | The Map view in a catalog tab (ADR 0030) | It is there too, with the same switch Contact Sheet \| Map, and shows the tab's hits after search and filter, as the contact sheet (L-Q15). The positions come from the catalog with the hits; no file is read. When the tab's cap of 10,000 hits is reached (ADR 0030 K-Q94), the status line says so, so the map never lacks pins silently. Images on a disk not connected are shown as pins with the catalog's thumbnails in the filmstrip; setting or removing their position is refused with "Volume not connected", as every other write (ADR 0030 K-Q90; in L5) |
+| L-Q20 | An original and its export on the map (backlog: "Original and export as one image, also in the catalog") | (1) An edited image is one pin, the original's; its export is hidden under it as in the contact sheet, and gets a pin of its own only with View ▸ Show Exports as Own Images. (2) A position set or removed is written to the original only; the export keeps the position it got when it was exported. Known limit: an export made before the position was set lacks it until it is exported again. (3) The filmstrip's "has a position" mark and the status line's counts are the original's, also when the thumbnail shows the export. (4) An original without a position whose export has one counts as without a position; the export's is not used |
+| L-Q21 | Search by place radius (ADR 0030 §7 named this ADR) | Not in this ADR (§6). An item in `docs/tasks/backlog.md`, taken up after L7 when the owner has used the map; a catalog tab's search shown on the map covers much of the need meanwhile |
+
+**For L3's walkthrough (no new decision, 2026-12-13):** until L9 the map has only source A's
+coastlines, lakes, borders and larger places (§2.5), enough to see where images were taken but
+not to place one on a street. L3's and L4's hand checks are made against that, not against the
+sketches' street-level background.
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also
@@ -308,6 +342,7 @@ before ADR 0032 H2, which waits for L7 and not for L8.
 ## 6. Not included
 
 - Place search and reverse geocoding (L-Q4).
+- Search by place radius (L-Q21): an item in `docs/tasks/backlog.md`.
 - Vector map tiles and a vector renderer.
 - Setting Location Shown in the Image from the map; the image direction (GPSImgDirection).
 - Track formats other than GPX (for example KML or NMEA logs).
