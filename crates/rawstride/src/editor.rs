@@ -31,7 +31,7 @@
 
 use rawstride_metadata::date::IptcDate;
 use rawstride_metadata::edit::{
-    Edit, apply_edits, locations_without_position, put_location_position,
+    Edit, PositionEdit, apply_edits, locations_without_position, put_location_position,
     same_locations_without_position,
 };
 use rawstride_metadata::properties::{self, Occurrence, ValueKind};
@@ -39,11 +39,18 @@ use rawstride_metadata::read::MetadataRead;
 use rawstride_metadata::reconcile::FileKind;
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::validate::{Warning, validate};
-use rawstride_metadata::value::{Conflict, ConflictRule, LangAlt, StructValue, Value};
+use rawstride_metadata::value::{
+    Conflict, ConflictRule, LangAlt, Position, PositionSource, StructValue, Value,
+};
 use rawstride_metadata::variables::{self, VariableError};
 use rawstride_metadata::vocabulary;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{MIN_EXIFTOOL_VERSION, Rating};
+
+use crate::position_text::{
+    AltitudeError, CoordinateError, altitude_text, coordinates_text, parse_altitude,
+    parse_coordinates,
+};
 
 use crate::editor_layout::{EditorItem, EditorLayout};
 use crate::filter::{LABEL_CHOICES, LabelChoice};
@@ -1206,6 +1213,137 @@ impl ListState {
     }
 }
 
+/// One line of the image's position in the metadata window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositionLine {
+    /// Latitude and longitude together.
+    Coordinates,
+    /// Altitude in metres.
+    Altitude,
+}
+
+impl PositionLine {
+    /// The two lines in window order.
+    pub const ALL: [Self; 2] = [Self::Coordinates, Self::Altitude];
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PositionLines {
+    coordinates: String,
+    altitude: String,
+}
+
+impl PositionLines {
+    fn text(&self, line: PositionLine) -> &str {
+        match line {
+            PositionLine::Coordinates => &self.coordinates,
+            PositionLine::Altitude => &self.altitude,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        PositionLine::ALL
+            .into_iter()
+            .all(|line| self.text(line).trim().is_empty())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CopiedPosition {
+    lines: PositionLines,
+    coordinates: Option<(String, String)>,
+    altitude: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PositionState {
+    original: Option<Position>,
+    start: PositionLines,
+    current: PositionLines,
+    pasted: Option<CopiedPosition>,
+}
+
+impl PositionState {
+    fn from_read(position: Option<&Position>) -> Self {
+        let start = position.map_or_else(PositionLines::default, |position| PositionLines {
+            coordinates: coordinates_text(&position.latitude, &position.longitude),
+            altitude: position
+                .altitude
+                .as_deref()
+                .map_or_else(String::new, altitude_text),
+        });
+        Self {
+            original: position.cloned(),
+            current: start.clone(),
+            start,
+            pasted: None,
+        }
+    }
+
+    fn changed(&self, line: PositionLine) -> bool {
+        self.current.text(line).trim() != self.start.text(line).trim()
+    }
+
+    fn exact_coordinates(&self) -> Option<(String, String)> {
+        if !self.changed(PositionLine::Coordinates) {
+            return self
+                .original
+                .as_ref()
+                .map(|position| (position.latitude.clone(), position.longitude.clone()));
+        }
+        self.pasted
+            .as_ref()
+            .filter(|copied| copied.lines.coordinates.trim() == self.current.coordinates.trim())
+            .and_then(|copied| copied.coordinates.clone())
+    }
+
+    fn exact_altitude(&self) -> Option<String> {
+        if !self.changed(PositionLine::Altitude) {
+            return self
+                .original
+                .as_ref()
+                .and_then(|position| position.altitude.clone());
+        }
+        self.pasted
+            .as_ref()
+            .filter(|copied| copied.lines.altitude.trim() == self.current.altitude.trim())
+            .and_then(|copied| copied.altitude.clone())
+    }
+
+    fn coordinates(&self) -> Result<Option<(String, String)>, CoordinateError> {
+        match self.exact_coordinates() {
+            Some(coordinates) => Ok(Some(coordinates)),
+            None => parse_coordinates(&self.current.coordinates),
+        }
+    }
+
+    fn altitude(&self) -> Result<Option<String>, AltitudeError> {
+        match self.exact_altitude() {
+            Some(altitude) => Ok(Some(altitude)),
+            None => parse_altitude(&self.current.altitude),
+        }
+    }
+
+    fn copied(&self) -> CopiedPosition {
+        CopiedPosition {
+            lines: self.current.clone(),
+            coordinates: self.exact_coordinates(),
+            altitude: self.exact_altitude(),
+        }
+    }
+}
+
+/// Leaves a position-only first entry out of the list shown in the form.
+fn omit_position_only_entry(list: &str, entries: &mut Vec<ListEntry>) {
+    if list == LOCATION_CREATED
+        && let Some(first) = entries.first()
+        && !first.base.fields.is_empty()
+        && locations_without_position(std::slice::from_ref(&first.base)).is_empty()
+    {
+        entries.remove(0);
+    }
+}
+
 /// The fields copied by "Copy All Fields" (ADR 0017 §2.3.1, U12b-Q1, T125): the source file's
 /// name and the shown text of every editable field (the check box's `True` or empty), and the
 /// entries of each structure list that is not read-only and has an entry (U11a-Q5, T136;
@@ -1219,6 +1357,7 @@ pub struct CopiedFields {
     /// copied without its position fields. Empty entries and lists are dropped (U12b-Q2).
     /// The name is T136's, from when the location lists were the only structure lists.
     locations: Vec<(&'static str, Vec<StructValue>)>,
+    position: Option<CopiedPosition>,
 }
 
 impl CopiedFields {
@@ -1247,6 +1386,7 @@ impl CopiedFields {
                 .iter()
                 .filter(|(_, entries)| !entries.is_empty())
                 .count()
+            + usize::from(self.position.is_some())
     }
 }
 
@@ -1332,6 +1472,13 @@ struct BatchLists {
 }
 
 impl BatchEdits {
+    fn position_change(&self) -> Option<&Option<PositionEdit>> {
+        self.this_image.iter().find_map(|edit| match edit {
+            Edit::Position { position, .. } => Some(position),
+            _ => None,
+        })
+    }
+
     /// How many fields were changed: given a value, emptied, or emptied on this image only; each
     /// changed structure list counts as one field (U11a-Q5, U11b-Q5), and so does each list
     /// field's `ListChange` (U12d, T180).
@@ -1344,6 +1491,7 @@ impl BatchEdits {
             + lists.changed.len()
             + lists.emptied.len()
             + lists.emptied_here_only.len()
+            + usize::from(self.position_change().is_some())
     }
 
     /// The structure lists of the batch (U11a-Q5, T136; U11b-Q5, T139): those given entries and
@@ -1365,8 +1513,7 @@ impl BatchEdits {
                 }
                 // `Entries` is never sent for a structure list (`ALL_LISTS`); the list fields are
                 // counted through `list_changes`.
-                Edit::Entries { .. } => false,
-                Edit::Position { .. } => false,
+                Edit::Entries { .. } | Edit::Position { .. } => false,
             })
         };
         for list in EditorForm::ALL_LISTS {
@@ -1394,19 +1541,23 @@ pub fn apply_confirmation(batch: &BatchEdits, images: usize, skipped: usize) -> 
         images,
     })];
     let lists = batch.lists();
-    if !batch.changed.is_empty() || !lists.changed.is_empty() {
+    let position_changed = matches!(batch.position_change(), Some(Some(_)));
+    let position_emptied = matches!(batch.position_change(), Some(None));
+    if !batch.changed.is_empty() || !lists.changed.is_empty() || position_changed {
         lines.push(editor_text(&EditorText::Changed {
             fields: batch.changed.clone(),
             lists: lists.changed,
+            position: position_changed,
         }));
     }
     for change in &batch.list_changes {
         lines.extend(list_change_lines(change));
     }
-    if !batch.emptied.is_empty() || !lists.emptied.is_empty() {
+    if !batch.emptied.is_empty() || !lists.emptied.is_empty() || position_emptied {
         lines.push(editor_text(&EditorText::Emptied {
             fields: batch.emptied.clone(),
             lists: lists.emptied,
+            position: position_emptied,
         }));
     }
     if !batch.emptied_here_only.is_empty() || !lists.emptied_here_only.is_empty() {
@@ -1432,6 +1583,9 @@ pub struct EditorForm {
     /// The structure lists (U11a, T136; U11b-Q1, T139; U11c-Q1, T143) in the order of
     /// [`EditorForm::ALL_LISTS`].
     lists: Vec<ListState>,
+    position: PositionState,
+    /// The read's first Location Created entry, even when it is position-only.
+    first_location_created: Option<StructValue>,
 }
 
 impl EditorForm {
@@ -1513,10 +1667,13 @@ impl EditorForm {
             .iter()
             .map(|spec| {
                 let value = metadata.get(spec.property).map(|stored| &stored.value);
-                let entries = match value {
+                let mut entries = match value {
                     Some(value) => list_entries_of(spec, value),
                     None => Some(Vec::new()),
                 };
+                if let Some(entries) = &mut entries {
+                    omit_position_only_entry(spec.property, entries);
+                }
                 ListState {
                     spec,
                     entries: entries.clone().unwrap_or_default(),
@@ -1531,6 +1688,13 @@ impl EditorForm {
             conflicts,
             chosen,
             lists,
+            position: PositionState::from_read(metadata.position()),
+            first_location_created: metadata
+                .get(LOCATION_CREATED)
+                .and_then(|stored| match &stored.value {
+                    Value::StructList(entries) => entries.first().cloned(),
+                    _ => None,
+                }),
         }
     }
 
@@ -1670,6 +1834,57 @@ impl EditorForm {
                     && state.entries.iter().any(ListEntry::has_error)
             })
             .map(ListState::property)
+            .collect()
+    }
+
+    /// The position line as shown, including text that has yet to be saved.
+    pub fn position_text(&self, line: PositionLine) -> &str {
+        self.position.current.text(line)
+    }
+
+    /// The editable text of a position line, when Location Created is editable.
+    pub fn position_text_mut(&mut self, line: PositionLine) -> Option<&mut String> {
+        self.list_read_only(LOCATION_CREATED)
+            .is_none()
+            .then_some(match line {
+                PositionLine::Coordinates => &mut self.position.current.coordinates,
+                PositionLine::Altitude => &mut self.position.current.altitude,
+            })
+    }
+
+    /// The error under a position line, while Location Created is editable.
+    pub fn position_error(&self, line: PositionLine) -> Option<String> {
+        if self.list_read_only(LOCATION_CREATED).is_some() || !self.position.changed(line) {
+            return None;
+        }
+        let error = match line {
+            PositionLine::Coordinates => {
+                self.position.coordinates().err().map(|error| match error {
+                    CoordinateError::DecimalComma => EditorText::PositionDecimalPoint,
+                    CoordinateError::NotTwo => EditorText::PositionNeedsTwoCoordinates,
+                    CoordinateError::NotReadable => EditorText::PositionUnreadable,
+                    CoordinateError::LatitudeRange => EditorText::LatitudeRange,
+                    CoordinateError::LongitudeRange => EditorText::LongitudeRange,
+                })
+            }
+            PositionLine::Altitude => match self.position.altitude() {
+                Err(AltitudeError::DecimalComma) => Some(EditorText::PositionDecimalPoint),
+                Err(AltitudeError::NotReadable) => Some(EditorText::AltitudeUnreadable),
+                Err(AltitudeError::Range) => Some(EditorText::AltitudeRange),
+                Ok(Some(_)) if self.position.current.coordinates.trim().is_empty() => {
+                    Some(EditorText::AltitudeNeedsPosition)
+                }
+                Ok(_) => None,
+            },
+        };
+        error.as_ref().map(editor_text)
+    }
+
+    /// The position lines named by the save and batch messages.
+    pub fn position_lines_with_errors(&self) -> Vec<PositionLine> {
+        PositionLine::ALL
+            .into_iter()
+            .filter(|&line| self.position_error(line).is_some())
             .collect()
     }
 
@@ -1938,8 +2153,43 @@ impl EditorForm {
             .chosen_value(state.property())
             .and_then(|value| list_entries_of(state.spec, value))
         {
-            Some(entries) => list_values(&entries),
+            Some(mut entries) => {
+                omit_position_only_entry(state.property(), &mut entries);
+                list_values(&entries)
+            }
             None => list_values(&state.original),
+        }
+    }
+
+    /// Puts the image's stored position back on the first new place or in its own entry.
+    fn keep_location_position(&self, entries: &mut Vec<StructValue>) {
+        let camera = self
+            .position
+            .original
+            .as_ref()
+            .is_some_and(|position| position.source == PositionSource::Camera);
+        let mut position = Vec::new();
+        if !camera && let Some(first) = &self.first_location_created {
+            put_location_position(&mut position, first);
+            if let Some(stored) = position.first_mut() {
+                stored.fields.dedup_by(|a, b| a.0 == b.0);
+            }
+        }
+        if let Some(first) = entries.first_mut() {
+            let mut existing = Vec::new();
+            put_location_position(&mut existing, first);
+            if existing == position {
+                return;
+            }
+            *first = locations_without_position(std::slice::from_ref(first))
+                .pop()
+                .unwrap_or_default();
+        }
+        if let Some(first) = position.first() {
+            put_location_position(entries, first);
+        }
+        if entries.first().is_some_and(|first| first.fields.is_empty()) {
+            entries.remove(0);
         }
     }
 
@@ -1960,8 +2210,16 @@ impl EditorForm {
         if values == self.list_start(state) {
             return None;
         }
+        let mut written: Vec<_> = state
+            .entries
+            .iter()
+            .filter_map(ListEntry::written)
+            .collect();
+        if state.property() == LOCATION_CREATED {
+            self.keep_location_position(&mut written);
+        }
         let property = state.property().to_string();
-        Some(if values.is_empty() {
+        Some(if written.is_empty() {
             Edit::Clear {
                 property,
                 field: None,
@@ -1970,13 +2228,7 @@ impl EditorForm {
             Edit::Set {
                 property,
                 field: None,
-                value: Value::StructList(
-                    state
-                        .entries
-                        .iter()
-                        .filter_map(ListEntry::written)
-                        .collect(),
-                ),
+                value: Value::StructList(written),
             }
         })
     }
@@ -2210,6 +2462,9 @@ impl EditorForm {
             file: file.to_string(),
             texts,
             locations,
+            position: (layout.is_shown(EditorItem::List(LOCATION_CREATED))
+                && !self.position.current.is_empty())
+            .then(|| self.position.copied()),
         }
     }
 
@@ -2230,6 +2485,14 @@ impl EditorForm {
     /// not copied, so it is not pasted. Location Created keeps its unsaved entries when the
     /// places match. Otherwise the pasted places get the target's starting first position.
     pub fn paste_shown(&mut self, copied: &CopiedFields, layout: &EditorLayout) {
+        if let Some(position) = &copied.position
+            && layout.is_shown(EditorItem::List(LOCATION_CREATED))
+            && self.list_read_only(LOCATION_CREATED).is_none()
+            && self.position.current.is_empty()
+        {
+            self.position.current.clone_from(&position.lines);
+            self.position.pasted = Some(position.clone());
+        }
         for (field, text) in &copied.texts {
             if text.is_empty() || !layout.is_shown(EditorItem::of_field(*field)) {
                 continue;
@@ -2261,14 +2524,9 @@ impl EditorForm {
                 if same_locations_without_position(values, &list_values(&state.entries)) {
                     continue;
                 }
-                let start = self.list_start(state);
-                if let Some(first) = start.first() {
-                    with_position = values.clone();
-                    put_location_position(&mut with_position, first);
-                    &with_position
-                } else {
-                    values
-                }
+                with_position = values.clone();
+                self.keep_location_position(&mut with_position);
+                &with_position
             } else {
                 values
             };
@@ -2327,8 +2585,9 @@ impl EditorForm {
         // A structure list gets the chosen value's entries (U11a, point 6 of T136).
         for state in &mut self.lists {
             if state.property() == conflict.property
-                && let Some(entries) = list_entries_of(state.spec, value)
+                && let Some(mut entries) = list_entries_of(state.spec, value)
             {
+                omit_position_only_entry(state.property(), &mut entries);
                 state.entries = entries;
             }
         }
@@ -2380,10 +2639,23 @@ impl EditorForm {
             });
             if !changed_after_choice {
                 // Not typed by the user: escaped, so the write gives it back exactly (T289).
+                let mut value = escaped_value(value);
+                if conflict.property == LOCATION_CREATED
+                    && let Value::StructList(entries) = &mut value
+                {
+                    self.keep_location_position(entries);
+                    if entries.is_empty() {
+                        edits.push(Edit::Clear {
+                            property: conflict.property.clone(),
+                            field: None,
+                        });
+                        continue;
+                    }
+                }
                 edits.push(Edit::Set {
                     property: conflict.property.clone(),
                     field: None,
-                    value: escaped_value(value),
+                    value,
                 });
             }
         }
@@ -2415,12 +2687,34 @@ impl EditorForm {
     /// value, a list field's entries of its start text, the unchanged parts of a structure list),
     /// those typed are kept with their variables, which T288 fills for each image.
     pub fn edits(&self) -> Result<Vec<Edit>, Vec<(EditorField, String)>> {
-        let (edits, errors) = self.collect();
-        if errors.is_empty() && !self.has_list_error() {
-            Ok(edits)
-        } else {
-            Err(errors)
+        let (mut edits, errors) = self.collect();
+        if !errors.is_empty()
+            || self.has_list_error()
+            || !self.position_lines_with_errors().is_empty()
+        {
+            return Err(errors);
         }
+        if self.list_read_only(LOCATION_CREATED).is_none()
+            && PositionLine::ALL
+                .into_iter()
+                .any(|line| self.position.changed(line))
+        {
+            let position =
+                self.position
+                    .coordinates()
+                    .ok()
+                    .flatten()
+                    .map(|(latitude, longitude)| PositionEdit {
+                        latitude,
+                        longitude,
+                        altitude: self.position.altitude().ok().flatten(),
+                    });
+            edits.push(Edit::Position {
+                position,
+                keep_other: false,
+            });
+        }
+        Ok(edits)
     }
 
     /// What "Apply to All Marked" writes (U12c-Q3, T126): for the window's image the edits of
@@ -2597,6 +2891,8 @@ impl EditorForm {
                     unsupported: false,
                 })
                 .collect(),
+            position: PositionState::default(),
+            first_location_created: None,
         }
     }
 
@@ -3312,6 +3608,7 @@ pub enum EditorText {
     NotSaved {
         fields: Vec<EditorField>,
         lists: Vec<&'static str>,
+        position: Vec<PositionLine>,
     },
     /// Asked when the window is to leave an image with unsaved edits: a move, Escape or the
     /// window's "Cancel" (ADR 0017 §2.3.1, U12-Q4, T112).
@@ -3367,6 +3664,7 @@ pub enum EditorText {
     ApplyToMarkedError {
         fields: Vec<EditorField>,
         lists: Vec<&'static str>,
+        position: Vec<PositionLine>,
     },
     /// The title of the confirmation of "Apply to All Marked" (U12c-Q4, T126).
     ApplyTitle,
@@ -3383,11 +3681,13 @@ pub enum EditorText {
     Changed {
         fields: Vec<EditorField>,
         lists: Vec<&'static str>,
+        position: bool,
     },
     /// The confirmation's line naming the fields and structure lists emptied on every image.
     Emptied {
         fields: Vec<EditorField>,
         lists: Vec<&'static str>,
+        position: bool,
     },
     /// The confirmation's line naming the copyright-management fields and lists emptied on the
     /// window's image only (U12c-Q4; Image Creator, Copyright Owner and Licensor, U11b-Q5, T139).
@@ -3395,6 +3695,26 @@ pub enum EditorText {
         fields: Vec<EditorField>,
         lists: Vec<&'static str>,
     },
+    /// The label of a position line.
+    PositionLabel(PositionLine),
+    /// The accepted input for a position line.
+    PositionTooltip(PositionLine),
+    /// Use a decimal point in either line.
+    PositionDecimalPoint,
+    /// The coordinates line needs both latitude and longitude.
+    PositionNeedsTwoCoordinates,
+    /// Invalid coordinate syntax.
+    PositionUnreadable,
+    /// Latitude is outside its accepted range.
+    LatitudeRange,
+    /// Longitude is outside its accepted range.
+    LongitudeRange,
+    /// Invalid altitude syntax.
+    AltitudeUnreadable,
+    /// Altitude is outside its accepted range.
+    AltitudeRange,
+    /// An altitude needs coordinates.
+    AltitudeNeedsPosition,
     /// The button under a location list that adds an empty entry (U11a-Q2, T136).
     AddLocation,
     /// The button of a location entry that removes it (U11a-Q2, T136).
@@ -3490,8 +3810,12 @@ fn field_names(fields: &[EditorField]) -> String {
 /// by commas: each list in its place among the fields (the locations after Country Code,
 /// U11a-Q2; Genre after Scene Code; the PLUS lists before the release fields, T139), each named by
 /// [`property_label`].
-fn item_names(fields: &[EditorField], lists: &[&'static str]) -> String {
-    if lists.is_empty() {
+fn item_names(
+    fields: &[EditorField],
+    lists: &[&'static str],
+    position_lines: &[PositionLine],
+) -> String {
+    if lists.is_empty() && position_lines.is_empty() {
         return field_names(fields);
     }
     let position = |field: &EditorField| {
@@ -3500,14 +3824,21 @@ fn item_names(fields: &[EditorField], lists: &[&'static str]) -> String {
             .position(|f| f == field)
             .unwrap_or(EditorField::ALL.len())
     };
-    // A field at index i sorts as 2i + 1, a list placed before field i as 2i: lists before
-    // their field, fields and lists each in the order given (a stable sort).
-    let mut items: Vec<(usize, String)> = fields
+    // At the same slot, draw Location Created, the position lines, Location Shown, then the field.
+    let position_slot = list_spec(LOCATION_CREATED).map_or(EditorField::ALL.len(), list_slot);
+    let mut items: Vec<_> = fields
         .iter()
-        .map(|field| (2 * position(field) + 1, field.label()))
+        .map(|field| ((position(field), 3), field.label()))
         .chain(lists.iter().map(|list| {
             let slot = list_spec(list).map_or(EditorField::ALL.len(), list_slot);
-            (2 * slot, property_label(list, Language::En))
+            let order = if *list == LOCATION_SHOWN { 2 } else { 0 };
+            ((slot, order), property_label(list, Language::En))
+        }))
+        .chain(position_lines.iter().map(|&line| {
+            (
+                (position_slot, 1),
+                editor_text(&EditorText::PositionLabel(line)),
+            )
         }))
         .collect();
     items.sort_by_key(|(key, _)| *key);
@@ -3549,15 +3880,19 @@ pub fn editor_text(text: &EditorText) -> String {
         EditorText::SaveFailed { file, reason } => {
             format!("Could not save metadata for {file}: {reason}")
         }
-        EditorText::NotSaved { fields, lists } => match fields.len() + lists.len() {
+        EditorText::NotSaved {
+            fields,
+            lists,
+            position,
+        } => match fields.len() + lists.len() + position.len() {
             0 => "Nothing was saved. Correct the errors in the form.".to_string(),
             1 => format!(
                 "Nothing was saved. Correct the error in {}.",
-                item_names(fields, lists)
+                item_names(fields, lists, position)
             ),
             _ => format!(
                 "Nothing was saved. Correct the errors in {}.",
-                item_names(fields, lists)
+                item_names(fields, lists, position)
             ),
         },
         EditorText::SaveQuestion => "Save changes?".to_string(),
@@ -3595,11 +3930,21 @@ pub fn editor_text(text: &EditorText) -> String {
         }
         EditorText::ThisImageOnly => "OK and Save write this image only.".to_string(),
         EditorText::ApplyToMarked { images } => format!("Apply to {images} Marked"),
-        EditorText::ApplyToMarkedError { fields, lists } => {
-            if fields.len() + lists.len() == 1 {
-                format!("Correct the error in {} first.", item_names(fields, lists))
+        EditorText::ApplyToMarkedError {
+            fields,
+            lists,
+            position,
+        } => {
+            if fields.len() + lists.len() + position.len() == 1 {
+                format!(
+                    "Correct the error in {} first.",
+                    item_names(fields, lists, position)
+                )
             } else {
-                format!("Correct the errors in {} first.", item_names(fields, lists))
+                format!(
+                    "Correct the errors in {} first.",
+                    item_names(fields, lists, position)
+                )
             }
         }
         EditorText::ApplyTitle => "Apply to All Marked".to_string(),
@@ -3614,11 +3959,33 @@ pub fn editor_text(text: &EditorText) -> String {
         EditorText::EmptiedHereOnly(fields) => {
             format!("Emptied only on this image: {}", field_names(fields))
         }
-        EditorText::Changed { fields, lists } => {
-            format!("Changed: {}", item_names(fields, lists))
+        EditorText::Changed {
+            fields,
+            lists,
+            position,
+        } => {
+            format!(
+                "Changed: {}",
+                item_names(
+                    fields,
+                    lists,
+                    position.then_some(PositionLine::Coordinates).as_slice()
+                )
+            )
         }
-        EditorText::Emptied { fields, lists } => {
-            format!("Emptied: {}", item_names(fields, lists))
+        EditorText::Emptied {
+            fields,
+            lists,
+            position,
+        } => {
+            format!(
+                "Emptied: {}",
+                item_names(
+                    fields,
+                    lists,
+                    position.then_some(PositionLine::Coordinates).as_slice()
+                )
+            )
         }
         EditorText::AddLocation => "Add Location".to_string(),
         EditorText::RemoveLocation => "Remove".to_string(),
@@ -3627,7 +3994,35 @@ pub fn editor_text(text: &EditorText) -> String {
             list = property_label(LOCATION_CREATED, Language::En)
         ),
         EditorText::EmptiedHere { fields, lists } => {
-            format!("Emptied only on this image: {}", item_names(fields, lists))
+            format!(
+                "Emptied only on this image: {}",
+                item_names(fields, lists, &[])
+            )
+        }
+        EditorText::PositionLabel(PositionLine::Coordinates) => "Position".to_string(),
+        EditorText::PositionLabel(PositionLine::Altitude) => "Altitude".to_string(),
+        EditorText::PositionTooltip(PositionLine::Coordinates) => {
+            "Enter latitude and longitude in decimal degrees or degrees, minutes and seconds."
+                .to_string()
+        }
+        EditorText::PositionTooltip(PositionLine::Altitude) => {
+            "Enter altitude in metres. Use a negative value below sea level.".to_string()
+        }
+        EditorText::PositionDecimalPoint => {
+            "Use a decimal point instead of a comma in numbers.".to_string()
+        }
+        EditorText::PositionNeedsTwoCoordinates => "Enter both latitude and longitude.".to_string(),
+        EditorText::PositionUnreadable => {
+            "Enter coordinates in decimal degrees or degrees, minutes and seconds.".to_string()
+        }
+        EditorText::LatitudeRange => "Latitude must be between −90° and 90°.".to_string(),
+        EditorText::LongitudeRange => "Longitude must be between −180° and 180°.".to_string(),
+        EditorText::AltitudeUnreadable => "Enter altitude as a number in metres.".to_string(),
+        EditorText::AltitudeRange => {
+            "Altitude must be between −100,000 and 100,000 metres.".to_string()
+        }
+        EditorText::AltitudeNeedsPosition => {
+            "Enter a position before entering an altitude.".to_string()
         }
         EditorText::AddEntry { list } => {
             format!("Add {list}", list = property_label(list, Language::En))
@@ -5391,6 +5786,7 @@ mod tests {
                 EditorText::NotSaved {
                     fields: vec![EditorField::Keywords],
                     lists: Vec::new(),
+                    position: Vec::new(),
                 },
                 "Nothing was saved. Correct the error in Keywords.",
             ),
@@ -7460,27 +7856,330 @@ mod tests {
     #[test]
     fn apply_to_all_marked_counts_location_created_without_places_as_emptied() {
         let original = with_latitude(place(&[(CITY, "Lund")]), "55.60");
-        let mut form = form_with(located(vec![original.clone()], vec![]));
-        form.remove_location(CREATED, 0);
-        let batch = batch_of(&form);
-        assert_eq!(batch.this_image, [clear(CREATED)]);
-        assert_eq!(batch.others, [Edit::Locations { entries: vec![] }]);
+        let entries = vec![with_latitude(StructValue::default(), "55.60")];
         let confirmation = [
             "Write 1 changed field to 3 images?",
             "Emptied: Location Created",
         ];
-        assert_eq!(apply_confirmation(&batch, 3, 0), confirmation);
+        for remove in [true, false] {
+            let mut form = form_with(located(vec![original.clone()], vec![]));
+            if remove {
+                form.remove_location(CREATED, 0);
+            } else {
+                type_location(&mut form, CREATED, 0, CITY, "");
+            }
+            let batch = batch_of(&form);
+            assert_eq!(batch.this_image, [set(CREATED, places(entries.clone()))]);
+            assert_eq!(
+                batch.others,
+                [Edit::Locations {
+                    entries: entries.clone()
+                }]
+            );
+            assert_eq!(apply_confirmation(&batch, 3, 0), confirmation);
+        }
+    }
 
-        let mut form = form_with(located(vec![original], vec![]));
-        type_location(&mut form, CREATED, 0, CITY, "");
+    fn precise_position(source: PositionSource) -> Position {
+        Position {
+            latitude: "59.3293234".into(),
+            longitude: "18.0685815".into(),
+            altitude: Some("-12.45".into()),
+            source,
+        }
+    }
+
+    fn position_fields() -> StructValue {
+        entry(vec![
+            (ALTITUDE, Value::Number("12.45".into())),
+            (ALTITUDE_REF, Value::Number("1".into())),
+            (LONGITUDE, Value::Number("18.0685815".into())),
+            (LATITUDE, Value::Number("59.3293234".into())),
+        ])
+    }
+
+    fn with_position(mut metadata: Metadata, source: PositionSource) -> Metadata {
+        let xmp = source == PositionSource::Xmp;
+        metadata.insert_position(precise_position(source), xmp);
+        metadata
+    }
+
+    fn type_position(form: &mut EditorForm, line: PositionLine, text: &str) {
+        *form.position_text_mut(line).unwrap() = text.into();
+    }
+
+    fn position_edit(altitude: Option<&str>) -> Edit {
+        let position = precise_position(PositionSource::Xmp);
+        Edit::Position {
+            position: Some(PositionEdit {
+                latitude: position.latitude,
+                longitude: position.longitude,
+                altitude: altitude.map(str::to_owned),
+            }),
+            keep_other: false,
+        }
+    }
+
+    #[test]
+    fn position_start_texts_for_each_source_and_when_absent() {
+        for source in [
+            PositionSource::Xmp,
+            PositionSource::LocationCreated,
+            PositionSource::Camera,
+        ] {
+            let form = form_with(with_position(
+                located(vec![position_fields()], vec![]),
+                source,
+            ));
+            assert_eq!(
+                form.position_text(PositionLine::Coordinates),
+                "59.329323, 18.068582"
+            );
+            assert_eq!(form.position_text(PositionLine::Altitude), "-12.5");
+            assert_eq!(form.edits(), Ok(vec![]));
+        }
+        for form in [form_with(Metadata::new()), EditorForm::empty()] {
+            for line in PositionLine::ALL {
+                assert_eq!(form.position_text(line), "");
+            }
+            assert_eq!(form.edits(), Ok(vec![]));
+        }
+    }
+
+    #[test]
+    fn position_only_entry_is_omitted_but_its_position_follows_an_added_place() {
+        let mut form = form_with(with_position(
+            located(vec![position_fields()], vec![]),
+            PositionSource::LocationCreated,
+        ));
+        assert_eq!(form.list_count(CREATED), 0);
+        assert_eq!(form.edits(), Ok(vec![]));
+        form.add_location(CREATED);
+        type_location(&mut form, CREATED, 0, CITY, "Lund");
+        let mut expected = vec![place(&[(CITY, "Lund")])];
+        put_location_position(&mut expected, &position_fields());
+        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(expected))]));
+    }
+
+    #[test]
+    fn position_line_errors_refuse_save_and_batch_and_are_named() {
+        use PositionLine::{Altitude, Coordinates};
+        for (line, input, error) in [
+            (Coordinates, "59,18", EditorText::PositionDecimalPoint),
+            (Coordinates, "59", EditorText::PositionNeedsTwoCoordinates),
+            (Coordinates, "north east", EditorText::PositionUnreadable),
+            (Coordinates, "91, 18", EditorText::LatitudeRange),
+            (Coordinates, "59, 181", EditorText::LongitudeRange),
+            (Altitude, "12,5", EditorText::PositionDecimalPoint),
+            (Altitude, "high", EditorText::AltitudeUnreadable),
+            (Altitude, "100001", EditorText::AltitudeRange),
+            (Altitude, "12 m", EditorText::AltitudeNeedsPosition),
+        ] {
+            let mut form = form_with(Metadata::new());
+            type_position(&mut form, line, input);
+            assert_eq!(
+                form.position_error(line),
+                Some(editor_text(&error)),
+                "{input}"
+            );
+            assert_eq!(form.position_lines_with_errors(), [line], "{input}");
+            assert_eq!(form.edits(), Err(vec![]), "{input}");
+            assert_eq!(form.batch_edits(), Err(vec![]), "{input}");
+        }
+        let position = vec![Coordinates, Altitude];
+        assert_eq!(
+            editor_text(&EditorText::NotSaved {
+                fields: vec![],
+                lists: vec![],
+                position: position.clone(),
+            }),
+            "Nothing was saved. Correct the errors in Position, Altitude."
+        );
+        assert_eq!(
+            editor_text(&EditorText::ApplyToMarkedError {
+                fields: vec![],
+                lists: vec![],
+                position,
+            }),
+            "Correct the errors in Position, Altitude first."
+        );
+    }
+
+    #[test]
+    fn position_edits_preserve_exact_unchanged_lines_and_allow_reverting_or_clearing() {
+        use PositionLine::{Altitude, Coordinates};
+        let mut form = form_with(with_position(
+            located(vec![position_fields()], vec![]),
+            PositionSource::Xmp,
+        ));
+        type_position(&mut form, Coordinates, " 59.329323, 18.068582 ");
+        assert_eq!(form.edits(), Ok(vec![]));
+
+        type_position(&mut form, Altitude, " −20 m ");
+        assert_eq!(form.edits(), Ok(vec![position_edit(Some("-20"))]));
+        type_position(&mut form, Altitude, "-12.5");
+        assert_eq!(form.edits(), Ok(vec![]));
+
+        type_position(&mut form, Coordinates, "60, 19");
+        assert_eq!(
+            form.edits(),
+            Ok(vec![Edit::Position {
+                position: Some(PositionEdit {
+                    latitude: "60".into(),
+                    longitude: "19".into(),
+                    altitude: Some("-12.45".into()),
+                }),
+                keep_other: false,
+            }])
+        );
+        type_position(&mut form, Coordinates, " ");
+        assert_eq!(
+            form.edits(),
+            Ok(vec![Edit::Position {
+                position: None,
+                keep_other: false
+            }])
+        );
+    }
+
+    #[test]
+    fn removing_the_first_place_preserves_stored_position_without_duplicate_fields() {
+        let mut first = place(&[(CITY, "Lund")]);
+        first.fields.extend(position_fields().fields);
+        first
+            .fields
+            .push((LATITUDE.into(), Value::Number("60".into())));
+        let second = with_latitude(oslo(), "57");
+        let mut expected = vec![oslo()];
+        put_location_position(&mut expected, &position_fields());
+        for source in [PositionSource::Xmp, PositionSource::LocationCreated] {
+            let mut form = form_with(with_position(
+                located(vec![first.clone(), second.clone()], vec![]),
+                source,
+            ));
+            form.remove_location(CREATED, 0);
+            assert_eq!(
+                form.edits(),
+                Ok(vec![set(CREATED, places(expected.clone()))])
+            );
+        }
+    }
+
+    #[test]
+    fn a_place_edit_drops_the_camera_position_from_location_created() {
+        let mut first = place(&[(CITY, "Lund")]);
+        first.fields.extend(position_fields().fields);
+        let mut form = form_with(with_position(
+            located(vec![first], vec![]),
+            PositionSource::Camera,
+        ));
+        type_location(&mut form, CREATED, 0, CITY, "Malmö");
+        assert_eq!(
+            form.edits(),
+            Ok(vec![set(CREATED, places(vec![place(&[(CITY, "Malmö")])]))])
+        );
+        form.remove_location(CREATED, 0);
+        assert_eq!(form.edits(), Ok(vec![clear(CREATED)]));
+    }
+
+    #[test]
+    fn position_lines_are_read_only_with_an_undecided_location_created_conflict() {
+        let mut form = form_with(with_position(created_conflict(), PositionSource::Xmp));
+        for line in PositionLine::ALL {
+            assert!(!form.position_text(line).is_empty());
+            assert!(form.position_text_mut(line).is_none());
+            assert_eq!(form.position_error(line), None);
+        }
+        assert!(form.choose(0, 0));
+        for line in PositionLine::ALL {
+            assert!(form.position_text_mut(line).is_some());
+        }
+    }
+
+    #[test]
+    fn copying_position_counts_once_and_pastes_exact_values_only_into_empty_lines() {
+        use PositionLine::{Altitude, Coordinates};
+        let source = form_with(with_position(
+            located(vec![position_fields()], vec![]),
+            PositionSource::Xmp,
+        ));
+        let copied = source.copy("a.jpg");
+        assert_eq!(copied.count(), 1);
+        assert!(copied.locations.is_empty());
+
+        let mut target = form_with(Metadata::new());
+        target.paste(&copied);
+        for line in PositionLine::ALL {
+            assert_eq!(target.position_text(line), source.position_text(line));
+        }
+        assert_eq!(target.edits(), Ok(vec![position_edit(Some("-12.45"))]));
+        type_position(&mut target, Coordinates, "60, 19");
+        type_position(&mut target, Altitude, "");
+        target.paste(&copied);
+        assert_eq!(target.position_text(Coordinates), "60, 19");
+        assert_eq!(target.position_text(Altitude), "");
+
+        let mut target = form_with(Metadata::new());
+        type_position(&mut target, Altitude, "20");
+        target.paste(&copied);
+        assert_eq!(target.position_text(Coordinates), "");
+        assert_eq!(target.position_text(Altitude), "20");
+
+        let mut layout = EditorLayout::default();
+        layout.set_item_shown(EditorItem::List(CREATED), false);
+        assert_eq!(source.copy_shown("a.jpg", &layout).count(), 0);
+        let mut target = form_with(Metadata::new());
+        target.paste_shown(&copied, &layout);
+        assert_eq!(target.edits(), Ok(vec![]));
+    }
+
+    #[test]
+    fn pasting_places_into_a_position_only_target_keeps_its_position() {
+        let source = form_with(located(vec![oslo()], vec![]));
+        let mut target = form_with(with_position(
+            located(vec![position_fields()], vec![]),
+            PositionSource::LocationCreated,
+        ));
+        target.paste(&source.copy("a.jpg"));
+        let mut expected = vec![oslo()];
+        put_location_position(&mut expected, &position_fields());
+        assert_eq!(target.edits(), Ok(vec![set(CREATED, places(expected))]));
+    }
+
+    #[test]
+    fn batch_names_position_once_and_only_edits_it_on_the_window_image() {
+        let mut form = form_with(with_position(
+            located(vec![position_fields(), oslo()], vec![]),
+            PositionSource::Xmp,
+        ));
+        type_position(&mut form, PositionLine::Altitude, "25");
+        assert!(batch_of(&form).others.is_empty());
+        type_location(&mut form, CREATED, 0, CITY, "Bergen");
+        let batch = batch_of(&form);
+        assert_eq!(batch.this_image.last(), Some(&position_edit(Some("25"))));
+        assert!(
+            matches!(batch.this_image.first(), Some(Edit::Set { property, .. }) if property == CREATED)
+        );
+        assert!(matches!(batch.others.as_slice(), [Edit::Locations { .. }]));
+        assert_eq!(batch.field_count(), 2);
+        assert_eq!(
+            apply_confirmation(&batch, 2, 0),
+            [
+                "Write 2 changed fields to 2 images?",
+                "Changed: Location Created, Position",
+            ]
+        );
+        type_position(&mut form, PositionLine::Altitude, "-12.5");
+        type_position(&mut form, PositionLine::Coordinates, "");
         let batch = batch_of(&form);
         assert_eq!(
-            batch.others,
-            [Edit::Locations {
-                entries: vec![with_latitude(StructValue::default(), "55.60")]
-            }]
+            apply_confirmation(&batch, 2, 0),
+            [
+                "Write 2 changed fields to 2 images?",
+                "Changed: Location Created",
+                "Emptied: Position",
+            ]
         );
-        assert_eq!(apply_confirmation(&batch, 3, 0), confirmation);
     }
 
     #[test]
@@ -7562,6 +8261,7 @@ mod tests {
                 EditorText::Changed {
                     fields: vec![EditorField::Title, EditorField::Instructions],
                     lists: vec![CREATED, SHOWN],
+                    position: false,
                 },
                 "Changed: Title, Location Created, Location Shown in the Image, Instructions",
             ),
@@ -7569,6 +8269,7 @@ mod tests {
                 EditorText::Changed {
                     fields: vec![EditorField::Headline],
                     lists: Vec::new(),
+                    position: false,
                 },
                 "Changed: Headline",
             ),
@@ -7576,6 +8277,7 @@ mod tests {
                 EditorText::Emptied {
                     fields: Vec::new(),
                     lists: vec![SHOWN],
+                    position: false,
                 },
                 "Emptied: Location Shown in the Image",
             ),
@@ -7583,6 +8285,7 @@ mod tests {
                 EditorText::Emptied {
                     fields: vec![EditorField::City, EditorField::Country],
                     lists: Vec::new(),
+                    position: false,
                 },
                 "Emptied: City, Country",
             ),
@@ -8297,6 +9000,7 @@ mod tests {
                     EditorField::ModelReleaseStatus
                 ],
                 lists: vec![CREATED, GENRE_LIST, CREATOR_LIST, SUPPLIER_LIST],
+                position: false,
             }),
             format!(
                 "Changed: Title, Location Created, Instructions, Genre, Image Creator, Image \
@@ -9033,6 +9737,7 @@ mod tests {
         let one_field = EditorText::NotSaved {
             fields: vec![EditorField::DateCreated],
             lists: Vec::new(),
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&one_field),
@@ -9044,6 +9749,7 @@ mod tests {
         let one_list = EditorText::NotSaved {
             fields: Vec::new(),
             lists: vec![ARTWORK_LIST],
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&one_list),
@@ -9053,6 +9759,7 @@ mod tests {
         let both = EditorText::NotSaved {
             fields: vec![EditorField::DateCreated],
             lists: vec![ARTWORK_LIST],
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&both),
@@ -9064,6 +9771,7 @@ mod tests {
         let neither = EditorText::NotSaved {
             fields: Vec::new(),
             lists: Vec::new(),
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&neither),
@@ -9076,6 +9784,7 @@ mod tests {
         let one_field = EditorText::ApplyToMarkedError {
             fields: vec![EditorField::DateCreated],
             lists: Vec::new(),
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&one_field),
@@ -9092,6 +9801,7 @@ mod tests {
         let one_list = EditorText::ApplyToMarkedError {
             fields: Vec::new(),
             lists: vec![ARTWORK_LIST],
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&one_list),
@@ -9101,6 +9811,7 @@ mod tests {
         let both = EditorText::ApplyToMarkedError {
             fields: vec![EditorField::DateCreated],
             lists: vec![ARTWORK_LIST],
+            position: Vec::new(),
         };
         assert_eq!(
             editor_text(&both),
@@ -10137,6 +10848,23 @@ mod tests {
         assert_eq!(
             template_field(&template, CREATED),
             Some(places(vec![place(&[(CITY, "Lund")])]))
+        );
+    }
+
+    #[test]
+    fn window_template_uses_the_first_place_and_ignores_position_and_its_errors() {
+        let mut first_place = oslo();
+        first_place.fields.extend(position_fields().fields);
+        let mut form = form_with(with_position(
+            located(vec![position_fields(), first_place, umea()], vec![]),
+            PositionSource::Xmp,
+        ));
+        type_position(&mut form, PositionLine::Altitude, "wrong");
+        assert!(form.edits().is_err());
+        let template = window_template(&form, &EditorLayout::default()).unwrap();
+        assert_eq!(
+            template_field(&template, CREATED),
+            Some(places(vec![oslo()]))
         );
     }
 

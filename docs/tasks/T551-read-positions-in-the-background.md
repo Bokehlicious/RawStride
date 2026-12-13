@@ -1,4 +1,4 @@
-# T551. Reading many images' positions in the background — Blocked: waits for T550
+# T551. Reading many images' positions in the background — Open
 
 - **Why:** ADR 0028 L1-Q5: before Apply to All Marked writes a position, its confirmation says how
   many of the other images already have another position. Those positions are not in memory:
@@ -64,3 +64,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (waits for T550) |
 | 2026-12-13 | Blocked | Cold read: no request has a cancel or progress today, so both are designed here (an `Arc<AtomicBool>` in the request, one event per chunk and a finishing event); `read_metadata_many` read in chunks of 50; `test_support.rs` added (its fake read only fails today); the trait is `MetadataSubmit` with `FakeSubmit`, not `MetadataClient`; a long read holding back writes accepted |
+| 2026-12-13 | Open | T550 is done; the cold read and the chain review (T546's log) are done |

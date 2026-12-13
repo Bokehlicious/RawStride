@@ -54,19 +54,19 @@ use rawstride::{
     DialogRequest, EditorField, EditorForm, EditorItem, EditorKeyAction, EditorLayout,
     EditorSection, EditorText, Field, Filter, ImportDialog, ImportDialogState, ImportEvent,
     ImportForm, ImportWorker, LABEL_CHOICES, LabelFilter, Language, LoupeMove, MAX_THUMBNAIL_SIZE,
-    MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options, PanelText, READING_RATINGS_TEXT,
-    RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS, Settings, StarFilter, SubmitError,
-    Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode, WINDOW_TITLE, apply_confirmation,
-    carried_map, clamp_thumbnail_size, color_image, columns, dialog_key_action, done_lines,
-    editor_key_action, editor_rating_key, editor_text, ejecting_progress_text, export_shown_text,
-    files_gone, indicator_text, info_panel, label_choice_text, label_filter_text, label_name,
-    list_folder, load_monitor_profile, load_settings_and_library, marked_text, metadata_neighbour,
-    metadata_steps, more_lines, no_export_text, no_match_text, notice_text, other_values,
-    panel_text, parse_args, position_text, preview_line, preview_summary,
-    primary_monitor_profile_path, progress_text, property_label, request_cell,
-    save_settings_with_library, settings_path, star_condition_text, star_filter_text, star_glyphs,
-    status_line, status_text, step_allowed, step_thumbnail_size, take_wheel_steps, visible_range,
-    wheel_factor, window_title,
+    MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options, PanelText, PositionLine,
+    READING_RATINGS_TEXT, RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS, Settings,
+    StarFilter, SubmitError, Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode,
+    WINDOW_TITLE, apply_confirmation, carried_map, clamp_thumbnail_size, color_image, columns,
+    dialog_key_action, done_lines, editor_key_action, editor_rating_key, editor_text,
+    ejecting_progress_text, export_shown_text, files_gone, indicator_text, info_panel,
+    label_choice_text, label_filter_text, label_name, list_folder, load_monitor_profile,
+    load_settings_and_library, marked_text, metadata_neighbour, metadata_steps, more_lines,
+    no_export_text, no_match_text, notice_text, other_values, panel_text, parse_args,
+    position_text, preview_line, preview_summary, primary_monitor_profile_path, progress_text,
+    property_label, request_cell, save_settings_with_library, settings_path, star_condition_text,
+    star_filter_text, star_glyphs, status_line, status_text, step_allowed, step_thumbnail_size,
+    take_wheel_steps, visible_range, wheel_factor, window_title,
 };
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
@@ -908,11 +908,18 @@ enum EditorStatus {
 }
 
 /// The status when OK, Save and Next, Save or "Apply to {n} Marked" wrote nothing because of
-/// field errors (U11c-Q9, T181): the fields of `errors` in their order and the structure lists
-/// `lists` that have an error.
-fn not_saved_status(errors: &[(EditorField, String)], lists: Vec<&'static str>) -> EditorStatus {
+/// field errors (U11c-Q9, T181): names the fields, structure lists and position lines in error.
+fn not_saved_status(
+    errors: &[(EditorField, String)],
+    lists: Vec<&'static str>,
+    position: Vec<PositionLine>,
+) -> EditorStatus {
     let fields = errors.iter().map(|(field, _)| *field).collect();
-    EditorStatus::Failed(editor_text(&EditorText::NotSaved { fields, lists }))
+    EditorStatus::Failed(editor_text(&EditorText::NotSaved {
+        fields,
+        lists,
+        position,
+    }))
 }
 
 /// The read the form was filled from and the form.
@@ -1178,7 +1185,7 @@ impl MetadataWindow {
         match refused {
             TemplateRefused::FieldErrors(errors) => {
                 let (fields, lists) = refused_field_errors(errors);
-                self.status = not_saved_status(&fields, lists);
+                self.status = not_saved_status(&fields, lists, Vec::new());
                 self.errors = fields;
             }
             TemplateRefused::Empty => {
@@ -9277,11 +9284,12 @@ impl Loupe {
         window: &mut MetadataWindow,
         then: WindowLeave,
     ) -> Option<WindowLeave> {
-        let (edits, written, lists_with_errors) = match &window.body {
+        let (edits, written, lists_with_errors, position_lines_with_errors) = match &window.body {
             WindowBody::Form(state) => (
                 state.form.edits(),
                 state.form.written_values(),
                 state.form.lists_with_errors(),
+                state.form.position_lines_with_errors(),
             ),
             WindowBody::Loading | WindowBody::ReadError(_) => return Some(then),
         };
@@ -9290,7 +9298,8 @@ impl Loupe {
             // Field errors: nothing is written, the errors are shown under their fields and the
             // status line names them (U11c-Q9, T181).
             Err(errors) => {
-                window.status = not_saved_status(&errors, lists_with_errors);
+                window.status =
+                    not_saved_status(&errors, lists_with_errors, position_lines_with_errors);
                 window.errors = errors;
                 WriteOutcome::FieldErrors
             }
@@ -9435,6 +9444,7 @@ impl Loupe {
                         Some(editor_text(&EditorText::ApplyToMarkedError {
                             fields,
                             lists,
+                            position: state.form.position_lines_with_errors(),
                         }))
                     }
                     Ok(_) => None,
@@ -9877,7 +9887,11 @@ impl Loupe {
                         window.apply_question = Some(plan);
                     }
                     Err(errors) => {
-                        window.status = not_saved_status(&errors, state.form.lists_with_errors());
+                        window.status = not_saved_status(
+                            &errors,
+                            state.form.lists_with_errors(),
+                            state.form.position_lines_with_errors(),
+                        );
                         window.errors = errors;
                     }
                 }
@@ -17778,6 +17792,28 @@ fn values_button(ui: &mut egui::Ui) -> egui::Response {
 fn draw_structure_list(ui: &mut egui::Ui, form: &mut EditorForm, list: &'static str) {
     ui.label(egui::RichText::new(property_label(list, Language::En)).strong());
     draw_structure_list_body(ui, form, list, &[]);
+    if list == EditorForm::LOCATION_CREATED {
+        for line in PositionLine::ALL {
+            draw_position_line(ui, form, line);
+        }
+    }
+}
+
+fn draw_position_line(ui: &mut egui::Ui, form: &mut EditorForm, line: PositionLine) {
+    let label = editor_text(&EditorText::PositionLabel(line));
+    ui.label(egui::RichText::new(label).strong())
+        .on_hover_text(editor_text(&EditorText::PositionTooltip(line)));
+    if let Some(text) = form.position_text_mut(line) {
+        with_field_border(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+        });
+    } else {
+        ui.add(egui::Label::new(form.position_text(line)).wrap());
+    }
+    if let Some(error) = form.position_error(line) {
+        ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
+    }
+    ui.add_space(PANEL_ROW_SPACING);
 }
 
 /// A sub-field's error kept from a refused save of the template window (T293): the entry's
@@ -25789,6 +25825,100 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| result = Some(measure(ui)))
             .drop_without_applying_deltas();
         result.expect("the frame was drawn")
+    }
+
+    fn drawn_location_labels(metadata_window: bool) -> Vec<(String, f32)> {
+        let mut form = EditorForm::from_read(&read_with(Vec::new()));
+        form.add_location(EditorForm::LOCATION_CREATED);
+        measured(|ui| {
+            if metadata_window {
+                super::draw_structure_list(ui, &mut form, EditorForm::LOCATION_CREATED);
+            } else {
+                super::draw_structure_list_body(ui, &mut form, EditorForm::LOCATION_CREATED, &[]);
+            }
+            ui.ctx().graphics(|graphics| {
+                graphics
+                    .get(ui.layer_id())
+                    .unwrap()
+                    .all_entries()
+                    .filter_map(|shape| {
+                        if let egui::Shape::Text(text) = &shape.shape {
+                            Some((text.galley.text().to_owned(), text.pos.y))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    #[test]
+    fn position_lines_follow_the_location_created_button_row() {
+        let labels = drawn_location_labels(true);
+        let y = |label| labels.iter().find(|(text, _)| text == label).unwrap().1;
+        assert!(y("Remove") < y("Add Location"));
+        assert!(y("Add Location") < y("Position"));
+        assert!(y("Position") < y("Altitude"));
+    }
+
+    #[test]
+    fn the_template_location_created_body_has_no_position_lines() {
+        let labels = drawn_location_labels(false);
+        assert!(labels.iter().any(|(label, _)| label == "Add Location"));
+        assert!(
+            labels
+                .iter()
+                .all(|(label, _)| !matches!(label.as_str(), "Position" | "Altitude"))
+        );
+    }
+
+    #[test]
+    fn a_position_edit_prompts_on_leaving_but_does_not_enable_apply_by_itself() {
+        use super::{MetadataWindow, PositionLine, WindowBody};
+        use rawstride_metadata::value::{Position, PositionSource};
+
+        let path = PathBuf::from("a.jpg");
+        let mut window =
+            MetadataWindow::new(path.clone(), vec![path.clone(), PathBuf::from("b.jpg")]);
+        let mut read = read_with(vec![]);
+        read.reconciled.metadata.insert_position(
+            Position {
+                latitude: "59".into(),
+                longitude: "18".into(),
+                altitude: None,
+                source: PositionSource::Xmp,
+            },
+            true,
+        );
+        window.fill(read);
+        assert!(!window.has_unsaved_edits());
+        let WindowBody::Form(state) = &mut window.body else {
+            panic!("expected metadata form")
+        };
+        *state
+            .form
+            .position_text_mut(PositionLine::Altitude)
+            .unwrap() = "20".into();
+        assert!(!apply_allowed(&state.form, &path, &window.marked));
+        assert_eq!(
+            leave_decision(window.has_unsaved_edits(), SaveAnswer::Save, None),
+            LeaveDecision::Write
+        );
+        let WindowBody::Form(state) = &mut window.body else {
+            panic!("expected metadata form")
+        };
+        state.form.add_location(EditorForm::LOCATION_CREATED);
+        *state
+            .form
+            .list_text_mut(EditorForm::LOCATION_CREATED, 0, "Iptc4xmpExt:City")
+            .unwrap() = "Lund".into();
+        assert!(apply_allowed(&state.form, &path, &window.marked));
+        *state
+            .form
+            .position_text_mut(PositionLine::Altitude)
+            .unwrap() = "high".into();
+        assert!(!apply_allowed(&state.form, &path, &window.marked));
     }
 
     #[test]

@@ -9,6 +9,14 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Added
+
+- The metadata window shows and edits the image's position under Location Created: a Position
+  line with latitude and longitude (decimal degrees or degrees, minutes and seconds) and an
+  Altitude line in metres. Removing or changing the places keeps the position, Paste All Fields
+  gives the position only to an image without one, and Apply to All Marked changes it on the
+  window's image only for now.
+
 ### Changed
 
 - A position that another program has saved in an image's XMP GPS fields (`exif:GPS*`, in the
