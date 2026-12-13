@@ -478,8 +478,8 @@ Urgency (2:10), Category (2:15) and Supplemental Categories (2:20):
     the rules above hold unchanged.
   - **Writing:** when the user changes the position, the coordinates and the altitude are written
     both in the first entry of Location Created and in `exif:GPS*`, so the two are equal. An edit
-    of another sub-field does not write `exif:GPS*`, nor the camera's position into Location
-    Created (owner, 2026-12-13, ADR 0028 L1-Q13).
+    of another sub-field, in the window or by a metadata template, does not write `exif:GPS*`, nor
+    the camera's position into Location Created (owner, 2026-12-13, ADR 0028 L1-Q13).
   - **Emptying the position** removes it from both places. The camera's Exif GPS, if any, fills it
     again at the next read (§6.4).
 - **Not here:** filling city, country and location from a position (reverse geocoding), a GPX

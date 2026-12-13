@@ -95,11 +95,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text | Blocked: waits for T548 | Sonnet |
 | [T550](T550-position-lines-in-the-metadata-window.md) | The position's lines in the metadata window | Blocked: waits for T549 | Opus |
 | [T551](T551-read-positions-in-the-background.md) | Reading many images' positions in the background | Blocked: waits for T550 | Opus |
-| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Blocked: waits for T551 | Opus |
+| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Blocked: waits for T551 and T553 | Opus |
+| [T553](T553-a-template-leaves-the-cameras-position.md) | A metadata template does not write the camera's position | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T553 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T554 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

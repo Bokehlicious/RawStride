@@ -21,13 +21,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   catalog will use the encoding chosen in Settings and when existing index rows are read again
   after a change. Until then a folder set to Latin-1 can show different text from the catalog.
 
-- **A metadata template writes the camera's position** (T547's review, 2026-12-13; older than T547).
-  A template with a place (a city, for example) on an image with camera GPS also copies the camera's
-  position into Location Created (`replace_in_first_entry` in `template.rs`). It then counts as a
-  position the user has set, also in T552's confirmation. ADR 0028 L1-Q13 says that a position is
-  written only when the user changes it, but names only edits of a place. The reviewer's proposal:
-  L1-Q13 holds for templates too, and a small task of its own before T552.
-
 - **Place names suggested from a position** (owner, 2026-12-13; left out of ADR 0028 by L-Q4).
   When an image gets a position, on the map for example, RawStride would suggest city, country and
   the other place fields that are empty. Taken up after ADR 0028 L5, when the owner has used the
