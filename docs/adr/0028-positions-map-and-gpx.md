@@ -293,6 +293,8 @@ For scale: `pw-loupe` is about 51,000 lines (2026-11-19).
 | L1-Q9 | The confirmation's offer of L1-Q5 (decided 2026-12-13) | A check box that leaves those images' positions as they are, ticked from the start |
 | L1-Q10 | "Remove" on an entry of Location Created (decided 2026-12-13) | The position belongs to the image, not to the place: the place's fields go, the position stays until its own line is emptied |
 | L1-Q11 | An altitude without coordinates (decided 2026-12-13) | An altitude typed without coordinates gives the field's error. Emptying the coordinates removes the altitude too |
+| L1-Q12 | The two lines' names (decided 2026-12-13) | "Position" (the coordinates) and "Altitude" (metres) |
+| L1-Q13 | The camera's position and an edit of a place (decided 2026-12-13) | An edit of Location Created's places (the city, for example), on the window's image or on the other marked images, never writes the camera's position into XMP; it stays in the camera's Exif and is read from there. A position is written to XMP only when the user changes the position itself. Before, a place edit copied the camera's position into Location Created (T544) |
 
 **A fault found on the way (2026-12-12, read in the code):** changing one sub-field of Location
 Created (the city, for example) and choosing Apply to All Marked also gives the other images this

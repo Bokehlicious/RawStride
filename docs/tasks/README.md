@@ -91,11 +91,17 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| – | No open tasks | – | – |
+| [T546](T546-read-the-xmp-position.md) | The position is read from `exif:GPS*` in XMP first | Open | Opus |
+| [T547](T547-write-and-remove-the-position.md) | Writing and removing the position | Blocked: waits for T546 | Opus |
+| [T548](T548-catalog-reads-positions-again.md) | The catalog reads its images with a position again (schema 5) | Blocked: waits for T547 | Opus |
+| [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text | Blocked: waits for T548 | Sonnet |
+| [T550](T550-position-lines-in-the-metadata-window.md) | The position's lines in the metadata window | Blocked: waits for T549 | Opus |
+| [T551](T551-read-positions-in-the-background.md) | Reading many images' positions in the background | Blocked: waits for T550 | Opus |
+| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Blocked: waits for T551 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T546 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T553 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
