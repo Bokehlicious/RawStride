@@ -711,6 +711,11 @@ one image, also in the catalog"; its walkthrough is there, agreed by the owner 2
 questions are written from it as K-Q. Points 4 and 5 (the export as the thumbnail, the three
 filter rows) wait until after the map.
 
+**K9 after ADR 0028 L7 (owner, 2026-12-13):** the switch Folders | Catalog and a catalog tab
+without a cap (§5.8) come when the GPS functions are done (L7), so they do not delay them; ADR
+0028 L8, the owner's choice, may come after K9. Until K9 the map in a catalog tab shows the cap
+in the status line (ADR 0028 L-Q19).
+
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects
 to move it as the work goes on.
