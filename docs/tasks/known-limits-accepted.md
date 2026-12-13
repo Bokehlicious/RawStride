@@ -39,6 +39,46 @@ then becomes a task and is removed from here. Ordered by the same areas as `know
 - **Variables: a Lang Alt inside a structure is not cleaned** (**accepted for good, 2026-11-24**; T288's review, owner 2026-11-23; **kept** at the sort after U13b, 2026-11-23 (owner)): a Lang Alt sub-field (Location Shown's Location Name, for example) whose `x-default` fills to nothing while another language has text keeps an empty `x-default` beside that language, and is written so. The metadata window's own Lang Alt fields send only `x-default`, so they are not affected (an empty one is no change). A task only if it is seen in use.
 - **Variables: the §11 warnings count an escaped text** (**accepted for good, 2026-11-24**; T289, 2026-11-23; **kept** at the sort after U13b, 2026-11-23 (owner)): the metadata window's warnings look at the form's edits, where a text read from the file has its braces doubled (`variables::escape`), so an IIM length warning counts a keyword `{x}` from the file as the five bytes of `{{x}}`, and a typed text with its variables (`{date}`, not the date). A task only if a wrong warning is seen in use.
 - **Variables: another program's brace in pasted text** (**accepted for good, 2026-11-24**; T289's review, 2026-11-23, ADR 0017 U13-Q9 amended; **kept** at the sort after U13b, 2026-11-23 (owner)): Paste All Fields counts as typing, for fields and for a structure list's shown sub-fields, so a text with another program's `{x}` copied and pasted is a variable error until it is written `{{x}}`. A text read from the file and left unchanged is kept as it is.
+- **A position in a second Location Created entry can disappear.** *You notice:* after Apply to All
+  Marked or Paste All Fields has changed an image's Location Created, coordinates that stood in its
+  second or a later entry are gone. Only the first entry's position is kept, which is where the
+  camera's is. It needs an image with several Location Created entries and coordinates in a later
+  one, written by another program; the camera's own GPS tags are never changed. Nor does the
+  catalog use a position that is only in a later entry (ADR 0007 §6.7, T546). (T544's review,
+  2026-12-13; older than T544.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **Another position can show up when one is removed.** *You notice:* you empty an image's position
+  and the image then shows a different one. It needs an image with several Location Created entries,
+  written by another program: the first holding only a position, the next a position of its own. The
+  emptied entry is dropped, so the next one counts as the image's. Emptying it again removes that
+  one too. (T547's review, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **Other GPS details from another program stay.** *You notice:* after a position is changed or
+  removed, another program still shows, for example, the GPS time or the compass direction that
+  belonged to the old one. RawStride writes only latitude, longitude and altitude in XMP's GPS
+  fields; `exif:GPSTimeStamp`, `exif:GPSImgDirection` and the others are left as they are. (T547,
+  2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **A position with the compass letters first is not read.** *You notice:* the Position line says
+  it cannot read "N59 E18" or "N 59.5 E 18.25", while "59N 18E" and "59.5, 18.25" are read. Typing
+  the letters after the numbers, or putting a comma between the two, works. (T549's code, found in
+  T551's code review, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **Other metadata work waits while positions are read for Apply to All Marked.** *You notice:*
+  while the confirmation reads the other marked images' positions, other metadata, such as a newly
+  selected image's fields or a rating, waits until the read is finished or cancelled, and a few
+  more actions in that time can be refused because the queue is full. The read goes 50 images at a
+  time; Cancel stops it after the current 50. Accepted by the owner, 2026-12-13 (ADR 0028 L1-Q5,
+  T551's review). Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **A write to all marked images cannot be stopped.** *You notice:* once you press Write in the
+  Apply to All Marked confirmation, the window shows "Writing … of …" and has no Cancel; every
+  marked image is written. Cancel exists only before that, while the positions are read and in the
+  confirmation itself. It has always been so; L1 did not change it. (The owner's hand check of
+  ADR 0028 L1, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **A Location Created that cannot be read is replaced.** *You notice:* an image whose info panel
+  says that Location Created could not be used has only the new place or position there after one is
+  written. It needs a damaged value from another program. (T544 and T547's review, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **Images given a place earlier keep the camera's position in Location Created.** *You notice:* an
+  image that an older RawStride gave a place, by a template, at an import or in the metadata
+  window, has the camera's position stored as if you had set it. The position is the right one, but
+  it counts as your own, not the camera's. *Details:* the file does not say who wrote it, so
+  RawStride cannot tell them apart. (T553, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
 
 ## Moves to `_rejected` and `_picked`
 
@@ -646,3 +686,19 @@ under the headings below; not asked about again unless seen in use.
   next start; the Tasks list shows the thumbnails' usual failure line once per run of the fill, without
   saying that the file is in use. *Details:* the writer keeps the file and does not try again within the session
   (K-Q102, T521, 2026-12-11). A task only if seen in use.
+- **An older RawStride cannot open the catalog.** *You notice:* after this version has been
+  started with the catalog on, an older one says that the catalog was made by a newer version and
+  leaves it untouched; its catalog cannot be used. *Details:* the catalog's schema is 5 (T548),
+  and every older version refuses a newer schema. (T548, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **A few RAW files lack their position in the catalog.** *You notice:* nothing yet, as the catalog's
+  positions are not shown or searched. A RAW file can lack its position there until it changes or
+  Catalog ▸ Read Every Image Again… is used. *Details:* a RAW file read before T546 whose only
+  position is in Location Created of the XMP inside the file, written by another program. The old
+  read looked only in the sidecar, and schema 5 marks only images with a stored position; marking
+  every RAW file without one would read most of them again. (T548's independent review; accepted by
+  the owner, 2026-12-13.) Looked at again when the catalog's positions are first used. Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+- **An image that could not be read in the new read loses its values in the catalog.** *You
+  notice:* after the upgrade, an image with a position is found only by its file name, and the Tasks
+  list has said that it could not be read. The file itself is not touched. Catalog ▸ Read Every
+  Image Again… puts it right. *Details:* as for any changed image (ADR 0030 K-Q35), but here once
+  for unchanged images too. (T548's independent review; accepted by the owner, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
