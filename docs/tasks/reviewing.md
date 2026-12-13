@@ -124,10 +124,10 @@ take up the owner's request.
      cancellation or state machines; more than one crate or about eight files; the cold read or
      chain review found contradictions with the code; or the work is a review, an ADR, a cold read
      or a chain review.
-4. **Limits and interface tests** (after T435, T436, T445): a comparison with a limit
+4. **Limits and interface tests**: a comparison with a limit
    says how exact it is (e.g. a tolerance and its value). A test of behaviour in the interface goes
    through the key, the menu or the drawing, not the inner function.
-5. **The interface's own style** (owner, 2026-12-10, after T500): a task that adds or changes a
+5. **The interface's own style**: a task that adds or changes a
    view, panel or row has a **Looks like** line naming the existing part it must look and behave
    like, and its points name that part's drawing functions (`README.md` rule 14). The cold read
    checks that the part fits.
@@ -197,7 +197,7 @@ Fields that do not apply are left out.
    twice on the same thing, moves to Opus and the log says so.
 5. **A Codex task** leaves `docs/test-inventory.md` as it is; the reviewer updates the crate's row and
    the total from `test-output.txt` and notes it in the Done row, without remarking on it.
-6. **The interface's own style** (owner, 2026-12-10, after T500): a run that draws something new
+6. **The interface's own style**: a run that draws something new
    is compared with the part its **Looks like** line names (selection, hover, click area, icons,
    row height, colours, spacing), in the drawing code and, where it shows, in a test's shapes. An
    egui default widget where RawStride has its own is sent back.
