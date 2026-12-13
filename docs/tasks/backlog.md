@@ -125,17 +125,44 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   ExifTool, and are dropped if it replaces it. Stays until ADR 0032 H9, where ExifTool's removal
   is decided (owner, 2026-12-04, sorted after H1).
 
-- **The export as the thumbnail in the contact sheet** (owner, 2026-12-04, after W10's hand
-  check): when browsing a folder or a search result, find images quickly and see the finished
-  image. Today the thumbnail's marks say that an export exists, and Show Export (Shift+R) shows it
-  in the preview and the compare only. Possible: Show Export also shows an image's export as its
-  thumbnail. Not planned; taken up if the owner misses it in use, then with questions and an
-  addition to ADR 0029. A mark or frame for an editor's crop in the contact sheet was dropped by
-  the owner the same day: knowing that an image is cropped does not help.
-- **Search for images with an export, yes or no** (owner, 2026-12-04): once the catalog (ADR 0030)
-  is in place, a search condition that lists only the images that already have an export, or only
-  those that have none. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q62): the catalog does not know
-  whether an image has an export; taken up with smart collections.
+- **Original and export as one image, also in the catalog** (owner, 2026-12-13). Takes in two
+  items of 2026-12-04: "The export as the thumbnail in the contact sheet" (after W10's hand check:
+  see the finished image when browsing a folder or a search result; a mark or frame for an
+  editor's crop was dropped by the owner the same day) and "Search for images with an export, yes
+  or no" (not in K5, ADR 0030 K-Q62: the catalog does not know whether an image has an export).
+  - **Why:** RawStride does not edit; the export from the editing program lies beside its original
+    as a file of its own. A folder tab already pairs them (ADR 0029 P3–P4: a confirmed export is
+    hidden under its original, the marks, Shift+R), but a catalog tab does not (K5: the editor
+    files would be read per folder on the window thread), so in a catalog search the original and
+    its export are two unrelated images, and the catalog feels like a register of RAW files rather
+    than the archive of the finished pictures.
+  - **The walkthrough, agreed by the owner 2026-12-13:** the owner culls a new folder as today and
+    sees the RAW files, since nothing is edited yet; sends the best to the editing program and
+    exports. Back in RawStride, the cells show the finished picture instead of the RAW, with the
+    export mark in the corner; the export file is not a cell of its own. A month later a catalog
+    search for `fiskgjuse` shows each subject once, the edited ones as finished pictures. In
+    "Filter…", Exported: yes gives only the finished ones, and no what still waits for editing.
+    Shift+R switches the preview between original and export, as in a folder tab. An image on a
+    disk not connected still shows the finished picture from the catalog's thumbnails. Rating
+    and keywords act on the original as before; the export is only shown.
+  - **Draft proposals, not decided** (numbered when written into the ADRs):
+
+    | # | Question | Proposal |
+    |---|---|---|
+    | 1 | What the catalog keeps | When indexing, the catalog matches the editor profiles' patterns against the folder's file names it already lists, and keeps whether an edit file exists with its mtime, and the link from an export to its original. The export's `xmpMM:PreservedFileName` is read with its other metadata. No edit file is ever opened (ADR 0029 §2.2) |
+    | 2 | The export in a catalog tab | Hidden under its original, as in a folder tab (P-Q27); only a confirmed export is hidden. View ▸ Show Exports as Own Images applies here too |
+    | 3 | The marks in a catalog tab | The same three marks as in a folder tab, read from the catalog, not from the disk; this removes K5's reason (files read on the window thread) |
+    | 4 | The finished picture as the thumbnail | A new View setting, **Show Exports on Thumbnails**, for folder tabs and catalog tabs alike, on by default while a profile is active. An image without an export shows the original as before. Rating, label, Delete and every command act on the original |
+    | 5 | Searching | Three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in both kinds of tab; in SQL in the catalog. Takes up K-Q62 |
+    | 6 | Offline | The export is itself an indexed image with its own stored thumbnail, so an image on a disk not connected shows the finished picture with nothing new stored |
+    | 7 | Keeping up | The change check sees a new or changed edit file as it sees a sidecar (K-Q31); the watcher of open folders and RawStride's own writes follow as before (K4). An export in a folder outside the catalog folders is not linked (a known limit) |
+    | 8 | A profile changed in Settings | The links are counted again at the next change check; the page Catalog says that Update Catalog is needed. No file is read again, only listed |
+    | 9 | Edge cases | An export deleted: the original loses the mark at the next check. An original missing while its export exists: the export is shown as an image of its own. A RAW+JPEG whose export names the RAW: linked to the RAW (P-Q26). With the catalog off only the folder tab's part applies (points 4 and 5) |
+  - **Where and how large:** points 4 and 5 for folder tabs become an addition to ADR 0029 (P-Q);
+    the catalog's part (points 1–3 and 5–9) a step of ADR 0030 (K8, K-Q). After ADR 0028 L9
+    (owner, 2026-12-13); point 4 for folder tabs can be built on its own, without the catalog, if
+    the owner wants it earlier. About 12–20 Opus tasks, a schema change and one re-read of every
+    image (estimate, unmeasured).
 
 ## Technical work
 
