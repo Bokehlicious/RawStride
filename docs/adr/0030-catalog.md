@@ -669,6 +669,15 @@ disks; the tab is All Photos; a search for `fiskgjuse` lists hits from many fold
 tab; a catalog tab that follows changes without F5 (K-Q56); renaming and moving folders in the
 catalog tree (ADR 0035); and K8's original and export as one image.
 
+**Open, to be settled with the owner before K9's tasks are written: ids or paths in a catalog tab**
+(raised 2026-12-13). K-Q126 says the tab holds ids, while K-Q56 chose paths because ids are not
+stable. A read of an image again keeps its id, but `images.id` is an `INTEGER PRIMARY KEY` without
+`AUTOINCREMENT`, so a removed image's id can be given to another one, and Start a New Catalog…
+starts the ids again. A command in an open tab could then reach the wrong file. Proposal, not
+decided: the tab identifies its images by path, stored compactly (each folder's path once, and per
+image its folder and file name), and still fetches values and thumbnails only for the rows shown;
+that this stays within K-Q126's 100 MB is an estimate, not measured.
+
 ### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
 
 RawStride does not edit; the export from the editing program lies beside its original as a file of
@@ -689,6 +698,14 @@ picture from the catalog's thumbnails. Rating and keywords act on the original a
 export is only shown. The finished picture as the thumbnail and the "Filter…" rows are not part of
 K8; they wait in `backlog.md` ("The finished picture as the thumbnail, and searching on exports")
 until after ADR 0028's map.
+
+**Open, to be settled with the owner before K8's tasks are written: the walkthrough and K8's scope
+disagree** (raised 2026-12-13). The walkthrough says that the cells and a catalog search show the
+finished picture, also for a disk not connected (K-Q137 too), while the finished picture as the
+thumbnail is left out of K8. K8 as written would hide the export under its original and show the
+RAW with the export mark, so a catalog search would show less of the finished pictures than today,
+and the hand check against the walkthrough could not pass. Proposals, not decided: the thumbnail
+(`backlog.md`, its row 1) moves into K8, or the walkthrough is rewritten to what K8 gives.
 
 | # | Question | Answer |
 |---|---|---|
