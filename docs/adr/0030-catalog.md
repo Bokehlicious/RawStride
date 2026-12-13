@@ -669,6 +669,41 @@ disks; the tab is All Photos; a search for `fiskgjuse` lists hits from many fold
 tab; a catalog tab that follows changes without F5 (K-Q56); renaming and moving folders in the
 catalog tree (ADR 0035); and K8's original and export as one image.
 
+### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
+
+RawStride does not edit; the export from the editing program lies beside its original as a file of
+its own. A folder tab already pairs them (ADR 0029 P3–P4: a confirmed export is hidden under its
+original, the marks, Shift+R), but a catalog tab does not (K5: the editor files would be read per
+folder on the window thread), so in a catalog search the original and its export are two unrelated
+images, and the catalog feels like a register of RAW files rather than the archive of the finished
+pictures. Step K8 (§6).
+
+The walkthrough, agreed by the owner 2026-12-13: the owner culls a new folder as today and sees the
+RAW files, since nothing is edited yet; sends the best to the editing program and exports. Back in
+RawStride, the cells show the finished picture instead of the RAW, with the export mark in the
+corner; the export file is not a cell of its own. A month later a catalog search for `fiskgjuse`
+shows each subject once, the edited ones as finished pictures. In "Filter…", Exported: yes gives
+only the finished ones, and no what still waits for editing. Shift+R switches the preview between
+original and export, as in a folder tab. An image on a disk not connected still shows the finished
+picture from the catalog's thumbnails. Rating and keywords act on the original as before; the
+export is only shown. The finished picture as the thumbnail and the "Filter…" rows are not part of
+K8; they wait in `backlog.md` ("The finished picture as the thumbnail, and searching on exports")
+until after ADR 0028's map.
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q134 | What the catalog keeps | When indexing, the catalog matches the editor profiles' patterns against the folder's file names it already lists, and keeps whether an edit file exists with its mtime, and the link from an export to its original. The export's `xmpMM:PreservedFileName` is read with its other metadata. No edit file is ever opened (ADR 0029 §2.2) (owner, 2026-12-13) |
+| K-Q135 | The export in a catalog tab | Hidden under its original, as in a folder tab (P-Q27); only a confirmed export is hidden. View ▸ Show Exports as Own Images applies here too (owner, 2026-12-13) |
+| K-Q136 | The marks in a catalog tab | The same three marks as in a folder tab, read from the catalog, not from the disk; this removes K5's reason (files read on the window thread) (owner, 2026-12-13) |
+| K-Q137 | Offline | The export is itself an indexed image with its own stored thumbnail, so an image on a disk not connected shows the finished picture with nothing new stored (owner, 2026-12-13) |
+| K-Q138 | Keeping up | The change check sees a new or changed edit file as it sees a sidecar (K-Q31); the watcher of open folders and RawStride's own writes follow as before (K4). An export in a folder outside the catalog folders is not linked (a known limit) (owner, 2026-12-13) |
+| K-Q139 | A profile changed in Settings | The links are counted again at the next change check; the page Catalog says that Update Catalog is needed. No file is read again, only listed (owner, 2026-12-13) |
+| K-Q140 | Edge cases | An export deleted: the original loses the mark at the next check. An original missing while its export exists: the export is shown as an image of its own. A RAW+JPEG whose export names the RAW: linked to the RAW (P-Q26). With the catalog off nothing of this applies (owner, 2026-12-13) |
+
+On the map (ADR 0028 L-Q20): the pair is one pin, the original's, and a position is written to the
+original only. K8 needs a schema change and one re-read of every image; the whole, with the
+points left in `backlog.md`, was estimated at about 12–20 Opus tasks (unmeasured).
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
@@ -706,10 +741,8 @@ images, Locate Folder and This Volume Moved. K7 still waits until the catalog ha
 
 **K8 before ADR 0028 L3 (owner, 2026-12-13):** a catalog tab shows an original and its export as
 one image, as a folder tab does (ADR 0029 P4), so the Map view in a catalog tab has one pin per
-subject (ADR 0028 L-Q20). K8 holds points 1–3 and 6–9 of `backlog.md`'s "Original and export as
-one image, also in the catalog"; its walkthrough is there, agreed by the owner 2026-12-13, and its
-questions are written from it as K-Q. Points 4 and 5 (the export as the thumbnail, the three
-filter rows) wait until after the map.
+subject (ADR 0028 L-Q20). Its walkthrough and decisions are §5.9 (K-Q134–K-Q140). The export as
+the thumbnail and the three filter rows wait in `backlog.md` until after the map.
 
 **K9 after ADR 0028 L7 (owner, 2026-12-13):** the switch Folders | Catalog and a catalog tab
 without a cap (§5.8) come when the GPS functions are done (L7), so they do not delay them; ADR

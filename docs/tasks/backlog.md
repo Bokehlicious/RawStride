@@ -144,45 +144,19 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   ExifTool, and are dropped if it replaces it. Stays until ADR 0032 H9, where ExifTool's removal
   is decided (owner, 2026-12-04, sorted after H1).
 
-- **Original and export as one image, also in the catalog** (owner, 2026-12-13). Takes in two
-  items of 2026-12-04: "The export as the thumbnail in the contact sheet" (after W10's hand check:
-  see the finished image when browsing a folder or a search result; a mark or frame for an
+- **The finished picture as the thumbnail, and searching on exports** (owner, 2026-12-13). Takes in
+  two items of 2026-12-04: "The export as the thumbnail in the contact sheet" (after W10's hand
+  check: see the finished image when browsing a folder or a search result; a mark or frame for an
   editor's crop was dropped by the owner the same day) and "Search for images with an export, yes
-  or no" (not in K5, ADR 0030 K-Q62: the catalog does not know whether an image has an export).
-  - **Why:** RawStride does not edit; the export from the editing program lies beside its original
-    as a file of its own. A folder tab already pairs them (ADR 0029 P3–P4: a confirmed export is
-    hidden under its original, the marks, Shift+R), but a catalog tab does not (K5: the editor
-    files would be read per folder on the window thread), so in a catalog search the original and
-    its export are two unrelated images, and the catalog feels like a register of RAW files rather
-    than the archive of the finished pictures.
-  - **The walkthrough, agreed by the owner 2026-12-13:** the owner culls a new folder as today and
-    sees the RAW files, since nothing is edited yet; sends the best to the editing program and
-    exports. Back in RawStride, the cells show the finished picture instead of the RAW, with the
-    export mark in the corner; the export file is not a cell of its own. A month later a catalog
-    search for `fiskgjuse` shows each subject once, the edited ones as finished pictures. In
-    "Filter…", Exported: yes gives only the finished ones, and no what still waits for editing.
-    Shift+R switches the preview between original and export, as in a folder tab. An image on a
-    disk not connected still shows the finished picture from the catalog's thumbnails. Rating
-    and keywords act on the original as before; the export is only shown.
-  - **Draft proposals, not decided** (numbered when written into the ADRs):
+  or no" (ADR 0030 K-Q62). The pairing of original and export in a catalog tab, its walkthrough
+  and its decisions moved to ADR 0030 §5.9 (K8, K-Q134–K-Q140, owner, 2026-12-13); what is left
+  here is for folder tabs and catalog tabs alike, an addition to ADR 0029, after ADR 0028's map.
+  Draft proposals, not decided:
 
-    | # | Question | Proposal |
-    |---|---|---|
-    | 1 | What the catalog keeps | When indexing, the catalog matches the editor profiles' patterns against the folder's file names it already lists, and keeps whether an edit file exists with its mtime, and the link from an export to its original. The export's `xmpMM:PreservedFileName` is read with its other metadata. No edit file is ever opened (ADR 0029 §2.2) |
-    | 2 | The export in a catalog tab | Hidden under its original, as in a folder tab (P-Q27); only a confirmed export is hidden. View ▸ Show Exports as Own Images applies here too |
-    | 3 | The marks in a catalog tab | The same three marks as in a folder tab, read from the catalog, not from the disk; this removes K5's reason (files read on the window thread) |
-    | 4 | The finished picture as the thumbnail | A new View setting, **Show Exports on Thumbnails**, for folder tabs and catalog tabs alike, on by default while a profile is active. An image without an export shows the original as before. Rating, label, Delete and every command act on the original |
-    | 5 | Searching | Three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in both kinds of tab; in SQL in the catalog. Takes up K-Q62 |
-    | 6 | Offline | The export is itself an indexed image with its own stored thumbnail, so an image on a disk not connected shows the finished picture with nothing new stored |
-    | 7 | Keeping up | The change check sees a new or changed edit file as it sees a sidecar (K-Q31); the watcher of open folders and RawStride's own writes follow as before (K4). An export in a folder outside the catalog folders is not linked (a known limit) |
-    | 8 | A profile changed in Settings | The links are counted again at the next change check; the page Catalog says that Update Catalog is needed. No file is read again, only listed |
-    | 9 | Edge cases | An export deleted: the original loses the mark at the next check. An original missing while its export exists: the export is shown as an image of its own. A RAW+JPEG whose export names the RAW: linked to the RAW (P-Q26). With the catalog off only the folder tab's part applies (points 4 and 5) |
-  - **On the map** (decided, owner, 2026-12-13, ADR 0028 L-Q20): the pair is one pin, the
-    original's, and a position is written to the original only.
-  - **Where and when (owner, 2026-12-13):** points 1–3 and 6–9 are ADR 0030 step K8, before ADR
-    0028 L3, so the map in a catalog tab has one pin per subject (L-Q20). Points 4 and 5, also for
-    folder tabs (an addition to ADR 0029), wait until after the map. The whole is about 12–20 Opus
-    tasks, a schema change and one re-read of every image (estimate, unmeasured).
+  | # | Question | Proposal |
+  |---|---|---|
+  | 1 | The finished picture as the thumbnail | A new View setting, **Show Exports on Thumbnails**, for folder tabs and catalog tabs alike, on by default while a profile is active. An image without an export shows the original as before. Rating, label, Delete and every command act on the original |
+  | 2 | Searching | Three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in both kinds of tab; in SQL in the catalog (on K8's links). Takes up K-Q62 |
 
 ## Technical work
 
