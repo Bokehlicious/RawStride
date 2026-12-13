@@ -52,11 +52,11 @@ use rawstride::{
 use rawstride::{
     Action, AddedFiles, BatchEdits, CardRefresh, CellState, CopiedFields, DEFAULT_THUMBNAIL_SIZE,
     DialogKey, DialogRequest, EditorField, EditorForm, EditorItem, EditorKeyAction, EditorLayout,
-    EditorSection, EditorText, Field, Filter, ImportDialog, ImportDialogState, ImportEvent,
-    ImportForm, ImportWorker, LABEL_CHOICES, LabelFilter, Language, LoupeMove, MAX_THUMBNAIL_SIZE,
-    MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options, PanelText, PositionLine,
-    READING_RATINGS_TEXT, RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS, Settings,
-    StarFilter, SubmitError, Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode,
+    EditorSection, EditorText, Field, FieldError, Filter, ImportDialog, ImportDialogState,
+    ImportEvent, ImportForm, ImportWorker, LABEL_CHOICES, LabelFilter, Language, LoupeMove,
+    MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options, PanelText,
+    PositionLine, READING_RATINGS_TEXT, RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS,
+    Settings, StarFilter, SubmitError, Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode,
     WINDOW_TITLE, apply_confirmation, apply_position_line, carried_map, clamp_thumbnail_size,
     color_image, columns, dialog_key_action, done_lines, editor_key_action, editor_rating_key,
     editor_text, ejecting_progress_text, export_shown_text, files_gone, indicator_text, info_panel,
@@ -7782,6 +7782,7 @@ impl Loupe {
         let mut form = dialog.form().clone();
         let original_form = form.clone();
         let state = dialog.state().clone();
+        let shown_error = dialog.shown_error().cloned();
         let can_close = dialog.can_close();
         let can_start = dialog.can_start();
         let shown_preview = dialog.shown_preview().cloned();
@@ -7828,7 +7829,7 @@ impl Loupe {
                             form.source = path.to_string_lossy().into_owned();
                         }
                     });
-                    if let Some(message) = field_error(&state, Field::Source) {
+                    if let Some(message) = field_error(shown_error.as_ref(), Field::Source) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
                     ui.horizontal_wrapped(|ui| {
@@ -7853,7 +7854,7 @@ impl Loupe {
                             form.dest = path.to_string_lossy().into_owned();
                         }
                     });
-                    if let Some(message) = field_error(&state, Field::Dest) {
+                    if let Some(message) = field_error(shown_error.as_ref(), Field::Dest) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
                     button_row(ui, false, |ui| {
@@ -7873,7 +7874,7 @@ impl Loupe {
                             }
                         });
                     });
-                    if let Some(message) = field_error(&state, Field::Backup) {
+                    if let Some(message) = field_error(shown_error.as_ref(), Field::Backup) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
 
@@ -7885,7 +7886,7 @@ impl Loupe {
                                 .min_size(egui::vec2(Self::IMPORT_TEMPLATE_FIELD_WIDTH, 0.0)),
                         );
                     });
-                    if let Some(message) = field_error(&state, Field::Folder) {
+                    if let Some(message) = field_error(shown_error.as_ref(), Field::Folder) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
 
@@ -7897,7 +7898,7 @@ impl Loupe {
                                 .min_size(egui::vec2(Self::IMPORT_TEMPLATE_FIELD_WIDTH, 0.0)),
                         );
                     });
-                    if let Some(message) = field_error(&state, Field::Name) {
+                    if let Some(message) = field_error(shown_error.as_ref(), Field::Name) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
 
@@ -19662,13 +19663,10 @@ fn label_combo(
     (chosen != current).then_some(chosen)
 }
 
-fn field_error(state: &ImportDialogState, field: Field) -> Option<&str> {
-    match state {
-        ImportDialogState::Editing {
-            error: Some(error), ..
-        } if error.field == field => Some(&error.message),
-        _ => None,
-    }
+fn field_error(error: Option<&FieldError>, field: Field) -> Option<&str> {
+    error
+        .filter(|error| error.field == field)
+        .map(|error| error.message.as_str())
 }
 
 /// The text on a label pill and a labelled rating badge: dark on every label colour, at least
@@ -27507,9 +27505,10 @@ mod tests {
         use crate::focus_point::CropAnswer;
         use crate::metadata::{CaptureAnswer, CaptureBatchDone, MetadataCache};
         use rawstride::{
-            CaptureTime, Command, ImportTabs, KeyAction, Relisted, SortFollow, SortKey, SortOrder,
-            Tab, Tabs, ViewMode, anchored_offset, folder_changed_text, folder_gone_text,
-            list_folder, load_key_map, removed_by_another_program_text,
+            CaptureTime, Command, Field, FieldError, ImportDialog, ImportEvent, ImportForm,
+            ImportTabs, KeyAction, Relisted, SortFollow, SortKey, SortOrder, Tab, Tabs, ViewMode,
+            anchored_offset, folder_changed_text, folder_gone_text, list_folder, load_key_map,
+            removed_by_another_program_text,
         };
         use std::collections::{HashMap, HashSet};
         use std::path::{Path, PathBuf};
@@ -27712,6 +27711,55 @@ mod tests {
             assert!(field_frame("folder-template").width() >= 479.5);
             assert!(field_frame("file-template").width() >= 479.5);
             assert!(field_frame("job").width() < 480.0);
+
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn import_error_line_stays_while_typing() {
+            let dir = folder("import-error-line-stays", &[]);
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let (mut loupe, _) = contact_sheet(&ctx, &dir);
+            let mut dialog = ImportDialog::new(ImportForm::default());
+            let now = Instant::now();
+            assert!(dialog.tick(now + Duration::from_secs(1)).is_some());
+            dialog.sent(1);
+            dialog.apply(&ImportEvent::Previewed {
+                id: 1,
+                result: Err(FieldError {
+                    field: Field::Source,
+                    message: "Choose a source.".to_string(),
+                }),
+            });
+            dialog.edit(
+                |form| form.job = "job".to_string(),
+                now + Duration::from_secs(2),
+            );
+            loupe.import_dialog = Some(dialog);
+
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 650.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| loupe.draw_import_dialog(ui.ctx()),
+                );
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+
+            assert!(shapes.iter().any(|shape| {
+                matches!(
+                    &shape.shape,
+                    egui::Shape::Text(painted) if painted.galley.text() == "Choose a source."
+                )
+            }));
 
             remove_folder(&dir);
         }

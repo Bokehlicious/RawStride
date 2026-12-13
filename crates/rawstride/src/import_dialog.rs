@@ -40,6 +40,8 @@ pub struct ImportDialog {
     changed_at: Option<Instant>,
     source_changed: bool,
     request_id: Option<RequestId>,
+    /// The error from the last preview answer, kept separately while the form is edited.
+    shown_error: Option<FieldError>,
     /// The last successful preview, kept while the form is edited so the list can still be
     /// drawn (dimmed) until the next preview comes (T276).
     shown: Option<Preview>,
@@ -85,6 +87,7 @@ impl ImportDialog {
             changed_at: Some(Instant::now()),
             source_changed: true,
             request_id: None,
+            shown_error: None,
             shown: None,
         }
     }
@@ -95,6 +98,10 @@ impl ImportDialog {
 
     pub fn state(&self) -> &ImportDialogState {
         &self.state
+    }
+
+    pub fn shown_error(&self) -> Option<&FieldError> {
+        self.shown_error.as_ref()
     }
 
     /// Updates form fields and restarts the preview debounce.
@@ -124,6 +131,7 @@ impl ImportDialog {
             return;
         }
         if matches!(self.state, ImportDialogState::Done { .. }) {
+            self.shown_error = None;
             self.shown = None;
         }
         self.request_id = None;
@@ -186,6 +194,7 @@ impl ImportDialog {
                 match result {
                     Ok(preview) => {
                         self.source_changed = false;
+                        self.shown_error = None;
                         self.shown = Some(preview.clone());
                         self.state = ImportDialogState::Editing {
                             preview: Some(preview.clone()),
@@ -193,6 +202,7 @@ impl ImportDialog {
                         };
                     }
                     Err(error) => {
+                        self.shown_error = Some(error.clone());
                         self.shown = None;
                         self.state = ImportDialogState::Editing {
                             preview: None,
@@ -239,13 +249,15 @@ impl ImportDialog {
         match self.state {
             ImportDialogState::Previewing => {
                 self.request_id = None;
+                let error = FieldError {
+                    field: Field::Source,
+                    message: import_text(ImportText::StoppedMessage).to_string(),
+                };
+                self.shown_error = Some(error.clone());
                 self.shown = None;
                 self.state = ImportDialogState::Editing {
                     preview: None,
-                    error: Some(FieldError {
-                        field: Field::Source,
-                        message: import_text(ImportText::StoppedMessage).to_string(),
-                    }),
+                    error: Some(error),
                 };
             }
             ImportDialogState::Running { .. } | ImportDialogState::Ejecting { .. } => {
@@ -275,6 +287,7 @@ impl ImportDialog {
     /// Returns from the result view and schedules a fresh preview.
     pub fn back_to_editing(&mut self) {
         if matches!(self.state, ImportDialogState::Done { .. }) {
+            self.shown_error = None;
             self.state = ImportDialogState::Editing {
                 preview: None,
                 error: None,
@@ -517,6 +530,74 @@ mod tests {
                 ..
             } if current == &error
         ));
+    }
+
+    #[test]
+    fn failed_preview_error_stays_until_a_later_success() {
+        let mut dialog = ImportDialog::new(ImportForm::default());
+        let now = Instant::now();
+        let _ = schedule_preview(&mut dialog, now);
+        dialog.sent(46);
+        let error = FieldError {
+            field: Field::Source,
+            message: "Choose a source.".to_string(),
+        };
+        dialog.apply(&ImportEvent::Previewed {
+            id: 46,
+            result: Err(error.clone()),
+        });
+
+        dialog.edit(
+            |form| form.job = "job".to_string(),
+            now + Duration::from_secs(1),
+        );
+        assert_eq!(dialog.shown_error(), Some(&error));
+        assert!(dialog.tick(now + Duration::from_secs(2)).is_some());
+        assert_eq!(dialog.shown_error(), Some(&error));
+
+        dialog.sent(47);
+        dialog.apply(&ImportEvent::Previewed {
+            id: 47,
+            result: Ok(preview(1)),
+        });
+        assert!(dialog.shown_error().is_none());
+    }
+
+    #[test]
+    fn disconnect_and_done_edit_clear_the_shown_error() {
+        let mut disconnected = ImportDialog::new(ImportForm::default());
+        let now = Instant::now();
+        let _ = schedule_preview(&mut disconnected, now);
+        disconnected.sent(48);
+        disconnected.disconnected();
+        assert_eq!(
+            disconnected
+                .shown_error()
+                .map(|error| error.message.as_str()),
+            Some(import_text(ImportText::StoppedMessage))
+        );
+
+        let mut finished = ImportDialog::new(ImportForm::default());
+        finished.shown_error = Some(FieldError {
+            field: Field::Source,
+            message: "Choose a source.".to_string(),
+        });
+        finished.state = ImportDialogState::Done {
+            done: ImportDone::default(),
+        };
+        finished.back_to_editing();
+        assert!(finished.shown_error().is_none());
+
+        let mut edited = ImportDialog::new(ImportForm::default());
+        edited.shown_error = Some(FieldError {
+            field: Field::Source,
+            message: "Choose a source.".to_string(),
+        });
+        edited.state = ImportDialogState::Done {
+            done: ImportDone::default(),
+        };
+        edited.edit(|form| form.job = "job".to_string(), now);
+        assert!(edited.shown_error().is_none());
     }
 
     #[test]

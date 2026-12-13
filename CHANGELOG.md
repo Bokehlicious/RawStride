@@ -31,6 +31,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Fixed
 
+- The import window no longer jumps while you type: an error line under a field stays until the
+  next check of the form, instead of disappearing at each key press and coming back.
 - Apply to All Marked and Paste All Fields no longer give other images the coordinates and altitude in
   Location Created of the image they came from; each image keeps its own position.
 - Apply to All Marked no longer copies the camera's position into Location Created of the other
