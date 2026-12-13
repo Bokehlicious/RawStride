@@ -1,4 +1,4 @@
-# T561. The import window's error line stays while typing — Blocked: waits for T560
+# T561. The import window's error line stays while typing — Open
 
 - **Why:** with Source empty, the owner types in a field further down and the window jumps at every
   key press (owner, 2026-12-13). `ImportDialog::edit` drops the error at once, the next preview
@@ -42,3 +42,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-13 | Blocked | Added. Waits for T560: both change `draw_import_dialog`. Cold read: a test that could not fail rewritten, the drawing test's call order written out. |
+| 2026-12-13 | Open | T560 done. |

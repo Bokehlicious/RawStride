@@ -7770,6 +7770,8 @@ impl Loupe {
         self.save_library();
     }
 
+    const IMPORT_TEMPLATE_FIELD_WIDTH: f32 = 480.0;
+
     fn draw_import_dialog(&mut self, ctx: &egui::Context) {
         if self.import_hidden {
             return;
@@ -7877,14 +7879,24 @@ impl Loupe {
 
                     ui.add_space(8.0);
                     ui.label(import_text(ImportText::FolderTemplate));
-                    with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.folder));
+                    with_field_border(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.folder)
+                                .min_size(egui::vec2(Self::IMPORT_TEMPLATE_FIELD_WIDTH, 0.0)),
+                        );
+                    });
                     if let Some(message) = field_error(&state, Field::Folder) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
 
                     ui.add_space(8.0);
                     ui.label(import_text(ImportText::NameTemplate));
-                    with_field_border(ui, |ui| ui.text_edit_singleline(&mut form.name));
+                    with_field_border(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.name)
+                                .min_size(egui::vec2(Self::IMPORT_TEMPLATE_FIELD_WIDTH, 0.0)),
+                        );
+                    });
                     if let Some(message) = field_error(&state, Field::Name) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
@@ -27638,6 +27650,70 @@ mod tests {
             }
             output.textures_delta.clear();
             output.shapes
+        }
+
+        #[test]
+        fn import_template_fields_widen_the_window() {
+            use rawstride::{ImportDialog, ImportForm, Theme, palette};
+
+            let dir = folder("import-template-width", &[]);
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let (mut loupe, _) = contact_sheet(&ctx, &dir);
+            loupe.import_dialog = Some(ImportDialog::new(ImportForm {
+                folder: "folder-template".into(),
+                name: "file-template".into(),
+                job: "job".into(),
+                ..ImportForm::default()
+            }));
+
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 650.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| loupe.draw_import_dialog(ui.ctx()),
+                );
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+
+            let field_frame = |text: &str| {
+                let border = palette(Theme::Dark).field_border;
+                let text_position = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(painted) if painted.galley.text() == text => {
+                            Some(painted.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("expected painted text {text}"));
+                shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(frame)
+                            if frame.stroke.color == border
+                                && frame.rect.contains(text_position) =>
+                        {
+                            Some(frame.rect)
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+                    .unwrap_or_else(|| panic!("expected field frame containing text {text}"))
+            };
+
+            assert!(field_frame("folder-template").width() >= 479.5);
+            assert!(field_frame("file-template").width() >= 479.5);
+            assert!(field_frame("job").width() < 480.0);
+
+            remove_folder(&dir);
         }
 
         fn press(
