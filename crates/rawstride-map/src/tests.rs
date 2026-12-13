@@ -208,3 +208,566 @@ fn tile_edges_and_world_bounds() {
     assert_eq!(TileId::containing(point(1.0, 0.0), 1), None);
     assert_eq!(TileId::containing(point(0.0, 0.0), 31), None);
 }
+
+fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<WorldPoint> {
+    vec![point(x0, y0), point(x1, y0), point(x1, y1), point(x0, y1)]
+}
+
+fn twice_area(points: &[WorldPoint]) -> f64 {
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.x * b.y - a.y * b.x)
+        .sum()
+}
+
+fn point_distance(a: WorldPoint, b: WorldPoint) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+#[test]
+fn simplify_line_keeps_endpoints_and_zigzag_corners() {
+    let line = [point(0.0, 0.0), point(0.5, 0.5), point(1.0, 1.0)];
+    let ends = [line[0], line[2]];
+    assert_eq!(simplify_line(&line, 0.0), ends);
+    assert_eq!(simplify_line(&line, f64::NAN), ends);
+    assert_eq!(simplify_line(&line, -1.0), ends);
+    let zigzag: Vec<_> = (0..5)
+        .map(|i| point(f64::from(i) / 4.0, f64::from(i % 2) * 0.1))
+        .collect();
+    assert_eq!(simplify_line(&zigzag, 0.05), zigzag);
+}
+
+#[test]
+fn simplify_line_keeps_every_input_within_tolerance() {
+    let line: Vec<_> = (0..200)
+        .map(|i| {
+            let x = f64::from(i) / 199.0;
+            point(x, 0.5 + 0.2 * (20.0 * x).sin() + 0.05 * (70.0 * x).cos())
+        })
+        .collect();
+    let tolerance = 0.007;
+    let simplified = simplify_line(&line, tolerance);
+    assert!(simplified.len() < line.len());
+    for p in line {
+        assert!(
+            simplified.windows(2).any(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let t =
+                    (((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                point_distance(p, point(a.x + t * dx, a.y + t * dy)) <= tolerance
+            }),
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn simplify_ring_retains_start_and_corners_or_collapses() {
+    let ring = [
+        point(0.0, 0.0),
+        point(0.5, 0.0),
+        point(1.0, 0.0),
+        point(1.0, 0.5),
+        point(1.0, 1.0),
+        point(0.5, 1.0),
+        point(0.0, 1.0),
+        point(0.0, 0.5),
+    ];
+    let expected = square(0.0, 0.0, 1.0, 1.0);
+    assert_eq!(simplify_ring(&ring, 0.01), expected);
+    assert_eq!(simplify_ring(&ring, f64::NAN), expected);
+    assert!(simplify_ring(&square(0.0, 0.0, 0.001, 0.001), 0.01).is_empty());
+}
+
+#[test]
+fn clip_convex_polygons_to_a_closed_rectangle() {
+    let min = point(0.25, 0.0);
+    let max = point(0.75, 1.0);
+    let half_outside = [point(0.0, 0.0), point(0.5, 0.0), point(0.25, 1.0)];
+    near(
+        twice_area(&clip_polygon(&half_outside, min, max)).abs() / 2.0,
+        0.125,
+        1e-12,
+    );
+    let inside = [point(0.25, 0.0), point(0.5, 0.0), point(0.25, 1.0)];
+    assert_eq!(clip_polygon(&inside, min, max), inside);
+    assert!(clip_polygon(&inside, point(0.75, 0.0), point(1.0, 1.0)).is_empty());
+    assert!(clip_polygon(&inside, point(0.5, 0.0), point(1.0, 1.0)).is_empty());
+}
+
+#[test]
+fn clip_line_joins_segments_and_splits_outside_excursions() {
+    let min = point(0.25, 0.25);
+    let max = point(0.75, 0.75);
+    let line = [
+        point(0.0, 0.375),
+        point(0.5, 0.375),
+        point(1.0, 0.375),
+        point(1.0, 0.625),
+        point(0.0, 0.625),
+    ];
+    let expected = vec![
+        vec![point(0.25, 0.375), point(0.5, 0.375), point(0.75, 0.375)],
+        vec![point(0.75, 0.625), point(0.25, 0.625)],
+    ];
+    assert_eq!(clip_line(&line, min, max), expected);
+    assert_eq!(clip_line(&expected[0], min, max), expected[..1]);
+    let repeated = [point(0.5, 0.5), point(0.5, 0.5), point(0.5, 0.625)];
+    assert_eq!(clip_line(&repeated, min, max), [repeated.to_vec()]);
+    assert!(clip_line(&repeated[..2], min, max).is_empty());
+    let tangent = [point(0.0, 0.5), point(0.5, 1.0)];
+    assert!(clip_line(&tangent, min, max).is_empty());
+}
+
+fn assert_triangulation_area(outer: &[WorldPoint], holes: &[Vec<WorldPoint>]) {
+    let points: Vec<_> = outer
+        .iter()
+        .chain(holes.iter().flatten())
+        .copied()
+        .collect();
+    let expected =
+        twice_area(outer).abs() - holes.iter().map(|hole| twice_area(hole).abs()).sum::<f64>();
+    let triangles = triangulate(outer, holes).expect("valid polygon should triangulate");
+    let actual = triangles
+        .into_iter()
+        .map(|indices| {
+            let [a, b, c] = indices.map(|i| points[i as usize]);
+            let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            assert!(area > 0.0, "{indices:?}");
+            area
+        })
+        .sum::<f64>();
+    near(actual, expected, expected * 1e-9);
+}
+
+#[test]
+fn triangulates_convex_and_concave_polygons_and_holes_in_both_windings() {
+    let mut comb = square(0.0, 0.0, 1.0, 0.25);
+    for tooth in (0..20).rev() {
+        let left = f64::from(tooth * 2 + 1) / 41.0;
+        let right = f64::from(tooth * 2 + 2) / 41.0;
+        let i = comb.len() - 1;
+        comb.splice(
+            i..i,
+            [
+                point(right, 0.25),
+                point(right, 0.75),
+                point(left, 0.75),
+                point(left, 0.25),
+            ],
+        );
+    }
+    let outer = square(0.0, 0.0, 1.0, 1.0);
+    let convex_with_extra_points = vec![
+        point(0.0, 0.0),
+        point(0.0, 0.0),
+        point(0.5, 0.0),
+        point(1.0, 0.0),
+        point(1.0, 1.0),
+        point(0.0, 1.0),
+    ];
+    // These holes share a horizontal band so the second ray can hit the first hole.
+    let first = square(0.1, 0.15, 0.4, 0.4);
+    let second = square(0.6, 0.1, 0.85, 0.45);
+    // The notch blocks the bridge to the endpoint of the ray's first hit.
+    let notched = vec![
+        point(0.0, 0.1),
+        point(0.95, 0.1),
+        point(0.99, 0.95),
+        point(0.68, 0.95),
+        point(0.65, 0.64),
+        point(0.58, 0.95),
+        point(0.0, 0.95),
+    ];
+    let left_hole = vec![point(0.15, 0.4), point(0.3, 0.5), point(0.15, 0.6)];
+    let cases = [
+        (convex_with_extra_points, vec![]),
+        (comb, vec![]),
+        (outer.clone(), vec![first.clone()]),
+        (outer, vec![first, second]),
+        (notched, vec![left_hole]),
+    ];
+    for (mut outer, mut holes) in cases {
+        for _ in 0..2 {
+            assert_triangulation_area(&outer, &holes);
+            outer.reverse();
+            for hole in &mut holes {
+                hole.reverse();
+            }
+        }
+    }
+}
+
+#[test]
+fn triangulates_a_star_with_fifty_thousand_points() {
+    let points: Vec<_> = (0..50_000)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * f64::from(i) / 50_000.0;
+            let radius = if i % 2 == 0 { 0.48 } else { 0.27 };
+            point(0.5 + radius * angle.cos(), 0.5 + radius * angle.sin())
+        })
+        .collect();
+    assert_triangulation_area(&points, &[]);
+}
+
+#[test]
+fn triangulation_handles_degenerate_and_invalid_rings() {
+    let figure_eight = [
+        point(0.0, 0.0),
+        point(1.0, 1.0),
+        point(1.0, 0.0),
+        point(0.0, 1.0),
+    ];
+    let _ = triangulate(&figure_eight, &[]);
+    let outer = square(0.1, 0.1, 0.8, 0.8);
+    assert!(triangulate(&outer, &[square(0.86, 0.2, 0.95, 0.5)]).is_none());
+    assert!(triangulate(&outer, &[square(0.2, 0.1, 0.5, 0.5)]).is_none());
+    assert!(triangulate(&outer, &[square(0.2, 0.2, f64::NAN, 0.5)]).is_none());
+    let straight = [point(0.0, 0.0), point(0.25, 0.25), point(0.5, 0.5)];
+    assert_eq!(triangulate(&straight, &[]), Some(Vec::new()));
+}
+
+fn map_fixture() -> ([LevelIn; 2], [PlaceIn; 3]) {
+    let zooms = [(0.0, 1), (3.0, 3)];
+    let levels = zooms.map(|(min_zoom, grid_zoom)| {
+        let lake = square(0.46, 0.46, 0.54, 0.54);
+        LevelIn {
+            min_zoom,
+            grid_zoom,
+            fills: vec![
+                FillIn {
+                    layer: Layer::Land,
+                    outer: square(0.4, 0.4, 0.6, 0.6),
+                    holes: vec![lake.clone()],
+                },
+                FillIn {
+                    layer: Layer::Lake,
+                    outer: lake,
+                    holes: vec![],
+                },
+            ],
+            lines: vec![
+                LineIn {
+                    layer: Layer::Coast,
+                    points: vec![point(0.4, 0.5), point(0.6, 0.5)],
+                },
+                LineIn {
+                    layer: Layer::Border,
+                    points: vec![point(0.5, 0.4), point(0.5, 0.6)],
+                },
+            ],
+        }
+    });
+    let places = [
+        (point(0.0, 1.0), "Lake Town", 0.0, 0, 123_456),
+        (point(0.41, 0.44), "Åvik", 2.5, 7, 42),
+        (point(1.0, 0.0), "East Town", 4.0, 20, 1),
+    ]
+    .map(|(position, name, min_zoom, rank, population)| PlaceIn {
+        position,
+        name: name.into(),
+        min_zoom,
+        rank,
+        population,
+    });
+    (levels, places)
+}
+
+fn all_cells(map: &MapData<'_>, level: usize) -> Vec<CellRef> {
+    map.cells_intersecting(level, point(0.0, 0.0), point(1.0, 1.0))
+}
+
+fn mesh_area(mesh: &FillMesh) -> f64 {
+    mesh.triangles
+        .iter()
+        .map(|indices| {
+            let [a, b, c] = indices.map(|i| mesh.vertices[usize::from(i)]);
+            let twice = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            assert_ne!(twice, 0.0);
+            twice.abs() / 2.0
+        })
+        .sum()
+}
+
+#[test]
+fn map_round_trip_preserves_geometry_places_and_closed_cell_queries() {
+    let (levels, places) = map_fixture();
+    let bytes = write(&levels, &places).unwrap();
+    assert_eq!(write(&levels, &places).unwrap(), bytes);
+    let map = MapData::read(&bytes).unwrap();
+    assert_eq!(map.level_count(), 2);
+    assert_eq!(map.level_min_zoom(0), Some(0.0));
+    assert_eq!(map.level_min_zoom(1), Some(3.0));
+    assert_eq!(map.level_min_zoom(2), None);
+    for (zoom, level) in [
+        (-0.1, None),
+        (0.0, Some(0)),
+        (0.1, Some(0)),
+        (2.9, Some(0)),
+        (3.0, Some(1)),
+        (3.1, Some(1)),
+    ] {
+        assert_eq!(map.level_for_zoom(zoom), level);
+    }
+    assert_eq!(map.places().len(), places.len());
+    for (decoded, source) in map.places().iter().zip(places) {
+        assert_eq!(
+            (
+                &decoded.name,
+                decoded.min_zoom,
+                decoded.rank,
+                decoded.population
+            ),
+            (
+                &source.name,
+                source.min_zoom,
+                source.rank,
+                source.population
+            )
+        );
+        assert!(point_distance(decoded.position, source.position) <= 2.0_f64.powi(-31));
+    }
+
+    for (level, source) in levels.iter().enumerate() {
+        let size = 1.0 / f64::from(1_u32 << source.grid_zoom);
+        let step = size / 65_535.0;
+        let refs: Vec<_> = (0..4).map(|index| CellRef { level, index }).collect();
+        assert_eq!(all_cells(&map, level), refs);
+        assert_eq!(
+            map.cells_intersecting(level, point(0.5, 0.5), point(0.5, 0.5)),
+            refs
+        );
+        assert_eq!(
+            map.cells_intersecting(level, point(0.49, 0.5), point(0.49, 0.51)),
+            [refs[0], refs[2]]
+        );
+        assert!(
+            map.cells_intersecting(level, point(f64::NAN, 0.0), point(1.0, 1.0))
+                .is_empty()
+        );
+        assert!(
+            map.cells_intersecting(level, point(0.6, 0.0), point(0.5, 1.0))
+                .is_empty()
+        );
+        assert!(
+            map.cells_intersecting(level, point(1.01, 0.0), point(1.1, 1.0))
+                .is_empty()
+        );
+
+        for (i, cell_ref) in refs.into_iter().enumerate() {
+            let x = if i % 2 == 0 { 0.5 - size } else { 0.5 };
+            let y = if i < 2 { 0.5 - size } else { 0.5 };
+            let (min, max) = (point(x, y), point(x + size, y + size));
+            let cell = map.cell(cell_ref).unwrap();
+            assert_eq!(cell.fills.len(), 2);
+            assert_eq!(cell.lines.len(), 2);
+            for (mesh, fill) in cell.fills.iter().zip(&source.fills) {
+                assert_eq!(mesh.layer, fill.layer);
+                let lake = 0.04_f64.powi(2);
+                let area = if mesh.layer == Layer::Lake {
+                    lake
+                } else {
+                    0.1_f64.powi(2) - lake
+                };
+                near(mesh_area(mesh), area, 4.0 * size * step);
+
+                let input: Vec<_> = fill
+                    .outer
+                    .iter()
+                    .chain(fill.holes.iter().flatten())
+                    .copied()
+                    .collect();
+                let unquantised: Vec<_> = triangulate(&fill.outer, &fill.holes)
+                    .unwrap()
+                    .into_iter()
+                    .flat_map(|indices| clip_polygon(&indices.map(|i| input[i as usize]), min, max))
+                    .collect();
+                for &p in &mesh.vertices {
+                    assert!((min.x..=max.x).contains(&p.x) && (min.y..=max.y).contains(&p.y));
+                    assert!(unquantised.iter().any(|&q| point_distance(p, q) <= step));
+                }
+            }
+
+            let coast_end = if i % 2 == 0 { 0.4 } else { 0.6 };
+            let border_end = if i < 2 { 0.4 } else { 0.6 };
+            let centre = point(0.5, 0.5);
+            let coast_end = point(coast_end, 0.5);
+            let border_end = point(0.5, border_end);
+            let coast = if i % 2 == 0 {
+                [coast_end, centre]
+            } else {
+                [centre, coast_end]
+            };
+            let border = if i < 2 {
+                [border_end, centre]
+            } else {
+                [centre, border_end]
+            };
+            for (piece, (layer, expected)) in cell
+                .lines
+                .iter()
+                .zip([(Layer::Coast, coast), (Layer::Border, border)])
+            {
+                assert_eq!(piece.layer, layer);
+                assert_eq!(piece.points.len(), expected.len());
+                for (&p, q) in piece.points.iter().zip(expected) {
+                    if q == centre {
+                        assert_eq!(p, q);
+                    }
+                    assert!(point_distance(p, q) <= step);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn writer_refuses_unrepresentable_geometry_and_metadata() {
+    let fills = (0..128)
+        .flat_map(|y| {
+            (0..128).map(move |x| {
+                let x = f64::from(x) / 128.0;
+                let y = f64::from(y) / 128.0;
+                FillIn {
+                    layer: Layer::Land,
+                    outer: square(x, y, x + 0.003, y + 0.003),
+                    holes: vec![],
+                }
+            })
+        })
+        .collect();
+    let mut too_large = LevelIn {
+        min_zoom: 0.0,
+        grid_zoom: 0,
+        fills,
+        lines: vec![],
+    };
+    assert_eq!(
+        write(std::slice::from_ref(&too_large), &[]),
+        Err(DataError::TooManyPoints {
+            level: 0,
+            x: 0,
+            y: 0
+        })
+    );
+    too_large.fills.clear();
+    too_large.lines.push(LineIn {
+        layer: Layer::Shore,
+        points: (0..65_536)
+            .map(|i| point(f64::from(i) / 65_535.0, 1.0))
+            .collect(),
+    });
+    assert_eq!(
+        write(&[too_large], &[]),
+        Err(DataError::TooManyPoints {
+            level: 0,
+            x: 0,
+            y: 0
+        })
+    );
+
+    let (mut levels, mut places) = map_fixture();
+    places[0].name = "å".repeat(128);
+    assert_eq!(write(&levels, &places), Err(DataError::NameTooLong));
+    places[0].name.clear();
+    places[0].position.x = f64::INFINITY;
+    assert_eq!(write(&levels, &places), Err(DataError::BadPlace));
+    levels[1].min_zoom = levels[0].min_zoom;
+    assert_eq!(write(&levels, &[]), Err(DataError::BadLevel));
+    levels[1].min_zoom = 3.0;
+    levels[1].grid_zoom = 13;
+    assert_eq!(write(&levels, &[]), Err(DataError::BadLevel));
+    levels[1].grid_zoom = 3;
+    let original = levels[0].fills[0].outer[0];
+    levels[0].fills[0].outer[0].x = f64::NAN;
+    assert_eq!(write(&levels, &[]), Err(DataError::BadPoint));
+    levels[0].fills[0].outer[0] = original;
+    levels[0].fills[0].layer = Layer::Coast;
+    assert_eq!(write(&levels, &[]), Err(DataError::WrongLayer));
+    levels[0].fills[0].layer = Layer::Land;
+    levels[0].fills[0].holes[0] = square(0.7, 0.7, 0.8, 0.8);
+    assert_eq!(
+        write(&levels, &[]),
+        Err(DataError::Triangulation { level: 0, fill: 0 })
+    );
+}
+
+#[test]
+fn map_reader_handles_every_truncation_and_single_byte_overwrite() {
+    let (levels, places) = map_fixture();
+    let bytes = write(&levels, &places).unwrap();
+    for length in 0..bytes.len() {
+        if let Ok(map) = MapData::read(&bytes[..length]) {
+            assert!(
+                (0..map.level_count())
+                    .flat_map(|i| all_cells(&map, i))
+                    .any(|cell| map.cell(cell).is_err()),
+                "accepted a truncation at byte {length}"
+            );
+        }
+    }
+    let mut extra = bytes.clone();
+    extra.push(0);
+    assert_eq!(
+        MapData::read(&extra).unwrap_err(),
+        DataError::BadPayloadRange
+    );
+    for i in 0..bytes.len() {
+        let mut damaged = bytes.clone();
+        damaged[i] = 0xff;
+        if let Ok(map) = MapData::read(&damaged) {
+            for cell in (0..map.level_count()).flat_map(|i| all_cells(&map, i)) {
+                let _ = map.cell(cell);
+            }
+        }
+    }
+    let map = MapData::read(&bytes).unwrap();
+    for cell in [
+        CellRef { level: 0, index: 4 },
+        CellRef { level: 2, index: 0 },
+    ] {
+        assert_eq!(map.cell(cell).unwrap_err(), DataError::BadCellRef);
+    }
+}
+
+#[test]
+fn map_reader_checks_payload_counts_codes_and_indices_lazily() {
+    let level = LevelIn {
+        min_zoom: 0.0,
+        grid_zoom: 0,
+        fills: vec![FillIn {
+            layer: Layer::Land,
+            outer: square(0.0, 0.0, 1.0, 1.0),
+            holes: vec![],
+        }],
+        lines: vec![LineIn {
+            layer: Layer::Border,
+            points: vec![point(1.0, 0.0), point(1.0, 1.0)],
+        }],
+    };
+    let bytes = write(&[level], &[]).unwrap();
+    assert_eq!(&bytes[..14], b"RSMAP\0\x01\0\x01\0\0\0\0\0");
+    let payload = 14 + 9 + 20;
+    let indices = payload + 1 + 4 + 4 * 4 + 4;
+    let next_layer = indices + 2 * 6;
+    let cell = CellRef { level: 0, index: 0 };
+    let map = MapData::read(&bytes).unwrap();
+    assert_eq!(
+        map.cell(cell).unwrap().lines[0].points,
+        [point(1.0, 0.0), point(1.0, 1.0)]
+    );
+    for (offset, value, error) in [
+        (payload, 0, DataError::BadLayer),
+        (payload + 4, 255, DataError::Truncated),
+        (indices, 4, DataError::BadTriangleIndex),
+        (next_layer, 1, DataError::BadLayer),
+        (next_layer + 5, 1, DataError::BadPointCount),
+    ] {
+        let mut damaged = bytes.clone();
+        damaged[offset] = value;
+        let map = MapData::read(&damaged).unwrap();
+        assert_eq!(map.cell(cell).unwrap_err(), error);
+    }
+}

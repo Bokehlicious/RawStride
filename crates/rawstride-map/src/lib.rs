@@ -1,7 +1,15 @@
 //! Web Mercator coordinates, map views and tile addressing.
+//! The built-in map geometry and data format implement ADR 0028 §2.5 and L2-Q4.
 
+mod data;
+mod geometry;
 mod projection;
 
+pub use data::{
+    Cell, CellRef, DataError, FillIn, FillMesh, Layer, LevelIn, LineIn, LinePiece, MapData, Place,
+    PlaceIn, write,
+};
+pub use geometry::{clip_line, clip_polygon, simplify_line, simplify_ring, triangulate};
 pub use projection::{
     LatLon, MAX_LATITUDE, MapView, SOURCE_A_MAX_ZOOM, TILE_SIZE, TileId, WorldPoint, tile_zoom,
     tiles_in_view, to_lat_lon, to_world,

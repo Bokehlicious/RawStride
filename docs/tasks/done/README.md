@@ -562,3 +562,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position |
 | [T554](T554-thin-progress-bars-in-tasks.md) | Thin progress bars in the Tasks area |
 | [T555](T555-rawstride-map-projection.md) | The crate rawstride-map: Web Mercator, the view and tiles |
+| [T556](T556-map-data-format-and-geometry.md) | The map's data format and its geometry |

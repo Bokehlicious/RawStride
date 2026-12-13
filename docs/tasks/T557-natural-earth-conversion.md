@@ -1,4 +1,4 @@
-# T557. ADR 0028 L2: Natural Earth's data converted and built in — Blocked: waits for T556
+# T557. ADR 0028 L2: Natural Earth's data converted and built in — Blocked: waits for Natural Earth's files
 
 - **Why:** ADR 0028 step L2, §2.5 (source A), L2-Q3, L2-Q4 and L2-Q5 (decided by the owner
   2026-12-13, ADR 0028 §4.5). A tool in `tools/` converts Natural Earth's files once into T556's
@@ -132,3 +132,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (ADR 0028 L2, L2-Q3–L2-Q5); waits for T556 and Natural Earth's files |
 | 2026-12-13 | Blocked | Cold read: the `.shp` header's and records' byte order, part indices checked; ring orientation decided before projecting; no Coast along ±180° and Antarctica's clamped edge; `<name>.VERSION.txt` and the input folder's layout; `.cpg` only for the places; the `.dbf` layout; `SCALERANK` and `MIN_ZOOM` checked; a triangulation error or too many points at grid zoom 9 stops the task; nothing written above 15 MB; the notice's `$sections` line; a wider notices diff kept and reported; no feature filter |
+| 2026-12-13 | Blocked | T556 done; still waits for Natural Earth's files under `D:\PhotoWorkflowData\natural-earth\` ("Before the task"). T556's review noted for this run: overlapping holes are not detected, and the inside check of a large hole may be slow |
