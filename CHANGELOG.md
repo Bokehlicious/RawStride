@@ -18,6 +18,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - Apply to All Marked and Paste All Fields no longer give other images the coordinates and altitude in
   Location Created of the image they came from; each image keeps its own position.
+- Apply to All Marked no longer copies the camera's position into Location Created of the other
+  images when only a place is changed; it stays in the camera's own GPS fields.
 - Copy from Location Created no longer copies the coordinates and altitude, which the window does not
   show, into Location Shown in the Image.
 - An altitude below sea level in Location Created or Location Shown in the Image is no longer turned into

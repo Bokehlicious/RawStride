@@ -91,10 +91,15 @@
 //!   conflict that no earlier edit of the same call has decided (changed), or a result equal to
 //!   the file's entries, is no change (the conflict is kept, U12d-Q6); an empty result, or one of
 //!   only blank entries, clears the property; any other property is [`EditError::Unsupported`].
-//! - **Locations** replaces the places in Location Created and carries over the image's own first
-//!   position. Equal places keep the entire current list and decide an open conflict with it.
+//! - **Locations** replaces the places in Location Created and carries over its first position
+//!   from XMP or Location Created. Equal places keep the current list unless deciding an open
+//!   conflict, in which case a camera-filled position is left out of the write.
 //!   Before filling variables, incoming position fields and empty entries are removed. A list
 //!   already empty then requests removal of the places. A list emptied by filling is no change.
+//! - **Position** sets or removes the first position in Location Created and its top-level XMP
+//!   GPS tags (ADR 0007 §6.7). In the same call, send **Position** after any edit of Location
+//!   Created. Setting can keep a different existing position. Removing an XMP
+//!   position lets the camera's Exif GPS supply it again on the next read.
 //! - **A field of a single structure** (`field`, e.g. `Iptc4xmpCore:CiEmailWork` of
 //!   `Iptc4xmpCore:CreatorContactInfo`) is set in, or removed from, the structure's current value
 //!   (or an empty one), the other fields kept and a new field placed in the order of the
@@ -135,7 +140,11 @@ use crate::reconcile::same_value;
 use crate::safe_write::{ImageCheck, SafeWriteError, WriteReport};
 use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
-use crate::value::{ConflictRule, LOCATION_POSITION, Metadata, StructValue, Value, ValueError};
+use crate::value::{
+    ConflictRule, GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, LOCATION_POSITION,
+    Metadata, Position, PositionChange, PositionSource, StructValue, Value, ValueError,
+    same_position,
+};
 use crate::variables::{self, VariableError, VariableValues};
 use crate::write_plan::{self, PlanError, WriteNotice, WriteSettings};
 use crate::{Error, ExifTool, Rating, supports_rating, supports_sidecar};
@@ -226,6 +235,23 @@ pub enum Edit {
     },
     /// Replaces the places in Location Created, keeping the image's own position.
     Locations { entries: Vec<StructValue> },
+    /// Sets or removes the position in Location Created and the top-level XMP GPS tags.
+    Position {
+        position: Option<PositionEdit>,
+        /// When setting, keep an existing position with different coordinates.
+        keep_other: bool,
+    },
+}
+
+/// Coordinates and optional altitude as plain signed decimal texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionEdit {
+    /// Latitude in degrees.
+    pub latitude: String,
+    /// Longitude in degrees.
+    pub longitude: String,
+    /// Altitude in metres.
+    pub altitude: Option<String>,
 }
 
 /// The result of [`ExifTool::write_edits_safely`] and [`ExifTool::apply_template_file_safely`].
@@ -265,6 +291,12 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
             remove,
         } => return apply_entries(metadata, property, add, remove),
         Edit::Locations { entries } => return apply_locations(metadata, entries),
+        Edit::Position {
+            position,
+            keep_other,
+        } => {
+            return apply_position(metadata, position.as_ref(), *keep_other);
+        }
     };
     let def = properties::property(property)
         .ok_or_else(|| EditError::Value(ValueError::UnknownProperty(property.to_string())))?;
@@ -457,32 +489,185 @@ fn sort_locations(entries: &mut [StructValue]) {
     }
 }
 
-/// Applies [`Edit::Locations`] to the current entries, already reconciled with Exif GPS.
-fn apply_locations(metadata: &mut Metadata, entries: &[StructValue]) -> Result<(), EditError> {
-    let current = match metadata.get(LOCATION_CREATED).map(|stored| &stored.value) {
-        Some(Value::StructList(entries)) => entries.as_slice(),
+fn current_locations(metadata: &Metadata) -> &[StructValue] {
+    match metadata.get(LOCATION_CREATED).map(|stored| &stored.value) {
+        Some(Value::StructList(entries)) => entries,
         _ => &[],
-    };
+    }
+}
+
+fn current_position(metadata: &Metadata) -> Option<&Position> {
+    match metadata.position_change() {
+        Some(PositionChange::Set(position)) => Some(position),
+        Some(PositionChange::Remove) => None,
+        None => metadata.position(),
+    }
+}
+
+fn has_non_camera_position(metadata: &Metadata) -> bool {
+    current_position(metadata).is_some_and(|position| position.source != PositionSource::Camera)
+}
+
+fn remove_first_location_position(entries: &mut Vec<StructValue>) {
+    if let Some(first) = entries.first_mut() {
+        first
+            .fields
+            .retain(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()));
+        if first.fields.is_empty() {
+            entries.remove(0);
+        }
+    }
+}
+
+/// Applies [`Edit::Locations`] to the current entries, already reconciled with GPS.
+fn apply_locations(metadata: &mut Metadata, entries: &[StructValue]) -> Result<(), EditError> {
+    let current = current_locations(metadata);
     let result = if same_locations_without_position(entries, current) {
         if !has_open_conflict(metadata, LOCATION_CREATED) {
             return Ok(());
         }
-        current.to_vec()
+        let mut places = current.to_vec();
+        if current_position(metadata)
+            .is_some_and(|position| position.source == PositionSource::Camera)
+        {
+            remove_first_location_position(&mut places);
+        }
+        places
     } else {
         let mut places = locations_without_position(entries);
-        if let Some(first) = current.first() {
+        if has_non_camera_position(metadata)
+            && let Some(first) = current.first()
+        {
             put_location_position(&mut places, first);
         }
         sort_locations(&mut places);
         places
     };
-    if result.is_empty() {
+    set_locations_or_clear(metadata, result)
+}
+
+fn set_locations_or_clear(
+    metadata: &mut Metadata,
+    entries: Vec<StructValue>,
+) -> Result<(), EditError> {
+    if entries.is_empty() {
         return clear_if_present(metadata, LOCATION_CREATED);
     }
-    match set_if_changed(metadata, LOCATION_CREATED, Value::StructList(result)) {
+    match set_if_changed(metadata, LOCATION_CREATED, Value::StructList(entries)) {
         Err(EditError::Value(ValueError::Empty(_))) => clear_if_present(metadata, LOCATION_CREATED),
         other => other,
     }
+}
+
+fn apply_position(
+    metadata: &mut Metadata,
+    edit: Option<&PositionEdit>,
+    keep_other: bool,
+) -> Result<(), EditError> {
+    let Some(edit) = edit else {
+        if has_non_camera_position(metadata) {
+            let mut locations = current_locations(metadata).to_vec();
+            remove_first_location_position(&mut locations);
+            set_locations_or_clear(metadata, locations)?;
+            metadata.set_position(None);
+        }
+        if metadata.has_xmp_gps()
+            || matches!(metadata.position_change(), Some(PositionChange::Set(_)))
+        {
+            metadata.set_position_change(PositionChange::Remove);
+        }
+        return Ok(());
+    };
+
+    validate_position_number(&edit.latitude, "Latitude", 90.0)?;
+    validate_position_number(&edit.longitude, "Longitude", 180.0)?;
+    if let Some(altitude) = &edit.altitude {
+        validate_position_number(altitude, "Altitude", 100_000.0)?;
+    }
+    let position = Position {
+        latitude: edit.latitude.clone(),
+        longitude: edit.longitude.clone(),
+        altitude: edit.altitude.clone(),
+        source: PositionSource::Xmp,
+    };
+    let current = current_position(metadata);
+    if keep_other && current.is_some_and(|old| !same_position(old, &position)) {
+        return Ok(());
+    }
+
+    let fields = position_fields(&position);
+    let locations = current_locations(metadata);
+    let matches_current = location_position_matches(locations.first(), &fields);
+    let matches_stored = is_changed(metadata, LOCATION_CREATED)
+        || location_position_matches(metadata.stored_location_position(), &fields);
+    if current == Some(&position) && matches_current && matches_stored {
+        return Ok(());
+    }
+    let mut locations = locations.to_vec();
+    if let Some(first) = locations.first_mut() {
+        first
+            .fields
+            .retain(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()));
+        first.fields.extend(fields.fields);
+        sort_locations(std::slice::from_mut(first));
+    } else {
+        locations.push(fields);
+    }
+    let value = Value::StructList(locations);
+    if matches_current && !matches_stored {
+        // The reconciled entry already shows these GPS values, but they must be stored too.
+        metadata
+            .set(LOCATION_CREATED, value)
+            .map_err(EditError::Value)?;
+    } else {
+        set_if_changed(metadata, LOCATION_CREATED, value)?;
+    }
+    metadata.set_position_change(PositionChange::Set(Box::new(position)));
+    Ok(())
+}
+
+fn validate_position_number(text: &str, name: &str, max: f64) -> Result<(), EditError> {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && text.parse::<f64>().is_ok_and(|value| value.abs() <= max)
+    {
+        return Ok(());
+    }
+    Err(EditError::Unsupported(format!(
+        "{name} must be a plain decimal number within its valid range."
+    )))
+}
+
+fn position_fields(position: &Position) -> StructValue {
+    let mut fields = Vec::new();
+    let mut push =
+        |id: &str, text: &str| fields.push((id.to_string(), Value::Number(text.to_string())));
+    if let Some((amount, reference)) = position.altitude_parts() {
+        push(GPS_ALTITUDE, amount);
+        push(GPS_ALTITUDE_REF, reference);
+    }
+    push(GPS_LONGITUDE, &position.longitude);
+    push(GPS_LATITUDE, &position.latitude);
+    StructValue { fields }
+}
+
+fn location_position_matches(entry: Option<&StructValue>, expected: &StructValue) -> bool {
+    let number = |value: &Value| match value {
+        Value::Number(text) => text.parse::<f64>().ok(),
+        _ => None,
+    };
+    let Some(entry) = entry else {
+        return false;
+    };
+    LOCATION_POSITION.iter().all(|field| {
+        let actual = entry.fields.iter().find(|(id, _)| id == field);
+        let expected = expected.fields.iter().find(|(id, _)| id == field);
+        match (actual, expected) {
+            (Some((_, actual)), Some((_, expected))) => number(actual) == number(expected),
+            (None, None) => true,
+            _ => false,
+        }
+    })
 }
 
 /// Clears a property that has a value or an open conflict.
@@ -851,7 +1036,7 @@ fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, Edit
                     filled.push(Edit::Locations { entries });
                 }
             }
-            Edit::Clear { .. } => filled.push(edit.clone()),
+            Edit::Clear { .. } | Edit::Position { .. } => filled.push(edit.clone()),
         }
     }
     Ok(filled)
@@ -1526,6 +1711,31 @@ mod tests {
         read(&[(LOCATION_CREATED, Value::StructList(entries))])
     }
 
+    fn position(source: PositionSource) -> Position {
+        Position {
+            latitude: "59.91".to_string(),
+            longitude: "10.75".to_string(),
+            altitude: None,
+            source,
+        }
+    }
+
+    fn set_position_edit(latitude: &str, altitude: Option<&str>, keep_other: bool) -> Edit {
+        Edit::Position {
+            position: Some(PositionEdit {
+                latitude: latitude.to_string(),
+                longitude: "10.75".to_string(),
+                altitude: altitude.map(str::to_string),
+            }),
+            keep_other,
+        }
+    }
+
+    const REMOVE_POSITION: Edit = Edit::Position {
+        position: None,
+        keep_other: false,
+    };
+
     fn assert_locations(metadata: &Metadata, entries: Vec<StructValue>) {
         assert_eq!(
             metadata.get(LOCATION_CREATED).map(|stored| &stored.value),
@@ -1537,8 +1747,10 @@ mod tests {
     fn changing_the_city_keeps_the_images_position() {
         let mut metadata = located(vec![location(&[
             (CITY, text("Oslo")),
+            (GPS_LONGITUDE, number("10.75")),
             (LATITUDE, number("59.91")),
         ])]);
+        metadata.insert_position(position(PositionSource::LocationCreated), false);
         let entries = vec![location(&[
             (LATITUDE, number("55.60")),
             (COUNTRY, text("Sverige")),
@@ -1550,6 +1762,7 @@ mod tests {
             vec![location(&[
                 (CITY, text("Lund")),
                 (COUNTRY, text("Sverige")),
+                (GPS_LONGITUDE, number("10.75")),
                 (LATITUDE, number("59.91")),
             ])],
         );
@@ -1576,10 +1789,15 @@ mod tests {
     fn empty_locations_keep_only_the_first_position() {
         let mut metadata = located(vec![location(&[
             (CITY, text("Oslo")),
+            (GPS_LONGITUDE, number("10.75")),
             (LATITUDE, number("59.91")),
         ])]);
+        metadata.insert_position(position(PositionSource::LocationCreated), false);
         edited(&mut metadata, &[Edit::Locations { entries: vec![] }]);
-        assert_locations(&metadata, vec![location(&[(LATITUDE, number("59.91"))])]);
+        assert_locations(
+            &metadata,
+            vec![position_fields(&position(PositionSource::LocationCreated))],
+        );
     }
 
     #[test]
@@ -1615,10 +1833,12 @@ mod tests {
     fn locations_decide_an_open_conflict_even_with_the_same_places() {
         let current = vec![location(&[
             (CITY, text("Oslo")),
+            (GPS_LONGITUDE, number("10.75")),
             (LATITUDE, number("59.91")),
         ])];
         for name in ["Oslo", "Lund"] {
             let mut metadata = located(current.clone());
+            metadata.insert_position(position(PositionSource::LocationCreated), false);
             metadata.add_conflict(crate::value::Conflict {
                 property: LOCATION_CREATED.to_string(),
                 values: vec![
@@ -1643,11 +1863,335 @@ mod tests {
                     LOCATION_CREATED.to_string(),
                     Some(Value::StructList(vec![location(&[
                         (CITY, text(name)),
+                        (GPS_LONGITUDE, number("10.75")),
                         (LATITUDE, number("59.91")),
                     ])])),
                 )]
             );
             assert!(entries_left_alone(&metadata, &edits).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_place_edit_leaves_a_camera_filled_position_out_of_location_created() {
+        let mut metadata = located(vec![location(&[
+            (CITY, text("Oslo")),
+            (GPS_LONGITUDE, number("10.75")),
+            (GPS_LATITUDE, number("59.91")),
+        ])]);
+        metadata.insert_position(position(PositionSource::Camera), false);
+        edited(
+            &mut metadata,
+            &[Edit::Locations {
+                entries: vec![city("Lund")],
+            }],
+        );
+        assert_locations(&metadata, vec![city("Lund")]);
+        assert_eq!(metadata.position_change(), None);
+    }
+
+    #[test]
+    fn setting_a_position_creates_or_updates_the_first_location() {
+        for entries in [vec![], vec![city("Oslo"), city("Lund")]] {
+            let mut metadata = if entries.is_empty() {
+                Metadata::new()
+            } else {
+                located(entries.clone())
+            };
+            edited(
+                &mut metadata,
+                &[set_position_edit("-55.6", Some("-8.5"), false)],
+            );
+            let mut fields = entries.first().cloned().unwrap_or_default().fields;
+            fields.extend(
+                location(&[
+                    (GPS_ALTITUDE, number("8.5")),
+                    (GPS_ALTITUDE_REF, number("1")),
+                    (GPS_LONGITUDE, number("10.75")),
+                    (GPS_LATITUDE, number("-55.6")),
+                ])
+                .fields,
+            );
+            let expected = [StructValue { fields }]
+                .into_iter()
+                .chain(entries.into_iter().skip(1))
+                .collect();
+            assert_locations(&metadata, expected);
+            assert!(matches!(
+                metadata.position_change(),
+                Some(PositionChange::Set(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn setting_a_position_decides_an_open_location_conflict() {
+        let current = position(PositionSource::LocationCreated);
+        let entry = position_fields(&current);
+        let mut metadata = located(vec![entry.clone()]);
+        metadata.insert_position(current, false);
+        metadata.add_conflict(crate::value::Conflict {
+            property: LOCATION_CREATED.to_string(),
+            values: vec![(
+                crate::value::Origin::XmpEmbedded,
+                Value::StructList(vec![entry]),
+            )],
+            rule: ConflictRule::Open,
+        });
+        edited(&mut metadata, &[set_position_edit("59.91", None, false)]);
+        assert!(is_changed(&metadata, LOCATION_CREATED));
+        assert!(matches!(
+            metadata.position_change(),
+            Some(PositionChange::Set(_))
+        ));
+    }
+
+    #[test]
+    fn an_exact_position_in_both_forms_is_unchanged() {
+        let existing = position(PositionSource::Xmp);
+        let mut metadata = located(vec![position_fields(&existing)]);
+        metadata.insert_position(existing, true);
+        edited(&mut metadata, &[set_position_edit("59.91", None, false)]);
+        assert_eq!(changes(&metadata), []);
+        assert_eq!(metadata.position_change(), None);
+    }
+
+    #[test]
+    fn keep_other_keeps_different_coordinates_from_any_source() {
+        for source in [
+            PositionSource::Xmp,
+            PositionSource::LocationCreated,
+            PositionSource::Camera,
+        ] {
+            let existing = position(source);
+            let mut metadata = located(vec![position_fields(&existing)]);
+            metadata.insert_position(existing.clone(), existing.source == PositionSource::Xmp);
+            edited(&mut metadata, &[set_position_edit("59.92", None, true)]);
+            assert_eq!(changes(&metadata), []);
+            assert_eq!(metadata.position_change(), None);
+        }
+    }
+
+    #[test]
+    fn keep_other_sets_a_missing_or_nearby_position_and_clears_the_old_altitude() {
+        let mut existing = position(PositionSource::Xmp);
+        existing.altitude = Some("8.5".to_string());
+        let mut nearby = located(vec![position_fields(&existing)]);
+        nearby.insert_position(existing, true);
+        for mut metadata in [Metadata::new(), nearby] {
+            edited(&mut metadata, &[set_position_edit("59.91005", None, true)]);
+            assert_locations(
+                &metadata,
+                vec![location(&[
+                    (GPS_LONGITUDE, number("10.75")),
+                    (GPS_LATITUDE, number("59.91005")),
+                ])],
+            );
+            assert!(
+                matches!(metadata.position_change(), Some(PositionChange::Set(p))
+                if p.latitude == "59.91005" && p.altitude.is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn removing_an_xmp_or_location_position_keeps_other_fields_and_entries() {
+        for source in [PositionSource::Xmp, PositionSource::LocationCreated] {
+            let xmp = source == PositionSource::Xmp;
+            let mut existing = position(source);
+            existing.altitude = Some("-8.5".to_string());
+            let mut first = city("Oslo");
+            first.fields.extend(position_fields(&existing).fields);
+            let other = location(&[(CITY, text("Lund")), (GPS_LATITUDE, number("55.6"))]);
+            let mut metadata = located(vec![first, other.clone()]);
+            metadata.insert_position(existing, xmp);
+            edited(&mut metadata, &[REMOVE_POSITION]);
+            assert_locations(&metadata, vec![city("Oslo"), other]);
+            assert_eq!(
+                metadata.position_change(),
+                xmp.then_some(&PositionChange::Remove)
+            );
+        }
+    }
+
+    #[test]
+    fn removing_a_position_drops_an_empty_first_entry_and_clears_an_empty_list() {
+        let existing = position(PositionSource::LocationCreated);
+        for rest in [vec![], vec![city("Lund")]] {
+            let mut metadata = located(
+                [position_fields(&existing)]
+                    .into_iter()
+                    .chain(rest.clone())
+                    .collect(),
+            );
+            metadata.insert_position(existing.clone(), false);
+            edited(&mut metadata, &[REMOVE_POSITION]);
+            if rest.is_empty() {
+                assert_eq!(changes(&metadata), [(LOCATION_CREATED.to_string(), None)]);
+            } else {
+                assert_locations(&metadata, rest);
+            }
+        }
+    }
+
+    #[test]
+    fn removing_a_position_clears_location_created_when_only_a_blank_city_remains() {
+        for source in [PositionSource::Xmp, PositionSource::LocationCreated] {
+            let xmp = source == PositionSource::Xmp;
+            let existing = position(source);
+            let mut first = city("");
+            first.fields.extend(position_fields(&existing).fields);
+            let mut metadata = located(vec![first]);
+            metadata.insert_position(existing, xmp);
+
+            edited(&mut metadata, &[REMOVE_POSITION]);
+
+            assert_eq!(changes(&metadata), [(LOCATION_CREATED.to_string(), None)]);
+            assert_eq!(
+                metadata.position_change(),
+                xmp.then_some(&PositionChange::Remove)
+            );
+        }
+    }
+
+    #[test]
+    fn an_altitude_up_to_one_hundred_thousand_metres_either_way_is_accepted() {
+        for (altitude, reference) in [("100000", "0"), ("-100000", "1")] {
+            let mut metadata = Metadata::new();
+            edited(
+                &mut metadata,
+                &[set_position_edit("59.91", Some(altitude), false)],
+            );
+            assert_locations(
+                &metadata,
+                vec![location(&[
+                    (GPS_ALTITUDE, number("100000")),
+                    (GPS_ALTITUDE_REF, number(reference)),
+                    (GPS_LONGITUDE, number("10.75")),
+                    (GPS_LATITUDE, number("59.91")),
+                ])],
+            );
+            assert!(
+                matches!(metadata.position_change(), Some(PositionChange::Set(p))
+                if p.altitude.as_deref() == Some(altitude))
+            );
+        }
+        for altitude in ["100001", "-100001"] {
+            let mut metadata = Metadata::new();
+            let edit = set_position_edit("59.91", Some(altitude), false);
+            assert!(matches!(
+                apply_edits(&mut metadata, &[edit]),
+                Err(EditError::Unsupported(_))
+            ));
+            assert_eq!(metadata, Metadata::new());
+        }
+    }
+
+    #[test]
+    fn setting_a_position_after_a_place_edit_respects_keep_other_for_camera_gps() {
+        let camera = position(PositionSource::Camera);
+        for keep_other in [true, false] {
+            let mut first = city("Oslo");
+            first.fields.extend(position_fields(&camera).fields);
+            let mut metadata = located(vec![first]);
+            metadata.insert_position(camera.clone(), false);
+            edited(
+                &mut metadata,
+                &[
+                    Edit::Locations {
+                        entries: vec![city("Lund")],
+                    },
+                    set_position_edit("59.92", None, keep_other),
+                ],
+            );
+
+            if keep_other {
+                assert_locations(&metadata, vec![city("Lund")]);
+                assert_eq!(metadata.position_change(), None);
+                assert_eq!(metadata.position(), Some(&camera));
+            } else {
+                assert_locations(
+                    &metadata,
+                    vec![location(&[
+                        (CITY, text("Lund")),
+                        (GPS_LONGITUDE, number("10.75")),
+                        (GPS_LATITUDE, number("59.92")),
+                    ])],
+                );
+                assert!(
+                    matches!(metadata.position_change(), Some(PositionChange::Set(p))
+                    if p.latitude == "59.92" && p.longitude == "10.75")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn removing_a_location_created_position_after_a_place_edit_keeps_the_new_city() {
+        let existing = position(PositionSource::LocationCreated);
+        let mut first = city("Oslo");
+        first.fields.extend(position_fields(&existing).fields);
+        let mut metadata = located(vec![first]);
+        metadata.insert_position(existing, false);
+
+        edited(
+            &mut metadata,
+            &[
+                Edit::Locations {
+                    entries: vec![city("Lund")],
+                },
+                REMOVE_POSITION,
+            ],
+        );
+
+        assert_locations(&metadata, vec![city("Lund")]);
+        assert_eq!(metadata.position(), None);
+        assert_eq!(metadata.position_change(), None);
+    }
+
+    #[test]
+    fn removing_unusable_xmp_gps_leaves_the_camera_position_or_no_position_alone() {
+        for has_xmp_gps in [false, true] {
+            let existing = position(PositionSource::Camera);
+            let mut camera = located(vec![position_fields(&existing)]);
+            camera.insert_position(existing, has_xmp_gps);
+            let mut no_position = located(vec![city("Oslo")]);
+            no_position.set_has_xmp_gps(has_xmp_gps);
+            for mut metadata in [camera, no_position] {
+                edited(&mut metadata, &[REMOVE_POSITION]);
+                assert_eq!(changes(&metadata), []);
+                assert_eq!(
+                    metadata.position_change(),
+                    has_xmp_gps.then_some(&PositionChange::Remove)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_position_text_is_rejected_before_changing_metadata() {
+        for (latitude, longitude, altitude) in [
+            ("NaN", "10.75", None),
+            ("91", "10.75", None),
+            ("59.91", "-181", None),
+            ("59.91", "10.75", Some("1e3")),
+            ("59.91", "10.75", Some(" 8.5")),
+            ("59.91", "10.75", Some("8..5")),
+        ] {
+            let mut metadata = Metadata::new();
+            let edit = Edit::Position {
+                position: Some(PositionEdit {
+                    latitude: latitude.to_string(),
+                    longitude: longitude.to_string(),
+                    altitude: altitude.map(str::to_string),
+                }),
+                keep_other: false,
+            };
+            assert!(matches!(
+                apply_edits(&mut metadata, &[edit]),
+                Err(EditError::Unsupported(_))
+            ));
+            assert_eq!(metadata, Metadata::new());
         }
     }
 

@@ -1366,6 +1366,7 @@ impl BatchEdits {
                 // `Entries` is never sent for a structure list (`ALL_LISTS`); the list fields are
                 // counted through `list_changes`.
                 Edit::Entries { .. } => false,
+                Edit::Position { .. } => false,
             })
         };
         for list in EditorForm::ALL_LISTS {

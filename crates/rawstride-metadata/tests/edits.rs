@@ -11,12 +11,12 @@
 
 use std::path::{Path, PathBuf};
 
-use rawstride_metadata::edit::{Edit, EditError, EditOptions, EditReport};
+use rawstride_metadata::edit::{Edit, EditError, EditOptions, EditReport, PositionEdit};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
 use rawstride_metadata::reconcile::IimDigest;
 use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
-use rawstride_metadata::value::{ConflictRule, LangAlt, StructValue, Value};
+use rawstride_metadata::value::{ConflictRule, LangAlt, PositionSource, StructValue, Value};
 use rawstride_metadata::variables::VariableError;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{ExifTool, Rating};
@@ -1135,7 +1135,7 @@ fn structure(fields: &[(&str, Value)]) -> StructValue {
 }
 
 #[test]
-fn applying_the_same_city_to_two_jpegs_keeps_their_own_camera_positions() {
+fn applying_the_same_city_to_two_jpegs_does_not_store_their_camera_positions_in_xmp() {
     let mut et = exiftool();
     let edits = [Edit::Locations {
         entries: vec![structure(&[("Iptc4xmpExt:City", text("Lund"))])],
@@ -1182,30 +1182,233 @@ fn applying_the_same_city_to_two_jpegs_keeps_their_own_camera_positions() {
         );
         let entry = &xmp["LocationCreated"][0];
         assert_eq!(entry["City"], "Lund");
-        for (field, expected) in [
-            (
-                "GPSLatitude",
-                if lat_ref == "S" { -latitude } else { latitude },
-            ),
-            (
-                "GPSLongitude",
-                if lon_ref == "W" {
-                    -longitude
-                } else {
-                    longitude
-                },
-            ),
-            ("GPSAltitude", altitude),
-            ("GPSAltitudeRef", f64::from(alt_ref)),
-        ] {
-            let actual = entry[field]
-                .as_f64()
-                .unwrap_or_else(|| panic!("{field}: {entry}"));
-            assert!((actual - expected).abs() < 1e-9, "{field}: {entry}");
+        for field in GPS_FIELDS {
+            assert!(entry.get(field).is_none(), "{field}: {entry}");
         }
+        let read = et.read_metadata(&file, Fallback::default()).unwrap();
+        let camera = read.reconciled.metadata.position().unwrap();
+        assert_eq!(camera.source, PositionSource::Camera);
+        assert!(!read.reconciled.metadata.has_xmp_gps());
+        let expected_latitude = if lat_ref == "S" { -latitude } else { latitude };
+        let expected_longitude = if lon_ref == "W" {
+            -longitude
+        } else {
+            longitude
+        };
+        assert!((camera.latitude.parse::<f64>().unwrap() - expected_latitude).abs() < 1e-9);
+        assert!((camera.longitude.parse::<f64>().unwrap() - expected_longitude).abs() < 1e-9);
         s.assert_clean();
         s.remove();
     }
+}
+
+const GPS_FIELDS: [&str; 4] = [
+    "GPSLatitude",
+    "GPSLongitude",
+    "GPSAltitude",
+    "GPSAltitudeRef",
+];
+const LOCATION_CREATED: &str = "Iptc4xmpExt:LocationCreated";
+
+/// Minimal 1 × 1 grayscale TIFF, using the same baseline tags as the safe-write fixture.
+fn tiny_tiff() -> Vec<u8> {
+    let entries: [(u16, u16, u32); 9] = [
+        (256, 3, 1),   // ImageWidth
+        (257, 3, 1),   // ImageLength
+        (258, 3, 8),   // BitsPerSample
+        (259, 3, 1),   // Compression
+        (262, 3, 1),   // PhotometricInterpretation
+        (273, 4, 122), // StripOffsets
+        (277, 3, 1),   // SamplesPerPixel
+        (278, 3, 1),   // RowsPerStrip
+        (279, 4, 1),   // StripByteCounts
+    ];
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&9u16.to_le_bytes());
+    for (tag, kind, value) in entries {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&kind.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&value.to_le_bytes());
+    }
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.extend_from_slice(&[0x80, 0]);
+    tiff
+}
+
+#[test]
+fn a_position_is_written_and_removed_in_a_jpeg_tiff_and_raw_sidecar() {
+    let mut et = exiftool();
+    for extension in ["jpg", "tif", "ARW"] {
+        let s = Scratch::new(&format!("position-{extension}"));
+        let (file, target) = match extension {
+            "jpg" => {
+                let file = s.jpeg();
+                (file.clone(), file)
+            }
+            "tif" => {
+                let file = s.dir.join("bild ä.tif");
+                std::fs::write(&file, tiny_tiff()).unwrap();
+                (file.clone(), file)
+            }
+            _ => {
+                let file = s.raw();
+                let target = file.with_extension("xmp");
+                assert!(!target.exists());
+                (file, target)
+            }
+        };
+        let read = |et: &mut ExifTool| {
+            et.read_metadata(&file, Fallback::default())
+                .unwrap()
+                .reconciled
+                .metadata
+        };
+        let exif = |et: &mut ExifTool| {
+            json_without_source_file(et, &file, &["-n", "-a", "-G1", "-GPS:all"])
+        };
+        let xmp = |et: &mut ExifTool| {
+            json_without_source_file(
+                et,
+                &target,
+                &[
+                    "-n",
+                    "-struct",
+                    "-G1",
+                    "-XMP-iptcExt:LocationCreated",
+                    "-XMP-exif:GPSLatitude",
+                    "-XMP-exif:GPSLongitude",
+                    "-XMP-exif:GPSAltitude",
+                    "-XMP-exif:GPSAltitudeRef",
+                ],
+            )
+        };
+        let camera_tags = if file == target {
+            write(
+                &mut et,
+                &file,
+                &[
+                    "-GPS:GPSLatitude=55.6",
+                    "-GPS:GPSLatitudeRef=N",
+                    "-GPS:GPSLongitude=13.2",
+                    "-GPS:GPSLongitudeRef=E",
+                    "-GPS:GPSAltitude=11.2",
+                    "-GPS:GPSAltitudeRef#=0",
+                ],
+            );
+            Some(exif(&mut et))
+        } else {
+            None
+        };
+        let camera = read(&mut et).position().cloned();
+        assert_eq!(
+            camera.as_ref().map(|p| &p.source),
+            camera_tags.as_ref().map(|_| &PositionSource::Camera)
+        );
+        let latitude = "-59.32932345678901";
+        let longitude = "-151.244687654321";
+        let set = Edit::Position {
+            position: Some(PositionEdit {
+                latitude: latitude.to_string(),
+                longitude: longitude.to_string(),
+                altitude: Some("-8.5".to_string()),
+            }),
+            keep_other: false,
+        };
+        assert_edit(s.edit(&mut et, &file, &[set]), written(&target), &[]);
+        let metadata = read(&mut et);
+        let position = metadata.position().unwrap();
+        assert_eq!(position.source, PositionSource::Xmp);
+        assert_eq!(position.altitude.as_deref(), Some("-8.5"));
+        let Value::StructList(entries) = &metadata.get(LOCATION_CREATED).unwrap().value else {
+            panic!("missing Location Created on {extension}");
+        };
+        let persisted = xmp(&mut et);
+        let entry = &persisted["XMP-iptcExt:LocationCreated"][0];
+        for (field, signed, expected) in [
+            ("GPSLatitude", position.latitude.as_str(), latitude),
+            ("GPSLongitude", position.longitude.as_str(), longitude),
+            ("GPSAltitude", "8.5", "8.5"),
+            ("GPSAltitudeRef", "1", "1"),
+        ] {
+            let signed = signed.parse::<f64>().unwrap();
+            let expected = expected.parse::<f64>().unwrap();
+            let top = persisted[format!("XMP-exif:{field}")].as_f64().unwrap();
+            let stored = entry[field].as_f64().unwrap();
+            let id = format!("exif:{field}");
+            let (_, Value::Number(location)) = entries[0]
+                .fields
+                .iter()
+                .find(|(key, _)| key == &id)
+                .unwrap()
+            else {
+                panic!("{field} missing from the first location");
+            };
+            assert!((top - signed).abs() < 1e-9, "{extension}: {field}");
+            assert!((top - expected).abs() < 1e-9, "{extension}: {field}");
+            assert!((top - stored).abs() < 1e-9, "{extension}: {field}");
+            assert!((top - location.parse::<f64>().unwrap()).abs() < 1e-9);
+        }
+        if let Some(before) = &camera_tags {
+            assert_eq!(&exif(&mut et), before);
+        }
+
+        let remove = [Edit::Position {
+            position: None,
+            keep_other: false,
+        }];
+        assert_edit(s.edit(&mut et, &file, &remove), written(&target), &[]);
+        let metadata = read(&mut et);
+        assert!(!metadata.has_xmp_gps());
+        assert_eq!(metadata.position(), camera.as_ref());
+        assert_eq!(xmp(&mut et), serde_json::json!({}));
+        if let Some(before) = camera_tags {
+            assert_eq!(exif(&mut et), before);
+        } else {
+            assert_eq!(std::fs::read(&file).unwrap(), FAKE_RAW);
+        }
+        assert_edit(s.edit(&mut et, &file, &remove), WriteReport::Unchanged, &[]);
+        s.assert_clean();
+        s.remove();
+    }
+}
+
+#[test]
+fn setting_the_xmp_position_also_stores_a_location_the_reader_had_filled() {
+    let mut et = exiftool();
+    let s = Scratch::new("xmp-only-position");
+    let file = s.jpeg();
+    write(
+        &mut et,
+        &file,
+        &[
+            "-XMP-exif:GPSLatitude=-33.9",
+            "-XMP-exif:GPSLongitude=-151.2",
+        ],
+    );
+    let read = et.read_metadata(&file, Fallback::default()).unwrap();
+    let position = read.reconciled.metadata.position().unwrap();
+    assert_eq!(position.source, PositionSource::Xmp);
+    let edits = [Edit::Position {
+        position: Some(PositionEdit {
+            latitude: position.latitude.clone(),
+            longitude: position.longitude.clone(),
+            altitude: None,
+        }),
+        keep_other: false,
+    }];
+    assert_edit(s.edit(&mut et, &file, &edits), written(&file), &[]);
+    let persisted = json_without_source_file(
+        &mut et,
+        &file,
+        &["-n", "-struct", "-XMP-iptcExt:LocationCreated"],
+    );
+    assert_eq!(persisted["LocationCreated"][0]["GPSLatitude"], -33.9);
+    assert_eq!(persisted["LocationCreated"][0]["GPSLongitude"], -151.2);
+    assert_edit(s.edit(&mut et, &file, &edits), WriteReport::Unchanged, &[]);
+    s.assert_clean();
+    s.remove();
 }
 
 /// A Lang Alt with `x-default` and `sv`.

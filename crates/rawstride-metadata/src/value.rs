@@ -45,6 +45,17 @@ pub struct Position {
     pub source: PositionSource,
 }
 
+impl Position {
+    /// The nonnegative altitude and its reference, as stored in XMP.
+    pub(crate) fn altitude_parts(&self) -> Option<(&str, &str)> {
+        let altitude = self.altitude.as_deref()?;
+        let amount = altitude.trim_start_matches(['-', '+']);
+        let below_sea =
+            altitude.starts_with('-') && amount.bytes().any(|b| matches!(b, b'1'..=b'9'));
+        Some((amount, if below_sea { "1" } else { "0" }))
+    }
+}
+
 /// The representation from which the position was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PositionSource {
@@ -242,7 +253,7 @@ impl fmt::Display for ValueError {
 impl std::error::Error for ValueError {}
 
 /// The metadata of one image: values keyed by XMP id, the conflicts, and the changed properties.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
     values: BTreeMap<String, PropertyValue>,
     conflicts: Vec<Conflict>,
@@ -251,6 +262,34 @@ pub struct Metadata {
     qualified: BTreeSet<String>,
     position: Option<Box<Position>>,
     has_xmp_gps: bool,
+    /// Position fields before the reader fills or replaces them from GPS.
+    stored_location_position: Option<Box<StructValue>>,
+    position_change: Option<PositionChange>,
+}
+
+impl fmt::Debug for Metadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Keep the read representation independent of the bookkeeping for later writes.
+        let mut debug = f.debug_struct("Metadata");
+        debug
+            .field("values", &self.values)
+            .field("conflicts", &self.conflicts)
+            .field("changed", &self.changed)
+            .field("qualified", &self.qualified)
+            .field("position", &self.position)
+            .field("has_xmp_gps", &self.has_xmp_gps);
+        if let Some(change) = &self.position_change {
+            debug.field("position_change", change);
+        }
+        debug.finish()
+    }
+}
+
+/// An explicit edit waiting to be written to the top-level XMP GPS tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PositionChange {
+    Set(Box<Position>),
+    Remove,
 }
 
 impl Metadata {
@@ -268,6 +307,19 @@ impl Metadata {
         self.has_xmp_gps
     }
 
+    /// The explicit position change, if any.
+    pub fn position_change(&self) -> Option<&PositionChange> {
+        self.position_change.as_ref()
+    }
+
+    pub(crate) fn set_position_change(&mut self, change: PositionChange) {
+        self.position_change = Some(change);
+    }
+
+    pub(crate) fn stored_location_position(&self) -> Option<&StructValue> {
+        self.stored_location_position.as_deref()
+    }
+
     /// Supplies a position and GPS tag presence for metadata built by hand.
     pub fn insert_position(&mut self, position: Position, has_xmp_gps: bool) {
         self.set_position(Some(position));
@@ -280,6 +332,22 @@ impl Metadata {
 
     pub(crate) fn set_has_xmp_gps(&mut self, has_xmp_gps: bool) {
         self.has_xmp_gps = has_xmp_gps;
+        // The reader calls this before reconciling Location Created with either GPS source.
+        self.stored_location_position = self
+            .get(crate::template::LOCATION_CREATED)
+            .and_then(|stored| match &stored.value {
+                Value::StructList(entries) => entries.first(),
+                _ => None,
+            })
+            .and_then(|first| {
+                let fields: Vec<_> = first
+                    .fields
+                    .iter()
+                    .filter(|(id, _)| LOCATION_POSITION.contains(&id.as_str()))
+                    .cloned()
+                    .collect();
+                (!fields.is_empty()).then(|| Box::new(StructValue { fields }))
+            });
     }
 
     /// The value of a property.

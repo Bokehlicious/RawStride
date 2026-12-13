@@ -688,6 +688,36 @@ mod tests {
     const CLEAR_COPYRIGHT: &[&str] = &["-XMP-dc:Rights=", "-IFD0:Copyright="];
 
     #[test]
+    fn xmp_gps_arguments_allow_the_numeric_reference_but_not_changes_to_camera_gps() {
+        let args = &[
+            "-XMP-exif:GPSLatitude=-33.9",
+            "-XMP-exif:GPSLongitude=-151.2",
+            "-XMP-exif:GPSAltitude=8.5",
+            "-XMP-exif:GPSAltitudeRef#=1",
+        ];
+        let mut before = original();
+        before
+            .listing
+            .insert("GPS:GPSLatitude".into(), "55.6".into());
+        let mut after = before.clone();
+        after
+            .listing
+            .insert("XMP-exif:GPSAltitudeRef".into(), "1".into());
+        assert_eq!(verify_copy(&before, &after, &plan(args)), Ok(()));
+        after
+            .listing
+            .insert("GPS:GPSLatitude".into(), "33.9".into());
+        assert_eq!(
+            verify_copy(&before, &after, &plan(args)),
+            Err(VerifyError::Unexpected {
+                key: "GPS:GPSLatitude".into(),
+                before: Some("55.6".into()),
+                after: Some("33.9".into()),
+            }),
+        );
+    }
+
+    #[test]
     fn the_exif_block_exiftool_drops_when_its_last_tag_is_cleared_passes() {
         assert_eq!(
             verify_copy(

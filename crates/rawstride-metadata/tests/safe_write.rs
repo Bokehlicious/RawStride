@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rawstride_metadata::ExifTool;
+use rawstride_metadata::edit::{Edit, EditOptions, PositionEdit};
 use rawstride_metadata::iim::{CodedCharset, Fallback};
 use rawstride_metadata::journal::Journal;
 use rawstride_metadata::read::MetadataRead;
@@ -26,7 +27,7 @@ use rawstride_metadata::reconcile::{FileKind, IimDigest};
 use rawstride_metadata::safe_write::{
     DataHash, ImageCheck, NoImageCheck, OriginalState, SafeWriteError, Stage, WriteReport,
 };
-use rawstride_metadata::value::{LangAlt, Metadata, Value};
+use rawstride_metadata::value::{LangAlt, Metadata, PositionSource, Value};
 use rawstride_metadata::write_plan::{
     ExifPresent, FileState, WritePlan, WriteSettings, XmpPresent, plan,
 };
@@ -1001,12 +1002,7 @@ fn a_tiff_with_an_aghg_resource_is_written_and_read_correctly_afterwards() {
     s.remove();
 }
 
-/// Every DNG in `PW_TESTDATA`, copied to a temporary folder, written with a City and Description
-/// plan and `NoImageCheck`: `Written`, the image data hash unchanged and the values read back.
-/// Prints the result for each file (run with `--nocapture` to see it).
-#[test]
-#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
-fn every_real_dng_is_written_safely() {
+fn real_dngs() -> Vec<PathBuf> {
     let Some(testdata) = std::env::var_os("PW_TESTDATA") else {
         panic!("PW_TESTDATA is not set; set it to the real camera test-data folder");
     };
@@ -1027,7 +1023,16 @@ fn every_real_dng_is_written_safely() {
         "no DNG in PW_TESTDATA {}",
         testdata.display()
     );
+    dngs
+}
 
+/// Every DNG in `PW_TESTDATA`, copied to a temporary folder, written with a City and Description
+/// plan and `NoImageCheck`: `Written`, the image data hash unchanged and the values read back.
+/// Prints the result for each file (run with `--nocapture` to see it).
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn every_real_dng_is_written_safely() {
+    let dngs = real_dngs();
     let mut metadata = Metadata::new();
     metadata.set("photoshop:City", text("Malmö")).unwrap();
     metadata
@@ -1094,6 +1099,125 @@ fn every_real_dng_is_written_safely() {
     s.assert_clean();
     s.remove();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn every_real_dng_gets_a_position_written_and_removed_safely() {
+    let s = Scratch::new("dng-position");
+    let mut et = exiftool();
+    let latitude = "-59.32932345678901";
+    let longitude = "-151.244687654321";
+    let set = [Edit::Position {
+        position: Some(PositionEdit {
+            latitude: latitude.to_string(),
+            longitude: longitude.to_string(),
+            altitude: Some("-8.5".to_string()),
+        }),
+        keep_other: false,
+    }];
+    let remove = [Edit::Position {
+        position: None,
+        keep_other: false,
+    }];
+    for source in real_dngs() {
+        let name = source.file_name().unwrap();
+        let file = s.dir.join(name);
+        std::fs::copy(&source, &file).unwrap();
+        write(
+            &mut et,
+            &file,
+            &[
+                "-GPS:GPSLatitude=55.6",
+                "-GPS:GPSLatitudeRef=N",
+                "-GPS:GPSLongitude=13.2",
+                "-GPS:GPSLongitudeRef=E",
+                "-GPS:GPSAltitude=11.2",
+                "-GPS:GPSAltitudeRef#=0",
+            ],
+        );
+        let before = et.snapshot(&file).unwrap();
+        let assert_preserved = |after: &rawstride_metadata::verify::FileSnapshot| {
+            assert_eq!(after.image_data_hash, before.image_data_hash, "{name:?}");
+            for key in before
+                .listing
+                .keys()
+                .chain(after.listing.keys())
+                .filter(|key| key.starts_with("GPS:"))
+            {
+                assert_eq!(
+                    after.listing.get(key),
+                    before.listing.get(key),
+                    "{name:?}: {key}"
+                );
+            }
+        };
+        let edit = |et: &mut ExifTool, edits: &[Edit]| {
+            et.write_edits_safely(
+                &file,
+                edits,
+                &EditOptions::default(),
+                &NoImageCheck,
+                &s.journal,
+            )
+            .unwrap_or_else(|error| panic!("{name:?}: {error}"))
+            .report
+        };
+        assert_eq!(
+            edit(&mut et, &set),
+            WriteReport::Written {
+                target: file.clone()
+            }
+        );
+        let stored = et.snapshot(&file).unwrap();
+        assert_preserved(&stored);
+        let read = read_file(&mut et, &file);
+        let position = read.reconciled.metadata.position().unwrap();
+        assert_eq!(position.source, PositionSource::Xmp);
+        assert_eq!(position.altitude.as_deref(), Some("-8.5"));
+        let locations: serde_json::Value =
+            serde_json::from_str(&stored.listing["XMP-iptcExt:LocationCreated"]).unwrap();
+        for (field, expected) in [
+            ("GPSLatitude", latitude),
+            ("GPSLongitude", longitude),
+            ("GPSAltitude", "8.5"),
+            ("GPSAltitudeRef", "1"),
+        ] {
+            let top = stored.listing[&format!("XMP-exif:{field}")]
+                .parse::<f64>()
+                .unwrap();
+            let location = locations[0][field]
+                .as_str()
+                .and_then(|text| text.parse::<f64>().ok())
+                .or_else(|| locations[0][field].as_f64())
+                .unwrap_or_else(|| panic!("{name:?}: {field} in {locations}"));
+            assert!((top - location).abs() < 1e-9, "{name:?}: {field}");
+            assert!(
+                (top - expected.parse::<f64>().unwrap()).abs() < 1e-9,
+                "{name:?}: {field}"
+            );
+        }
+
+        assert_eq!(
+            edit(&mut et, &remove),
+            WriteReport::Written {
+                target: file.clone()
+            }
+        );
+        let removed = et.snapshot(&file).unwrap();
+        assert_preserved(&removed);
+        let read = read_file(&mut et, &file);
+        assert!(!read.reconciled.metadata.has_xmp_gps(), "{name:?}");
+        let position = read.reconciled.metadata.position().unwrap();
+        assert_eq!(position.source, PositionSource::Camera, "{name:?}");
+        assert!((position.latitude.parse::<f64>().unwrap() - 55.6).abs() < 1e-9);
+        assert!((position.longitude.parse::<f64>().unwrap() - 13.2).abs() < 1e-9);
+        assert_eq!(edit(&mut et, &remove), WriteReport::Unchanged);
+        println!("{name:?}: position written and removed, camera GPS and image data preserved");
+        std::fs::remove_file(file).unwrap();
+    }
+    s.assert_clean();
+    s.remove();
 }
 
 /// Every TIFF and DNG in `PW_TESTDATA`, copied to a temporary folder, written with a City plan

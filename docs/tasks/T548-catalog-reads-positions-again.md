@@ -1,4 +1,4 @@
-# T548. The catalog reads its images with a position again (schema 5) — Blocked: waits for T547
+# T548. The catalog reads its images with a position again (schema 5) — Open
 
 - **Why:** ADR 0028 L1-Q3: the catalog takes the same order as the rest of RawStride and reads its
   images again (ADR 0030 K-Q29). T546 changed the catalog's order (`catalog_values.rs`); rows read
@@ -44,3 +44,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (waits for T547) |
 | 2026-12-13 | Blocked | Cold read: the claims hold (the change check, the stamp read, the thumbnails, RawStride's own writes read through `CatalogValues`); the test's build of a version 4 catalog and "every other column" written out. A row read again keeps its thumbnail unless its orientation reads differently; nothing to change |
+| 2026-12-13 | Open | T547 is done; the cold read and the chain review (T546's log) are done |

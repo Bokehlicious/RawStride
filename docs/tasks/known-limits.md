@@ -26,6 +26,19 @@ dropped is removed; git history and `done/` keep it.
   Location Created and another in XMP's own GPS fields, the info panel lists the two values of
   the conflict, both marked XMP, so it does not say which is which. The position from the GPS
   fields is the one used, and it is listed last. (T546, 2026-12-13.)
+- **Another position can show up when one is removed.** *You notice:* you empty an image's position
+  and the image then shows a different one. It needs an image with several Location Created entries,
+  written by another program: the first holding only a position, the next a position of its own. The
+  emptied entry is dropped, so the next one counts as the image's. Emptying it again removes that
+  one too. (T547's review, 2026-12-13.)
+- **Other GPS details from another program stay.** *You notice:* after a position is changed or
+  removed, another program still shows, for example, the GPS time or the compass direction that
+  belonged to the old one. RawStride writes only latitude, longitude and altitude in XMP's GPS
+  fields; `exif:GPSTimeStamp`, `exif:GPSImgDirection` and the others are left as they are. (T547,
+  2026-12-13.)
+- **A Location Created that cannot be read is replaced.** *You notice:* an image whose info panel
+  says that Location Created could not be used has only the new place or position there after one is
+  written. It needs a damaged value from another program. (T544 and T547's review, 2026-12-13.)
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported

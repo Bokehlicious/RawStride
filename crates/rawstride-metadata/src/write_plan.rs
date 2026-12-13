@@ -27,7 +27,8 @@
 //!   exist are updated or removed, never created. ImageEditor gets the name of Contributor's content
 //!   editor, and is removed when there is none; it is never written to Artist. Only
 //!   `capture_time.rs` writes DateTimeOriginal, ExifIFD CreateDate, OffsetTimeOriginal and
-//!   OffsetTimeDigitized. Sub-seconds, ImageUniqueID and GPS are never written. Rating and
+//!   OffsetTimeDigitized. Sub-seconds, ImageUniqueID and the file's Exif GPS tags are never written.
+//!   A position edit writes `exif:GPS*` in XMP. Rating and
 //!   RatingPercent follow a rating change when they exist, and are removed for a reject (§6.3 Q16).
 //! - **Line breaks** (`-stay_open` takes one argument per line): when a value holds one, the plan
 //!   asks for ExifTool's `-ec` option and writes a line feed as `\n`, a carriage return as `\r` and
@@ -40,7 +41,7 @@ use crate::iim::{self, CodedCharset};
 use crate::iim_read::iim_format;
 use crate::properties::{self, PropertyDef, ValueKind};
 use crate::reconcile::{self, FileKind, IimDigest};
-use crate::value::{ConflictRule, LangAlt, Metadata, Origin, StructValue, Value};
+use crate::value::{ConflictRule, LangAlt, Metadata, Origin, PositionChange, StructValue, Value};
 
 /// The language of the Lang Alt entry ExifTool names without a language suffix.
 const X_DEFAULT: &str = "x-default";
@@ -199,7 +200,8 @@ pub fn plan(
         return Err(PlanError::NotEditable(def.xmp_id.to_string()));
     }
     let mut out = WritePlan::default();
-    if changes.is_empty() {
+    let position_change = metadata.position_change();
+    if changes.is_empty() && position_change.is_none() {
         return Ok(out);
     }
     let changed: BTreeSet<&str> = changes.iter().map(|(def, _)| def.xmp_id).collect();
@@ -222,7 +224,11 @@ pub fn plan(
 
     // XMP (§8).
     let flat_hierarchy = state.xmp_present.flat_hierarchical_subject;
-    let mut writes_xmp_value = false;
+    let mut writes_xmp_value = if let Some(change) = position_change {
+        position_args(change, &mut out.args)
+    } else {
+        false
+    };
     for (def, value) in &changes {
         let Some(et_xmp) = def.et_xmp else {
             continue;
@@ -359,6 +365,29 @@ pub fn plan(
         out.args = out.args.iter().map(|arg| escape_c(arg)).collect();
     }
     Ok(out)
+}
+
+/// Writes the position's four XMP tags. Returns true when a value is written.
+fn position_args(change: &PositionChange, args: &mut Vec<String>) -> bool {
+    let (latitude, longitude, altitude) = match change {
+        PositionChange::Set(position) => (
+            position.latitude.as_str(),
+            position.longitude.as_str(),
+            position.altitude_parts(),
+        ),
+        PositionChange::Remove => ("", "", None),
+    };
+    args.push(format!("-XMP-exif:GPSLatitude={latitude}"));
+    args.push(format!("-XMP-exif:GPSLongitude={longitude}"));
+    if let Some((amount, reference)) = altitude {
+        args.push(format!("-XMP-exif:GPSAltitude={amount}"));
+        // ExifTool's print conversion silently turns the numeric reference 1 into 0.
+        args.push(format!("-XMP-exif:GPSAltitudeRef#={reference}"));
+    } else {
+        args.push("-XMP-exif:GPSAltitude=".to_string());
+        args.push("-XMP-exif:GPSAltitudeRef=".to_string());
+    }
+    matches!(change, PositionChange::Set(_))
 }
 
 /// The XMP arguments for a new value of a property.
@@ -689,7 +718,8 @@ fn has_xmp(metadata: &Metadata) -> bool {
 /// Artist); each only when the field exists, and removed when the property was cleared (for
 /// ImageEditor also when the list has no content editor or its name is blank). Every other
 /// property gives nothing. Only `capture_time.rs` writes DateTimeOriginal, ExifIFD CreateDate,
-/// OffsetTimeOriginal and OffsetTimeDigitized. ImageUniqueID and GPS are never written.
+/// OffsetTimeOriginal and OffsetTimeDigitized. ImageUniqueID and the file's Exif GPS tags are
+/// never written. A position edit writes `exif:GPS*` in XMP instead.
 fn exif_args(xmp_id: &str, value: Option<&Value>, present: ExifPresent, args: &mut Vec<String>) {
     if xmp_id == CONTRIBUTOR {
         if present.image_editor {

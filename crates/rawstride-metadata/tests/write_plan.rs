@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use rawstride_metadata::ExifTool;
 use rawstride_metadata::date::IptcDate;
+use rawstride_metadata::edit::{Edit, PositionEdit, apply_edits};
 use rawstride_metadata::iim::{CodedCharset, Fallback, UTF8_CODED_CHARSET};
 use rawstride_metadata::iim_read::{Dataset, parse_block};
 use rawstride_metadata::read::MetadataRead;
@@ -254,6 +255,138 @@ fn state(digest: IimDigest, exif_present: ExifPresent) -> FileState {
 
 fn make_plan(metadata: &Metadata, state: &FileState) -> WritePlan {
     plan(metadata, state, WriteSettings::default()).unwrap()
+}
+
+#[test]
+fn position_plans_write_only_xmp_gps_with_numeric_altitude_reference() {
+    let mut raw = state(IimDigest::Missing, ExifPresent::default());
+    raw.kind = FileKind::Raw;
+    for (altitude, amount, reference) in [
+        (
+            Some("-8.5"),
+            "-XMP-exif:GPSAltitude=8.5",
+            "-XMP-exif:GPSAltitudeRef#=1",
+        ),
+        (
+            Some("8.5"),
+            "-XMP-exif:GPSAltitude=8.5",
+            "-XMP-exif:GPSAltitudeRef#=0",
+        ),
+        (None, "-XMP-exif:GPSAltitude=", "-XMP-exif:GPSAltitudeRef="),
+    ] {
+        let mut metadata = Metadata::new();
+        apply_edits(
+            &mut metadata,
+            &[Edit::Position {
+                position: Some(PositionEdit {
+                    latitude: "-33.9".to_string(),
+                    longitude: "-151.2".to_string(),
+                    altitude: altitude.map(str::to_string),
+                }),
+                keep_other: false,
+            }],
+        )
+        .unwrap();
+        let plan = make_plan(&metadata, &raw);
+        assert_eq!(
+            &plan.args[..4],
+            [
+                "-XMP-exif:GPSLatitude=-33.9",
+                "-XMP-exif:GPSLongitude=-151.2",
+                amount,
+                reference,
+            ]
+        );
+        assert!(plan.args[4].starts_with("-XMP-iptcExt:LocationCreated#="));
+        assert_eq!(plan.args.len(), 5);
+        assert!(
+            plan.args
+                .iter()
+                .all(|arg| !arg.starts_with("-GPS:") && !arg.starts_with("-EXIF:"))
+        );
+        apply_edits(
+            &mut metadata,
+            &[Edit::Position {
+                position: None,
+                keep_other: false,
+            }],
+        )
+        .unwrap();
+        let plan = make_plan(&metadata, &raw);
+        assert_eq!(
+            plan.args,
+            [
+                "-XMP-exif:GPSLatitude=",
+                "-XMP-exif:GPSLongitude=",
+                "-XMP-exif:GPSAltitude=",
+                "-XMP-exif:GPSAltitudeRef=",
+                "-XMP-iptcExt:LocationCreated=",
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_position_only_plan_handles_iim_like_an_xmp_only_property() {
+    let mut et = exiftool();
+    for open_conflict in [false, true] {
+        let (dir, file) = jpeg("position-only");
+        let mut tags = vec![
+            "-XMP-iptcExt:LocationCreated#=[{GPSLongitude=-151.2,GPSLatitude=-33.9}]",
+            "-IPTC:Headline=Åsa",
+        ];
+        if open_conflict {
+            tags.push("-XMP-photoshop:Headline=Different");
+        }
+        write(&mut et, &file, &tags);
+        let read = read_file(&mut et, &file);
+        assert!(read.state.iim_present);
+        let mut position = read.reconciled.metadata.clone();
+        apply_edits(
+            &mut position,
+            &[Edit::Position {
+                position: Some(PositionEdit {
+                    latitude: "-33.9".to_string(),
+                    longitude: "-151.2".to_string(),
+                    altitude: None,
+                }),
+                keep_other: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(position.changes().count(), 0);
+        let mut property = read.reconciled.metadata;
+        property.set("xmp:Label", text("Blue")).unwrap();
+        let a = make_plan(&position, &read.state);
+        let b = make_plan(&property, &read.state);
+        assert_eq!(
+            a.args
+                .iter()
+                .filter(|arg| arg.starts_with("-XMP-exif:GPS"))
+                .count(),
+            4
+        );
+        assert_eq!(
+            a.args
+                .iter()
+                .filter(|arg| !arg.starts_with("-XMP-exif:GPS"))
+                .collect::<Vec<_>>(),
+            b.args
+                .iter()
+                .filter(|arg| !arg.starts_with("-XMP-xmp:Label="))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(a.options, b.options);
+        assert_eq!(a.notices, b.notices);
+        assert!(a.args.iter().any(|arg| arg == "-IPTC:Headline=Åsa"));
+        assert!(a.notices.contains(&WriteNotice::IimConvertedToUtf8));
+        if open_conflict {
+            assert!(a.notices.contains(&WriteNotice::DigestNotWritten));
+        } else {
+            assert!(a.args.iter().any(|arg| arg == "-IPTCDigest=new"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// XMP, IIM with a checksum and Exif Artist are changed together: the changed values are there,
