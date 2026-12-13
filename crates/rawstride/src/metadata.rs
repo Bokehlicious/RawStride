@@ -258,6 +258,7 @@ impl InspectorRead {
 
 /// What the editor window learns about its write (ADR 0007 I10l, D12, T105).
 #[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // The editor takes ownership of the reloaded metadata by value.
 pub(crate) enum EditorEvent {
     /// The write of `path` succeeded; a new read of it is asked for.
     Saved {

@@ -49,7 +49,7 @@ use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::{
     ExifFields, FileKind, IimDigest, IimRead, Notice, Readings, Reconciled, reconcile,
 };
-use crate::value::{LangAlt, Origin, StructValue, Value};
+use crate::value::{LOCATION_POSITION, LangAlt, Origin, StructValue, Value};
 use crate::variables::VariableValues;
 use crate::write_plan::{ExifPresent, FileState, XmpPresent};
 use crate::{Error, ExifTool, Result};
@@ -196,12 +196,12 @@ impl ExifTool {
         )
     }
 
-    /// Keeps the raw JSON alongside the reconciled reads and reports batch failures separately.
-    pub(crate) fn read_metadata_objects_many(
+    /// Reads reconciled metadata for the catalog and reports batch failures separately.
+    pub(crate) fn read_catalog_metadata(
         &mut self,
         images: &[PathBuf],
         fallback: Fallback,
-    ) -> Result<Vec<(PathBuf, Result<MetadataObjects>)>> {
+    ) -> Result<Vec<(PathBuf, Result<MetadataRead>)>> {
         // ExifTool can emit a SourceFile object even for unreadable files. Ask it to include
         // the per-file error in the object, for both images and sidecars. The MIME type tells
         // an image from a file whose content is not one (ADR 0030 K-Q73).
@@ -228,12 +228,7 @@ impl ExifTool {
                     image.display()
                 )));
             }
-            Ok(MetadataObjects {
-                kind,
-                file: file.clone(),
-                sidecar: sidecar.cloned(),
-                metadata: metadata_from_objects(image, file, sidecar, sidecars, kind, fallback),
-            })
+            Ok(metadata_from_objects(image, file, sidecar, sidecars, kind, fallback).0)
         }))
     }
 
@@ -528,6 +523,13 @@ fn metadata_from_objects(
     let mut reconciled = reconcile(Readings {
         kind,
         xmp: primary.values,
+        xmp_gps: LOCATION_POSITION.map(|id| {
+            let json = primary_xmp?.get(&format!("XMP-{id}"))?;
+            Some(
+                json.as_str()
+                    .map_or_else(|| json.to_string(), str::to_owned),
+            )
+        }),
         camera_xmp: camera.values,
         iim,
         exif,
@@ -1017,7 +1019,7 @@ fn iim_digest(stored: Option<&str>, current: Option<&str>) -> IimDigest {
 }
 
 /// The Exif fields of the image (§6.2, §6.5). Blank values are `None`.
-pub(crate) fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
+fn exif_fields(object: &Map<String, Json>, fallback: Fallback) -> ExifFields {
     let text = |value: Option<&Json>| {
         value
             .and_then(|json| exif_text(json, fallback))
@@ -1146,6 +1148,42 @@ mod tests {
             Ok(Json::Object(object)) => object,
             other => panic!("not a JSON object: {other:?}"),
         }
+    }
+
+    #[test]
+    fn primary_xmp_gps_accepts_strings_and_json_numbers_with_exponents() {
+        let gps = object(r#"{"XMP-exif:GPSLatitude":"1e-05","XMP-exif:GPSLongitude":-2e-05}"#);
+        let other = object(r#"{"XMP-exif:GPSLatitude":51,"XMP-exif:GPSLongitude":17}"#);
+        for (image, kind, file, sidecar) in [
+            ("image.jpg", FileKind::Jpeg, &gps, None),
+            ("image.ARW", FileKind::Raw, &other, Some(&gps)),
+        ] {
+            let (read, _) = metadata_from_objects(
+                Path::new(image),
+                file,
+                sidecar,
+                Sidecars::default(),
+                kind,
+                Fallback::default(),
+            );
+            let position = read.reconciled.metadata.position().unwrap();
+            assert_eq!(position.latitude, "0.00001");
+            assert_eq!(position.longitude, "-0.00002");
+            assert_eq!(position.source, crate::PositionSource::Xmp);
+            assert!(read.reconciled.metadata.has_xmp_gps());
+            assert!(read.reconciled.metadata.get("exif:GPSLatitude").is_none());
+            assert!(read.reconciled.notices.is_empty());
+        }
+        let (raw, _) = metadata_from_objects(
+            Path::new("image.ARW"),
+            &other,
+            None,
+            Sidecars::default(),
+            FileKind::Raw,
+            Fallback::default(),
+        );
+        assert!(raw.reconciled.metadata.position().is_none());
+        assert!(!raw.reconciled.metadata.has_xmp_gps());
     }
 
     #[test]
@@ -1580,6 +1618,7 @@ mod tests {
         let reconciled = reconcile(Readings {
             kind: FileKind::Jpeg,
             xmp: read.values,
+            xmp_gps: Default::default(),
             camera_xmp: Vec::new(),
             iim: None,
             exif: ExifFields::default(),

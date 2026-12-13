@@ -135,7 +135,7 @@ use crate::reconcile::same_value;
 use crate::safe_write::{ImageCheck, SafeWriteError, WriteReport};
 use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
-use crate::value::{ConflictRule, Metadata, StructValue, Value, ValueError};
+use crate::value::{ConflictRule, LOCATION_POSITION, Metadata, StructValue, Value, ValueError};
 use crate::variables::{self, VariableError, VariableValues};
 use crate::write_plan::{self, PlanError, WriteNotice, WriteSettings};
 use crate::{Error, ExifTool, Rating, supports_rating, supports_sidecar};
@@ -144,13 +144,6 @@ use crate::{Error, ExifTool, Rating, supports_rating, supports_sidecar};
 const RATING: &str = "xmp:Rating";
 /// The colour label (not IPTC; kept for Adobe and Photo Mechanic, §3).
 const LABEL: &str = "xmp:Label";
-/// The hidden position fields of a Location (ADR 0007 §6.7).
-const LOCATION_POSITION: [&str; 4] = [
-    "exif:GPSAltitude",
-    "exif:GPSAltitudeRef",
-    "exif:GPSLongitude",
-    "exif:GPSLatitude",
-];
 /// The Exif orientation in IFD0 and in XMP, as ExifTool names them with `-G1` (ADR 0024 §2.2).
 const IFD0_ORIENTATION: &str = "IFD0:Orientation";
 const XMP_ORIENTATION: &str = "XMP-tiff:Orientation";

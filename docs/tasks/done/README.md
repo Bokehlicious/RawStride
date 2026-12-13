@@ -552,3 +552,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T543](T543-import-after-a-catalog-move-on-ci.md) | An imported image that changes during a catalog reading is left out of the catalog |
 | [T544](T544-location-edits-keep-each-images-position.md) | An edit of Location Created leaves each image's own position alone |
 | [T545](T545-copy-from-location-created-without-position.md) | "Copy from Location Created" leaves the coordinates out |
+| [T546](T546-read-the-xmp-position.md) | The position is read from `exif:GPS*` in XMP first |

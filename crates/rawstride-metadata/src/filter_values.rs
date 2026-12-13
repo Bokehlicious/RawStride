@@ -68,6 +68,7 @@ mod tests {
             reconciled: reconcile(Readings {
                 kind,
                 xmp,
+                xmp_gps: Default::default(),
                 camera_xmp: vec![],
                 iim: None,
                 exif: Default::default(),

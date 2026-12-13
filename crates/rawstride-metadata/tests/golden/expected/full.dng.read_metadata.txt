@@ -103,6 +103,8 @@ MetadataRead {
             conflicts: [],
             changed: {},
             qualified: {},
+            position: None,
+            has_xmp_gps: false,
         },
         notices: [],
         suggested_date_created: Some(

@@ -9,6 +9,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Changed
+
+- A position that another program has saved in an image's XMP GPS fields (`exif:GPS*`, in the
+  sidecar for a RAW file) is now read, before the one in Location Created and the camera's own.
+
 ### Fixed
 
 - Apply to All Marked and Paste All Fields no longer give other images the coordinates and altitude in

@@ -19,8 +19,13 @@ dropped is removed; git history and `done/` keep it.
   Marked or Paste All Fields has changed an image's Location Created, coordinates that stood in its
   second or a later entry are gone. Only the first entry's position is kept, which is where the
   camera's is. It needs an image with several Location Created entries and coordinates in a later
-  one, written by another program; the camera's own GPS tags are never changed. (T544's review,
+  one, written by another program; the camera's own GPS tags are never changed. Nor does the
+  catalog use a position that is only in a later entry (ADR 0007 §6.7, T546). (T544's review,
   2026-12-13; older than T544.)
+- **A position conflict names XMP twice.** *You notice:* when an image has one position in
+  Location Created and another in XMP's own GPS fields, the info panel lists the two values of
+  the conflict, both marked XMP, so it does not say which is which. The position from the GPS
+  fields is the one used, and it is listed last. (T546, 2026-12-13.)
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported

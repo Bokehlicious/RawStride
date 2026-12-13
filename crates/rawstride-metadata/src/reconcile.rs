@@ -10,16 +10,17 @@
 //!    open (the user decides). In a RAW file the IIM is camera data and only fills (§4.2, §6.4).
 //! 3. **Camera XMP** inside a RAW file only fills (§4.2). Its `xmp:Rating` 0 counts as no rating:
 //!    it neither fills nor gives a conflict (§4.2).
-//! 4. **Exif** (§6.1, §6.2, §6.5, §6.6, §6.7): Description, Copyright Notice and Creator fill a
+//! 4. **Exif** (§6.1, §6.2, §6.5, §6.6): Description, Copyright Notice and Creator fill a
 //!    property XMP and IIM lack; a difference is a conflict. Against an IIM value the checksum decides (§6.2).
 //!    ImageEditor fills an absent Contributor with one content editor; a Contributor list without a
 //!    content editor, or whose content editor has another name, is a conflict that XMP wins, its
 //!    Exif side the same list with the content editor added or renamed (§6.6). The Digital Image
-//!    GUID only fills from ImageUniqueID. GPS → Location Created, the coordinates only (§6.7): the
-//!    camera position fills an absent or empty Location Created, or is added to a first entry
-//!    without coordinates (its origin kept); other coordinates in the first entry are a conflict
-//!    that XMP wins; GPS that cannot be used is reported. GPS is never written (§6.3).
-//! 5. **Date Created** (§7) is only *suggested* from the capture time (the primary XMP
+//!    GUID only fills from ImageUniqueID.
+//! 5. **Position** (§6.7): primary XMP GPS, then the first entry of Location Created, then the
+//!    camera's Exif GPS. The primary XMP GPS fills or replaces the first entry's coordinates.
+//!    Without usable primary XMP GPS, the camera's GPS fills missing coordinates and conflicts
+//!    with differing ones. Unusable GPS is reported.
+//! 6. **Date Created** (§7) is only *suggested* from the capture time (the primary XMP
 //!    DateTimeOriginal when readable, ADR 0020 C2, otherwise Exif's), never inserted.
 //!
 //! Equality ([`same_value`]) is tested on the predicted IIM value (§5.1) "or the whole XMP text, as
@@ -30,8 +31,10 @@ use crate::date::{DateError, IptcDate};
 use crate::iim;
 use crate::iim_read::{IimNotice, IimValues, iim_format};
 use crate::properties;
+use crate::template;
 use crate::value::{
-    Conflict, ConflictRule, LangAlt, Metadata, Origin, StructValue, Value, ValueError,
+    Conflict, ConflictRule, GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, LangAlt,
+    Metadata, Origin, Position, PositionSource, StructValue, Value, ValueError, same_coordinate,
 };
 
 /// Description, filled from and compared with Exif ImageDescription.
@@ -56,17 +59,8 @@ const CONTENT_EDITOR_ROLE_HTTP: &str =
     "http://cv.iptc.org/newscodes/contentprodpartyrole/contentEditor";
 /// Digital Image GUID, only filled from Exif ImageUniqueID (§6.1).
 const DIGITAL_IMAGE_GUID: &str = "Iptc4xmpExt:DigImageGUID";
-/// Location Created (a list of `Location` structures): the first entry's coordinates are filled
-/// from and compared with the camera's Exif GPS (§6.7).
+/// Location Created (a list of `Location` structures): GPS is compared with the first entry (§6.7).
 const LOCATION_CREATED: &str = "Iptc4xmpExt:LocationCreated";
-/// The GPS fields (all numbers) of a Location, in table order.
-const GPS_ALTITUDE: &str = "exif:GPSAltitude";
-const GPS_ALTITUDE_REF: &str = "exif:GPSAltitudeRef";
-const GPS_LONGITUDE: &str = "exif:GPSLongitude";
-const GPS_LATITUDE: &str = "exif:GPSLatitude";
-/// The largest difference, in degrees, between the camera's and a Location's latitude or
-/// longitude that still counts as the same coordinates (about 11 m; §6.7).
-const SAME_COORDINATES_DEGREES: f64 = 0.0001;
 /// Date Created, only suggested from the capture time (§7, ADR 0020 C2).
 const DATE_CREATED: &str = "photoshop:DateCreated";
 /// Rating; a camera rating of 0 inside a RAW file counts as no rating (§4.2).
@@ -130,6 +124,8 @@ pub struct Readings {
     pub kind: FileKind,
     /// The primary XMP: embedded for JPEG, TIFF and DNG, the sidecar for `Raw`.
     pub xmp: Vec<(String, Value)>,
+    /// Top-level GPS in primary XMP: altitude, altitude ref, longitude and latitude.
+    pub xmp_gps: [Option<String>; 4],
     /// The XMP inside a `Raw` file (written by the camera); empty otherwise.
     pub camera_xmp: Vec<(String, Value)>,
     pub iim: Option<IimRead>,
@@ -212,6 +208,7 @@ pub fn reconcile(readings: Readings) -> Reconciled {
     let Readings {
         kind,
         xmp,
+        xmp_gps,
         camera_xmp,
         iim,
         exif,
@@ -254,10 +251,13 @@ pub fn reconcile(readings: Readings) -> Reconciled {
         }
     }
 
-    // 4. Exif (§6.1, §6.2, §6.5, §6.6), and GPS → the coordinates of Location Created (§6.7).
+    // 4. Exif (§6.1, §6.2, §6.5, §6.6).
     reconcile_exif(&mut work, &exif, digest);
 
-    // 5. Date Created (§7): only a suggestion.
+    // 5. GPS → the coordinates of Location Created (§6.7).
+    reconcile_gps(&mut work, &xmp_gps, xmp_origin, &exif);
+
+    // 6. Date Created (§7): only a suggestion.
     let suggested_date_created = if work.metadata.get(DATE_CREATED).is_none() {
         suggest_date_created(&mut work, &exif)
     } else {
@@ -333,7 +333,7 @@ fn is_camera_no_rating(property: &str, value: &Value) -> bool {
         && matches!(value, Value::Number(text) if text.trim().parse::<f64>() == Ok(0.0))
 }
 
-/// The Exif fields (§6.1, §6.2, §6.5, §6.6, §6.7).
+/// The Exif fields (§6.1, §6.2, §6.5, §6.6).
 fn reconcile_exif(work: &mut Work, exif: &ExifFields, digest: Option<IimDigest>) {
     let lang_alt = |text: &str| {
         Value::LangAlt(LangAlt::from_entries(vec![(
@@ -369,25 +369,105 @@ fn reconcile_exif(work: &mut Work, exif: &ExifFields, digest: Option<IimDigest>)
             Origin::Exif,
         );
     }
-    reconcile_camera_gps(work, exif);
 }
 
-/// The camera's position from the Exif GPS tags (§6.7): signed decimal degrees as text, and the
+/// The position fields used in Location Created: signed decimal degrees as text, and the
 /// altitude with its ref when they can be used.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CameraPosition {
+struct GpsPosition {
     latitude: String,
     longitude: String,
-    pub(crate) latitude_degrees: f64,
-    pub(crate) longitude_degrees: f64,
     /// GPSAltitude and GPSAltitudeRef.
     altitude: Option<(String, String)>,
+}
+
+impl GpsPosition {
+    fn to_position(&self, source: PositionSource) -> Option<Position> {
+        Some(Position {
+            latitude: decimal_text(&self.latitude)?,
+            longitude: decimal_text(&self.longitude)?,
+            altitude: self.altitude.as_ref().and_then(|(height, reference)| {
+                if reference == "1" && finite_number(height)? == 0.0 {
+                    return Some("0".to_string());
+                }
+                let height = decimal_text(height)?;
+                Some(if reference == "1" {
+                    format!("-{}", height.trim_start_matches('-'))
+                } else {
+                    height
+                })
+            }),
+            source,
+        })
+    }
+}
+
+fn finite_number(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+fn decimal_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    let value = finite_number(text)?;
+    Some(if text.contains(['e', 'E']) {
+        value.to_string()
+    } else {
+        text.strip_prefix('+').unwrap_or(text).to_string()
+    })
+}
+
+fn coordinate_text(text: &str, max: f64) -> Option<String> {
+    if finite_number(text)?.abs() > max {
+        return None;
+    }
+    decimal_text(text)
+}
+
+/// Nonnegative altitude and a usable reference. An absent XMP reference means above sea level.
+fn xmp_altitude(height: Option<&str>, reference: Option<&str>) -> Option<(String, String)> {
+    let height = height?;
+    if finite_number(height)? < 0.0 {
+        return None;
+    }
+    let reference = match reference.map(finite_number) {
+        None | Some(Some(0.0)) => "0",
+        Some(Some(1.0)) => "1",
+        _ => return None,
+    };
+    Some((
+        decimal_text(height)?.trim_start_matches('-').to_string(),
+        reference.to_string(),
+    ))
+}
+
+fn xmp_position(tags: &[Option<String>; 4]) -> Option<Result<GpsPosition, String>> {
+    let fields = tags.each_ref().map(present);
+    if fields.iter().all(Option::is_none) {
+        return None;
+    }
+    let [height, reference, longitude, latitude] = fields;
+    let position = || {
+        Some(GpsPosition {
+            latitude: coordinate_text(latitude?, 90.0)?,
+            longitude: coordinate_text(longitude?, 180.0)?,
+            altitude: xmp_altitude(height, reference),
+        })
+    };
+    Some(position().ok_or_else(|| {
+        [latitude, longitude, height, reference]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }))
 }
 
 /// The camera's position (§6.7). `None` when Exif has neither GPSLatitude nor GPSLongitude;
 /// `Some(Err(text))` when it has one of them but no usable position, `text` being GPSLatitude,
 /// GPSLatitudeRef, GPSLongitude and GPSLongitudeRef as read, those present, joined with a space.
-pub(crate) fn camera_position(exif: &ExifFields) -> Option<Result<CameraPosition, String>> {
+fn camera_position(exif: &ExifFields) -> Option<Result<GpsPosition, String>> {
     let latitude = present(&exif.gps_latitude);
     let longitude = present(&exif.gps_longitude);
     if latitude.is_none() && longitude.is_none() {
@@ -396,21 +476,17 @@ pub(crate) fn camera_position(exif: &ExifFields) -> Option<Result<CameraPosition
     let latitude_ref = present(&exif.gps_latitude_ref);
     let longitude_ref = present(&exif.gps_longitude_ref);
     let position = || {
-        let (latitude, latitude_degrees) =
-            signed_degrees(latitude?, 90.0, latitude_ref?, "N", "S")?;
-        let (longitude, longitude_degrees) =
-            signed_degrees(longitude?, 180.0, longitude_ref?, "E", "W")?;
+        let latitude = signed_degrees(latitude?, 90.0, latitude_ref?, "N", "S")?;
+        let longitude = signed_degrees(longitude?, 180.0, longitude_ref?, "E", "W")?;
         let altitude = match (present(&exif.gps_altitude), present(&exif.gps_altitude_ref)) {
             (Some(altitude), Some(reference)) if reference == "0" || reference == "1" => {
                 unsigned_number(altitude).map(|(text, _)| (text.to_string(), reference.to_string()))
             }
             _ => None,
         };
-        Some(CameraPosition {
+        Some(GpsPosition {
             latitude,
             longitude,
-            latitude_degrees,
-            longitude_degrees,
             altitude,
         })
     };
@@ -430,111 +506,164 @@ fn unsigned_number(text: &str) -> Option<(&str, f64)> {
     if text.starts_with(['+', '-']) {
         return None;
     }
-    let value = text.parse::<f64>().ok().filter(|value| value.is_finite())?;
+    let value = finite_number(text)?;
     Some((text, value))
 }
 
 /// An unsigned Exif coordinate (0 to `max`) and its ref (exactly `positive` or `negative`) as
-/// signed degrees: the text with `-` in front for `negative` unless the value is 0, and its value.
+/// signed degrees: the text with `-` in front for `negative` unless the value is 0.
 fn signed_degrees(
     text: &str,
     max: f64,
     reference: &str,
     positive: &str,
     negative: &str,
-) -> Option<(String, f64)> {
+) -> Option<String> {
     let (text, value) = unsigned_number(text)?;
     if !(0.0..=max).contains(&value) {
         return None;
     }
-    if reference == positive {
-        Some((text.to_string(), value))
-    } else if reference == negative {
-        if value == 0.0 {
-            Some((text.to_string(), value))
-        } else {
-            Some((format!("-{text}"), -value))
-        }
-    } else {
-        None
+    match (reference, value) {
+        (reference, _) if reference == positive => Some(text.to_string()),
+        (reference, 0.0) if reference == negative => Some(text.to_string()),
+        (reference, _) if reference == negative => Some(format!("-{text}")),
+        _ => None,
     }
 }
 
-/// Exif GPS against Location Created (§6.7; only the coordinates, only the first entry, §8). A
-/// position fills an absent or empty Location Created, or is added to a first entry without
-/// coordinates keeping the property's origin; the same coordinates (within
-/// [`SAME_COORDINATES_DEGREES`], altitude not compared) give nothing; other coordinates are a
-/// conflict that XMP wins (§6.2; in a RAW file Exif is camera data, §6.4). A Location Created the
-/// model refused is not replaced. Exif GPS without a usable position gives `Notice::Unreadable`.
-fn reconcile_camera_gps(work: &mut Work, exif: &ExifFields) {
-    let position = match camera_position(exif) {
-        None => return,
-        Some(Err(text)) => {
+fn reconcile_gps(
+    work: &mut Work,
+    xmp: &[Option<String>; 4],
+    xmp_origin: Origin,
+    exif: &ExifFields,
+) {
+    work.metadata
+        .set_has_xmp_gps(xmp.iter().any(Option::is_some));
+    let xmp = report_unreadable_gps(work, xmp_position(xmp), xmp_origin);
+    let camera = report_unreadable_gps(work, camera_position(exif), Origin::Exif);
+    let position = if let Some(xmp) = xmp {
+        reconcile_location_gps(work, &xmp, xmp_origin);
+        xmp.to_position(PositionSource::Xmp)
+    } else {
+        reconcile_camera_gps(work, camera.as_ref())
+    };
+    work.metadata.set_position(position);
+}
+
+fn report_unreadable_gps(
+    work: &mut Work,
+    position: Option<Result<GpsPosition, String>>,
+    origin: Origin,
+) -> Option<GpsPosition> {
+    match position? {
+        Ok(position) => Some(position),
+        Err(text) => {
             work.notices.push(Notice::Unreadable {
                 property: LOCATION_CREATED.to_string(),
-                origin: Origin::Exif,
+                origin,
                 text,
             });
-            return;
+            None
         }
-        Some(Ok(position)) => position,
+    }
+}
+
+fn reconcile_camera_gps(work: &mut Work, camera: Option<&GpsPosition>) -> Option<Position> {
+    let source =
+        if camera.is_some_and(|position| reconcile_location_gps(work, position, Origin::Exif)) {
+            PositionSource::Camera
+        } else {
+            PositionSource::LocationCreated
+        };
+    location_position(&work.metadata, source)
+        .or_else(|| camera?.to_position(PositionSource::Camera))
+}
+
+fn location_position(metadata: &Metadata, source: PositionSource) -> Option<Position> {
+    let Value::StructList(entries) = &metadata.get(LOCATION_CREATED)?.value else {
+        return None;
     };
+    let first = entries.first()?;
+    let altitude = xmp_altitude(
+        number_field(first, GPS_ALTITUDE),
+        number_field(first, GPS_ALTITUDE_REF),
+    );
+    GpsPosition {
+        latitude: coordinate_text(number_field(first, GPS_LATITUDE)?, 90.0)?,
+        longitude: coordinate_text(number_field(first, GPS_LONGITUDE)?, 180.0)?,
+        altitude,
+    }
+    .to_position(source)
+}
+
+/// Compares GPS with the first entry of Location Created. Returns whether coordinates were
+/// added to an entry or a new entry was created. Primary XMP GPS wins a conflict. The camera's
+/// GPS only fills or supplies a conflict side.
+fn reconcile_location_gps(work: &mut Work, position: &GpsPosition, gps_origin: Origin) -> bool {
     let refused = work.notices.iter().any(
         |notice| matches!(notice, Notice::Refused { property, .. } if property == LOCATION_CREATED),
     );
     if refused {
-        return;
+        return false;
     }
     let fill = |work: &mut Work| {
         let mut entry = StructValue { fields: Vec::new() };
-        set_position(&mut entry, &position, true);
-        work.fill(
-            LOCATION_CREATED,
-            Value::StructList(vec![entry]),
-            Origin::Exif,
-        );
+        set_position(&mut entry, position, true);
+        sort_location_fields(&mut entry);
+        work.fill(LOCATION_CREATED, Value::StructList(vec![entry]), gps_origin);
     };
     let Some((current, origin)) = work.current(LOCATION_CREATED) else {
         fill(work);
-        return;
+        return true;
     };
     let Value::StructList(list) = &current else {
-        return;
+        return false;
     };
     let Some(first) = list.first() else {
         fill(work);
-        return;
+        return true;
     };
     if !has_field(first, GPS_LATITUDE) && !has_field(first, GPS_LONGITUDE) {
         let keeps_altitude = has_field(first, GPS_ALTITUDE) || has_field(first, GPS_ALTITUDE_REF);
         let mut filled = list.clone();
         if let Some(entry) = filled.first_mut() {
-            set_position(entry, &position, !keeps_altitude);
+            set_position(entry, position, !keeps_altitude);
+            sort_location_fields(entry);
         }
         work.insert(LOCATION_CREATED, Value::StructList(filled), origin);
-        return;
+        return true;
     }
-    if same_coordinates(first, &position) {
-        return;
+    if same_coordinates(first, position) {
+        return false;
     }
-    let mut exif_side = list.clone();
-    if let Some(entry) = exif_side.first_mut() {
-        set_position(entry, &position, true);
+    let mut gps_side = list.clone();
+    if let Some(entry) = gps_side.first_mut() {
+        if gps_origin != Origin::Exif && position.altitude.is_none() {
+            entry
+                .fields
+                .retain(|(field, _)| field != GPS_ALTITUDE && field != GPS_ALTITUDE_REF);
+        }
+        set_position(entry, position, true);
+        if gps_origin != Origin::Exif {
+            sort_location_fields(entry);
+        }
+    }
+    let replacement = Value::StructList(gps_side);
+    if gps_origin != Origin::Exif {
+        work.insert(LOCATION_CREATED, replacement.clone(), gps_origin);
     }
     work.conflict(
         LOCATION_CREATED,
-        vec![
-            (origin, current),
-            (Origin::Exif, Value::StructList(exif_side)),
-        ],
+        vec![(origin, current), (gps_origin, replacement)],
         ConflictRule::Xmp,
     );
+    false
 }
 
 /// Sets the position's fields in a Location in the order GPSAltitude, GPSAltitudeRef (only with
 /// `altitude` and when the position has them), GPSLongitude, GPSLatitude: in place when the
 /// entry has the field, else appended.
-fn set_position(entry: &mut StructValue, position: &CameraPosition, altitude: bool) {
+fn set_position(entry: &mut StructValue, position: &GpsPosition, altitude: bool) {
     if altitude && let Some((height, reference)) = &position.altitude {
         set_field(entry, GPS_ALTITUDE, Value::Number(height.clone()));
         set_field(entry, GPS_ALTITUDE_REF, Value::Number(reference.clone()));
@@ -551,6 +680,12 @@ fn set_position(entry: &mut StructValue, position: &CameraPosition, altitude: bo
     );
 }
 
+fn sort_location_fields(entry: &mut StructValue) {
+    if let Some(def) = properties::struct_def("Location") {
+        template::sort_fields(entry, def);
+    }
+}
+
 /// Replaces the field `id` of a structure in place, or appends it.
 fn set_field(entry: &mut StructValue, id: &str, value: Value) {
     match entry.fields.iter_mut().find(|(field, _)| field == id) {
@@ -563,21 +698,18 @@ fn has_field(entry: &StructValue, id: &str) -> bool {
     entry.fields.iter().any(|(field, _)| field == id)
 }
 
-/// True when the Location has both coordinates and each differs from the position's by at most
-/// [`SAME_COORDINATES_DEGREES`] (§6.7).
-fn same_coordinates(entry: &StructValue, position: &CameraPosition) -> bool {
-    let degrees = |id: &str| {
-        entry.fields.iter().find_map(|(field, value)| match value {
-            Value::Number(text) if field == id => {
-                text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
-            }
-            _ => None,
-        })
-    };
-    let near = |id: &str, expected: f64| {
-        degrees(id).is_some_and(|value| (value - expected).abs() <= SAME_COORDINATES_DEGREES)
-    };
-    near(GPS_LATITUDE, position.latitude_degrees) && near(GPS_LONGITUDE, position.longitude_degrees)
+fn number_field<'a>(entry: &'a StructValue, id: &str) -> Option<&'a str> {
+    entry.fields.iter().find_map(|(field, value)| match value {
+        Value::Number(text) if field == id => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+fn same_coordinates(entry: &StructValue, position: &GpsPosition) -> bool {
+    number_field(entry, GPS_LATITUDE)
+        .is_some_and(|value| same_coordinate(value, &position.latitude))
+        && number_field(entry, GPS_LONGITUDE)
+            .is_some_and(|value| same_coordinate(value, &position.longitude))
 }
 
 /// One "both ways" Exif field: `value` fills an absent property; `compared` is what the current
@@ -754,7 +886,7 @@ fn suggest_date_created(work: &mut Work, exif: &ExifFields) -> Option<IptcDate> 
     }
 }
 
-/// The text of an Exif field, `None` when it is missing or blank (§5.1, T79).
+/// The text of a field, `None` when it is missing or blank (§5.1, T79).
 fn present(field: &Option<String>) -> Option<&str> {
     field.as_deref().filter(|text| !iim::is_blank(text))
 }
@@ -949,6 +1081,7 @@ mod tests {
         Readings {
             kind,
             xmp: Vec::new(),
+            xmp_gps: Default::default(),
             camera_xmp: Vec::new(),
             iim: None,
             exif: ExifFields::default(),
@@ -1651,6 +1784,494 @@ mod tests {
             (GPS_LONGITUDE, number("-151.2")),
             (GPS_LATITUDE, number("-33.9")),
         ]
+    }
+
+    fn xmp_gps_against(
+        kind: FileKind,
+        tags: [Option<&str>; 4],
+        location: Option<Value>,
+        exif: ExifFields,
+    ) -> Reconciled {
+        reconcile(Readings {
+            xmp: location.map_or_else(Vec::new, |value| values(&[(LOCATION_CREATED, value)])),
+            xmp_gps: tags.map(|text| text.map(str::to_string)),
+            exif,
+            ..readings(kind)
+        })
+    }
+
+    fn expected_position(
+        latitude: &str,
+        longitude: &str,
+        altitude: Option<&str>,
+        source: PositionSource,
+    ) -> Position {
+        Position {
+            latitude: latitude.into(),
+            longitude: longitude.into(),
+            altitude: altitude.map(Into::into),
+            source,
+        }
+    }
+
+    #[test]
+    fn primary_xmp_gps_fills_an_absent_or_empty_location_created() {
+        for location in [None, Some(locations(vec![]))] {
+            let result = xmp_gps_against(
+                FileKind::Raw,
+                [Some("12.5"), None, Some("-151.2"), Some("-33.9")],
+                location,
+                gps(Some("1"), Some("N"), Some("2"), Some("E")),
+            );
+            assert_eq!(
+                value_of(&result, LOCATION_CREATED),
+                Some((
+                    locations(vec![entry(&coordinates_with_altitude())]),
+                    Origin::XmpSidecar
+                ))
+            );
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    "-33.9",
+                    "-151.2",
+                    Some("12.5"),
+                    PositionSource::Xmp
+                ))
+            );
+            assert!(result.metadata.has_xmp_gps());
+            assert!(result.metadata.conflicts().is_empty());
+            assert!(result.notices.is_empty());
+        }
+    }
+
+    #[test]
+    fn primary_xmp_gps_adds_coordinates_to_the_first_place() {
+        let second = entry(&[(LOCATION_CITY, text("Malmö"))]);
+        for altitude in [
+            None,
+            Some((GPS_ALTITUDE, number("40"))),
+            Some((GPS_ALTITUDE_REF, number("1"))),
+        ] {
+            let mut first = vec![(LOCATION_CITY, text("Lund"))];
+            first.extend(altitude.clone());
+            let result = xmp_gps_against(
+                FileKind::Jpeg,
+                [Some("12.5"), Some("1"), Some("-151.2"), Some("-33.9")],
+                Some(locations(vec![entry(&first), second.clone()])),
+                ExifFields::default(),
+            );
+            if altitude.is_none() {
+                first.extend([
+                    (GPS_ALTITUDE, number("12.5")),
+                    (GPS_ALTITUDE_REF, number("1")),
+                ]);
+            }
+            first.extend(coordinates());
+            assert_eq!(
+                value_of(&result, LOCATION_CREATED),
+                Some((
+                    locations(vec![entry(&first), second.clone()]),
+                    Origin::XmpEmbedded
+                ))
+            );
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    "-33.9",
+                    "-151.2",
+                    Some("-12.5"),
+                    PositionSource::Xmp
+                ))
+            );
+            assert!(result.metadata.conflicts().is_empty());
+            assert!(result.notices.is_empty());
+        }
+    }
+
+    #[test]
+    fn primary_xmp_gps_within_tolerance_keeps_the_location_values() {
+        let location = locations(vec![entry(&[
+            (GPS_ALTITUDE, number("100")),
+            (GPS_ALTITUDE_REF, number("0")),
+            (GPS_LONGITUDE, number("-151.19996")),
+            (GPS_LATITUDE, number("-33.90004")),
+        ])]);
+        let result = xmp_gps_against(
+            FileKind::Jpeg,
+            [None, None, Some("-151.2"), Some("-33.9")],
+            Some(location.clone()),
+            ExifFields::default(),
+        );
+        assert_eq!(
+            value_of(&result, LOCATION_CREATED),
+            Some((location, Origin::XmpEmbedded))
+        );
+        let position = result.metadata.position().unwrap();
+        assert_eq!(
+            position,
+            &expected_position("-33.9", "-151.2", None, PositionSource::Xmp)
+        );
+        assert!(crate::same_position(
+            position,
+            &expected_position(
+                "-33.90004",
+                "-151.19996",
+                Some("100"),
+                PositionSource::LocationCreated
+            ),
+        ));
+        assert!(!crate::same_position(
+            position,
+            &expected_position(
+                "-33.90004",
+                "-151.1998",
+                None,
+                PositionSource::LocationCreated
+            ),
+        ));
+        assert!(result.metadata.conflicts().is_empty());
+        assert!(result.notices.is_empty());
+    }
+
+    #[test]
+    fn primary_xmp_gps_wins_a_location_conflict_and_replaces_the_position_fields() {
+        let second = entry(&[(LOCATION_CITY, text("Malmö"))]);
+        let original = locations(vec![
+            entry(&[
+                (LOCATION_CITY, text("Lund")),
+                (GPS_ALTITUDE, number("40")),
+                (GPS_ALTITUDE_REF, number("1")),
+                (GPS_LONGITUDE, number("13.2")),
+                (GPS_LATITUDE, number("55.7")),
+            ]),
+            second.clone(),
+        ]);
+        for height in [None, Some("12.5")] {
+            let result = xmp_gps_against(
+                FileKind::Jpeg,
+                [height, None, Some("-151.2"), Some("-33.9")],
+                Some(original.clone()),
+                position(false),
+            );
+            let mut first = vec![(LOCATION_CITY, text("Lund"))];
+            if height.is_some() {
+                first.extend(coordinates_with_altitude());
+            } else {
+                first.extend(coordinates());
+            }
+            let replaced = locations(vec![entry(&first), second.clone()]);
+            assert_eq!(
+                value_of(&result, LOCATION_CREATED),
+                Some((replaced.clone(), Origin::XmpEmbedded))
+            );
+            assert_eq!(
+                result.metadata.conflicts(),
+                &[Conflict {
+                    property: LOCATION_CREATED.into(),
+                    values: vec![
+                        (Origin::XmpEmbedded, original.clone()),
+                        (Origin::XmpEmbedded, replaced)
+                    ],
+                    rule: ConflictRule::Xmp,
+                }]
+            );
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    "-33.9",
+                    "-151.2",
+                    height,
+                    PositionSource::Xmp
+                ))
+            );
+            assert!(result.notices.is_empty());
+        }
+    }
+
+    #[test]
+    fn primary_xmp_gps_keeps_location_field_order_for_an_unchanged_city_template() {
+        let mut result = xmp_gps_against(
+            FileKind::Jpeg,
+            [Some("12.5"), None, Some("-151.2"), Some("-33.9")],
+            Some(locations(vec![entry(&[
+                (LOCATION_CITY, text("Lund")),
+                (GPS_LONGITUDE, number("13.2")),
+                (GPS_LATITUDE, number("55.7")),
+            ])])),
+            ExifFields::default(),
+        );
+        let mut first = vec![(LOCATION_CITY, text("Lund"))];
+        first.extend(coordinates_with_altitude());
+        assert_eq!(
+            value_of(&result, LOCATION_CREATED),
+            Some((locations(vec![entry(&first)]), Origin::XmpEmbedded))
+        );
+
+        let template = template::Template {
+            fields: vec![template::TemplateField {
+                property: LOCATION_CREATED.into(),
+                field: Some(LOCATION_CITY.into()),
+                mode: template::Mode::Replace,
+                value: Some(text("Lund")),
+            }],
+        };
+        template::apply(&template, &mut result.metadata).unwrap();
+        assert_eq!(result.metadata.changes().count(), 0);
+    }
+
+    #[test]
+    fn blank_primary_xmp_gps_tags_are_present_without_giving_a_notice() {
+        for tags in [
+            [Some(""), Some(" "), Some(""), Some("")],
+            [None, None, Some(""), Some("")],
+        ] {
+            let result = xmp_gps_against(FileKind::Jpeg, tags, None, ExifFields::default());
+            assert!(result.metadata.has_xmp_gps());
+            assert!(result.metadata.position().is_none());
+            assert!(result.notices.is_empty());
+        }
+    }
+
+    #[test]
+    fn blank_primary_xmp_gps_fields_are_omitted_from_notices_and_altitude_defaults_above_sea_level()
+    {
+        let result = xmp_gps_against(
+            FileKind::Jpeg,
+            [Some(""), Some(" "), Some(""), Some("-33.9")],
+            None,
+            position(false),
+        );
+        assert!(result.metadata.has_xmp_gps());
+        assert_eq!(
+            result.metadata.position(),
+            Some(&expected_position(
+                "-33.9",
+                "-151.2",
+                None,
+                PositionSource::Camera
+            ))
+        );
+        assert_eq!(
+            result.notices,
+            [Notice::Unreadable {
+                property: LOCATION_CREATED.into(),
+                origin: Origin::XmpEmbedded,
+                text: "-33.9".into(),
+            }]
+        );
+
+        let result = xmp_gps_against(
+            FileKind::Jpeg,
+            [Some("12.5"), Some(" "), Some("-151.2"), Some("-33.9")],
+            None,
+            ExifFields::default(),
+        );
+        assert_eq!(
+            result.metadata.position(),
+            Some(&expected_position(
+                "-33.9",
+                "-151.2",
+                Some("12.5"),
+                PositionSource::Xmp
+            ))
+        );
+        assert!(result.notices.is_empty());
+    }
+
+    #[test]
+    fn primary_xmp_discards_unusable_altitude() {
+        for (height, reference) in [("12.5", "2"), ("-12.5", "0")] {
+            let result = xmp_gps_against(
+                FileKind::Tiff,
+                [Some(height), Some(reference), Some("-151.2"), Some("-33.9")],
+                None,
+                ExifFields::default(),
+            );
+            assert_eq!(
+                value_of(&result, LOCATION_CREATED),
+                Some((locations(vec![entry(&coordinates())]), Origin::XmpEmbedded))
+            );
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    "-33.9",
+                    "-151.2",
+                    None,
+                    PositionSource::Xmp
+                ))
+            );
+            assert!(result.notices.is_empty());
+        }
+    }
+
+    #[test]
+    fn unusable_primary_xmp_gps_is_reported_and_the_camera_can_fill() {
+        for (longitude, latitude, unreadable) in [
+            (Some("13.2"), Some("95"), "95 13.2 12.5 0"),
+            (None, Some("55.7"), "55.7 12.5 0"),
+            (Some("west"), Some("55.7"), "55.7 west 12.5 0"),
+            (None, None, "12.5 0"),
+        ] {
+            let result = xmp_gps_against(
+                FileKind::Raw,
+                [Some("12.5"), Some("0"), longitude, latitude],
+                None,
+                position(true),
+            );
+            assert_eq!(
+                result.notices,
+                [Notice::Unreadable {
+                    property: LOCATION_CREATED.into(),
+                    origin: Origin::XmpSidecar,
+                    text: unreadable.into(),
+                }]
+            );
+            assert_eq!(
+                value_of(&result, LOCATION_CREATED),
+                Some((
+                    locations(vec![entry(&coordinates_with_altitude())]),
+                    Origin::Exif
+                ))
+            );
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    "-33.9",
+                    "-151.2",
+                    Some("12.5"),
+                    PositionSource::Camera
+                ))
+            );
+            assert!(result.metadata.has_xmp_gps());
+            assert!(result.metadata.conflicts().is_empty());
+        }
+    }
+
+    #[test]
+    fn primary_xmp_gps_does_not_replace_a_refused_location_or_hide_unreadable_camera_gps() {
+        let result = xmp_gps_against(
+            FileKind::Jpeg,
+            [None, None, Some("-151.2"), Some("-33.9")],
+            Some(locations(vec![entry(&[(GPS_LATITUDE, number("abc"))])])),
+            gps(Some("1"), Some("N"), None, None),
+        );
+        assert_eq!(value_of(&result, LOCATION_CREATED), None);
+        assert_eq!(
+            result.metadata.position(),
+            Some(&expected_position(
+                "-33.9",
+                "-151.2",
+                None,
+                PositionSource::Xmp
+            ))
+        );
+        assert!(result.metadata.conflicts().is_empty());
+        assert!(matches!(
+            result.notices.as_slice(),
+            [Notice::Refused { property, origin: Origin::XmpEmbedded, .. },
+             Notice::Unreadable { property: camera_property, origin: Origin::Exif, text }]
+                if property == LOCATION_CREATED && camera_property == LOCATION_CREATED && text == "1 N"
+        ));
+    }
+
+    #[test]
+    fn position_without_primary_xmp_gps_uses_the_first_entry_or_the_camera() {
+        let first = entry(&[
+            (GPS_LATITUDE, number("55.7")),
+            (GPS_LONGITUDE, number("13.2")),
+            (GPS_ALTITUDE, number("40")),
+            (GPS_ALTITUDE_REF, number("1")),
+        ]);
+        let partial = entry(&[(GPS_LATITUDE, number("57.0"))]);
+        for (location, exif, expected) in [
+            (
+                locations(vec![first.clone()]),
+                position(true),
+                Some(expected_position(
+                    "55.7",
+                    "13.2",
+                    Some("-40"),
+                    PositionSource::LocationCreated,
+                )),
+            ),
+            (
+                locations(vec![entry(&[
+                    (GPS_ALTITUDE, number("40")),
+                    (GPS_ALTITUDE_REF, number("1")),
+                ])]),
+                position(true),
+                Some(expected_position(
+                    "-33.9",
+                    "-151.2",
+                    Some("-40"),
+                    PositionSource::Camera,
+                )),
+            ),
+            (
+                locations(vec![partial.clone(), first.clone()]),
+                position(true),
+                Some(expected_position(
+                    "-33.9",
+                    "-151.2",
+                    Some("12.5"),
+                    PositionSource::Camera,
+                )),
+            ),
+            (locations(vec![partial, first]), ExifFields::default(), None),
+        ] {
+            let result = gps_against(FileKind::Jpeg, Some(location), exif);
+            assert_eq!(result.metadata.position(), expected.as_ref());
+            assert!(!result.metadata.has_xmp_gps());
+        }
+    }
+
+    #[test]
+    fn zero_altitude_with_a_below_sea_level_reference_is_zero() {
+        let result = xmp_gps_against(
+            FileKind::Jpeg,
+            [Some("0"), Some("1"), Some("-151.2"), Some("-33.9")],
+            None,
+            ExifFields::default(),
+        );
+        assert_eq!(
+            result.metadata.position(),
+            Some(&expected_position(
+                "-33.9",
+                "-151.2",
+                Some("0"),
+                PositionSource::Xmp,
+            ))
+        );
+    }
+
+    #[test]
+    fn out_of_range_location_coordinates_leave_the_entry_and_fall_back_to_the_camera() {
+        for (latitude, longitude) in [("95", "13.2"), ("55.7", "-181")] {
+            let location = locations(vec![entry(&[
+                (GPS_LATITUDE, number(latitude)),
+                (GPS_LONGITUDE, number(longitude)),
+            ])]);
+            for (exif, expected) in [
+                (ExifFields::default(), None),
+                (
+                    position(true),
+                    Some(expected_position(
+                        "-33.9",
+                        "-151.2",
+                        Some("12.5"),
+                        PositionSource::Camera,
+                    )),
+                ),
+            ] {
+                let result = gps_against(FileKind::Jpeg, Some(location.clone()), exif);
+                assert_eq!(
+                    value_of(&result, LOCATION_CREATED),
+                    Some((location.clone(), Origin::XmpEmbedded))
+                );
+                assert_eq!(result.metadata.position(), expected.as_ref());
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# T547. Writing and removing the position — Blocked: waits for T546
+# T547. Writing and removing the position — Open
 
 - **Why:** ADR 0028 L1, the chain T546 → … → T552. ADR 0007 §6.7 (revision 37, L1-Q2, L1-Q4):
   when the user changes the position it is written both in the first entry of Location Created
@@ -110,3 +110,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (waits for T546) |
 | 2026-12-13 | Blocked | Cold read: `editor.rs`'s exhaustive match and `tests/write_plan.rs` added, `lib.rs` dropped (`Edit` is reached through `edit`); the position-only plan defined as an XMP-only change; unusable `exif:GPS*` can be removed; the "restore" sentence dropped (only `restore` per property exists, for qualified lists); the tests placed by the fixtures that exist (no built-in DNG; the ARW has no camera GPS); `same_position` from T546 |
+| 2026-12-13 | Open | T546 is done; the cold read and the chain review (T546's log) are done |

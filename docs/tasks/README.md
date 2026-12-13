@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T546](T546-read-the-xmp-position.md) | The position is read from `exif:GPS*` in XMP first | Open | Opus |
-| [T547](T547-write-and-remove-the-position.md) | Writing and removing the position | Blocked: waits for T546 | Opus |
+| [T547](T547-write-and-remove-the-position.md) | Writing and removing the position | Open | Opus |
 | [T548](T548-catalog-reads-positions-again.md) | The catalog reads its images with a position again (schema 5) | Blocked: waits for T547 | Opus |
 | [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text | Blocked: waits for T548 | Sonnet |
 | [T550](T550-position-lines-in-the-metadata-window.md) | The position's lines in the metadata window | Blocked: waits for T549 | Opus |

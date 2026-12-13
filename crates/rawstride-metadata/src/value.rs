@@ -25,6 +25,52 @@ use crate::properties::{self, Occurrence, ValueKind};
 /// The language of the default entry of a Lang Alt value.
 const X_DEFAULT: &str = "x-default";
 
+pub(crate) const GPS_ALTITUDE: &str = "exif:GPSAltitude";
+pub(crate) const GPS_ALTITUDE_REF: &str = "exif:GPSAltitudeRef";
+pub(crate) const GPS_LONGITUDE: &str = "exif:GPSLongitude";
+pub(crate) const GPS_LATITUDE: &str = "exif:GPSLatitude";
+/// The position fields of a Location, in property table order (ADR 0007 §6.7).
+pub(crate) const LOCATION_POSITION: [&str; 4] =
+    [GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LONGITUDE, GPS_LATITUDE];
+
+/// A position read from an image's metadata (ADR 0007 §6.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    /// Latitude in signed decimal degrees, as plain decimal text.
+    pub latitude: String,
+    /// Longitude in signed decimal degrees, as plain decimal text.
+    pub longitude: String,
+    /// Altitude in signed metres, as plain decimal text.
+    pub altitude: Option<String>,
+    pub source: PositionSource,
+}
+
+/// The representation from which the position was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PositionSource {
+    /// The top-level GPS tags in primary XMP.
+    Xmp,
+    /// The first entry of Location Created.
+    LocationCreated,
+    /// The camera's Exif GPS tags.
+    Camera,
+}
+
+/// The largest coordinate difference in degrees that counts as the same position (§6.7).
+const SAME_COORDINATES_DEGREES: f64 = 0.0001;
+
+/// Tests whether latitude and longitude each differ by at most 0.0001°. Altitude is ignored.
+pub fn same_position(a: &Position, b: &Position) -> bool {
+    same_coordinate(&a.latitude, &b.latitude) && same_coordinate(&a.longitude, &b.longitude)
+}
+
+pub(crate) fn same_coordinate(a: &str, b: &str) -> bool {
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(a), Ok(b)) => (a - b).abs() <= SAME_COORDINATES_DEGREES,
+        _ => false,
+    }
+}
+
 /// Where a value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Origin {
@@ -203,11 +249,37 @@ pub struct Metadata {
     changed: BTreeSet<String>,
     /// The list properties whose items have qualifiers in the file (ADR 0007 §8), by XMP id.
     qualified: BTreeSet<String>,
+    position: Option<Box<Position>>,
+    has_xmp_gps: bool,
 }
 
 impl Metadata {
     pub fn new() -> Metadata {
         Metadata::default()
+    }
+
+    /// The position selected during the read.
+    pub fn position(&self) -> Option<&Position> {
+        self.position.as_deref()
+    }
+
+    /// Whether primary XMP held any top-level GPS tag, usable or otherwise.
+    pub fn has_xmp_gps(&self) -> bool {
+        self.has_xmp_gps
+    }
+
+    /// Supplies a position and GPS tag presence for metadata built by hand.
+    pub fn insert_position(&mut self, position: Position, has_xmp_gps: bool) {
+        self.set_position(Some(position));
+        self.set_has_xmp_gps(has_xmp_gps);
+    }
+
+    pub(crate) fn set_position(&mut self, position: Option<Position>) {
+        self.position = position.map(Box::new);
+    }
+
+    pub(crate) fn set_has_xmp_gps(&mut self, has_xmp_gps: bool) {
+        self.has_xmp_gps = has_xmp_gps;
     }
 
     /// The value of a property.

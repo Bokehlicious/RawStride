@@ -1,12 +1,12 @@
 //! Metadata used to index one catalog image (ADR 0030 K-Q29 and K-Q30).
+//!
+//! The position follows the metadata read's order: primary XMP GPS, the first entry of
+//! Location Created, then the camera's Exif GPS (ADR 0007 §6.7).
 
 use std::path::PathBuf;
 
-use serde_json::{Map, Value as Json};
-
 use crate::iim::Fallback;
-use crate::read::{MetadataObjects, exif_fields};
-use crate::reconcile::{FileKind, camera_position};
+use crate::read::MetadataRead;
 use crate::value::{LangAlt, Value};
 use crate::{Error, ExifTool, FilterValues, FolderValues, Rating, Result};
 
@@ -50,13 +50,11 @@ impl ExifTool {
             ));
         }
         let folder = self.read_folder_values(images)?;
-        let fallback = Fallback::default();
-        let reads = self.read_metadata_objects_many(images, fallback)?;
+        let reads = self.read_catalog_metadata(images, Fallback::default())?;
         Ok(reads
             .into_iter()
             .map(|(path, read)| {
-                let values =
-                    read.map(|objects| CatalogValues::from_read(&path, objects, &folder, fallback));
+                let values = read.map(|read| CatalogValues::from_read(&path, &read, &folder));
                 (path, values)
             })
             .collect())
@@ -64,13 +62,7 @@ impl ExifTool {
 }
 
 impl CatalogValues {
-    fn from_read(
-        path: &std::path::Path,
-        objects: MetadataObjects,
-        folder: &FolderValues,
-        fallback: Fallback,
-    ) -> Self {
-        let read = &objects.metadata.0;
+    fn from_read(path: &std::path::Path, read: &MetadataRead, folder: &FolderValues) -> Self {
         let filter = FilterValues::from_metadata(read);
         let language_texts = |id, texts: Vec<String>| match read
             .reconciled
@@ -98,7 +90,12 @@ impl CatalogValues {
             keywords: filter.keywords,
             person_shown: filter.person_shown,
             creators: filter.creator,
-            position: position(&objects, fallback),
+            position: read.reconciled.metadata.position().and_then(|position| {
+                Some((
+                    position.latitude.parse().ok()?,
+                    position.longitude.parse().ok()?,
+                ))
+            }),
         }
     }
 }
@@ -115,30 +112,4 @@ fn alternate_texts(alt: &LangAlt, mut texts: Vec<String>) -> LanguageTexts {
         shown,
         others: texts,
     }
-}
-
-fn position(objects: &MetadataObjects, fallback: Fallback) -> Option<(f64, f64)> {
-    let xmp = match objects.kind {
-        FileKind::Raw => objects.sidecar.as_ref(),
-        FileKind::Dng | FileKind::Jpeg | FileKind::Tiff => Some(&objects.file),
-    };
-    xmp.and_then(|object| coordinates(object, "XMP-exif:GPSLatitude", "XMP-exif:GPSLongitude"))
-        .or_else(|| {
-            let camera = camera_position(&exif_fields(&objects.file, fallback))?.ok()?;
-            Some((camera.latitude_degrees, camera.longitude_degrees))
-        })
-        .or_else(|| {
-            let entries = xmp?.get("XMP-iptcExt:LocationCreated")?.as_array()?;
-            entries
-                .iter()
-                .filter_map(Json::as_object)
-                .find_map(|entry| coordinates(entry, "GPSLatitude", "GPSLongitude"))
-        })
-}
-
-fn coordinates(object: &Map<String, Json>, lat: &str, lon: &str) -> Option<(f64, f64)> {
-    let latitude = object.get(lat)?.as_str()?.trim().parse::<f64>().ok()?;
-    let longitude = object.get(lon)?.as_str()?.trim().parse::<f64>().ok()?;
-    ((-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude))
-        .then_some((latitude, longitude))
 }

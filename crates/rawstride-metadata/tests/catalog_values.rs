@@ -221,23 +221,26 @@ fn raw_without_a_sidecar_has_empty_values() {
 }
 
 #[test]
-fn position_uses_xmp_then_exif_then_the_first_complete_location_created() {
+fn position_uses_xmp_then_the_first_location_created_entry_then_exif() {
     const EXIF_GPS: &[&str] = &[
         "-GPS:GPSLatitude=33.5",
         "-GPS:GPSLatitudeRef=S",
         "-GPS:GPSLongitude=151.25",
         "-GPS:GPSLongitudeRef=E",
     ];
-    const LOCATION: &str = r#"<Iptc4xmpExt:LocationCreated><rdf:Bag>
-      <rdf:li rdf:parseType="Resource"><exif:GPSLatitude>1,0N</exif:GPSLatitude></rdf:li>
-      <rdf:li rdf:parseType="Resource">
+    const PARTIAL_ENTRY: &str =
+        r#"<rdf:li rdf:parseType="Resource"><exif:GPSLatitude>1,0N</exif:GPSLatitude></rdf:li>"#;
+    const COMPLETE_ENTRY: &str = r#"<rdf:li rdf:parseType="Resource">
         <exif:GPSLatitude>55,30N</exif:GPSLatitude>
         <exif:GPSLongitude>13,15W</exif:GPSLongitude>
-      </rdf:li>
-      <rdf:li rdf:parseType="Resource">
-        <exif:GPSLatitude>56,0N</exif:GPSLatitude><exif:GPSLongitude>14,0W</exif:GPSLongitude>
-      </rdf:li>
-    </rdf:Bag></Iptc4xmpExt:LocationCreated>"#;
+      </rdf:li>"#;
+    let locations = |entries: &str| {
+        format!(
+            "<Iptc4xmpExt:LocationCreated><rdf:Bag>{entries}</rdf:Bag></Iptc4xmpExt:LocationCreated>"
+        )
+    };
+    let first_complete = locations(COMPLETE_ENTRY);
+    let second_complete = locations(&format!("{PARTIAL_ENTRY}{COMPLETE_ENTRY}"));
     let (mut tool, _) = exiftool();
     let dir = TestDir::new("position");
 
@@ -247,18 +250,25 @@ fn position_uses_xmp_then_exif_then_the_first_complete_location_created() {
         &mut tool,
         &dir,
         &xmp,
-        "<exif:GPSLatitude>60,0N</exif:GPSLatitude><exif:GPSLongitude>10,0W</exif:GPSLongitude>",
+        &format!(
+            "<exif:GPSLatitude>60,0N</exif:GPSLatitude><exif:GPSLongitude>10,0W</exif:GPSLongitude>{first_complete}"
+        ),
     );
     assert_eq!(read(&mut tool, &xmp).position, Some((60.0, -10.0)));
 
     let camera = dir.fixture("camera.jpg", JPEG);
     write(&mut tool, &camera, EXIF_GPS);
-    embed_xmp(&mut tool, &dir, &camera, LOCATION);
+    embed_xmp(&mut tool, &dir, &camera, &second_complete);
     assert_eq!(read(&mut tool, &camera).position, Some((-33.5, 151.25)));
 
     let location = dir.fixture("location.jpg", JPEG);
-    embed_xmp(&mut tool, &dir, &location, LOCATION);
+    write(&mut tool, &location, EXIF_GPS);
+    embed_xmp(&mut tool, &dir, &location, &first_complete);
     assert_eq!(read(&mut tool, &location).position, Some((55.5, -13.25)));
+
+    let later_location = dir.fixture("later-location.jpg", JPEG);
+    embed_xmp(&mut tool, &dir, &later_location, &second_complete);
+    assert_eq!(read(&mut tool, &later_location).position, None);
 
     let invalid = dir.fixture("invalid.jpg", JPEG);
     write(&mut tool, &invalid, EXIF_GPS);
