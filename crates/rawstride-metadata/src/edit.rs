@@ -91,6 +91,10 @@
 //!   conflict that no earlier edit of the same call has decided (changed), or a result equal to
 //!   the file's entries, is no change (the conflict is kept, U12d-Q6); an empty result, or one of
 //!   only blank entries, clears the property; any other property is [`EditError::Unsupported`].
+//! - **Locations** replaces the places in Location Created and carries over the image's own first
+//!   position. Equal places keep the entire current list and decide an open conflict with it.
+//!   Before filling variables, incoming position fields and empty entries are removed. A list
+//!   already empty then requests removal of the places. A list emptied by filling is no change.
 //! - **A field of a single structure** (`field`, e.g. `Iptc4xmpCore:CiEmailWork` of
 //!   `Iptc4xmpCore:CreatorContactInfo`) is set in, or removed from, the structure's current value
 //!   (or an empty one), the other fields kept and a new field placed in the order of the
@@ -129,7 +133,7 @@ use crate::journal::Journal;
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::same_value;
 use crate::safe_write::{ImageCheck, SafeWriteError, WriteReport};
-use crate::template::{self, TemplateError, has_content};
+use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
 use crate::value::{ConflictRule, Metadata, StructValue, Value, ValueError};
 use crate::variables::{self, VariableError, VariableValues};
@@ -140,6 +144,13 @@ use crate::{Error, ExifTool, Rating, supports_rating, supports_sidecar};
 const RATING: &str = "xmp:Rating";
 /// The colour label (not IPTC; kept for Adobe and Photo Mechanic, §3).
 const LABEL: &str = "xmp:Label";
+/// The hidden position fields of a Location (ADR 0007 §6.7).
+const LOCATION_POSITION: [&str; 4] = [
+    "exif:GPSAltitude",
+    "exif:GPSAltitudeRef",
+    "exif:GPSLongitude",
+    "exif:GPSLatitude",
+];
 /// The Exif orientation in IFD0 and in XMP, as ExifTool names them with `-G1` (ADR 0024 §2.2).
 const IFD0_ORIENTATION: &str = "IFD0:Orientation";
 const XMP_ORIENTATION: &str = "XMP-tiff:Orientation";
@@ -220,6 +231,8 @@ pub enum Edit {
         /// The entries to remove.
         remove: Vec<String>,
     },
+    /// Replaces the places in Location Created, keeping the image's own position.
+    Locations { entries: Vec<StructValue> },
 }
 
 /// The result of [`ExifTool::write_edits_safely`] and [`ExifTool::apply_template_file_safely`].
@@ -258,17 +271,13 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
             add,
             remove,
         } => return apply_entries(metadata, property, add, remove),
+        Edit::Locations { entries } => return apply_locations(metadata, entries),
     };
     let def = properties::property(property)
         .ok_or_else(|| EditError::Value(ValueError::UnknownProperty(property.to_string())))?;
     match (field, value) {
         (None, Some(value)) => set_if_changed(metadata, property, value.clone()),
-        (None, None) => {
-            if metadata.get(property).is_some() || has_open_conflict(metadata, property) {
-                metadata.clear(property).map_err(EditError::Value)?;
-            }
-            Ok(())
-        }
+        (None, None) => clear_if_present(metadata, property),
         (Some(field), value) => {
             let unsupported = || {
                 EditError::Unsupported(format!(
@@ -396,6 +405,99 @@ fn apply_entries(
         }
         other => other,
     }
+}
+
+/// The entries without their position fields, with empty entries dropped and order preserved.
+pub fn locations_without_position(entries: &[StructValue]) -> Vec<StructValue> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let fields: Vec<_> = entry
+                .fields
+                .iter()
+                .filter(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()))
+                .cloned()
+                .collect();
+            (!fields.is_empty()).then_some(StructValue { fields })
+        })
+        .collect()
+}
+
+/// Puts the position fields from `source` into the first position-free entry and sorts its
+/// fields. Creates an entry when needed. With no source position, leaves the entries alone.
+pub fn put_location_position(entries: &mut Vec<StructValue>, source: &StructValue) {
+    let position: Vec<_> = source
+        .fields
+        .iter()
+        .filter(|(id, _)| LOCATION_POSITION.contains(&id.as_str()))
+        .cloned()
+        .collect();
+    if position.is_empty() {
+        return;
+    }
+    if let Some(first) = entries.first_mut() {
+        first.fields.extend(position);
+        sort_locations(std::slice::from_mut(first));
+    } else {
+        let mut entry = StructValue { fields: position };
+        sort_locations(std::slice::from_mut(&mut entry));
+        entries.push(entry);
+    }
+}
+
+/// Compares the places in list order, ignoring position fields and the order of each entry's
+/// fields.
+pub fn same_locations_without_position(a: &[StructValue], b: &[StructValue]) -> bool {
+    let sorted = |entries| {
+        let mut places = locations_without_position(entries);
+        sort_locations(&mut places);
+        places
+    };
+    sorted(a) == sorted(b)
+}
+
+fn sort_locations(entries: &mut [StructValue]) {
+    if let Some(def) = properties::struct_def("Location") {
+        for entry in entries {
+            template::sort_fields(entry, def);
+        }
+    }
+}
+
+/// Applies [`Edit::Locations`] to the current entries, already reconciled with Exif GPS.
+fn apply_locations(metadata: &mut Metadata, entries: &[StructValue]) -> Result<(), EditError> {
+    let current = match metadata.get(LOCATION_CREATED).map(|stored| &stored.value) {
+        Some(Value::StructList(entries)) => entries.as_slice(),
+        _ => &[],
+    };
+    let result = if same_locations_without_position(entries, current) {
+        if !has_open_conflict(metadata, LOCATION_CREATED) {
+            return Ok(());
+        }
+        current.to_vec()
+    } else {
+        let mut places = locations_without_position(entries);
+        if let Some(first) = current.first() {
+            put_location_position(&mut places, first);
+        }
+        sort_locations(&mut places);
+        places
+    };
+    if result.is_empty() {
+        return clear_if_present(metadata, LOCATION_CREATED);
+    }
+    match set_if_changed(metadata, LOCATION_CREATED, Value::StructList(result)) {
+        Err(EditError::Value(ValueError::Empty(_))) => clear_if_present(metadata, LOCATION_CREATED),
+        other => other,
+    }
+}
+
+/// Clears a property that has a value or an open conflict.
+fn clear_if_present(metadata: &mut Metadata, property: &str) -> Result<(), EditError> {
+    if metadata.get(property).is_some() || has_open_conflict(metadata, property) {
+        metadata.clear(property).map_err(EditError::Value)?;
+    }
+    Ok(())
 }
 
 /// Sets `value` on `property`, except when it equals the current value and the property has no
@@ -711,7 +813,8 @@ fn orientation_value(value: &Json) -> Option<u16> {
 /// see the module comment), in order. A **Set** whose value is the same after filling is kept as
 /// it is; otherwise its value is cleaned ([`clean_filled`]) and, when it has no content left, the
 /// edit is left out (no change). The entries an **Entries** adds are filled, those it removes are
-/// not; a **Clear** is kept. The first error is returned.
+/// not. A **Locations** strips positions before filling and cleaning by the **Set** rules, and
+/// keeps a list already empty before filling. A **Clear** is kept. The first error is returned.
 fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, EditError> {
     let mut filled = Vec::with_capacity(edits.len());
     for edit in edits {
@@ -721,13 +824,7 @@ fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, Edit
                 field,
                 value,
             } => {
-                let new = variables::fill_value(value, values).map_err(EditError::Variable)?;
-                if new == *value {
-                    filled.push(edit.clone());
-                    continue;
-                }
-                let new = clean_filled(value, new);
-                if has_content(&new) {
+                if let Some(new) = fill_set_value(value, values)? {
                     filled.push(Edit::Set {
                         property: property.clone(),
                         field: field.clone(),
@@ -751,10 +848,30 @@ fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, Edit
                     remove: remove.clone(),
                 });
             }
+            Edit::Locations { entries } => {
+                let entries = locations_without_position(entries);
+                if entries.is_empty() {
+                    filled.push(Edit::Locations { entries });
+                } else if let Some(Value::StructList(entries)) =
+                    fill_set_value(&Value::StructList(entries), values)?
+                {
+                    filled.push(Edit::Locations { entries });
+                }
+            }
             Edit::Clear { .. } => filled.push(edit.clone()),
         }
     }
     Ok(filled)
+}
+
+/// Fills a Set value, keeping an unchanged value and dropping one emptied by filling.
+fn fill_set_value(value: &Value, values: &VariableValues) -> Result<Option<Value>, EditError> {
+    let new = variables::fill_value(value, values).map_err(EditError::Variable)?;
+    if new == *value {
+        return Ok(Some(new));
+    }
+    let new = clean_filled(value, new);
+    Ok(has_content(&new).then_some(new))
 }
 
 /// `filled`, the value `given` after [`variables::fill_value`] (the same shape), cleaned: a list
@@ -1393,6 +1510,194 @@ mod tests {
             other => panic!("expected a Value error, got {other:?}"),
         }
         assert_eq!(changes(&metadata), []);
+    }
+
+    const CITY: &str = "Iptc4xmpExt:City";
+    const COUNTRY: &str = "Iptc4xmpExt:CountryName";
+    const LATITUDE: &str = "exif:GPSLatitude";
+
+    fn location(fields: &[(&str, Value)]) -> StructValue {
+        StructValue {
+            fields: fields
+                .iter()
+                .map(|(id, value)| (id.to_string(), value.clone()))
+                .collect(),
+        }
+    }
+
+    fn city(name: &str) -> StructValue {
+        location(&[(CITY, text(name))])
+    }
+
+    fn located(entries: Vec<StructValue>) -> Metadata {
+        read(&[(LOCATION_CREATED, Value::StructList(entries))])
+    }
+
+    fn assert_locations(metadata: &Metadata, entries: Vec<StructValue>) {
+        assert_eq!(
+            metadata.get(LOCATION_CREATED).map(|stored| &stored.value),
+            Some(&Value::StructList(entries))
+        );
+    }
+
+    #[test]
+    fn changing_the_city_keeps_the_images_position() {
+        let mut metadata = located(vec![location(&[
+            (CITY, text("Oslo")),
+            (LATITUDE, number("59.91")),
+        ])]);
+        let entries = vec![location(&[
+            (LATITUDE, number("55.60")),
+            (COUNTRY, text("Sverige")),
+            (CITY, text("Lund")),
+        ])];
+        edited(&mut metadata, &[Edit::Locations { entries }]);
+        assert_locations(
+            &metadata,
+            vec![location(&[
+                (CITY, text("Lund")),
+                (COUNTRY, text("Sverige")),
+                (LATITUDE, number("59.91")),
+            ])],
+        );
+    }
+
+    #[test]
+    fn locations_add_no_position_to_an_image_without_one() {
+        let entries = vec![
+            location(&[(LATITUDE, number("55.60"))]),
+            location(&[(CITY, text("Lund")), (LATITUDE, number("55.60"))]),
+        ];
+        for mut metadata in [located(vec![city("Oslo")]), Metadata::new()] {
+            edited(
+                &mut metadata,
+                &[Edit::Locations {
+                    entries: entries.clone(),
+                }],
+            );
+            assert_locations(&metadata, vec![city("Lund")]);
+        }
+    }
+
+    #[test]
+    fn empty_locations_keep_only_the_first_position() {
+        let mut metadata = located(vec![location(&[
+            (CITY, text("Oslo")),
+            (LATITUDE, number("59.91")),
+        ])]);
+        edited(&mut metadata, &[Edit::Locations { entries: vec![] }]);
+        assert_locations(&metadata, vec![location(&[(LATITUDE, number("59.91"))])]);
+    }
+
+    #[test]
+    fn empty_or_blank_locations_clear_the_property_without_a_position() {
+        for entries in [vec![], vec![city(" ")]] {
+            let mut metadata = located(vec![city("Oslo")]);
+            edited(&mut metadata, &[Edit::Locations { entries }]);
+            assert_eq!(changes(&metadata), [(LOCATION_CREATED.to_string(), None)]);
+        }
+    }
+
+    #[test]
+    fn equal_places_keep_the_position_in_the_second_entry() {
+        let current = vec![
+            city("Oslo"),
+            location(&[
+                (CITY, text("Lund")),
+                (COUNTRY, text("Sverige")),
+                (LATITUDE, number("55.60")),
+            ]),
+        ];
+        let entries = vec![
+            city("Oslo"),
+            location(&[(COUNTRY, text("Sverige")), (CITY, text("Lund"))]),
+        ];
+        let mut metadata = located(current.clone());
+        edited(&mut metadata, &[Edit::Locations { entries }]);
+        assert_eq!(changes(&metadata), []);
+        assert_locations(&metadata, current);
+    }
+
+    #[test]
+    fn locations_decide_an_open_conflict_even_with_the_same_places() {
+        let current = vec![location(&[
+            (CITY, text("Oslo")),
+            (LATITUDE, number("59.91")),
+        ])];
+        for name in ["Oslo", "Lund"] {
+            let mut metadata = located(current.clone());
+            metadata.add_conflict(crate::value::Conflict {
+                property: LOCATION_CREATED.to_string(),
+                values: vec![
+                    (
+                        crate::value::Origin::XmpEmbedded,
+                        Value::StructList(current.clone()),
+                    ),
+                    (
+                        crate::value::Origin::Exif,
+                        Value::StructList(vec![city("Bergen")]),
+                    ),
+                ],
+                rule: ConflictRule::Open,
+            });
+            let edits = [Edit::Locations {
+                entries: vec![city(name)],
+            }];
+            edited(&mut metadata, &edits);
+            assert_eq!(
+                changes(&metadata),
+                [(
+                    LOCATION_CREATED.to_string(),
+                    Some(Value::StructList(vec![location(&[
+                        (CITY, text(name)),
+                        (LATITUDE, number("59.91")),
+                    ])])),
+                )]
+            );
+            assert!(entries_left_alone(&metadata, &edits).is_empty());
+        }
+    }
+
+    #[test]
+    fn locations_fill_variables_after_removing_the_position() {
+        let edits = [Edit::Locations {
+            entries: vec![location(&[
+                (CITY, text("{folder}")),
+                (LATITUDE, number("55.60")),
+            ])],
+        }];
+        let fill = |folder: &str| {
+            fill_edits(
+                &edits,
+                &VariableValues {
+                    folder: folder.to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            fill("Lund"),
+            [Edit::Locations {
+                entries: vec![city("Lund")]
+            }]
+        );
+        assert!(fill("").is_empty());
+        let without_position = [Edit::Locations {
+            entries: vec![city("{folder}")],
+        }];
+        assert!(
+            fill_edits(&without_position, &VariableValues::default())
+                .unwrap()
+                .is_empty()
+        );
+        let position_only = [Edit::Locations {
+            entries: vec![location(&[(LATITUDE, number("55.60"))])],
+        }];
+        assert_eq!(
+            fill_edits(&position_only, &VariableValues::default()).unwrap(),
+            [Edit::Locations { entries: vec![] }]
+        );
     }
 
     #[test]

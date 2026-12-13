@@ -9,6 +9,13 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Fixed
+
+- Apply to All Marked and Paste All Fields no longer give other images the coordinates and altitude in
+  Location Created of the image they came from; each image keeps its own position.
+- An altitude below sea level in Location Created or Location Shown in the Image is no longer turned into
+  one above sea level when the location is written.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added

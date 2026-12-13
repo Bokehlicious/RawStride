@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T544](T544-location-edits-keep-each-images-position.md) | An edit of Location Created leaves each image's own position alone | Open | Opus |
-| [T545](T545-copy-from-location-created-without-position.md) | "Copy from Location Created" leaves the coordinates out | Blocked: waits for T544 | Sonnet |
+| [T545](T545-copy-from-location-created-without-position.md) | "Copy from Location Created" leaves the coordinates out | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

@@ -1,4 +1,4 @@
-# T545. "Copy from Location Created" leaves the coordinates out — Blocked: waits for T544
+# T545. "Copy from Location Created" leaves the coordinates out — Open
 
 - **Why:** the button under Location Shown in the Image copies the whole first entry of Location
   Created, with the coordinates and altitude the window does not show. The camera's position then
@@ -40,3 +40,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-12 | Blocked | Added; waits for T544. Cold read (a fresh agent, by reading only): can be done with the named files, no existing test fails, Sonnet is right. Changed after it: T544's function drops empty entries and keeps the order of the fields (said in both tasks), the comments named, the tests compare the edits. T544's function as built is compared with point 1 before this task is opened |
+| 2026-12-13 | Open | T544 is done. Its function is `locations_without_position` in `edit.rs` (takes `&[StructValue]`, returns a `Vec<StructValue>`), already imported in `editor.rs`; compared with point 1: it fits as written |

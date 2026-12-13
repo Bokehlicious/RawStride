@@ -550,3 +550,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T541](T541-value-lists-wait-for-the-query.md) | Catalog tabs: a value list is counted once, after the tab's query |
 | [T542](T542-ship-exiftool-13-68.md) | Ship and pin ExifTool 13.68 (security update) |
 | [T543](T543-import-after-a-catalog-move-on-ci.md) | An imported image that changes during a catalog reading is left out of the catalog |
+| [T544](T544-location-edits-keep-each-images-position.md) | An edit of Location Created leaves each image's own position alone |

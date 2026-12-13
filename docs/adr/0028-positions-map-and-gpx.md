@@ -280,7 +280,7 @@ For scale: `pw-loupe` is about 51,000 lines (2026-11-19).
 **A fault found on the way (2026-12-12, read in the code):** changing one sub-field of Location
 Created (the city, for example) and choosing Apply to All Marked also gives the other images this
 image's coordinates, which the window does not show; Paste All Fields carries them along in the
-same way. Corrected in a task of its own before L1 (T544).
+same way. Corrected in a task of its own before L1 (T544, done 2026-12-13).
 
 ## 5. Steps
 

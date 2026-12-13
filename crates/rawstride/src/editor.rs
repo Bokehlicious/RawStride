@@ -30,7 +30,10 @@
 //! names come only from [`property_label`].
 
 use rawstride_metadata::date::IptcDate;
-use rawstride_metadata::edit::{Edit, apply_edits};
+use rawstride_metadata::edit::{
+    Edit, apply_edits, locations_without_position, put_location_position,
+    same_locations_without_position,
+};
 use rawstride_metadata::properties::{self, Occurrence, ValueKind};
 use rawstride_metadata::read::MetadataRead;
 use rawstride_metadata::reconcile::FileKind;
@@ -1212,9 +1215,9 @@ impl ListState {
 pub struct CopiedFields {
     file: String,
     texts: Vec<(EditorField, String)>,
-    /// Each structure list with the structures it writes (the empty entries dropped), in form
-    /// order; a list without an entry is left out, as it is not pasted (U12b-Q2). The name is
-    /// T136's, from when the location lists were the only structure lists.
+    /// Each structure list with the structures it writes, in form order. Location Created is
+    /// copied without its position fields. Empty entries and lists are dropped (U12b-Q2).
+    /// The name is T136's, from when the location lists were the only structure lists.
     locations: Vec<(&'static str, Vec<StructValue>)>,
 }
 
@@ -1269,7 +1272,8 @@ pub struct BatchEdits {
     /// The edits of every other marked image: only the changed fields, never a chosen conflict
     /// value, and no `Clear` of a copyright-management field; a changed list field (Keywords,
     /// Creator …) only as an `Edit::Entries` of its added and removed entries (U12d-Q1), never
-    /// a removal of Creator entries (U12d-Q2).
+    /// a removal of Creator entries (U12d-Q2). Each structure list replaces the whole list,
+    /// with Location Created sent as an `Edit::Locations` to keep each image's own position.
     pub others: Vec<Edit>,
     /// The changed fields given a value, in form order; never a list field (see `list_changes`).
     pub changed: Vec<EditorField>,
@@ -1355,6 +1359,10 @@ impl BatchEdits {
             edits.iter().any(|edit| match edit {
                 Edit::Set { property, .. } => !clear && property == list,
                 Edit::Clear { property, .. } => clear && property == list,
+                Edit::Locations { entries } => {
+                    list == LOCATION_CREATED
+                        && locations_without_position(entries).is_empty() == clear
+                }
                 // `Entries` is never sent for a structure list (`ALL_LISTS`); the list fields are
                 // counted through `list_changes`.
                 Edit::Entries { .. } => false,
@@ -2163,7 +2171,8 @@ impl EditorForm {
 
     /// "Copy All Fields" with the metadata window's layout (ADR 0017 U10b-Q4, T277): as
     /// [`EditorForm::copy`], but only the fields and structure lists whose item `layout` shows
-    /// ([`EditorLayout::is_shown`]), so [`CopiedFields::count`] counts only those.
+    /// ([`EditorLayout::is_shown`]), so [`CopiedFields::count`] counts only those. Location
+    /// Created's position fields are left out before dropping empty entries and lists.
     pub fn copy_shown(&self, file: &str, layout: &EditorLayout) -> CopiedFields {
         let texts = self
             .fields
@@ -2183,7 +2192,16 @@ impl EditorForm {
                 self.list_read_only(state.property()).is_none()
                     && layout.is_shown(EditorItem::List(state.property()))
             })
-            .map(|state| (state.property(), list_values(&state.entries)))
+            .map(|state| {
+                let property = state.property();
+                let values = list_values(&state.entries);
+                let values = if property == LOCATION_CREATED {
+                    locations_without_position(&values)
+                } else {
+                    values
+                };
+                (property, values)
+            })
             .filter(|(_, values)| !values.is_empty())
             .collect();
         CopiedFields {
@@ -2207,7 +2225,8 @@ impl EditorForm {
     /// window either, so its text stays its start text and it never has a field error (errors
     /// come only from changed text, and a conflict choice moves the start text along); the
     /// edits ([`EditorForm::batch_edits`]) need no layout. An item shown again after the copy was
-    /// not copied, so it is not pasted.
+    /// not copied, so it is not pasted. Location Created keeps its unsaved entries when the
+    /// places match. Otherwise the pasted places get the target's starting first position.
     pub fn paste_shown(&mut self, copied: &CopiedFields, layout: &EditorLayout) {
         for (field, text) in &copied.texts {
             if text.is_empty() || !layout.is_shown(EditorItem::of_field(*field)) {
@@ -2223,8 +2242,8 @@ impl EditorForm {
                 target.clone_from(text);
             }
         }
-        // A copied structure list with entries replaces the whole list (U11a-Q5, U11b-Q5); an
-        // empty one is not pasted (U12b-Q2), and a list shown read-only here is left as it is.
+        // A copied structure list with entries replaces the list (U11a-Q5, U11b-Q5), with the
+        // position rule above for Location Created. Empty and read-only lists are left alone.
         // Its entries are pasted ones (ADR 0017 U13-Q9 amended, T289's review fix): their shown
         // text, list and Lang Alt sub-fields count as typed, so they are checked for variables at
         // once and written with their variables to be filled, as a pasted field is.
@@ -2232,6 +2251,25 @@ impl EditorForm {
             if values.is_empty() || !layout.is_shown(EditorItem::List(list)) {
                 continue;
             }
+            let mut with_position;
+            let values = if *list == LOCATION_CREATED
+                && let Some(state) = self.list(list)
+                && self.list_read_only(list).is_none()
+            {
+                if same_locations_without_position(values, &list_values(&state.entries)) {
+                    continue;
+                }
+                let start = self.list_start(state);
+                if let Some(first) = start.first() {
+                    with_position = values.clone();
+                    put_location_position(&mut with_position, first);
+                    &with_position
+                } else {
+                    values
+                }
+            } else {
+                values
+            };
             if let Some(state) = self.list_editable(list) {
                 state.entries = values
                     .iter()
@@ -2408,20 +2446,27 @@ impl EditorForm {
     }
 
     /// The part of `batch` the structure lists placed before the field with index `slot` give: a
-    /// changed list replaces the whole list on every image, and an emptied one is emptied on
-    /// every image (U11a-Q5), except a copyright-management list (Image Creator, Copyright Owner,
-    /// Licensor), which is emptied on the window's image only (U11b-Q5, U12c-Q3);
-    /// `apply_confirmation` names them.
+    /// changed list replaces the list on every image, and an emptied one is emptied on every
+    /// image (U11a-Q5). Location Created keeps each other image's own position. A copyright
+    /// management list (Image Creator, Copyright Owner, Licensor) is emptied on the window's
+    /// image only (U11b-Q5, U12c-Q3). `apply_confirmation` names the changes.
     fn batch_lists(&self, slot: usize, batch: &mut BatchEdits) {
         for edit in self.list_edits_at(slot) {
-            let here_only = match &edit {
-                Edit::Clear { property, .. } => list_copyright_management(property),
-                Edit::Set { .. } => false,
-                Edit::Entries { .. } => false,
+            let other = match edit {
+                Edit::Set {
+                    ref property,
+                    value: Value::StructList(entries),
+                    ..
+                } if property == LOCATION_CREATED => Edit::Locations { entries },
+                Edit::Clear { ref property, .. } if property == LOCATION_CREATED => {
+                    Edit::Locations {
+                        entries: Vec::new(),
+                    }
+                }
+                Edit::Clear { ref property, .. } if list_copyright_management(property) => continue,
+                other => other,
             };
-            if !here_only {
-                batch.others.push(edit);
-            }
+            batch.others.push(other);
         }
     }
 
@@ -6737,6 +6782,7 @@ mod tests {
     const REGION: &str = "Iptc4xmpExt:WorldRegion";
     const ID: &str = "Iptc4xmpExt:LocationId";
     const NAME: &str = "Iptc4xmpExt:LocationName";
+    const LATITUDE: &str = "exif:GPSLatitude";
 
     /// A structure of text sub-fields.
     fn place(fields: &[(&str, &str)]) -> StructValue {
@@ -6772,6 +6818,13 @@ mod tests {
     /// Oslo with a city and a country.
     fn oslo() -> StructValue {
         place(&[(CITY, "Oslo"), (COUNTRY, "Norge")])
+    }
+
+    fn with_latitude(mut entry: StructValue, latitude: &str) -> StructValue {
+        entry
+            .fields
+            .push((LATITUDE.to_string(), Value::Number(latitude.to_string())));
+        entry
     }
 
     fn located(created: Vec<StructValue>, shown: Vec<StructValue>) -> Metadata {
@@ -7210,6 +7263,148 @@ mod tests {
     }
 
     #[test]
+    fn pasting_location_created_keeps_only_the_targets_position() {
+        let lund = place(&[(CITY, "Lund")]);
+        let source = form_with(located(vec![with_latitude(lund.clone(), "55.60")], vec![]));
+        let copied = source.copy("a.jpg");
+        assert_eq!(copied.locations, [(CREATED, vec![lund.clone()])]);
+
+        for (start, expected) in [
+            (
+                with_latitude(oslo(), "59.91"),
+                with_latitude(lund.clone(), "59.91"),
+            ),
+            (oslo(), lund),
+        ] {
+            let mut target = form_with(located(vec![start], vec![]));
+            target.paste(&copied);
+            assert_eq!(
+                target.edits(),
+                Ok(vec![set(CREATED, places(vec![expected]))])
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_only_location_created_is_neither_copied_nor_counted() {
+        let position = with_latitude(StructValue::default(), "55.60");
+        let source = form_with(located(vec![position.clone()], vec![]));
+        let copied = source.copy("a.jpg");
+        assert!(copied.locations.is_empty());
+        assert_eq!(copied.count(), 0);
+
+        let source = form_with(located(vec![position, oslo()], vec![]));
+        let copied = source.copy("a.jpg");
+        assert_eq!(copied.locations, [(CREATED, vec![oslo()])]);
+        assert_eq!(copied.count(), 1);
+    }
+
+    #[test]
+    fn pasting_equal_places_keeps_the_unsaved_entries_and_their_positions() {
+        let mut form = form_with(located(
+            vec![umea(), with_latitude(oslo(), "59.91")],
+            vec![],
+        ));
+        let copied = form.copy("a.jpg");
+        form.paste(&copied);
+        assert_eq!(form.edits(), Ok(Vec::new()));
+
+        type_location(&mut form, CREATED, 1, CITY, "Bergen");
+        let copied = form.copy("a.jpg");
+        let edits = form.edits();
+        form.paste(&copied);
+        assert_eq!(form.edits(), edits);
+        assert_eq!(
+            edits,
+            Ok(vec![set(
+                CREATED,
+                places(vec![
+                    umea(),
+                    with_latitude(place(&[(CITY, "Bergen"), (COUNTRY, "Norge")]), "59.91"),
+                ]),
+            )])
+        );
+    }
+
+    #[test]
+    fn pasting_after_removing_every_entry_uses_the_position_at_the_start() {
+        let lund = place(&[(CITY, "Lund")]);
+        let source = form_with(located(vec![lund.clone()], vec![]));
+        let copied = source.copy("a.jpg");
+        let mut target = form_with(located(vec![with_latitude(oslo(), "59.91")], vec![]));
+        target.remove_location(CREATED, 0);
+        assert_eq!(target.location_count(CREATED), 0);
+        target.paste(&copied);
+        assert_eq!(
+            target.edits(),
+            Ok(vec![set(
+                CREATED,
+                places(vec![with_latitude(lund, "59.91")])
+            )])
+        );
+    }
+
+    #[test]
+    fn apply_to_all_marked_keeps_positions_for_location_created_and_sets_location_shown() {
+        let original = with_latitude(place(&[(CITY, "Lund")]), "55.60");
+        let mut form = form_with(located(vec![original.clone()], vec![original]));
+        type_location(&mut form, CREATED, 0, CITY, "Bergen");
+        type_location(&mut form, SHOWN, 0, CITY, "Oslo");
+        let created = with_latitude(place(&[(CITY, "Bergen")]), "55.60");
+        let shown = set(
+            SHOWN,
+            places(vec![with_latitude(place(&[(CITY, "Oslo")]), "55.60")]),
+        );
+        let batch = batch_of(&form);
+        assert_eq!(
+            batch.this_image,
+            [set(CREATED, places(vec![created.clone()])), shown.clone()]
+        );
+        assert_eq!(
+            batch.others,
+            [
+                Edit::Locations {
+                    entries: vec![created]
+                },
+                shown
+            ]
+        );
+        assert_eq!(
+            apply_confirmation(&batch, 3, 0),
+            [
+                "Write 2 changed fields to 3 images?",
+                "Changed: Location Created, Location Shown in the Image",
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_to_all_marked_counts_location_created_without_places_as_emptied() {
+        let original = with_latitude(place(&[(CITY, "Lund")]), "55.60");
+        let mut form = form_with(located(vec![original.clone()], vec![]));
+        form.remove_location(CREATED, 0);
+        let batch = batch_of(&form);
+        assert_eq!(batch.this_image, [clear(CREATED)]);
+        assert_eq!(batch.others, [Edit::Locations { entries: vec![] }]);
+        let confirmation = [
+            "Write 1 changed field to 3 images?",
+            "Emptied: Location Created",
+        ];
+        assert_eq!(apply_confirmation(&batch, 3, 0), confirmation);
+
+        let mut form = form_with(located(vec![original], vec![]));
+        type_location(&mut form, CREATED, 0, CITY, "");
+        let batch = batch_of(&form);
+        assert_eq!(
+            batch.others,
+            [Edit::Locations {
+                entries: vec![with_latitude(StructValue::default(), "55.60")]
+            }]
+        );
+        assert_eq!(apply_confirmation(&batch, 3, 0), confirmation);
+    }
+
+    #[test]
     fn apply_to_all_marked_replaces_a_changed_list_and_empties_an_emptied_one() {
         let mut form = form_with(located(vec![umea(), oslo()], vec![oslo()]));
         type_into(&mut form, EditorField::Headline, "Hav");
@@ -7219,15 +7414,16 @@ mod tests {
 
         let batch = batch_of(&form);
 
-        let created = places(vec![umea(), place(&[(CITY, "Bergen"), (COUNTRY, "Norge")])]);
-        let expected = vec![
+        let entries = vec![umea(), place(&[(CITY, "Bergen"), (COUNTRY, "Norge")])];
+        let mut expected = vec![
             set("photoshop:Headline", text("Hav")),
-            set(CREATED, created),
+            set(CREATED, places(entries.clone())),
             clear(SHOWN),
             set("photoshop:Instructions", text("Embargo")),
         ];
         assert_eq!(batch.this_image, expected);
-        // The whole list goes to every image, and the emptied list is emptied on every image.
+        // Other images get the same places with their own positions, and an empty Location Shown.
+        expected[1] = Edit::Locations { entries };
         assert_eq!(batch.others, expected);
         assert_eq!(batch.field_count(), 4);
         assert_eq!(

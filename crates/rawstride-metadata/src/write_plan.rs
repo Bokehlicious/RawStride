@@ -368,8 +368,10 @@ pub fn plan(
 /// (`-n`), so they are written without it too. ExifTool otherwise expects the label of a PLUS
 /// code ("Unlimited Model Releases") and refuses the code; `#=` turns off only the print
 /// conversion, so ExifTool still adds the PLUS prefix once. Clearing (`-<tag>=`) is unchanged.
+/// Location structures (Location Created and Location Shown) also use `#=`: with `=`,
+/// ExifTool 13.68 silently writes the numeric GPS altitude reference 1 as 0.
 fn xmp_args(et_xmp: &str, kind: ValueKind, value: &Value, args: &mut Vec<String>) {
-    let assign = if matches!(kind, ValueKind::Uri) {
+    let assign = if matches!(kind, ValueKind::Uri | ValueKind::Struct("Location")) {
         "#="
     } else {
         "="
@@ -394,7 +396,7 @@ fn xmp_args(et_xmp: &str, kind: ValueKind, value: &Value, args: &mut Vec<String>
         }
         Value::Struct(fields) => {
             if let ValueKind::Struct(name) = kind {
-                args.push(format!("-{et_xmp}={}", struct_text(name, fields)));
+                args.push(format!("-{et_xmp}{assign}{}", struct_text(name, fields)));
             }
         }
         Value::StructList(list) => {
@@ -403,7 +405,7 @@ fn xmp_args(et_xmp: &str, kind: ValueKind, value: &Value, args: &mut Vec<String>
                     .iter()
                     .map(|fields| struct_text(name, fields))
                     .collect();
-                args.push(format!("-{et_xmp}=[{}]", items.join(",")));
+                args.push(format!("-{et_xmp}{assign}[{}]", items.join(",")));
             }
         }
     }
@@ -965,8 +967,30 @@ mod tests {
         );
         assert_eq!(
             args(&plan),
-            ["-XMP-iptcExt:LocationCreated=[{LocationName=Torget,\
+            ["-XMP-iptcExt:LocationCreated#=[{LocationName=Torget,\
               LocationName-sv=Torget|, Malmö,City=Malmö},{City=Lund}]"]
+        );
+    }
+
+    #[test]
+    fn location_shown_with_a_position_uses_numeric_assignment() {
+        let place = fields(vec![
+            ("Iptc4xmpExt:City", text("Lund")),
+            ("exif:GPSAltitude", Value::Number("8.5".to_string())),
+            ("exif:GPSAltitudeRef", Value::Number("1".to_string())),
+            ("exif:GPSLongitude", Value::Number("13.2".to_string())),
+            ("exif:GPSLatitude", Value::Number("55.6".to_string())),
+        ]);
+        let plan = run(
+            &edited(&[("Iptc4xmpExt:LocationShown", Value::StructList(vec![place]))]),
+            &jpeg(),
+        );
+        assert_eq!(
+            args(&plan),
+            [
+                "-XMP-iptcExt:LocationShown#=[{City=Lund,GPSAltitude=8.5,GPSAltitudeRef=1,\
+              GPSLongitude=13.2,GPSLatitude=55.6}]"
+            ]
         );
     }
 
@@ -1998,7 +2022,7 @@ mod tests {
             args(&plan),
             [
                 "-XMP-iptcExt:DigitalImageGUID=guid",
-                "-XMP-iptcExt:LocationCreated=[{City=Lund}]",
+                "-XMP-iptcExt:LocationCreated#=[{City=Lund}]",
                 "-XMP-photoshop:DateCreated=2026-11-04T10:15:30+01:00",
             ]
         );

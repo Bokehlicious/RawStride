@@ -1134,6 +1134,80 @@ fn structure(fields: &[(&str, Value)]) -> StructValue {
     }
 }
 
+#[test]
+fn applying_the_same_city_to_two_jpegs_keeps_their_own_camera_positions() {
+    let mut et = exiftool();
+    let edits = [Edit::Locations {
+        entries: vec![structure(&[("Iptc4xmpExt:City", text("Lund"))])],
+    }];
+    for (name, latitude, longitude, lat_ref, lon_ref, altitude, alt_ref) in [
+        ("southwest", 33.9, 151.2, "S", "W", 12.5, 0),
+        ("northeast", 55.6, 13.2, "N", "E", 4.5, 1),
+    ] {
+        let s = Scratch::new(name);
+        let file = s.jpeg();
+        write(
+            &mut et,
+            &file,
+            &[
+                &format!("-GPS:GPSLatitude={latitude}"),
+                &format!("-GPS:GPSLongitude={longitude}"),
+                &format!("-GPS:GPSLatitudeRef={lat_ref}"),
+                &format!("-GPS:GPSLongitudeRef={lon_ref}"),
+                &format!("-GPS:GPSAltitude={altitude}"),
+                &format!("-GPS:GPSAltitudeRef#={alt_ref}"),
+            ],
+        );
+        let exif = |et: &mut ExifTool| {
+            json_without_source_file(et, &file, &["-n", "-a", "-G1", "-GPS:all"])
+        };
+        let before = exif(&mut et);
+        assert_eq!(before["GPS:GPSAltitudeRef"], alt_ref);
+        assert_edit(
+            et.write_edits_safely(
+                &file,
+                &edits,
+                &EditOptions::default(),
+                &NoImageCheck,
+                &s.journal,
+            ),
+            written(&file),
+            &[],
+        );
+        assert_eq!(exif(&mut et), before);
+        let xmp = json_without_source_file(
+            &mut et,
+            &file,
+            &["-n", "-struct", "-XMP-iptcExt:LocationCreated"],
+        );
+        let entry = &xmp["LocationCreated"][0];
+        assert_eq!(entry["City"], "Lund");
+        for (field, expected) in [
+            (
+                "GPSLatitude",
+                if lat_ref == "S" { -latitude } else { latitude },
+            ),
+            (
+                "GPSLongitude",
+                if lon_ref == "W" {
+                    -longitude
+                } else {
+                    longitude
+                },
+            ),
+            ("GPSAltitude", altitude),
+            ("GPSAltitudeRef", f64::from(alt_ref)),
+        ] {
+            let actual = entry[field]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{field}: {entry}"));
+            assert!((actual - expected).abs() < 1e-9, "{field}: {entry}");
+        }
+        s.assert_clean();
+        s.remove();
+    }
+}
+
 /// A Lang Alt with `x-default` and `sv`.
 fn two_languages(default: &str, swedish: &str) -> Value {
     Value::LangAlt(LangAlt::from_entries(vec![
@@ -1249,6 +1323,47 @@ fn a_variable_that_cannot_be_filled_writes_nothing() {
         other => panic!("expected NoCaptureTime, got {other:?}"),
     }
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    s.assert_clean();
+    s.remove();
+}
+
+#[test]
+fn changing_location_shown_city_preserves_altitude_below_sea_level() {
+    let mut et = exiftool();
+    let s = Scratch::new("location-shown-altitude");
+    let file = s.jpeg();
+    let shown = |city: &str| {
+        Value::StructList(vec![structure(&[
+            (CITY, text(city)),
+            ("exif:GPSAltitude", Value::Number("8.5".to_string())),
+            ("exif:GPSAltitudeRef", Value::Number("1".to_string())),
+            ("exif:GPSLongitude", Value::Number("13.2".to_string())),
+            ("exif:GPSLatitude", Value::Number("55.6".to_string())),
+        ])])
+    };
+    write(
+        &mut et,
+        &file,
+        &[
+            "-XMP-iptcExt:LocationShown#=[{City=Malmö,GPSAltitude=8.5,GPSAltitudeRef=1,\
+           GPSLongitude=13.2,GPSLatitude=55.6}]",
+        ],
+    );
+    assert_eq!(
+        read_value(&mut et, &file, LOCATION_SHOWN),
+        Some(shown("Malmö")),
+        "precondition"
+    );
+
+    assert_edit(
+        s.edit(&mut et, &file, &[set(LOCATION_SHOWN, shown("Lund"))]),
+        written(&file),
+        &[],
+    );
+    assert_eq!(
+        read_value(&mut et, &file, LOCATION_SHOWN),
+        Some(shown("Lund"))
+    );
     s.assert_clean();
     s.remove();
 }
