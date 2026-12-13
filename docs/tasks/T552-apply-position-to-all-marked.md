@@ -1,4 +1,4 @@
-# T552. Apply to All Marked gives the other images the position — Blocked: waits for T551
+# T552. Apply to All Marked gives the other images the position — Open
 
 - **Why:** ADR 0028 L1, the last task of the chain T546 → T547 → T548 → T549 → T550 → T551 →
   T552. A position changed in the metadata window goes to the other marked images only after a
@@ -30,7 +30,9 @@
      marked images with metadata support, and T551's read. Choosing Apply to All Marked then
      starts T551's read and the bottom panel shows a progress line ("Reading positions: 120 of 400
      images") and Cancel, no Write. The reading state counts as asking (the window's keys and
-     buttons are ignored, as today). Cancel, Escape, `close_metadata_window` and
+     buttons are ignored, as today). While the read runs, the metadata worker's other requests
+     wait behind it, reads too, and a submit past its queue of 8 is refused (accepted, owner,
+     2026-12-13, ADR 0028 L1-Q5): this task starts nothing else on the worker while it waits. Cancel, Escape, `close_metadata_window` and
      `follow_catalog_metadata_window` cancel the read and close the question; nothing is
      written and the form keeps its unsaved edits. When the read is finished, the plan is made
      and the confirmation shows its lines and buttons. Without `Edit::Position` in the batch
@@ -91,3 +93,5 @@
 | 2026-12-13 | Blocked | Cold read: the confirmation's state with a reading phase written out, and its cancel points (Cancel, Escape, `close_metadata_window`, `follow_catalog_metadata_window`; Previous / Next cannot happen while asking); the Looks like line names the window's "Writing …" line and the capture time window's reading; the position in the question and Changed / Emptied lines; read errors and `k` = 0 for both lines; the tolerance from T546; the tests through `FakeSubmit` and the state functions, plus one fixture test; `lib.rs` added |
 | 2026-12-13 | Blocked | Waits for T553 too: until then a metadata template writes the camera's position, which this task would count as the user's |
 | 2026-12-13 | Blocked | T553 is done; waits only for T551 |
+| 2026-12-13 | Blocked | T551's review: point 2 says that the worker's other requests wait behind the read and that this task starts nothing else on the worker meanwhile (owner, 2026-12-13, ADR 0028 L1-Q5) |
+| 2026-12-13 | Open | T551 is done; the cold read and the chain review (T546's log) are done |

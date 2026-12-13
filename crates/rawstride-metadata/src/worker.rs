@@ -31,6 +31,7 @@
 //!   ([`ExifTool::read_metadata`](crate::ExifTool::read_metadata)) and answers with
 //!   [`Event::MetadataRead`].
 //! - [`MetadataWorker::read_filter_values`] reads the reconciled filter values for many images.
+//! - [`MetadataWorker::read_positions`] reads positions in chunks, with progress and cancellation.
 //! - [`MetadataWorker::read_focus_point`] reads the camera's focus point (ADR 0027 W9a).
 //! - [`MetadataWorker::read_editor_crop`] reads the editor's crop without ExifTool (ADR 0027 W10).
 //! - [`MetadataWorker::read_camera_data`] reads the grouped tags of one image file (ADR 0023 A1).
@@ -90,7 +91,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -108,7 +109,8 @@ use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
 };
 use crate::{
-    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Rating, Result, WriteError,
+    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Position, Rating, Result,
+    WriteError,
 };
 
 const REQUEST_CAPACITY: usize = 8;
@@ -156,6 +158,34 @@ impl fmt::Debug for WriteSetup {
 
 pub type RequestId = u64;
 
+/// One image's position, its primary XMP GPS tag presence, or the read error.
+pub type PositionRead = (
+    PathBuf,
+    std::result::Result<(Option<Position>, bool), String>,
+);
+
+/// Shared cancellation flag for a queued position read.
+#[derive(Clone, Debug, Default)]
+pub struct PositionsCancel {
+    cancelled: Arc<AtomicBool>,
+    /// Orders cancellation and publication of a chunk. Held only for a nonblocking send.
+    publishing: Arc<Mutex<()>>,
+}
+
+impl PositionsCancel {
+    pub fn cancel(&self) {
+        let _publishing = self
+            .publishing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
 /// One image's group for a delete (T186): its files as [`relocate::companions`] gives them, the
 /// image first, and their total size in bytes from [`recycle::inspect_group`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +214,17 @@ pub enum Event {
     FilterValuesRead {
         id: RequestId,
         values: Vec<(PathBuf, std::result::Result<FilterValues, String>)>,
+    },
+    /// One chunk in input order, with cumulative progress.
+    PositionsRead {
+        id: RequestId,
+        results: Vec<PositionRead>,
+        done: usize,
+        total: usize,
+    },
+    PositionsFinished {
+        id: RequestId,
+        cancelled: bool,
     },
     /// A batch error, or one entry per image in input order with each image's error as text.
     CatalogValuesRead {
@@ -297,6 +338,11 @@ enum Request {
     ReadFilterValues {
         id: RequestId,
         images: Vec<PathBuf>,
+    },
+    ReadPositions {
+        id: RequestId,
+        images: Vec<PathBuf>,
+        cancel: PositionsCancel,
     },
     ReadCatalogValues {
         id: RequestId,
@@ -480,6 +526,22 @@ impl MetadataWorker {
         let id = self.next_request_id();
         self.submit(Request::ReadFilterValues { id, images })?;
         Ok(id)
+    }
+
+    /// Queues a position read after earlier writes. Later writes wait until the read finishes
+    /// or is cancelled. Apply to All Marked submits no writes while it waits for the read.
+    pub fn read_positions(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> std::result::Result<(RequestId, PositionsCancel), SubmitError> {
+        let id = self.next_request_id();
+        let cancel = PositionsCancel::default();
+        self.submit(Request::ReadPositions {
+            id,
+            images,
+            cancel: cancel.clone(),
+        })?;
+        Ok((id, cancel))
     }
 
     /// Queues a catalog metadata read for a batch of images in one folder (ADR 0030 K3b).
@@ -741,6 +803,21 @@ struct OwnProcess<'a> {
 }
 
 impl OwnProcess<'_> {
+    fn backend(&mut self) -> std::result::Result<&mut Running, String> {
+        match &mut self.running {
+            Some(running) => Ok(running),
+            empty => Ok(empty.insert(start_backend(
+                self.factory.as_ref(),
+                Some(self.first_version),
+            )?)),
+        }
+    }
+
+    fn discard_broken(&mut self) {
+        // A broken process cannot be trusted with another command; dropping it shuts it down.
+        self.running.take_if(|running| running.tool.is_broken());
+    }
+
     /// Runs `request` with the worker thread's backend when needed. A failed start is retried
     /// with the next backend request, and a broken instance is dropped after the request.
     fn handle(
@@ -748,27 +825,11 @@ impl OwnProcess<'_> {
         setup: Option<&WriteSetup>,
         options: &EditOptions,
         request: Request,
-    ) -> Event {
-        if matches!(request, Request::ReadEditorCrop { .. }) {
-            return handle(None, None, setup, options, request);
-        }
-        let mut start_error = None;
-        if self.running.is_none() {
-            match start_backend(self.factory.as_ref(), Some(self.first_version)) {
-                Ok(running) => self.running = Some(running),
-                Err(error) => start_error = Some(error),
-            }
-        }
-        let event = handle(self.running.as_mut(), start_error, setup, options, request);
-        // A broken process cannot be trusted with another command; dropping it shuts it down.
-        if self
-            .running
-            .as_ref()
-            .is_some_and(|running| running.tool.is_broken())
-        {
-            self.running = None;
-        }
-        event
+        events: &SyncSender<Event>,
+    ) -> bool {
+        let event = handle(self, setup, options, request, events);
+        self.discard_broken();
+        event.is_some_and(|event| events.send(event).is_ok())
     }
 }
 
@@ -818,8 +879,7 @@ fn run_serial(
                 continue;
             }
         };
-        let event = own.handle(setup, &options, request);
-        if events.send(event).is_err() {
+        if !own.handle(setup, &options, request, events) {
             break;
         }
     }
@@ -932,8 +992,7 @@ fn run_pooled(
             held = Some(request);
             continue;
         }
-        let event = own.handle(Some(setup), &options, request);
-        if events.send(event).is_err() {
+        if !own.handle(Some(setup), &options, request, events) {
             return;
         }
     }
@@ -1167,14 +1226,24 @@ impl Write {
 }
 
 fn handle(
-    running: Option<&mut Running>,
-    start_error: Option<String>,
+    own: &mut OwnProcess<'_>,
     setup: Option<&WriteSetup>,
     options: &EditOptions,
     request: Request,
-) -> Event {
+    events: &SyncSender<Event>,
+) -> Option<Event> {
+    let (running, start_error) = match &request {
+        Request::ReadEditorCrop { .. } | Request::ReadPositions { .. } => (None, None),
+        _ => match own.backend() {
+            Ok(running) => (Some(running), None),
+            Err(error) => (None, Some(error)),
+        },
+    };
     let unavailable = || start_error.unwrap_or_else(|| "ExifTool worker is unavailable".into());
-    match request {
+    let event = match request {
+        Request::ReadPositions { id, images, cancel } => {
+            return read_positions(own, options, events, id, &images, &cancel);
+        }
         Request::ReadFilterValues { id, images } => {
             let values = match running {
                 Some(running) => running
@@ -1395,7 +1464,78 @@ fn handle(
             };
             Event::Deleted { id, image, result }
         }
+    };
+    Some(event)
+}
+
+fn read_positions(
+    own: &mut OwnProcess<'_>,
+    options: &EditOptions,
+    events: &SyncSender<Event>,
+    id: RequestId,
+    images: &[PathBuf],
+    cancel: &PositionsCancel,
+) -> Option<Event> {
+    let total = images.len();
+    let mut done = 0;
+    'chunks: for chunk in images.chunks(50) {
+        if cancel.is_cancelled() {
+            break;
+        }
+        own.discard_broken();
+        let results = match own.backend() {
+            Ok(running) => running
+                .tool
+                .read_metadata_many(chunk, options.fallback)
+                .into_iter()
+                .map(|(path, read)| {
+                    let result = read
+                        .map(|read| {
+                            let metadata = &read.reconciled.metadata;
+                            (metadata.position().cloned(), metadata.has_xmp_gps())
+                        })
+                        .map_err(|error| error.to_string());
+                    (path, result)
+                })
+                .collect(),
+            Err(reason) => chunk
+                .iter()
+                .map(|path| (path.clone(), Err(reason.clone())))
+                .collect(),
+        };
+        done += chunk.len();
+        let mut event = Event::PositionsRead {
+            id,
+            results,
+            done,
+            total,
+        };
+        // A full event queue must not hold an obsolete chunk until after cancellation.
+        loop {
+            let sent = {
+                let _publishing = cancel
+                    .publishing
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if cancel.is_cancelled() {
+                    break 'chunks;
+                }
+                events.try_send(event)
+            };
+            match sent {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return None,
+                Err(TrySendError::Full(pending)) => {
+                    event = pending;
+                    std::thread::sleep(ANSWER_POLL);
+                }
+            }
+        }
     }
+    Some(Event::PositionsFinished {
+        id,
+        cancelled: cancel.is_cancelled(),
+    })
 }
 
 /// A write with the worker's own process: without a setup [`WriteError::NoJournal`], with a too
@@ -1528,8 +1668,10 @@ fn delete_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edit::PositionEdit;
     use crate::safe_write::NoImageCheck;
     use crate::test_support::{FakeFactory, fake_args, fake_exiftool};
+    use crate::value::{Metadata, PositionSource};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -1803,6 +1945,213 @@ mod tests {
         raw
     }
 
+    fn positions_factory() -> FakeFactory {
+        FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION))
+    }
+
+    fn position_paths(count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|i| PathBuf::from(format!("{i}.jpg")))
+            .collect()
+    }
+
+    fn position(source: PositionSource) -> Position {
+        Position {
+            latitude: "59.5".into(),
+            longitude: "18.25".into(),
+            altitude: None,
+            source,
+        }
+    }
+
+    fn positions_chunk(
+        worker: &MetadataWorker,
+        expected_id: RequestId,
+        progress: (usize, usize),
+    ) -> Vec<PositionRead> {
+        let Event::PositionsRead {
+            id,
+            results,
+            done,
+            total,
+        } = next_event(worker)
+        else {
+            panic!("expected a position chunk");
+        };
+        assert_eq!(id, expected_id);
+        assert_eq!((done, total), progress);
+        results
+    }
+
+    fn positions_finished(
+        worker: &MetadataWorker,
+        expected_id: RequestId,
+        expected_cancelled: bool,
+    ) {
+        assert!(matches!(
+            next_event(worker),
+            Event::PositionsFinished { id, cancelled }
+                if id == expected_id && cancelled == expected_cancelled
+        ));
+    }
+
+    #[test]
+    fn positions_read_reports_three_ordered_chunks_and_finishes() {
+        let images = position_paths(120);
+        for breaks_after_read in [false, true] {
+            let failed_path = breaks_after_read.then(|| &images[0]);
+            let failure = "fake backend: process exited while reading this image";
+            let factory = positions_factory().with_images(
+                images
+                    .iter()
+                    .map(|path| {
+                        let metadata = if Some(path) == failed_path {
+                            Err(failure.into())
+                        } else {
+                            Ok(Metadata::new())
+                        };
+                        (path.clone(), metadata)
+                    })
+                    .collect(),
+            );
+            let factory = if breaks_after_read {
+                factory.with_broken_after(1)
+            } else {
+                factory
+            };
+            let starts = factory.starts();
+            let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+            let (id, _) = worker.read_positions(images.clone()).unwrap();
+
+            for (paths, done) in images.chunks(50).zip([50, 100, 120]) {
+                let results = positions_chunk(&worker, id, (done, 120));
+                let expected: Vec<_> = paths
+                    .iter()
+                    .map(|path| {
+                        let read = if Some(path) == failed_path {
+                            Err(crate::Error::ExifTool(failure.into()).to_string())
+                        } else {
+                            Ok((None, false))
+                        };
+                        (path.clone(), read)
+                    })
+                    .collect();
+                assert_eq!(results, expected);
+            }
+            positions_finished(&worker, id, false);
+            assert_eq!(
+                starts.load(Ordering::Relaxed),
+                if breaks_after_read { 3 } else { 1 }
+            );
+            let (empty_id, _) = worker.read_positions(Vec::new()).unwrap();
+            positions_finished(&worker, empty_id, false);
+        }
+    }
+
+    #[test]
+    fn cancelling_positions_after_first_chunk_discards_the_in_flight_chunk() {
+        let images = position_paths(120);
+        let second_chunk = images[50].clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let resume_rx = Mutex::new(resume_rx);
+        let factory = positions_factory().before_read(move |paths| {
+            if paths.first() == Some(&second_chunk) {
+                entered_tx.send(()).unwrap();
+                resume_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            }
+        });
+        let log = factory.log();
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, cancel) = worker.read_positions(images).unwrap();
+        assert_eq!(positions_chunk(&worker, id, (50, 120)).len(), 50);
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        cancel.cancel();
+        resume_tx.send(()).unwrap();
+        positions_finished(&worker, id, true);
+        let (empty_id, _) = worker.read_positions(Vec::new()).unwrap();
+        positions_finished(&worker, empty_id, false);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["read_metadata_many 0.jpg", "read_metadata_many 50.jpg"]
+        );
+    }
+
+    #[test]
+    fn positions_read_keeps_per_image_errors_and_unusable_xmp_gps() {
+        let images = position_paths(3);
+        let xmp = position(PositionSource::Xmp);
+        let mut first = Metadata::new();
+        first.insert_position(xmp.clone(), true);
+        let mut last = Metadata::new();
+        last.set_has_xmp_gps(true);
+        let factory = positions_factory().with_images(
+            images
+                .iter()
+                .cloned()
+                .zip([Ok(first), Err("unreadable image".into()), Ok(last)])
+                .collect(),
+        );
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, _) = worker.read_positions(images.clone()).unwrap();
+        let results = positions_chunk(&worker, id, (3, 3));
+        assert_eq!(
+            results.iter().map(|(path, _)| path).collect::<Vec<_>>(),
+            images.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(results[0].1, Ok((Some(xmp), true)));
+        assert!(
+            results[1]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("unreadable image")
+        );
+        assert_eq!(results[2].1, Ok((None, true)));
+        positions_finished(&worker, id, false);
+    }
+
+    #[test]
+    fn positions_read_queued_after_a_write_sees_the_new_position() {
+        let journal = TempDir::new("positions-write-journal");
+        let image = journal.path().join("a.jpg");
+        let expected = position(PositionSource::Xmp);
+        for processes in [1, 2] {
+            let factory =
+                positions_factory().with_images([(image.clone(), Ok(Metadata::new()))].into());
+            let mut setup = test_setup(journal.path());
+            setup.write_processes = processes;
+            let mut worker =
+                MetadataWorker::start_with_backend(Arc::new(factory), Some(setup)).unwrap();
+            let write = worker
+                .write_edits(
+                    image.clone(),
+                    vec![Edit::Position {
+                        position: Some(PositionEdit {
+                            latitude: expected.latitude.clone(),
+                            longitude: expected.longitude.clone(),
+                            altitude: expected.altitude.clone(),
+                        }),
+                        keep_other: false,
+                    }],
+                )
+                .unwrap();
+            let (id, _) = worker.read_positions(vec![image.clone()]).unwrap();
+            assert!(
+                matches!(next_event(&worker), Event::EditsWritten { id, result: Ok(_), .. } if id == write)
+            );
+            assert_eq!(
+                positions_chunk(&worker, id, (1, 1)),
+                [(image.clone(), Ok((Some(expected.clone()), true)))]
+            );
+            positions_finished(&worker, id, false);
+        }
+    }
+
     #[test]
     fn filter_read_reports_start_errors_per_image_and_accepts_empty_requests() {
         let program = std::env::temp_dir().join(format!(
@@ -1872,6 +2221,8 @@ mod tests {
                     | Event::EditorCropRead { .. }
                     | Event::CameraDataRead { .. }
                     | Event::FilterValuesRead { .. }
+                    | Event::PositionsRead { .. }
+                    | Event::PositionsFinished { .. }
                     | Event::CatalogValuesRead { .. }
                     | Event::OrientationWritten { .. }
                     | Event::CaptureTimeWritten { .. }
@@ -3223,6 +3574,8 @@ mod tests {
             match event {
                 Event::RatingsRead { id, .. }
                 | Event::FilterValuesRead { id, .. }
+                | Event::PositionsRead { id, .. }
+                | Event::PositionsFinished { id, .. }
                 | Event::CatalogValuesRead { id, .. }
                 | Event::RatingWritten { id, .. }
                 | Event::OrientationWritten { id, .. }
@@ -3578,6 +3931,52 @@ mod tests {
             let path = folder.join("bild.jpg");
             std::fs::write(&path, jpeg_fixture::SMALL).expect("write the JPEG");
             path
+        }
+
+        #[test]
+        #[ignore = "requires ExifTool"]
+        fn positions_read_preserves_xmp_and_location_created_sources() {
+            let folder = TempDir::new("position-sources");
+            let (program, args) = exiftool();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut tool = ExifTool::start_with(&program, &args).unwrap();
+            let xmp = folder.path().join("xmp.jpg");
+            let location = folder.path().join("location.jpg");
+            let empty = folder.path().join("empty.jpg");
+            for path in [&xmp, &location, &empty] {
+                std::fs::write(path, jpeg_fixture::SMALL).unwrap();
+            }
+            for (path, tags) in [
+                (
+                    &xmp,
+                    &["-XMP-exif:GPSLatitude=59.5", "-XMP-exif:GPSLongitude=18.25"][..],
+                ),
+                (
+                    &location,
+                    &["-XMP-iptcExt:LocationCreated#=[{GPSLatitude=59.5,GPSLongitude=18.25}]"][..],
+                ),
+            ] {
+                let mut command = vec!["-overwrite_original".to_owned()];
+                command.extend(tags.iter().map(|tag| (*tag).to_owned()));
+                command.push(path.to_str().unwrap().to_owned());
+                tool.execute(&command).unwrap();
+            }
+            let mut worker = MetadataWorker::start_with(&program, &args, None).unwrap();
+            let (id, _) = worker
+                .read_positions(vec![xmp.clone(), location.clone(), empty.clone()])
+                .unwrap();
+            assert_eq!(
+                positions_chunk(&worker, id, (3, 3)),
+                [
+                    (xmp, Ok((Some(position(PositionSource::Xmp)), true))),
+                    (
+                        location,
+                        Ok((Some(position(PositionSource::LocationCreated)), false))
+                    ),
+                    (empty, Ok((None, false))),
+                ]
+            );
+            positions_finished(&worker, id, false);
         }
 
         fn entries(folder: &Path) -> Vec<PathBuf> {

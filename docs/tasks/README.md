@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T551](T551-read-positions-in-the-background.md) | Reading many images' positions in the background | Open | Opus |
-| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Blocked: waits for T551 | Opus |
+| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

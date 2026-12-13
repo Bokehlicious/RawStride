@@ -558,3 +558,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T553](T553-a-template-leaves-the-cameras-position.md) | A metadata template does not write the camera's position |
 | [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text |
 | [T550](T550-position-lines-in-the-metadata-window.md) | The position's lines in the metadata window |
+| [T551](T551-read-positions-in-the-background.md) | Reading many images' positions in the background |

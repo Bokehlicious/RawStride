@@ -67,8 +67,8 @@ pub use recycle::{DeleteError, DeleteRefusal};
 pub use relocate::{MoveError, Moved};
 pub use value::{Position, PositionSource, same_position};
 pub use worker::{
-    DeleteGroup, EXIFTOOL_TOO_OLD, Event as WorkerEvent, MetadataWorker, NO_JOURNAL,
-    PreparedDelete, RequestId, SubmitError, WriteSetup,
+    DeleteGroup, EXIFTOOL_TOO_OLD, Event as WorkerEvent, MetadataWorker, NO_JOURNAL, PositionRead,
+    PositionsCancel, PreparedDelete, RequestId, SubmitError, WriteSetup,
 };
 
 use date::XmpCaptureTime;

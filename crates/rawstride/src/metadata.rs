@@ -18,8 +18,9 @@ use rawstride_metadata::safe_write::OriginalState;
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
-    CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PreparedDelete,
-    Rating, RequestId, SubmitError, WorkerEvent, WriteError, supports_rating,
+    CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PositionRead,
+    PositionsCancel, PreparedDelete, Rating, RequestId, SubmitError, WorkerEvent, WriteError,
+    supports_rating,
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
@@ -43,6 +44,12 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
 
     /// The filter's IPTC values of some images, in one request (ADR 0022 S2, T336).
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError>;
+
+    #[allow(dead_code)] // used by T552
+    fn read_positions(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> Result<(RequestId, PositionsCancel), SubmitError>;
 
     /// The editor's edits of one image (T98, T105).
     fn write_edits(&mut self, image: PathBuf, edits: Vec<Edit>) -> Result<RequestId, SubmitError>;
@@ -124,6 +131,13 @@ impl MetadataSubmit for MetadataWorker {
 
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {
         MetadataWorker::read_filter_values(self, images)
+    }
+
+    fn read_positions(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> Result<(RequestId, PositionsCancel), SubmitError> {
+        MetadataWorker::read_positions(self, images)
     }
 
     fn write_edits(&mut self, image: PathBuf, edits: Vec<Edit>) -> Result<RequestId, SubmitError> {
@@ -451,10 +465,22 @@ enum FailedWrite {
     Rotation,
 }
 
+pub(crate) struct PositionsRead {
+    id: RequestId,
+    #[allow(dead_code)] // used by T552
+    cancel: PositionsCancel,
+    pub images: Vec<PathBuf>,
+    pub results: Vec<PositionRead>,
+    pub done: usize,
+    pub total: usize,
+    pub finished: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct MetadataCache {
     filter_read: Option<(RequestId, Vec<PathBuf>)>,
     filter_answers: Vec<(PathBuf, Result<FilterValues, String>)>,
+    positions_read: Option<PositionsRead>,
     images: HashMap<PathBuf, ImageMetadata>,
     load_request: Option<RequestId>,
     pending_read: Option<Vec<PathBuf>>,
@@ -590,6 +616,51 @@ impl MetadataCache {
     /// The entries of the filter read's answer (or its failure when the worker stopped).
     pub(crate) fn take_filter_answers(&mut self) -> Vec<(PathBuf, Result<FilterValues, String>)> {
         std::mem::take(&mut self.filter_answers)
+    }
+
+    /// Starts one position read; refused with `QueueFull` while another is in flight.
+    #[allow(dead_code)] // used by T552
+    pub(crate) fn request_positions(
+        &mut self,
+        worker: &mut impl MetadataSubmit,
+        images: Vec<PathBuf>,
+    ) -> Result<(), SubmitError> {
+        if self
+            .positions_read
+            .as_ref()
+            .is_some_and(|read| !read.finished)
+        {
+            return Err(SubmitError::QueueFull);
+        }
+        let (id, cancel) = worker.read_positions(images.clone())?;
+        self.positions_read = Some(PositionsRead {
+            id,
+            cancel,
+            total: images.len(),
+            images,
+            results: Vec::new(),
+            done: 0,
+            finished: false,
+        });
+        Ok(())
+    }
+
+    #[allow(dead_code)] // used by T552
+    pub(crate) fn positions_read(&self) -> Option<&PositionsRead> {
+        self.positions_read.as_ref()
+    }
+
+    #[allow(dead_code)] // used by T552
+    pub(crate) fn cancel_positions(&mut self) {
+        if let Some(read) = self.positions_read.take() {
+            read.cancel.cancel();
+        }
+    }
+
+    #[allow(dead_code)] // used by T552
+    pub(crate) fn take_positions(&mut self) -> Option<Vec<PositionRead>> {
+        self.positions_read.as_ref().filter(|read| read.finished)?;
+        self.positions_read.take().map(|read| read.results)
     }
 
     /// Keys metadata by absolute path so it matches the paths sent to the view core.
@@ -1114,6 +1185,17 @@ impl MetadataCache {
                     if let Some((_, paths)) = self.filter_read.take() {
                         self.filter_answers
                             .extend(paths.into_iter().map(|path| (path, Err(message.clone()))));
+                    }
+                    if let Some(read) = self.positions_read.as_mut().filter(|read| !read.finished) {
+                        read.results.extend(
+                            read.images
+                                .iter()
+                                .skip(read.done)
+                                .cloned()
+                                .map(|path| (path, Err(message.clone()))),
+                        );
+                        read.done = read.total;
+                        read.finished = true;
                     }
                     // The `add_files` reads can never finish either: each fails on its own
                     // (T250), the sent ones in request order, then the waiting paths.
@@ -2273,6 +2355,31 @@ impl MetadataCache {
                     self.filter_answers.extend(values);
                 }
             }
+            WorkerEvent::PositionsRead {
+                id,
+                results,
+                done,
+                total,
+            } => {
+                if let Some(read) = self
+                    .positions_read
+                    .as_mut()
+                    .filter(|read| read.id == id && !read.finished)
+                {
+                    read.results.extend(results);
+                    read.done = done;
+                    read.total = total;
+                }
+            }
+            WorkerEvent::PositionsFinished { id, cancelled } => {
+                if let Some(read) = self.positions_read.as_mut().filter(|read| read.id == id) {
+                    if cancelled {
+                        self.positions_read = None;
+                    } else {
+                        read.finished = true;
+                    }
+                }
+            }
             WorkerEvent::MetadataRead { id, path, result }
                 if self
                     .editor
@@ -2599,6 +2706,7 @@ pub(crate) mod tests {
         camera_reads: Vec<PathBuf>,
         camera_responses: VecDeque<Result<RequestId, SubmitError>>,
         filter_reads: Vec<(RequestId, Vec<PathBuf>)>,
+        position_reads: Vec<(RequestId, Vec<PathBuf>, PositionsCancel)>,
         next_metadata_id: RequestId,
         /// The image and edits of every `write_edits` call, with the id each was given.
         edits_writes: Vec<(RequestId, PathBuf, Vec<Edit>)>,
@@ -2625,6 +2733,121 @@ pub(crate) mod tests {
         /// Every `delete_image` call, with the id each was given (T188).
         delete_images: Vec<DeleteImageCall>,
         next_delete_id: RequestId,
+    }
+
+    #[test]
+    fn positions_read_accumulates_progress_and_can_be_taken_after_finish() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let images = vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")];
+        cache
+            .request_positions(&mut worker, images.clone())
+            .unwrap();
+        let read = cache.positions_read().unwrap();
+        assert_eq!(read.images, images);
+        assert_eq!((read.done, read.total, read.finished), (0, 2, false));
+        let id = worker.position_reads[0].0;
+        let results = [
+            (images[0].clone(), Ok((None, true))),
+            (images[1].clone(), Err("unreadable image".into())),
+        ];
+        for (index, result) in results.iter().enumerate() {
+            worker.events.push_back(WorkerEvent::PositionsRead {
+                id,
+                results: vec![result.clone()],
+                done: index + 1,
+                total: 2,
+            });
+            assert!(cache.poll(&mut worker).is_empty());
+            let read = cache.positions_read().unwrap();
+            assert_eq!(read.results, results[..=index]);
+            assert_eq!(
+                (read.done, read.total, read.finished),
+                (index + 1, 2, false)
+            );
+            assert!(cache.take_positions().is_none());
+        }
+        worker.events.push_back(WorkerEvent::PositionsFinished {
+            id,
+            cancelled: false,
+        });
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.positions_read().unwrap().finished);
+        assert_eq!(cache.take_positions().unwrap(), results);
+        assert!(cache.positions_read().is_none());
+    }
+
+    #[test]
+    fn positions_read_refuses_a_second_request_until_cancel_and_ignores_old_events() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let images = vec![PathBuf::from("a.jpg")];
+        cache
+            .request_positions(&mut worker, images.clone())
+            .unwrap();
+        assert_eq!(worker.position_reads[0].1, images);
+        assert_eq!(
+            cache.request_positions(&mut worker, images.clone()),
+            Err(SubmitError::QueueFull)
+        );
+        assert_eq!(worker.position_reads.len(), 1);
+        let (old_id, _, cancel) = &worker.position_reads[0];
+        let (old_id, cancel) = (*old_id, cancel.clone());
+        cache.cancel_positions();
+        assert!(cancel.is_cancelled());
+        assert!(cache.positions_read().is_none());
+
+        cache
+            .request_positions(&mut worker, images.clone())
+            .unwrap();
+        let (new_id, _, new_cancel) = worker.position_reads[1].clone();
+        assert_ne!(new_id, old_id);
+        worker.events.extend([
+            WorkerEvent::PositionsRead {
+                id: old_id,
+                results: vec![(images[0].clone(), Ok((None, true)))],
+                done: 1,
+                total: 1,
+            },
+            WorkerEvent::PositionsFinished {
+                id: old_id,
+                cancelled: true,
+            },
+        ]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!new_cancel.is_cancelled());
+        let read = cache.positions_read().unwrap();
+        assert_eq!((read.done, read.total, read.finished), (0, 1, false));
+        assert!(read.results.is_empty());
+    }
+
+    #[test]
+    fn positions_read_reports_remaining_images_on_disconnect() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let images = vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")];
+        cache
+            .request_positions(&mut worker, images.clone())
+            .unwrap();
+        let id = worker.position_reads[0].0;
+        let first = (images[0].clone(), Ok((None, false)));
+        cache.apply(
+            WorkerEvent::PositionsRead {
+                id,
+                results: vec![first.clone()],
+                done: 1,
+                total: 2,
+            },
+            &mut Vec::new(),
+        );
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut Vec::new());
+        assert_eq!(
+            cache.take_positions().unwrap(),
+            [
+                first,
+                (images[1].clone(), Err(submit_error(SubmitError::Stopped)))
+            ]
+        );
     }
 
     #[test]
@@ -3038,6 +3261,7 @@ pub(crate) mod tests {
                 camera_reads: Vec::new(),
                 camera_responses: VecDeque::new(),
                 filter_reads: Vec::new(),
+                position_reads: Vec::new(),
                 next_metadata_id: 500,
                 edits_writes: Vec::new(),
                 next_edits_id: 900,
@@ -3194,6 +3418,17 @@ pub(crate) mod tests {
             self.next_metadata_id += 1;
             self.filter_reads.push((id, images));
             Ok(id)
+        }
+
+        fn read_positions(
+            &mut self,
+            images: Vec<PathBuf>,
+        ) -> Result<(RequestId, PositionsCancel), SubmitError> {
+            let id = self.next_metadata_id;
+            self.next_metadata_id += 1;
+            let cancel = PositionsCancel::default();
+            self.position_reads.push((id, images, cancel.clone()));
+            Ok((id, cancel))
         }
 
         fn write_edits(

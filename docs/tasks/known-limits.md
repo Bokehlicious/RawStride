@@ -36,6 +36,16 @@ dropped is removed; git history and `done/` keep it.
   belonged to the old one. RawStride writes only latitude, longitude and altitude in XMP's GPS
   fields; `exif:GPSTimeStamp`, `exif:GPSImgDirection` and the others are left as they are. (T547,
   2026-12-13.)
+- **A position with the compass letters first is not read.** *You notice:* the Position line says
+  it cannot read "N59 E18" or "N 59.5 E 18.25", while "59N 18E" and "59.5, 18.25" are read. Typing
+  the letters after the numbers, or putting a comma between the two, works. (T549's code, found in
+  T551's code review, 2026-12-13.)
+- **Other metadata work waits while positions are read for Apply to All Marked.** *You notice:*
+  while the confirmation reads the other marked images' positions, other metadata, such as a newly
+  selected image's fields or a rating, waits until the read is finished or cancelled, and a few
+  more actions in that time can be refused because the queue is full. The read goes 50 images at a
+  time; Cancel stops it after the current 50. Accepted by the owner, 2026-12-13 (ADR 0028 L1-Q5,
+  T551's review).
 - **A Location Created that cannot be read is replaced.** *You notice:* an image whose info panel
   says that Location Created could not be used has only the new place or position there after one is
   written. It needs a damaged value from another program. (T544 and T547's review, 2026-12-13.)

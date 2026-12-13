@@ -7,18 +7,22 @@
 //!
 //! [`FakeFactory`] supplies an in-process backend for tests of metadata callers.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::edit::{Edit, EditError, EditOptions, EditReport};
-use crate::iim::Fallback;
+use crate::edit::{Edit, EditError, EditOptions, EditReport, apply_edits};
+use crate::iim::{CodedCharset, Fallback};
 use crate::journal::Journal;
 use crate::read::MetadataRead;
+use crate::reconcile::{FileKind, IimDigest, Reconciled};
 use crate::safe_write::{ImageCheck, WriteReport};
 use crate::template_file::TemplateFile;
+use crate::value::{Metadata, PositionChange};
+use crate::write_plan::FileState;
 use crate::{
     BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, Error, ExifTool, FocusPoint,
     FolderValues, MetadataBackend, Rating, Result, ToolVersion,
@@ -180,12 +184,17 @@ fn run(mode: &str) {
     }
 }
 
+type FakeImages = HashMap<PathBuf, std::result::Result<Metadata, String>>;
+type BeforeRead = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
+
 pub(crate) struct FakeFactory {
     version: std::result::Result<ToolVersion, String>,
     start_error: Option<String>,
     broken_after: Option<usize>,
     starts: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<String>>>,
+    images: Arc<Mutex<FakeImages>>,
+    before_read: Option<BeforeRead>,
 }
 
 impl FakeFactory {
@@ -196,6 +205,8 @@ impl FakeFactory {
             broken_after: None,
             starts: Arc::new(AtomicUsize::new(0)),
             log: Arc::new(Mutex::new(Vec::new())),
+            images: Arc::default(),
+            before_read: None,
         }
     }
 
@@ -206,6 +217,19 @@ impl FakeFactory {
 
     pub(crate) fn with_broken_after(mut self, calls: usize) -> Self {
         self.broken_after = Some(calls);
+        self
+    }
+
+    pub(crate) fn with_images(mut self, images: FakeImages) -> Self {
+        self.images = Arc::new(Mutex::new(images));
+        self
+    }
+
+    pub(crate) fn before_read(
+        mut self,
+        before_read: impl Fn(&[PathBuf]) + Send + Sync + 'static,
+    ) -> Self {
+        self.before_read = Some(Arc::new(before_read));
         self
     }
 
@@ -230,6 +254,8 @@ impl BackendFactory for FakeFactory {
             broken_after: self.broken_after,
             calls: 0,
             log: Arc::clone(&self.log),
+            images: Arc::clone(&self.images),
+            before_read: self.before_read.clone(),
         }))
     }
 }
@@ -239,6 +265,8 @@ pub(crate) struct FakeBackend {
     broken_after: Option<usize>,
     calls: usize,
     log: Arc<Mutex<Vec<String>>>,
+    images: Arc<Mutex<FakeImages>>,
+    before_read: Option<BeforeRead>,
 }
 
 impl FakeBackend {
@@ -281,14 +309,48 @@ impl MetadataBackend for FakeBackend {
         images: &[PathBuf],
         _fallback: Fallback,
     ) -> Vec<(PathBuf, Result<MetadataRead>)> {
+        let already_broken = self.is_broken();
         self.record("read_metadata_many", images.first().map(PathBuf::as_path));
+        if already_broken {
+            return images
+                .iter()
+                .map(|image| {
+                    (
+                        image.clone(),
+                        Err(Error::ExifTool("fake backend: process is broken".into())),
+                    )
+                })
+                .collect();
+        }
+        if let Some(before_read) = &self.before_read {
+            before_read(images);
+        }
+        let stored = self.images.lock().unwrap();
         images
             .iter()
             .map(|image| {
-                (
-                    image.clone(),
-                    Err(Error::ExifTool("fake backend".to_string())),
-                )
+                let result = match stored.get(image) {
+                    Some(Ok(metadata)) => Ok(MetadataRead {
+                        reconciled: Reconciled {
+                            metadata: metadata.clone(),
+                            notices: Vec::new(),
+                            suggested_date_created: None,
+                        },
+                        file_notices: Vec::new(),
+                        state: FileState {
+                            kind: FileKind::Jpeg,
+                            iim_present: false,
+                            iim_charset: CodedCharset::Absent,
+                            iim_values: Vec::new(),
+                            digest: IimDigest::Missing,
+                            exif_present: Default::default(),
+                            xmp_present: Default::default(),
+                        },
+                    }),
+                    Some(Err(error)) => Err(Error::ExifTool(error.clone())),
+                    None => Err(Error::ExifTool("fake backend".to_string())),
+                };
+                (image.clone(), result)
             })
             .collect()
     }
@@ -338,12 +400,32 @@ impl MetadataBackend for FakeBackend {
     fn write_edits_safely(
         &mut self,
         image: &Path,
-        _edits: &[Edit],
+        edits: &[Edit],
         _options: &EditOptions,
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<EditReport, EditError> {
-        Err(self.write_error("write_edits_safely", image))
+        self.record("write_edits_safely", Some(image));
+        let mut stored = self.images.lock().unwrap();
+        let Some(Ok(metadata)) = stored.get_mut(image) else {
+            return Err(EditError::Read(Error::ExifTool(
+                "fake backend: write_edits_safely".to_string(),
+            )));
+        };
+        let mut updated = metadata.clone();
+        apply_edits(&mut updated, edits)?;
+        match updated.position_change().cloned() {
+            Some(PositionChange::Set(position)) => updated.insert_position(*position, true),
+            Some(PositionChange::Remove) => updated.set_has_xmp_gps(false),
+            None => {}
+        }
+        *metadata = updated;
+        Ok(EditReport {
+            report: WriteReport::Written {
+                target: image.to_owned(),
+            },
+            notices: Vec::new(),
+        })
     }
 
     fn apply_template_file_safely(
