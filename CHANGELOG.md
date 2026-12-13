@@ -13,6 +13,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - A position that another program has saved in an image's XMP GPS fields (`exif:GPS*`, in the
   sidecar for a RAW file) is now read, before the one in Location Created and the camera's own.
+  The catalog reads its images with a position again once for this, those on a disk that is not
+  connected at the first check after it is back. An older RawStride cannot open the catalog
+  afterwards.
 
 ### Fixed
 

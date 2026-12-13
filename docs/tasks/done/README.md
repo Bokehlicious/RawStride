@@ -554,3 +554,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T545](T545-copy-from-location-created-without-position.md) | "Copy from Location Created" leaves the coordinates out |
 | [T546](T546-read-the-xmp-position.md) | The position is read from `exif:GPS*` in XMP first |
 | [T547](T547-write-and-remove-the-position.md) | Writing and removing the position |
+| [T548](T548-catalog-reads-positions-again.md) | The catalog reads its images with a position again (schema 5) |

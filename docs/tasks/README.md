@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T548](T548-catalog-reads-positions-again.md) | The catalog reads its images with a position again (schema 5) | Open | Opus |
-| [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text | Blocked: waits for T548 | Sonnet |
+| [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text | Open | Sonnet |
 | [T550](T550-position-lines-in-the-metadata-window.md) | The position's lines in the metadata window | Blocked: waits for T549 | Opus |
 | [T551](T551-read-positions-in-the-background.md) | Reading many images' positions in the background | Blocked: waits for T550 | Opus |
 | [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Blocked: waits for T551 and T553 | Opus |

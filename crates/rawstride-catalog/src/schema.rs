@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The latest catalog schema this build supports.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const THUMBNAILS_VERSION: i64 = 1;
 pub(crate) const THUMBNAILS_NAME: &str = "thumbnails.sqlite";
@@ -283,6 +283,10 @@ CREATE TABLE last_import_number (
   number INTEGER NOT NULL
 );
 ",
+    // Re-read positions in the new source order (ADR 0028 L1-Q3). The `changed` check
+    // in catalog_scan.rs treats a stamp with only one of sidecar_size and sidecar_mtime
+    // as changed and reads the image at the next check.
+    "UPDATE images SET sidecar_size = 0, sidecar_mtime = NULL WHERE latitude IS NOT NULL;",
 ];
 
 // Match the candidate folder f.path against a SQL root path expression on the same volume.

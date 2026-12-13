@@ -611,6 +611,25 @@ this file. Sorted by what the user does.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
 
+### Starting RawStride and upgrading the catalog
+
+- **An older RawStride cannot open the catalog.** *You notice:* after this version has been
+  started with the catalog on, an older one says that the catalog was made by a newer version and
+  leaves it untouched; its catalog cannot be used. *Details:* the catalog's schema is 5 (T548),
+  and every older version refuses a newer schema. (T548, 2026-12-13.)
+- **A few RAW files lack their position in the catalog.** *You notice:* nothing yet, as the catalog's
+  positions are not shown or searched. A RAW file can lack its position there until it changes or
+  Catalog ▸ Read Every Image Again… is used. *Details:* a RAW file read before T546 whose only
+  position is in Location Created of the XMP inside the file, written by another program. The old
+  read looked only in the sidecar, and schema 5 marks only images with a stored position; marking
+  every RAW file without one would read most of them again. (T548's independent review; accepted by
+  the owner, 2026-12-13.) Looked at again when the catalog's positions are first used.
+- **An image that could not be read in the new read loses its values in the catalog.** *You
+  notice:* after the upgrade, an image with a position is found only by its file name, and the Tasks
+  list has said that it could not be read. The file itself is not touched. Catalog ▸ Read Every
+  Image Again… puts it right. *Details:* as for any changed image (ADR 0030 K-Q35), but here once
+  for unchanged images too. (T548's independent review; accepted by the owner, 2026-12-13.)
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

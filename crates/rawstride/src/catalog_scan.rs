@@ -625,6 +625,26 @@ mod tests {
     }
 
     #[test]
+    fn plans_reads_for_the_partial_sidecar_stamps_from_schema_five() {
+        let jpeg = ListedImage {
+            sidecar: None,
+            ..image("embedded.jpg")
+        };
+        let listing = listing(vec![jpeg, image("sidecar.raw")]);
+        let previous: Vec<_> = listing
+            .images
+            .iter()
+            .map(|image| StoredStamp {
+                sidecar_size: Some(0),
+                sidecar_mtime_ns: None,
+                ..stored(image)
+            })
+            .collect();
+
+        assert_eq!(plan(&listing, &previous, false, false).read, listing.images);
+    }
+
+    #[test]
     fn allows_two_seconds_for_fat_image_and_sidecar_mtimes() {
         let listing = listing(vec![image("a")]);
         for (fat, difference, should_read) in [

@@ -1,4 +1,4 @@
-# T549. Reading and showing coordinates and altitude as text — Blocked: waits for T548
+# T549. Reading and showing coordinates and altitude as text — Open
 
 - **Why:** ADR 0028 L1-Q1: the metadata window gets a line for the coordinates and one for the
   altitude in metres (negative below sea level). Accepted: decimal degrees,
@@ -74,3 +74,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (waits for T548) |
 | 2026-12-13 | Blocked | Cold read: the `mod` line moved from `main.rs` to `lib.rs` (`editor.rs` is in the library); `dead_code` until T550; how a text is split in two (comma, letter, white space), the DMS and number forms, the Unicode marks, the letters on the wrong coordinate, rounding and `-0` written out; tests added for them |
+| 2026-12-13 | Open | T548 is done; the cold read and the chain review (T546's log) are done |

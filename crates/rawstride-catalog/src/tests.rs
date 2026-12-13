@@ -1406,6 +1406,20 @@ fn create_schema_two(connection: &Connection) {
     connection.pragma_update(None, "user_version", 2).unwrap();
 }
 
+fn image_rows(connection: &Connection) -> Vec<Vec<Value>> {
+    connection
+        .prepare("SELECT * FROM images ORDER BY id")
+        .unwrap()
+        .query_map([], |row| {
+            (0..row.as_ref().column_count())
+                .map(|column| row.get::<_, Value>(column))
+                .collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 #[test]
 fn schema_three_migration_preserves_images_and_starts_without_a_last_import() {
     let directory = TestDir::new("schema-four-migration");
@@ -1431,26 +1445,13 @@ fn schema_three_migration_preserves_images_and_starts_without_a_last_import() {
              INSERT INTO search (rowid, text) VALUES (30, 'first.jpg'), (31, 'second.jpg');",
         )
         .unwrap();
-    let image_rows = |connection: &Connection| {
-        connection
-            .prepare("SELECT * FROM images ORDER BY id")
-            .unwrap()
-            .query_map([], |row| {
-                (0..row.as_ref().column_count())
-                    .map(|column| row.get::<_, Value>(column))
-                    .collect()
-            })
-            .unwrap()
-            .collect::<Result<Vec<Vec<Value>>, _>>()
-            .unwrap()
-    };
     let before = image_rows(&connection);
     assert_eq!(before.len(), 2);
     drop(connection);
 
     Writer::start(&path).unwrap().close().unwrap();
     let connection = open_read(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 4);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 5);
     assert_eq!(image_rows(&connection), before);
     assert!(last_import_ids(&path).is_empty());
     let number_rows: i64 = connection
@@ -1459,6 +1460,67 @@ fn schema_three_migration_preserves_images_and_starts_without_a_last_import() {
         })
         .unwrap();
     assert_eq!(number_rows, 0);
+}
+
+#[test]
+fn schema_four_migration_marks_only_images_with_positions_for_rereading() {
+    let directory = TestDir::new("schema-five-migration");
+    let path = directory.catalog();
+    let mut connection = Connection::open(&path).unwrap();
+    create_schema_two(&connection);
+    migrate_with(
+        &mut connection,
+        &MIGRATIONS[..4],
+        &|transaction, version| {
+            if version == 3 {
+                transaction
+                    .execute_batch(
+                        "CREATE INDEX image_values_field ON image_values(field, normalized)",
+                    )
+                    .map_err(from_sqlite)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 4);
+    connection
+        .execute_batch(
+            "INSERT INTO volumes (id, volume_key) VALUES (10, 'test-volume');
+             INSERT INTO folders (id, volume_id, path) VALUES (20, 10, 'photos');
+             INSERT INTO images (id, folder_id, file_name, size, mtime, file_type,
+                                 latitude, longitude, sidecar_size, sidecar_mtime)
+                 VALUES (30, 20, 'first.raw', 10, 100, 'RAW', 0.0, 18.5, 20, 200),
+                        (31, 20, 'second.jpg', 11, 101, 'JPEG', -16.5, 72.5, NULL, NULL),
+                        (32, 20, 'third.raw', 12, 102, 'RAW', NULL, NULL, 22, 202);
+             UPDATE images SET missing = 1, stars = 3, label = 'Red', capture_time = 123,
+                 camera = 'Camera', lens = 'Lens', focal_length = 50, aperture = 2.8,
+                 exposure_time = 0.01, iso = 200, title = 'Title', headline = 'Headline',
+                 description = 'Description', copyright_notice = 'Copyright', city = 'City',
+                 country = 'Country', location = 'Location', unreadable = 1, orientation = 6,
+                 xmp_capture_time = '2026-01-02T03:04:05';",
+        )
+        .unwrap();
+
+    let (sidecar_size, sidecar_mtime) = {
+        let statement = connection.prepare("SELECT * FROM images").unwrap();
+        (
+            statement.column_index("sidecar_size").unwrap(),
+            statement.column_index("sidecar_mtime").unwrap(),
+        )
+    };
+    let mut expected = image_rows(&connection);
+    assert_eq!(expected.len(), 3);
+    for row in &mut expected[..2] {
+        row[sidecar_size] = Value::Integer(0);
+        row[sidecar_mtime] = Value::Null;
+    }
+    drop(connection);
+
+    Writer::start(&path).unwrap().close().unwrap();
+    let connection = open_read(&path).unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 5);
+    assert_eq!(image_rows(&connection), expected);
 }
 
 #[test]
