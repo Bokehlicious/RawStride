@@ -100,10 +100,12 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   database, so the counts are cheap queries. To build on the filter's model (a column as an "is
   one of" row) so a folder version stays possible if it is ever wanted. Open questions, settled
   with K5's questions: where the columns are shown (a panel above the contact sheet or the
-  "Filter…" window); which fields get a column, and whether the user picks them; whether the
-  columns and the window's rows are one filter; how picks change the other columns' counts; the
-  date tree. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q61): taken up after the owner has used the
-  catalog for a while, as K6 and K7, and these questions are settled then.
+  "Filter…" window); whether the columns and the window's rows are one filter; how picks change
+  the other columns' counts; the date tree. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q61): taken up after the owner has used the
+  catalog for a while, as K6 and K7, and these questions are settled then. The user picks the
+  field each column shows, since only a few columns fit on a screen (owner, 2026-12-13). Still
+  open: how many columns, which fields can be picked (every field of "Filter…", ISO included, or
+  fewer), the columns shown at first, and whether the choice is kept between sessions.
 - **A single moved file suggested by the catalog** (ADR 0030 §3.5, K-Q92, 2026-12-09): a Missing
   image and a new image with the same name, size and capture time are only suggested as one, never
   matched silently. Not in K6; needs the owner's questions on how the suggestion is shown and
