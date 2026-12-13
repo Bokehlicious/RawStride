@@ -14,6 +14,9 @@
   position's source is worked out and never stored, and no fields of RawStride's own (§4.2); the
   Map view in a catalog tab, an original and its export on the map, and search by place radius
   left out (§4.3).
+- **Decided by the owner, 2026-12-13:** L2's questions (§4.5): the crate `rawstride-map` without
+  egui, source A's Natural Earth data and how it enters the program, the clusters and their
+  measurement.
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -327,6 +330,21 @@ sketches' street-level background.
 | # | Question | Answer |
 |---|---|---|
 | L-Q22 | How large an archive the map is measured on | 500,000 made-up positions, not the 250,000 of the catalog's measurements, so the archive can grow (owner, 2026-12-13). The limits: a zoom or a pan computes the clusters again in at most 50 ms (measured in L2); the Map view over All Photos opens in at most 1 s, and `latency.ps1` in a folder tab is unchanged with the Map view open (measured in L3). A limit not met: the owner chooses how to go on, as with the catalog's measurements (ADR 0030 K-Q59). How the map reaches it (only each hit's id and position fetched for the map; the filmstrip fetching only the cells shown; a catalog tab's 10,000 cap against a map of every hit) is settled in L2's and L3's questions |
+
+### 4.5 L2's questions (decided by the owner, 2026-12-13: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L2-Q1 | The crate and its boundary with the interface | A new crate `rawstride-map` (the working name `pw-map` of §2.6) without egui. It works out ready shapes to draw: lines, areas, and place names with their positions. The painting in egui comes with L3 |
+| L2-Q2 | A hand check in L2 | None. The owner first sees the map in L3, whose hand check covers the background too; L2 is checked by its tests and the measurement (L2-Q8) |
+| L2-Q3 | Which Natural Earth data | Coastlines and land, lakes, country borders and larger places. The 1:10m scale when zoomed in (about 200 m accuracy, so an archipelago shows), 1:110m for the whole world. No rivers, roads or provinces |
+| L2-Q4 | How the data enters the program | A tool in `tools/` (made in a task) converts Natural Earth's files once into a compact format of RawStride's own. The converted file is committed and built into the program; Natural Earth's version and the files' checksums are written down, and "Made with Natural Earth" goes into `THIRD-PARTY-NOTICES.txt`. Limit: at most about 15 MB added to the program [estimate, 2026-12-13; measured in the task]. Natural Earth's files are fetched once from naturalearthdata.com, by the owner or by an agent with the owner's yes |
+| L2-Q5 | New dependencies | The tool may use a JSON reader (`serde_json`, already in `Cargo.lock` through other crates); approved by the owner for the tool only, never in the program. `rawstride-map` gets no new dependencies |
+| L2-Q6 | Zoom and projection | Web Mercator with tiles of 256 points. With source A the map zooms in to about town level (zoom 12). The world is shown once, without repeating sideways |
+| L2-Q7 | Clusters and the 50 ms limit (L-Q22) | The clusters are worked out in advance per zoom level, in the background, when the positions have been read; a pan or a zoom only reads from that, and the 50 ms limit applies to that read. Building it for 500,000 positions takes at most 2 s, outside the interface's thread. The map holds only each image's id and position (about 12 MB for 500,000 images [estimate, 2026-12-13]). Images at exactly the same point stay one cluster also at the largest zoom |
+| L2-Q8 | The measurement | An ignored test on 500,000 made-up positions, gathered around a few hundred places plus spread ones, run in the optimised (ignored) run on the owner's PC; the result is written into this ADR. A limit not met: the owner chooses how to go on (ADR 0030 K-Q59) |
+| L2-Q9 | Place names | Natural Earth's names (Latin script, not translated). Which places are shown depends on their size and the zoom; a name that would cover a more important one is left out |
+| L2-Q10 | The position 0, 0 | Some cameras write 0, 0 when they have no GPS fix. It is shown as it is, without a guess, since L1 reads it as a position; written as a known limit |
 
 ## 5. Steps
 
