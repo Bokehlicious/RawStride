@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T545](T545-copy-from-location-created-without-position.md) | "Copy from Location Created" leaves the coordinates out | Open | Sonnet |
+| – | No open tasks | – | – |
 
 ## Writing a task (owner and reviewer)
 

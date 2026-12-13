@@ -1,4 +1,4 @@
-# T545. "Copy from Location Created" leaves the coordinates out — Open
+# T545. "Copy from Location Created" leaves the coordinates out — Done
 
 - **Why:** the button under Location Shown in the Image copies the whole first entry of Location
   Created, with the coordinates and altitude the window does not show. The camera's position then
@@ -41,3 +41,5 @@
 |---|---|---|
 | 2026-12-12 | Blocked | Added; waits for T544. Cold read (a fresh agent, by reading only): can be done with the named files, no existing test fails, Sonnet is right. Changed after it: T544's function drops empty entries and keeps the order of the fields (said in both tasks), the comments named, the tests compare the edits. T544's function as built is compared with point 1 before this task is opened |
 | 2026-12-13 | Open | T544 is done. Its function is `locations_without_position` in `edit.rs` (takes `&[StructValue]`, returns a `Vec<StructValue>`), already imported in `editor.rs`; compared with point 1: it fits as written |
+| 2026-12-13 | Ready for review | Implemented T545. `.\tools\check.ps1` passed. Mode: ordinary; PW_TESTDATA: set. Tested state: HEAD ebb29dcbb743712557fdc6d6eefac3781109cf9e; files bb32330eaaf58564754f9fc7fb3c44c6af6a787c7cb13f71debe585165bb865c; unchanged during the run |
+| 2026-12-13 | Done | Reviewed: points 1–3 and the three tests as written, nothing to change in the code. The reviewer moved T545's sentence in `docs/test-inventory.md`, which had split T544's text, and brought its total up to 4258. The reviewer's `.\tools\check.ps1` on the agent's tested state, before the document changes: all OK, 4258 passed, 0 failed, 140 ignored, no clippy warnings. The rule is in ADR 0017 U11a-Q4; a line in `CHANGELOG.md`. Nothing left over. No hand check: the window does not show the position, and the tests compare the edits |

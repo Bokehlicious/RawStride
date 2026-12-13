@@ -1811,23 +1811,24 @@ impl EditorForm {
         self.remove_entry(list, entry);
     }
 
-    /// The first entry of Location Created that writes something, as it would be written.
+    /// The first entry of Location Created that writes something after the position is left out,
+    /// as it would be written. An entry with only a position counts as empty.
     fn first_location_created(&self) -> Option<StructValue> {
-        self.list(LOCATION_CREATED)?
-            .entries
-            .iter()
-            .find_map(ListEntry::value)
+        let entries = list_values(&self.list(LOCATION_CREATED)?.entries);
+        locations_without_position(&entries).into_iter().next()
     }
 
     /// Whether "Copy from Location Created" can be used (U11a-Q4): Location Created has an entry
-    /// that is not empty and Location Shown is not read-only.
+    /// that is not empty after the position is left out, and Location Shown is not read-only.
+    /// An entry with only a position counts as empty.
     pub fn can_copy_location_created(&self) -> bool {
         self.list_read_only(LOCATION_SHOWN).is_none() && self.first_location_created().is_some()
     }
 
     /// "Copy from Location Created" (U11a-Q4): adds one new Location Shown entry with the fields
-    /// of the first Location Created entry that is not empty; no existing entry changes. Nothing
-    /// when [`EditorForm::can_copy_location_created`] is false.
+    /// of the first Location Created entry that is not empty after the position is left out; no
+    /// existing entry changes. The position is left out, and an entry with only a position counts
+    /// as empty. Nothing when [`EditorForm::can_copy_location_created`] is false.
     pub fn copy_location_created(&mut self) {
         let Some(first) = self.first_location_created() else {
             return;
@@ -6783,6 +6784,9 @@ mod tests {
     const ID: &str = "Iptc4xmpExt:LocationId";
     const NAME: &str = "Iptc4xmpExt:LocationName";
     const LATITUDE: &str = "exif:GPSLatitude";
+    const LONGITUDE: &str = "exif:GPSLongitude";
+    const ALTITUDE: &str = "exif:GPSAltitude";
+    const ALTITUDE_REF: &str = "exif:GPSAltitudeRef";
 
     /// A structure of text sub-fields.
     fn place(fields: &[(&str, &str)]) -> StructValue {
@@ -7079,6 +7083,80 @@ mod tests {
         form.copy_location_created();
         assert_eq!(form.location_count(SHOWN), 1);
         assert_eq!(form.location_text(SHOWN, 0, CITY), "Lund");
+    }
+
+    #[test]
+    fn copy_from_location_created_leaves_the_hidden_position_out() {
+        let mut entry = place(&[(CITY, "Malmö")]);
+        entry.fields.insert(
+            0,
+            (
+                NAME.to_string(),
+                lang_alt(&[("x-default", "Turning Torso")]),
+            ),
+        );
+        entry.fields.extend([
+            (ALTITUDE.to_string(), Value::Number("8.5".into())),
+            (ALTITUDE_REF.to_string(), Value::Number("1".into())),
+            (LONGITUDE.to_string(), Value::Number("13.2".into())),
+            (LATITUDE.to_string(), Value::Number("55.6".into())),
+        ]);
+
+        let mut form = form_with(located(vec![entry], Vec::new()));
+        assert!(form.can_copy_location_created());
+        form.copy_location_created();
+
+        let mut expected = place(&[(CITY, "Malmö")]);
+        expected.fields.insert(
+            0,
+            (
+                NAME.to_string(),
+                lang_alt(&[("x-default", "Turning Torso")]),
+            ),
+        );
+        assert_eq!(form.edits(), Ok(vec![set(SHOWN, places(vec![expected]))]));
+    }
+
+    #[test]
+    fn copy_from_location_created_skips_a_position_only_first_entry() {
+        let position_only = StructValue {
+            fields: vec![
+                (ALTITUDE.to_string(), Value::Number("8.5".into())),
+                (ALTITUDE_REF.to_string(), Value::Number("1".into())),
+                (LONGITUDE.to_string(), Value::Number("13.2".into())),
+                (LATITUDE.to_string(), Value::Number("55.6".into())),
+            ],
+        };
+
+        let mut form = form_with(located(
+            vec![position_only, place(&[(CITY, "Lund")])],
+            Vec::new(),
+        ));
+        assert!(form.can_copy_location_created());
+        form.copy_location_created();
+
+        assert_eq!(
+            form.edits(),
+            Ok(vec![set(SHOWN, places(vec![place(&[(CITY, "Lund")])]))])
+        );
+    }
+
+    #[test]
+    fn copy_from_location_created_is_disabled_for_only_a_position() {
+        let position_only = StructValue {
+            fields: vec![
+                (ALTITUDE.to_string(), Value::Number("8.5".into())),
+                (ALTITUDE_REF.to_string(), Value::Number("1".into())),
+                (LONGITUDE.to_string(), Value::Number("13.2".into())),
+                (LATITUDE.to_string(), Value::Number("55.6".into())),
+            ],
+        };
+
+        let mut form = form_with(located(vec![position_only], Vec::new()));
+        assert!(!form.can_copy_location_created());
+        form.copy_location_created();
+        assert_eq!(form.location_count(SHOWN), 0);
+        assert_eq!(form.edits(), Ok(Vec::new()));
     }
 
     fn created_conflict() -> Metadata {
