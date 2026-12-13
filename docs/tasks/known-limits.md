@@ -46,6 +46,11 @@ dropped is removed; git history and `done/` keep it.
   more actions in that time can be refused because the queue is full. The read goes 50 images at a
   time; Cancel stops it after the current 50. Accepted by the owner, 2026-12-13 (ADR 0028 L1-Q5,
   T551's review).
+- **A write to all marked images cannot be stopped.** *You notice:* once you press Write in the
+  Apply to All Marked confirmation, the window shows "Writing … of …" and has no Cancel; every
+  marked image is written. Cancel exists only before that, while the positions are read and in the
+  confirmation itself. It has always been so; L1 did not change it. (The owner's hand check of
+  ADR 0028 L1, 2026-12-13.)
 - **A Location Created that cannot be read is replaced.** *You notice:* an image whose info panel
   says that Location Created could not be used has only the new place or position there after one is
   written. It needs a damaged value from another program. (T544 and T547's review, 2026-12-13.)
