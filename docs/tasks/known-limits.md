@@ -712,6 +712,13 @@ avoids the first for X-Trans by refusing a box under 512 px before LibRaw is cal
 
 Items a user cannot notice. Read when a task in the area is written.
 
+### The map (ADR 0028)
+
+- *Little room under the size limit:* the built-in map data (`natural-earth.rsmap`) is
+  15,672,111 bytes, 56,529 below L2-Q4's limit of 15 MB, and `natural-earth-convert` writes
+  nothing above it. Renewed Natural Earth data may exceed it; the owner then decides (the zoom-4
+  level, another tolerance or a higher limit). From T557.
+
 ### The catalog (ADR 0030 K1–K5)
 
 - *A NUL character in the search:* the trigram tokenizer skips it in a stored value, and one in a

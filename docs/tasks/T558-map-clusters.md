@@ -1,4 +1,4 @@
-# T558. ADR 0028 L2: the map's clusters and their measurement — Blocked: waits for T557
+# T558. ADR 0028 L2: the map's clusters and their measurement — Open
 
 - **Why:** ADR 0028 step L2, §2.2 (numbered clusters), L-Q22, L2-Q7 and L2-Q8 (decided by the
   owner 2026-12-13, ADR 0028 §4.4 and §4.5). Images close together on the map are shown as one
@@ -119,3 +119,4 @@
 |---|---|---|
 | 2026-12-13 | Blocked | Added (ADR 0028 L2, L-Q22, L2-Q7, L2-Q8); waits for T557 |
 | 2026-12-13 | Blocked | Cold read: the base's order and key level (17), the distance from the seed (`<=`), the weighted mean's summing, no iterated hash maps (sparse sorted grids); negative zoom and an empty rectangle in `query`; the made-up data fixed (SplitMix64, seed, 90/2/8 split, ±0.02° in all) and the reads' rectangles; the build timed as the slowest of three; the §4.6 record; memory printed, no limit decided (shown to the owner); tests kept off the 40-point boundary |
+| 2026-12-13 | Open | T557 done |

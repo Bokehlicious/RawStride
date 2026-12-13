@@ -346,6 +346,18 @@ sketches' street-level background.
 | L2-Q9 | Place names | Natural Earth's names (Latin script, not translated). Which places are shown depends on their size and the zoom; a name that would cover a more important one is left out |
 | L2-Q10 | The position 0, 0 | Some cameras write 0, 0 when they have no GPS fix. It is shown as it is, without a guess, since L1 reads it as a position; written as a known limit |
 
+**Decided during T557 (owner, 2026-12-13).** The converter `tools/natural-earth-convert`:
+- rounds a coordinate within 1e-10 degrees of ±180° longitude or ±90° latitude to that value;
+- attaches each hole to the smallest outer ring of the same record that encloses it (the shapefile
+  format does not promise that a hole follows its outer ring);
+- at minimum zoom 4, halves the simplification tolerance for a polygon that cannot be
+  triangulated, down to one point at zoom 12, and then uses the polygon unsimplified;
+- at minimum zoom 8, simplifies a polygon with a tolerance of one point at zoom 17 only when its
+  unsimplified form cannot be triangulated (Antarctica, whose points south of `MAX_LATITUDE` the
+  projection puts on one line).
+
+None of these can be seen up to zoom 12 (L2-Q6).
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also

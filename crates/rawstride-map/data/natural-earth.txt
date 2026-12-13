@@ -1,0 +1,60 @@
+natural-earth.rsmap is made from Natural Earth (public domain, naturalearthdata.com)
+by tools/natural-earth-convert.
+
+From the repository root, after building with cargo build --workspace:
+
+    .\target\debug\natural-earth-convert.exe "<input folder>" crates\rawstride-map\data\natural-earth.rsmap
+
+Source ZIP archives, versions from their VERSION.txt files, and SHA-256 hashes:
+
+Archive                                     Version  SHA-256
+ne_10m_land.zip                             5.1.1    E547D749445EAA0964ABA76738090EC88F5E63C4585122170F98C67A7EA922DC
+ne_10m_lakes.zip                            5.0.0    0803A06F9C3CB4671D89B68C48B142AAD9366BA40F665245E12A913FBC61722A
+ne_10m_admin_0_boundary_lines_land.zip      5.1.0    16EAD035F539C8B6C23650C5845D86AD3556553E7456BDF9B4730210F26AACBE
+ne_10m_populated_places.zip                 5.1.2    CD149186F03D2603E0410DA399B980A4357D0AC32D3A2305A49ED3DFFCC41D7B
+ne_110m_land.zip                            4.1.0    1926C621AFD6AC67C3F36639BB1236134A48D82226DC675D3E3DF53D02D2A3DE
+ne_110m_lakes.zip                           5.0.0    F2EED3C738A93010770ACB0BA44273EA6A83B053641588BC902D9D6FD1CDAFCB
+ne_110m_admin_0_boundary_lines_land.zip     5.1.0    BB2954981570498A4B4344F8E83FA54CAA5858E15E800094112407D2BD2F940D
+
+Minimum zoom 0, grid zoom 2: 98678 bytes.
+Minimum zoom 4, grid zoom 5: 4711708 bytes.
+Minimum zoom 8, grid zoom 7: 10661710 bytes.
+Places: 200001 bytes.
+Header: 14 bytes.
+Total: 15672111 bytes.
+
+For polygons that cannot be triangulated, the tool retries with smaller
+tolerances at minimum zoom 4 and uses the one-point tolerance at zoom 17 as
+the fallback at minimum zoom 8 (ADR 0028 §4.5).
+
+The converter reported these one-based record and polygon numbers.
+
+Minimum zoom 4
+Dataset        Record  Tolerance   Polygons
+ne_10m_land         1  1/262144    2, 5
+ne_10m_land         1  1/65536     52
+ne_10m_land         3  1/65536     161
+ne_10m_land         3  1/131072    400
+ne_10m_land         3  1/262144    556
+ne_10m_land         4  1/65536     39, 162, 181, 193, 195, 744, 918, 1371, 1523, 1610
+ne_10m_land         4  1/131072    166
+ne_10m_land         5  1/65536     36, 235, 264, 271, 281, 331
+ne_10m_land         5  1/131072    330
+ne_10m_land         7  1/65536     3, 22
+ne_10m_land         8  1/1048576   1
+ne_10m_land         8  1/65536     808, 1138, 2080, 2298, 2385
+ne_10m_land         8  1/524288    1452
+ne_10m_land         8  1/131072    2282
+ne_10m_lakes      201  1/65536     1
+ne_10m_lakes      260  1/65536     1
+ne_10m_lakes      325  1/131072    1
+ne_10m_lakes      460  1/65536     1
+ne_10m_lakes      466  1/65536     1
+ne_10m_lakes      468  1/65536     1
+ne_10m_lakes      670  1/131072    1
+ne_10m_lakes      981  1/131072    1
+ne_10m_lakes     1073  1/65536     1
+
+Minimum zoom 8
+Dataset        Record  Tolerance   Polygons
+ne_10m_land         1  1/33554432  1

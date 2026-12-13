@@ -1579,6 +1579,13 @@ The codes of the PLUS controlled vocabularies are those of the PLUS License Data
 PLUS Coalition, https://www.useplus.com.
 
 ================================================================================
+Natural Earth
+================================================================================
+
+RawStride's built-in map background is made with Natural Earth. Free vector and raster map data @
+naturalearthdata.com. Natural Earth's data is in the public domain.
+
+================================================================================
 Rust packages
 ================================================================================
 

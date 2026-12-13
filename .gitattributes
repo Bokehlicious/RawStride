@@ -16,3 +16,4 @@
 *.tif  binary
 *.tiff binary
 *.db   binary
+*.rsmap binary

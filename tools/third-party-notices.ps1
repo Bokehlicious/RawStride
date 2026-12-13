@@ -314,6 +314,11 @@ PLUS Coalition, https://www.useplus.com.
 
     $rustIntro = "The Rust packages built into rawstride.exe, grouped by licence text: the packages that use a text, then the text."
 
+    $naturalEarth = @"
+RawStride's built-in map background is made with Natural Earth. Free vector and raster map data @
+naturalearthdata.com. Natural Earth's data is in the public domain.
+"@
+
     $sections = @(
         (ConvertTo-LfText $header),
         (Get-Section 'Libraries built into rawstride.exe' ($libraryEntries -join "`n`n$singleRule`n")),
@@ -321,6 +326,7 @@ PLUS Coalition, https://www.useplus.com.
         (Get-Section 'Microsoft Visual C++ runtime' (ConvertTo-LfText $msvc)),
         (Get-Section 'ExifTool' (ConvertTo-LfText $exifTool)),
         (Get-Section 'IPTC and PLUS' (ConvertTo-LfText $iptc)),
+        (Get-Section 'Natural Earth' (ConvertTo-LfText $naturalEarth)),
         (Get-Section 'Rust packages' "$rustIntro`n`n$rustPart")
     )
     # Here-strings in this file may have CRLF line breaks; the output is LF only.

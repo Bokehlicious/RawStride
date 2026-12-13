@@ -7,6 +7,16 @@ ingest throughput per drive, and catalog query timings.
 the vcpkg packages' copyright files, egui's font licences and cargo-about's output (`about.toml`,
 `third-party-notices.hbs`); it needs cargo-about 0.9.3 and the vcpkg packages, and is run again, and
 its result committed, when `Cargo.lock`, `vcpkg.json` or ExifTool's version changes.
+
+`natural-earth-convert` reads the seven Natural Earth shapefile datasets for land, lakes,
+country borders and populated places listed in `crates/rawstride-map/data/natural-earth.txt`.
+Download the archives from naturalearthdata.com or use Natural Earth's download server
+`naciscdn.org/naturalearth/` if the site's download address fails. Unpack each archive into its own
+folder under `D:\PhotoWorkflowData\natural-earth`. After `cargo build --workspace`, run
+`.\target\debug\natural-earth-convert.exe D:\PhotoWorkflowData\natural-earth crates\rawstride-map\data\natural-earth.rsmap`
+from the repository root. Commit the generated map and run the tool again only when renewing
+the data.
+
 `raw-engine-bench` (a workspace member, not shipped) measures the Rust RAW decoder `rawler` 0.8.0
 against LibRaw through `rawstride-libraw` for ADR 0033 Y0: time on one thread and on all threads, peak
 memory and the stop points per configuration (`measure`, one child process per run), the pixel
