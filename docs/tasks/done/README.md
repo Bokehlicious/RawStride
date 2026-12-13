@@ -559,3 +559,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T549](T549-position-text.md) | Reading and showing coordinates and altitude as text |
 | [T550](T550-position-lines-in-the-metadata-window.md) | The position's lines in the metadata window |
 | [T551](T551-read-positions-in-the-background.md) | Reading many images' positions in the background |
+| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position |

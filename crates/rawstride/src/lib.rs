@@ -160,8 +160,8 @@ pub use deletes_text::{
 };
 pub use editor::{
     BatchEdits, CopiedFields, EditorField, EditorForm, EditorSection, EditorText, OpenConflict,
-    PositionLine, RatingButton, WriteReason, apply_confirmation, editor_text, notice_text,
-    write_reason_text,
+    PositionLine, RatingButton, WriteReason, apply_confirmation, apply_position_line, editor_text,
+    notice_text, write_reason_text,
 };
 pub use editor_files::{
     EXPORT_AGE_MARGIN, EditMarks, EditorFiles, ExportLink, FolderNames, FoundFile, FoundName,

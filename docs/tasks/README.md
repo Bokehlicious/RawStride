@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T552](T552-apply-position-to-all-marked.md) | Apply to All Marked gives the other images the position | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

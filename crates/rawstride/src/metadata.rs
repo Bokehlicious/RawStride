@@ -45,7 +45,6 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
     /// The filter's IPTC values of some images, in one request (ADR 0022 S2, T336).
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError>;
 
-    #[allow(dead_code)] // used by T552
     fn read_positions(
         &mut self,
         images: Vec<PathBuf>,
@@ -467,7 +466,6 @@ enum FailedWrite {
 
 pub(crate) struct PositionsRead {
     id: RequestId,
-    #[allow(dead_code)] // used by T552
     cancel: PositionsCancel,
     pub images: Vec<PathBuf>,
     pub results: Vec<PositionRead>,
@@ -619,7 +617,6 @@ impl MetadataCache {
     }
 
     /// Starts one position read; refused with `QueueFull` while another is in flight.
-    #[allow(dead_code)] // used by T552
     pub(crate) fn request_positions(
         &mut self,
         worker: &mut impl MetadataSubmit,
@@ -645,19 +642,16 @@ impl MetadataCache {
         Ok(())
     }
 
-    #[allow(dead_code)] // used by T552
     pub(crate) fn positions_read(&self) -> Option<&PositionsRead> {
         self.positions_read.as_ref()
     }
 
-    #[allow(dead_code)] // used by T552
     pub(crate) fn cancel_positions(&mut self) {
         if let Some(read) = self.positions_read.take() {
             read.cancel.cancel();
         }
     }
 
-    #[allow(dead_code)] // used by T552
     pub(crate) fn take_positions(&mut self) -> Option<Vec<PositionRead>> {
         self.positions_read.as_ref().filter(|read| read.finished)?;
         self.positions_read.take().map(|read| read.results)
@@ -2706,10 +2700,10 @@ pub(crate) mod tests {
         camera_reads: Vec<PathBuf>,
         camera_responses: VecDeque<Result<RequestId, SubmitError>>,
         filter_reads: Vec<(RequestId, Vec<PathBuf>)>,
-        position_reads: Vec<(RequestId, Vec<PathBuf>, PositionsCancel)>,
+        pub(crate) position_reads: Vec<(RequestId, Vec<PathBuf>, PositionsCancel)>,
         next_metadata_id: RequestId,
         /// The image and edits of every `write_edits` call, with the id each was given.
-        edits_writes: Vec<(RequestId, PathBuf, Vec<Edit>)>,
+        pub(crate) edits_writes: Vec<(RequestId, PathBuf, Vec<Edit>)>,
         next_edits_id: RequestId,
         /// The image and template of every `apply_template` call, with the id each was given from
         /// the same count as `write_edits` (T302).

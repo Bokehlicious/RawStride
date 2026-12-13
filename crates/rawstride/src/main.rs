@@ -50,16 +50,16 @@ use rawstride::{
     update_text, update_window_title, version_text,
 };
 use rawstride::{
-    Action, AddedFiles, CardRefresh, CellState, CopiedFields, DEFAULT_THUMBNAIL_SIZE, DialogKey,
-    DialogRequest, EditorField, EditorForm, EditorItem, EditorKeyAction, EditorLayout,
+    Action, AddedFiles, BatchEdits, CardRefresh, CellState, CopiedFields, DEFAULT_THUMBNAIL_SIZE,
+    DialogKey, DialogRequest, EditorField, EditorForm, EditorItem, EditorKeyAction, EditorLayout,
     EditorSection, EditorText, Field, Filter, ImportDialog, ImportDialogState, ImportEvent,
     ImportForm, ImportWorker, LABEL_CHOICES, LabelFilter, Language, LoupeMove, MAX_THUMBNAIL_SIZE,
     MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options, PanelText, PositionLine,
     READING_RATINGS_TEXT, RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS, Settings,
     StarFilter, SubmitError, Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode,
-    WINDOW_TITLE, apply_confirmation, carried_map, clamp_thumbnail_size, color_image, columns,
-    dialog_key_action, done_lines, editor_key_action, editor_rating_key, editor_text,
-    ejecting_progress_text, export_shown_text, files_gone, indicator_text, info_panel,
+    WINDOW_TITLE, apply_confirmation, apply_position_line, carried_map, clamp_thumbnail_size,
+    color_image, columns, dialog_key_action, done_lines, editor_key_action, editor_rating_key,
+    editor_text, ejecting_progress_text, export_shown_text, files_gone, indicator_text, info_panel,
     label_choice_text, label_filter_text, label_name, list_folder, load_monitor_profile,
     load_settings_and_library, marked_text, metadata_neighbour, metadata_steps, more_lines,
     no_export_text, no_match_text, notice_text, other_values, panel_text, parse_args,
@@ -223,8 +223,9 @@ use rawstride_metadata::journal::Journal;
 use rawstride_metadata::read::MetadataRead;
 use rawstride_metadata::template_file::{TemplateFile, TemplateFileError, TemplateRead};
 use rawstride_metadata::{
-    BackendFactory, DeleteError, DeleteRefusal, ExifToolFactory, MetadataWorker, PreparedDelete,
-    Rating, WriteSetup, supports_rating,
+    BackendFactory, DeleteError, DeleteRefusal, ExifToolFactory, MetadataWorker, Position,
+    PositionRead, PositionSource, PreparedDelete, Rating, WriteSetup, same_position,
+    supports_rating,
 };
 use rawstride_render::{Textures, view_px};
 use rawstride_thumbcache::{Rgb8, ThumbError, ThumbWorker, ThumbnailRequest};
@@ -395,11 +396,11 @@ fn marked_subjects(tab: Option<&Tab>, cwd: Option<&Path>) -> Vec<PathBuf> {
 /// Whether "Apply to {n} Marked" can be used for the form of the window on `path` (U12c-Q2,
 /// T126, review): two or more images marked, the window's image one of them (Previous / Next can
 /// move the window to an image that is not marked), no field error, and something to write to
-/// the other images: a changed field, or a list field's added or removed entries as an
-/// `Edit::Entries` (U12d-Q1, T180); not only a chosen conflict value, an emptied copyright field
-/// or removed Creator entries, which stay on the window's image (U12d-Q2), nor a list field
-/// whose entries were only reordered; the other images would otherwise get a write without
-/// edits.
+/// the other images: a changed field, a list field's added or removed entries as an
+/// `Edit::Entries` (U12d-Q1, T180), or a changed position, also alone (ADR 0028 L1, T552); not
+/// only a chosen conflict value, an emptied copyright field or removed Creator entries, which
+/// stay on the window's image (U12d-Q2), nor a list field whose entries were only reordered; the
+/// other images would otherwise get a write without edits.
 fn apply_allowed(form: &EditorForm, path: &Path, marked: &[PathBuf]) -> bool {
     marked.len() > 1
         && marked.iter().any(|image| image.as_path() == path)
@@ -410,39 +411,227 @@ fn apply_allowed(form: &EditorForm, path: &Path, marked: &[PathBuf]) -> bool {
 
 /// "Apply to All Marked" as the confirmation asked it (U12c-Q3, U12c-Q4, T126): the edits of the
 /// window's image, the other marked images with metadata support and their edits, and the lines
-/// of the question.
+/// of the question. A batch that changes the position is asked only after the other images'
+/// positions were read (ADR 0028 L1-Q5, T552, `ApplyQuestion`): its lines then count the images
+/// that already have another position, or whose position is removed.
 struct ApplyPlan {
     this_image: Vec<Edit>,
     others: Vec<(PathBuf, Vec<Edit>)>,
     lines: Vec<String>,
+    /// The check box "Leave their positions as they are" (L1-Q9, T552), shown when the batch
+    /// sets the position and another image already has another one; ticked when it opens.
+    /// Ticked, every other image's `Edit::Position` is written with `keep_other: true`.
+    keep_positions: Option<bool>,
 }
 
 impl ApplyPlan {
     /// The plan for the form of the window on `path` with `marked` (the marked images, shown
     /// order); every other marked image with metadata support gets the changed fields (a list
-    /// field as an `Edit::Entries` of its added and removed entries, U12d-Q1, T180), the kinds
-    /// without support are counted as skipped. The field errors when a field has one.
+    /// field as an `Edit::Entries` of its added and removed entries, U12d-Q1, T180; a changed
+    /// position as an `Edit::Position`, T552), the kinds without support are counted as skipped.
+    /// No position was read: with a changed position every other image counts as one whose
+    /// position could not be read. The field errors when a field has one. The window asks
+    /// through `ApplyQuestion::ask`, which reads the positions first.
+    #[cfg(test)]
     fn new(
         form: &EditorForm,
         path: &Path,
         marked: &[PathBuf],
     ) -> Result<ApplyPlan, Vec<(EditorField, String)>> {
         let batch = form.batch_edits()?;
-        let others: Vec<(PathBuf, Vec<Edit>)> = marked
+        let (others, skipped) = apply_targets(path, marked);
+        Ok(ApplyPlan::with_positions(batch, others, skipped, &[]))
+    }
+
+    /// The plan of `batch` for the `others` (other marked images with metadata support) and
+    /// `skipped` files, with the positions read of the others (T551). With the position set, an
+    /// image counts when its position is not the same position as the new one, from any source
+    /// (L-Q3); emptied, when its position is in XMP or Location Created, or it has unusable
+    /// `exif:GPS*` (L1-Q4); either way also when its position could not be read (not in
+    /// `positions`, or a read error).
+    fn with_positions(
+        batch: BatchEdits,
+        others: Vec<PathBuf>,
+        skipped: usize,
+        positions: &[PositionRead],
+    ) -> ApplyPlan {
+        let read: HashMap<&Path, &Result<(Option<Position>, bool), String>> = positions
             .iter()
-            .filter(|other| other.as_path() != path && supports_rating(other))
-            .map(|other| (other.clone(), batch.others.clone()))
+            .map(|(path, result)| (path.as_path(), result))
             .collect();
-        let skipped = marked
-            .iter()
-            .filter(|other| !supports_rating(other))
-            .count();
-        let lines = apply_confirmation(&batch, others.len() + 1, skipped);
-        Ok(ApplyPlan {
+        let new_position = batch.position_change().map(|change| {
+            change.as_ref().map(|edit| Position {
+                latitude: edit.latitude.clone(),
+                longitude: edit.longitude.clone(),
+                altitude: edit.altitude.clone(),
+                source: PositionSource::Xmp,
+            })
+        });
+        let differing = match &new_position {
+            None => 0,
+            Some(new) => others
+                .iter()
+                .filter(|path| match (read.get(path.as_path()), new) {
+                    (None | Some(Err(_)), _) => true,
+                    (Some(Ok((old, _))), Some(new)) => {
+                        old.as_ref().is_some_and(|old| !same_position(old, new))
+                    }
+                    (Some(Ok((old, xmp_gps))), None) => {
+                        *xmp_gps
+                            || old
+                                .as_ref()
+                                .is_some_and(|old| old.source != PositionSource::Camera)
+                    }
+                })
+                .count(),
+        };
+        let mut lines = apply_confirmation(&batch, others.len() + 1, skipped);
+        lines.extend(apply_position_line(&batch, others.len(), differing));
+        let keep_positions =
+            (matches!(new_position, Some(Some(_))) && differing > 0).then_some(true);
+        ApplyPlan {
             this_image: batch.this_image,
-            others,
+            others: others
+                .into_iter()
+                .map(|other| (other, batch.others.clone()))
+                .collect(),
             lines,
+            keep_positions,
+        }
+    }
+
+    /// The window image's edits and the other images' edits as Write sends them: each other
+    /// image's `Edit::Position` keeps its own position when the check box is ticked (L1-Q9,
+    /// T552); `apply_edit` checks it again on the file as it is when written (T547).
+    fn into_writes(self) -> (Vec<Edit>, Vec<(PathBuf, Vec<Edit>)>) {
+        let keep = self.keep_positions.unwrap_or(false);
+        let others = self
+            .others
+            .into_iter()
+            .map(|(path, edits)| {
+                let edits = edits
+                    .into_iter()
+                    .map(|edit| match edit {
+                        Edit::Position { position, .. } => Edit::Position {
+                            position,
+                            keep_other: keep,
+                        },
+                        other => other,
+                    })
+                    .collect();
+                (path, edits)
+            })
+            .collect();
+        (self.this_image, others)
+    }
+}
+
+/// The other marked images with metadata support, and the marked files without (U12c-Q3).
+fn apply_targets(path: &Path, marked: &[PathBuf]) -> (Vec<PathBuf>, usize) {
+    let others = marked
+        .iter()
+        .filter(|other| other.as_path() != path && supports_rating(other))
+        .cloned()
+        .collect();
+    let skipped = marked
+        .iter()
+        .filter(|other| !supports_rating(other))
+        .count();
+    (others, skipped)
+}
+
+/// The confirmation of "Apply to All Marked" (U12c-Q4, T126): asked at once, or, when the batch
+/// changes the position, after the other images' positions are read in the background (ADR 0028
+/// L1-Q5, T551, T552). Both count as asking: the window's keys and buttons are ignored.
+enum ApplyQuestion {
+    /// The read runs in the metadata cache; the bottom panel shows its progress and Cancel.
+    Reading {
+        batch: BatchEdits,
+        others: Vec<PathBuf>,
+        skipped: usize,
+    },
+    Asking(ApplyPlan),
+}
+
+impl ApplyQuestion {
+    /// "Apply to All Marked" chosen for the form of the window on `path` with `marked`: the
+    /// plan, or the read of the other images' positions started when the batch changes the
+    /// position and there are other images. Nothing else is started on the worker while the read
+    /// runs (L1-Q5). A read that cannot be started gives the plan at once, every other image
+    /// counted as one whose position could not be read. The field errors when a field has one.
+    fn ask(
+        form: &EditorForm,
+        path: &Path,
+        marked: &[PathBuf],
+        metadata: &mut MetadataCache,
+        worker: &mut impl MetadataSubmit,
+    ) -> Result<ApplyQuestion, Vec<(EditorField, String)>> {
+        let batch = form.batch_edits()?;
+        let (others, skipped) = apply_targets(path, marked);
+        if batch.position_change().is_none() || others.is_empty() {
+            return Ok(ApplyQuestion::Asking(ApplyPlan::with_positions(
+                batch,
+                others,
+                skipped,
+                &[],
+            )));
+        }
+        Ok(match metadata.request_positions(worker, others.clone()) {
+            Ok(()) => ApplyQuestion::Reading {
+                batch,
+                others,
+                skipped,
+            },
+            Err(_) => ApplyQuestion::Asking(ApplyPlan::with_positions(batch, others, skipped, &[])),
         })
+    }
+
+    /// Once the read has finished, the plan made from it. A read that is gone from the cache
+    /// gives the plan as if nothing was read.
+    fn follow(self, metadata: &mut MetadataCache) -> ApplyQuestion {
+        let ApplyQuestion::Reading {
+            batch,
+            others,
+            skipped,
+        } = self
+        else {
+            return self;
+        };
+        let positions = match metadata.positions_read() {
+            Some(read) if !read.finished => {
+                return ApplyQuestion::Reading {
+                    batch,
+                    others,
+                    skipped,
+                };
+            }
+            Some(_) => metadata.take_positions().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        ApplyQuestion::Asking(ApplyPlan::with_positions(
+            batch, others, skipped, &positions,
+        ))
+    }
+
+    /// The plan, once asked.
+    #[cfg(test)]
+    fn plan(&self) -> Option<&ApplyPlan> {
+        match self {
+            ApplyQuestion::Asking(plan) => Some(plan),
+            ApplyQuestion::Reading { .. } => None,
+        }
+    }
+
+    /// The read's progress, images read of all, while it runs.
+    fn reading(&self, metadata: &MetadataCache) -> Option<(usize, usize)> {
+        match self {
+            ApplyQuestion::Reading { others, .. } => Some(
+                metadata
+                    .positions_read()
+                    .map_or((0, others.len()), |read| (read.done, read.total)),
+            ),
+            ApplyQuestion::Asking(_) => None,
+        }
     }
 }
 
@@ -1089,8 +1278,9 @@ struct MetadataWindow {
     /// order (U12c-Q1, T126); empty with one or none. The marking does not change while the
     /// window is open, so this is kept when it moves.
     marked: Vec<PathBuf>,
-    /// The confirmation of "Apply to All Marked" is shown with this plan (U12c-Q4, T126).
-    apply_question: Option<ApplyPlan>,
+    /// The confirmation of "Apply to All Marked" is shown with this plan (U12c-Q4, T126), or
+    /// waits for the read of the other images' positions (T552).
+    apply_question: Option<ApplyQuestion>,
     /// The open "▼" list of recent and own values (ADR 0017 U12a-Q5, T141), if any.
     value_list: Option<ValueList>,
     /// Escape was pressed this frame while the "▼" list was open: it closes only the list.
@@ -1135,6 +1325,15 @@ impl MetadataWindow {
             recorded: Vec::new(),
             template_waiting: None,
             section_heights: HashMap::new(),
+        }
+    }
+
+    /// Closes the confirmation of "Apply to All Marked" without writing (Cancel, Escape, the
+    /// window closed or replaced): a read of the other images' positions is cancelled (T552).
+    /// The form keeps its unsaved edits.
+    fn cancel_apply(&mut self, metadata: &mut MetadataCache) {
+        if let Some(ApplyQuestion::Reading { .. }) = self.apply_question.take() {
+            metadata.cancel_positions();
         }
     }
 
@@ -5606,6 +5805,9 @@ impl Loupe {
         }
         if let Some(path) = subject {
             if window.path != path && self.metadata.move_window(&path, &mut self.metadata_worker) {
+                if let Some(window) = &mut self.metadata_window {
+                    window.cancel_apply(&mut self.metadata);
+                }
                 let marked = marked_subjects(self.tabs.active(), cwd.as_deref());
                 self.metadata_window = Some(self.metadata_window_for(path, marked, cwd.as_deref()));
             }
@@ -9114,8 +9316,12 @@ impl Loupe {
         window
     }
 
-    /// Closes the metadata window without writing.
+    /// Closes the metadata window without writing; a read for its "Apply to All Marked" is
+    /// cancelled (T552).
     fn close_metadata_window(&mut self) {
+        if let Some(window) = &mut self.metadata_window {
+            window.cancel_apply(&mut self.metadata);
+        }
         self.metadata_window = None;
         // The next opening is placed in the middle of the image area again (T131). Reset here,
         // not only when a frame is drawn without the window: `M` may open it again in the very
@@ -9162,6 +9368,7 @@ impl Loupe {
         mut window: MetadataWindow,
         leave: WindowLeave,
     ) {
+        window.cancel_apply(&mut self.metadata);
         match leave {
             WindowLeave::Close => {
                 let refilter = window_refilter(window.rated, Some(leave), None);
@@ -9366,7 +9573,17 @@ impl Loupe {
         // Load Template… or Save as Template… waits for the template thread (T301): not part of
         // `locked`, so no "Saving…" is shown and a read still refills the form.
         let template_waiting = window.template_waiting.is_some();
-        if locked || waiting || template_waiting {
+        // The confirmation of "Apply to All Marked" once the positions it waits for are read
+        // (T552), else the read's progress.
+        window.apply_question = window
+            .apply_question
+            .take()
+            .map(|question| question.follow(&mut self.metadata));
+        let apply_reading = window
+            .apply_question
+            .as_ref()
+            .and_then(|question| question.reading(&self.metadata));
+        if locked || waiting || template_waiting || apply_reading.is_some() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         // The window's keys (U12-Q1) and its rating keys (U10c-Q2, T124) are taken before the
@@ -9405,12 +9622,14 @@ impl Loupe {
             window.value_list = None;
         }
         let asking_save = window.question.is_some();
-        // The confirmation of "Apply to All Marked" (U12c-Q4, T126) is asked as the save question.
-        let apply_lines = window
-            .apply_question
-            .as_ref()
-            .map(|plan| plan.lines.clone());
-        let asking = asking_save || apply_lines.is_some();
+        // The confirmation of "Apply to All Marked" (U12c-Q4, T126) is asked as the save question;
+        // the read before it counts as asking too (T552).
+        let (apply_lines, mut apply_keep) = match &window.apply_question {
+            Some(ApplyQuestion::Asking(plan)) => (Some(plan.lines.clone()), plan.keep_positions),
+            Some(ApplyQuestion::Reading { .. }) | None => (None, None),
+        };
+        let apply_asked = window.apply_question.is_some();
+        let asking = asking_save || apply_asked;
         let has_form = matches!(window.body, WindowBody::Form(_));
         // "Apply to {n} Marked" with two or more marked, enabled when `apply_allowed` (the
         // window's image is marked, no field errors, something to write to the other images), no
@@ -9604,12 +9823,28 @@ impl Loupe {
                             }
                         }
                     }
-                    if let Some(lines) = &apply_lines {
+                    if let Some((read, total)) = apply_reading {
+                        // The other images' positions are read first (T552): Cancel, no Write.
+                        ui.label(
+                            egui::RichText::new(editor_text(&EditorText::ApplyTitle)).strong(),
+                        );
+                        ui.label(editor_text(&EditorText::ReadingPositions { read, total }));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(editor_text(&EditorText::Cancel)).clicked() {
+                                apply_answer = Some(false);
+                            }
+                        });
+                    } else if let Some(lines) = &apply_lines {
                         ui.label(
                             egui::RichText::new(editor_text(&EditorText::ApplyTitle)).strong(),
                         );
                         for line in lines {
                             ui.label(line);
+                        }
+                        if let Some(keep) = &mut apply_keep {
+                            with_field_border(ui, |ui| {
+                                ui.checkbox(keep, editor_text(&EditorText::LeavePositions))
+                            });
                         }
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(editor_text(&EditorText::Write)).clicked() {
@@ -9826,24 +10061,31 @@ impl Loupe {
         if escape && asking_save && answer.is_none() {
             answer = Some(SaveAnswer::Cancel);
         }
+        // The check box "Leave their positions as they are" as the panel left it (T552).
+        if let (Some(keep), Some(ApplyQuestion::Asking(plan))) =
+            (apply_keep, &mut window.apply_question)
+        {
+            plan.keep_positions = Some(keep);
+        }
         // The answer to the confirmation of "Apply to All Marked" (U12c-Q4, U12c-Q5, T126):
-        // "Write" starts the batch, "Cancel" and Escape go back with the edits kept.
-        if apply_lines.is_some() {
+        // "Write" starts the batch, "Cancel" and Escape go back with the edits kept, and cancel
+        // the read of the positions while it runs (T552).
+        if apply_asked {
             if escape && apply_answer.is_none() {
                 apply_answer = Some(false);
             }
             match apply_answer {
                 Some(true) => {
-                    if let Some(mut plan) = window.apply_question.take()
+                    if let Some(ApplyQuestion::Asking(plan)) = window.apply_question.take()
                         && !self.refuse_missing_window(&mut window)
                     {
                         window.errors.clear();
-                        let count = plan.others.len();
-                        plan.others.retain(|(path, _)| !self.refused_missing(path));
-                        if plan.others.len() < count {
-                            window.status = EditorStatus::Failed(missing_skipped_text(
-                                count - plan.others.len(),
-                            ));
+                        let (this_image, mut others) = plan.into_writes();
+                        let count = others.len();
+                        others.retain(|(path, _)| !self.refused_missing(path));
+                        if others.len() < count {
+                            window.status =
+                                EditorStatus::Failed(missing_skipped_text(count - others.len()));
                         }
                         // Recent values once a write of the batch has succeeded (U12a-Q2, T141).
                         window.written = match &window.body {
@@ -9852,8 +10094,8 @@ impl Loupe {
                         };
                         let started = self.metadata.start_batch(
                             &window.path,
-                            plan.this_image,
-                            plan.others,
+                            this_image,
+                            others,
                             &mut self.metadata_worker,
                         );
                         if !started {
@@ -9862,7 +10104,7 @@ impl Loupe {
                         ctx.request_repaint();
                     }
                 }
-                Some(false) => window.apply_question = None,
+                Some(false) => window.cancel_apply(&mut self.metadata),
                 None => {}
             }
             self.metadata_window = Some(window);
@@ -9877,14 +10119,20 @@ impl Loupe {
                 let mut marked = window.marked.clone();
                 marked.retain(|path| path == &window.path || !self.refused_missing(path));
                 let skipped = window.marked.len() - marked.len();
-                match ApplyPlan::new(&state.form, &window.path, &marked) {
-                    Ok(plan) => {
+                match ApplyQuestion::ask(
+                    &state.form,
+                    &window.path,
+                    &marked,
+                    &mut self.metadata,
+                    &mut self.metadata_worker,
+                ) {
+                    Ok(question) => {
                         window.status = if skipped == 0 {
                             EditorStatus::Idle
                         } else {
                             EditorStatus::Failed(missing_skipped_text(skipped))
                         };
-                        window.apply_question = Some(plan);
+                        window.apply_question = Some(question);
                     }
                     Err(errors) => {
                         window.status = not_saved_status(
@@ -25874,7 +26122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_position_edit_prompts_on_leaving_but_does_not_enable_apply_by_itself() {
+    fn a_position_edit_prompts_on_leaving_and_enables_apply_by_itself() {
         use super::{MetadataWindow, PositionLine, WindowBody};
         use rawstride_metadata::value::{Position, PositionSource};
 
@@ -25900,7 +26148,8 @@ mod tests {
             .form
             .position_text_mut(PositionLine::Altitude)
             .unwrap() = "20".into();
-        assert!(!apply_allowed(&state.form, &path, &window.marked));
+        // Since T552 a change of only the position is written to the other images too.
+        assert!(apply_allowed(&state.form, &path, &window.marked));
         assert_eq!(
             leave_decision(window.has_unsaved_edits(), SaveAnswer::Save, None),
             LeaveDecision::Write
@@ -25919,6 +26168,370 @@ mod tests {
             .position_text_mut(PositionLine::Altitude)
             .unwrap() = "high".into();
         assert!(!apply_allowed(&state.form, &path, &window.marked));
+    }
+
+    // --- Apply to All Marked with the position (ADR 0028 L1, T552) ---
+
+    fn read_position(
+        latitude: &str,
+        longitude: &str,
+        source: rawstride_metadata::PositionSource,
+    ) -> rawstride_metadata::Position {
+        rawstride_metadata::Position {
+            latitude: latitude.into(),
+            longitude: longitude.into(),
+            altitude: None,
+            source,
+        }
+    }
+
+    /// The metadata window on `a.jpg` with `others` marked too, its read holding `position`, and
+    /// the Position line typed as `coordinates`.
+    fn position_apply_window(
+        position: Option<rawstride_metadata::Position>,
+        others: &[&str],
+        coordinates: &str,
+    ) -> super::MetadataWindow {
+        use super::{MetadataWindow, PositionLine, WindowBody};
+
+        let path = PathBuf::from("a.jpg");
+        let marked = std::iter::once(path.clone())
+            .chain(others.iter().map(PathBuf::from))
+            .collect();
+        let mut window = MetadataWindow::new(path, marked);
+        let mut read = read_with(vec![]);
+        if let Some(position) = position {
+            read.reconciled.metadata.insert_position(position, true);
+        }
+        window.fill(read);
+        let WindowBody::Form(state) = &mut window.body else {
+            panic!("expected metadata form")
+        };
+        *state
+            .form
+            .position_text_mut(PositionLine::Coordinates)
+            .unwrap() = coordinates.into();
+        if coordinates.is_empty() {
+            *state
+                .form
+                .position_text_mut(PositionLine::Altitude)
+                .unwrap() = String::new();
+        }
+        window
+    }
+
+    /// "Apply to All Marked" chosen in `window`: the question, as the window's button starts it.
+    fn ask_apply(
+        window: &super::MetadataWindow,
+        cache: &mut crate::metadata::MetadataCache,
+        worker: &mut crate::metadata::tests::FakeSubmit,
+    ) -> super::ApplyQuestion {
+        let super::WindowBody::Form(state) = &window.body else {
+            panic!("expected metadata form")
+        };
+        match super::ApplyQuestion::ask(&state.form, &window.path, &window.marked, cache, worker) {
+            Ok(question) => question,
+            Err(errors) => panic!("no field error expected: {errors:?}"),
+        }
+    }
+
+    /// The worker answers the position read `id` with `results`, one chunk, then finished.
+    fn answer_positions(
+        cache: &mut crate::metadata::MetadataCache,
+        worker: &mut crate::metadata::tests::FakeSubmit,
+        id: rawstride_metadata::RequestId,
+        results: Vec<rawstride_metadata::PositionRead>,
+    ) {
+        use rawstride_metadata::WorkerEvent;
+
+        let total = results.len();
+        worker.events.extend([
+            WorkerEvent::PositionsRead {
+                id,
+                results,
+                done: total,
+                total,
+            },
+            WorkerEvent::PositionsFinished {
+                id,
+                cancelled: false,
+            },
+        ]);
+        assert!(cache.poll(worker).is_empty());
+    }
+
+    fn asked_plan(question: super::ApplyQuestion) -> super::ApplyPlan {
+        match question {
+            super::ApplyQuestion::Asking(plan) => plan,
+            super::ApplyQuestion::Reading { .. } => panic!("expected the confirmation"),
+        }
+    }
+
+    /// Every other image's `keep_other` as Write sends it.
+    fn written_keep_other(plan: super::ApplyPlan) -> Vec<bool> {
+        let (_, others) = plan.into_writes();
+        others
+            .iter()
+            .map(|(_, edits)| match edits.last() {
+                Some(super::Edit::Position { keep_other, .. }) => *keep_other,
+                other => panic!("expected the position last, got {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn apply_with_a_set_position_reads_the_others_and_asks_with_the_box_ticked() {
+        use crate::metadata::{MetadataCache, tests::FakeSubmit};
+        use rawstride_metadata::{PositionSource, WorkerEvent};
+
+        let window = position_apply_window(None, &["b.jpg", "c.jpg", "d.jpg"], "60, 10");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let question = ask_apply(&window, &mut cache, &mut worker);
+        let others: Vec<PathBuf> = ["b.jpg", "c.jpg", "d.jpg"].map(PathBuf::from).into();
+        assert_eq!(worker.position_reads.len(), 1);
+        let id = worker.position_reads[0].0;
+        assert_eq!(worker.position_reads[0].1, others);
+        assert_eq!(question.reading(&cache), Some((0, 3)));
+
+        // The camera's other position, another in XMP, and the same position within 0.0001°.
+        let results = vec![
+            (
+                others[0].clone(),
+                Ok((
+                    Some(read_position("59", "18", PositionSource::Camera)),
+                    false,
+                )),
+            ),
+            (
+                others[1].clone(),
+                Ok((Some(read_position("40", "5", PositionSource::Xmp)), true)),
+            ),
+            (
+                others[2].clone(),
+                Ok((
+                    Some(read_position("60.00009", "9.99991", PositionSource::Xmp)),
+                    true,
+                )),
+            ),
+        ];
+        worker.events.push_back(WorkerEvent::PositionsRead {
+            id,
+            results: results[..1].to_vec(),
+            done: 1,
+            total: 3,
+        });
+        assert!(cache.poll(&mut worker).is_empty());
+        let question = question.follow(&mut cache);
+        assert_eq!(question.reading(&cache), Some((1, 3)));
+
+        answer_positions(&mut cache, &mut worker, id, results[1..].to_vec());
+        let question = question.follow(&mut cache);
+        assert_eq!(question.reading(&cache), None);
+        assert!(cache.positions_read().is_none());
+        let plan = asked_plan(question);
+        assert_eq!(
+            plan.lines,
+            [
+                "Write 1 changed field to 4 images?",
+                "Changed: Position",
+                "2 of the 3 other images already have another position.",
+            ]
+        );
+        assert_eq!(plan.keep_positions, Some(true));
+        let paths: Vec<&PathBuf> = plan.others.iter().map(|(path, _)| path).collect();
+        assert_eq!(paths, others.iter().collect::<Vec<_>>());
+        assert!(matches!(
+            plan.this_image.as_slice(),
+            [super::Edit::Position {
+                position: Some(_),
+                keep_other: false
+            }]
+        ));
+        assert_eq!(written_keep_other(plan), [true, true, true]);
+        assert!(worker.edits_writes.is_empty());
+
+        // The box cleared: every other image gets the position.
+        let question = ask_apply(&window, &mut cache, &mut worker);
+        let id = worker.position_reads[1].0;
+        answer_positions(&mut cache, &mut worker, id, results);
+        let mut plan = asked_plan(question.follow(&mut cache));
+        plan.keep_positions = Some(false);
+        assert_eq!(written_keep_other(plan), [false, false, false]);
+    }
+
+    #[test]
+    fn apply_counts_an_unreadable_position_as_another_and_leaves_the_line_out_at_zero() {
+        use crate::metadata::{MetadataCache, tests::FakeSubmit};
+        use rawstride_metadata::PositionSource;
+
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let window = position_apply_window(None, &["b.jpg"], "60, 10");
+        let question = ask_apply(&window, &mut cache, &mut worker);
+        let id = worker.position_reads[0].0;
+        let error = vec![(PathBuf::from("b.jpg"), Err("unreadable image".to_owned()))];
+        answer_positions(&mut cache, &mut worker, id, error);
+        let plan = asked_plan(question.follow(&mut cache));
+        assert_eq!(
+            plan.lines.last().map(String::as_str),
+            Some("1 of the 1 other image already has another position.")
+        );
+        assert_eq!(plan.keep_positions, Some(true));
+
+        // Without a position, or with the same one: no line and no check box.
+        let question = ask_apply(&window, &mut cache, &mut worker);
+        let id = worker.position_reads[1].0;
+        let same = Some(read_position("60", "10", PositionSource::LocationCreated));
+        answer_positions(
+            &mut cache,
+            &mut worker,
+            id,
+            vec![(PathBuf::from("b.jpg"), Ok((same, false)))],
+        );
+        let plan = asked_plan(question.follow(&mut cache));
+        assert_eq!(
+            plan.lines,
+            ["Write 1 changed field to 2 images?", "Changed: Position"]
+        );
+        assert_eq!(plan.keep_positions, None);
+        assert_eq!(written_keep_other(plan), [false]);
+    }
+
+    #[test]
+    fn apply_with_an_emptied_position_counts_only_xmp_positions_and_read_errors() {
+        use crate::metadata::{MetadataCache, tests::FakeSubmit};
+        use rawstride_metadata::PositionSource;
+
+        let others = ["b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg"];
+        let window = position_apply_window(
+            Some(read_position("59", "18", PositionSource::Xmp)),
+            &others,
+            "",
+        );
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let question = ask_apply(&window, &mut cache, &mut worker);
+        let id = worker.position_reads[0].0;
+        let path = |index: usize| PathBuf::from(others[index]);
+        let results = vec![
+            // Only the camera's position: not changed, not counted (L1-Q4).
+            (
+                path(0),
+                Ok((
+                    Some(read_position("55", "13", PositionSource::Camera)),
+                    false,
+                )),
+            ),
+            (
+                path(1),
+                Ok((Some(read_position("40", "5", PositionSource::Xmp)), true)),
+            ),
+            (
+                path(2),
+                Ok((
+                    Some(read_position("41", "6", PositionSource::LocationCreated)),
+                    false,
+                )),
+            ),
+            // `exif:GPS*` that is not usable.
+            (path(3), Ok((None, true))),
+            (path(4), Err("unreadable image".to_owned())),
+            (path(5), Ok((None, false))),
+        ];
+        answer_positions(&mut cache, &mut worker, id, results);
+        let plan = asked_plan(question.follow(&mut cache));
+        assert_eq!(
+            plan.lines,
+            [
+                "Write 1 changed field to 7 images?",
+                "Emptied: Position",
+                "The position is removed from 4 of the 6 other images.",
+            ]
+        );
+        assert_eq!(plan.keep_positions, None);
+        let (this_image, written) = plan.into_writes();
+        assert_eq!(
+            this_image,
+            [super::Edit::Position {
+                position: None,
+                keep_other: false
+            }]
+        );
+        assert!(written.iter().all(|(_, edits)| {
+            edits.as_slice()
+                == [super::Edit::Position {
+                    position: None,
+                    keep_other: false,
+                }]
+        }));
+    }
+
+    #[test]
+    fn cancelling_the_position_read_writes_nothing_and_keeps_the_edits() {
+        use crate::metadata::{MetadataCache, tests::FakeSubmit};
+
+        let mut window = position_apply_window(None, &["b.jpg", "c.jpg"], "60, 10");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        // Cancel and Escape (the panel's answer `false`), and the window closed or replaced
+        // (`close_metadata_window`, `follow_catalog_metadata_window`) all go through
+        // `cancel_apply`.
+        for round in 0..2 {
+            window.apply_question = Some(ask_apply(&window, &mut cache, &mut worker));
+            assert!(matches!(
+                window.apply_question,
+                Some(super::ApplyQuestion::Reading { .. })
+            ));
+            let cancel = worker.position_reads[round].2.clone();
+            window.cancel_apply(&mut cache);
+            assert!(cancel.is_cancelled());
+            assert!(window.apply_question.is_none());
+            assert!(cache.positions_read().is_none());
+            assert!(window.has_unsaved_edits());
+            assert!(apply_allowed(
+                &window_form(&window),
+                &window.path,
+                &window.marked
+            ));
+        }
+        assert!(worker.edits_writes.is_empty());
+        // A late answer to the cancelled read is dropped.
+        let id = worker.position_reads[1].0;
+        answer_positions(&mut cache, &mut worker, id, Vec::new());
+        assert!(cache.positions_read().is_none());
+    }
+
+    fn window_form(window: &super::MetadataWindow) -> EditorForm {
+        match &window.body {
+            super::WindowBody::Form(state) => state.form.clone(),
+            super::WindowBody::Loading | super::WindowBody::ReadError(_) => {
+                panic!("expected metadata form")
+            }
+        }
+    }
+
+    #[test]
+    fn apply_without_a_position_change_reads_nothing_and_asks_as_before() {
+        use crate::metadata::{MetadataCache, tests::FakeSubmit};
+
+        let mut window = position_apply_window(None, &["b.jpg"], "");
+        let super::WindowBody::Form(state) = &mut window.body else {
+            panic!("expected metadata form")
+        };
+        *state.form.text_mut(EditorField::Headline).unwrap() = "Hav".into();
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let plan = asked_plan(ask_apply(&window, &mut cache, &mut worker));
+        assert!(worker.position_reads.is_empty());
+        assert!(cache.positions_read().is_none());
+        assert_eq!(
+            plan.lines,
+            ["Write 1 changed field to 2 images?", "Changed: Headline"]
+        );
+        assert_eq!(plan.keep_positions, None);
+        let (this_image, others) = plan.into_writes();
+        assert_eq!(others, [(PathBuf::from("b.jpg"), this_image)]);
     }
 
     #[test]
@@ -31447,7 +32060,11 @@ mod tests {
                         batch.search.edit_title("Orchid study", "Field notes");
                         batch.search.click_label("Apply to 2 Marked");
                         let window = batch.loupe().metadata_window.as_ref().unwrap();
-                        let plan = window.apply_question.as_ref().unwrap();
+                        let plan = window
+                            .apply_question
+                            .as_ref()
+                            .and_then(crate::ApplyQuestion::plan)
+                            .unwrap();
                         assert_eq!(plan.others.len(), 1);
                         assert_eq!(plan.others[0].0, birch);
                         batch.search.click_label("Write");
@@ -35144,7 +35761,11 @@ mod tests {
                                 "1 image skipped: its file was not found.".into()
                             )
                         );
-                        let plan = window.apply_question.as_ref().unwrap();
+                        let plan = window
+                            .apply_question
+                            .as_ref()
+                            .and_then(crate::ApplyQuestion::plan)
+                            .unwrap();
                         assert_eq!(plan.lines[0], "Write 1 changed field to 2 images?");
                         assert_eq!(plan.others.len(), 1);
                         search.click_label("Write");
@@ -35155,6 +35776,98 @@ mod tests {
                         });
                         for path in search.paths.iter().filter(|path| **path != missing) {
                             assert_eq!(read_written_tag(path, "-XMP-dc:Title"), "Field notes");
+                        }
+                        assert!(search.window.loupe.tasks.errors().next().is_none());
+                    }
+
+                    #[test]
+                    fn applying_a_position_to_all_marked_leaves_another_with_the_box_ticked() {
+                        let Some(mut search) = SearchWindow::with_writes("apply-position", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("jpg");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        let current = search.tab().files[search.tab().current].clone();
+                        let own = search
+                            .paths
+                            .iter()
+                            .find(|path| **path != current)
+                            .unwrap()
+                            .clone();
+                        let result = ExifTool::start()
+                            .unwrap()
+                            .execute(&[
+                                "-overwrite_original".into(),
+                                "-XMP-exif:GPSLatitude=40".into(),
+                                "-XMP-exif:GPSLongitude=5".into(),
+                                own.display().to_string(),
+                            ])
+                            .unwrap();
+                        assert!(result.contains("1 image files updated"), "{result}");
+                        search.press(egui::Key::M, egui::Modifiers::NONE);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search
+                                .window
+                                .loupe
+                                .metadata_window
+                                .as_ref()
+                                .is_some_and(|window| matches!(&window.body, WindowBody::Form(_)))
+                        });
+                        let window = search.window.loupe.metadata_window.as_mut().unwrap();
+                        let WindowBody::Form(state) = &mut window.body else {
+                            panic!("metadata form did not open");
+                        };
+                        *state
+                            .form
+                            .position_text_mut(crate::PositionLine::Coordinates)
+                            .unwrap() = "60, 10".into();
+                        search.click_label("Apply to 3 Marked");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let window = search.window.loupe.metadata_window.as_ref().unwrap();
+                            matches!(window.apply_question, Some(crate::ApplyQuestion::Asking(_)))
+                        });
+                        let window = search.window.loupe.metadata_window.as_ref().unwrap();
+                        let Some(crate::ApplyQuestion::Asking(plan)) = &window.apply_question
+                        else {
+                            panic!("expected the confirmation");
+                        };
+                        assert_eq!(
+                            plan.lines,
+                            [
+                                "Write 1 changed field to 3 images?",
+                                "Changed: Position",
+                                "1 of the 2 other images already has another position.",
+                            ]
+                        );
+                        assert_eq!(plan.keep_positions, Some(true));
+                        search.click_label("Write");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let window = search.window.loupe.metadata_window.as_ref().unwrap();
+                            matches!(window.status, crate::EditorStatus::Batch(_))
+                        });
+                        let coordinate = |path: &Path, tag: &str| {
+                            read_written_tag(path, tag)
+                                .parse::<f64>()
+                                .unwrap_or_else(|error| panic!("{tag} of {path:?}: {error}"))
+                        };
+                        for path in &search.paths {
+                            let expected = if *path == own {
+                                (40.0, 5.0)
+                            } else {
+                                (60.0, 10.0)
+                            };
+                            assert_eq!(
+                                (
+                                    coordinate(path, "-XMP-exif:GPSLatitude#"),
+                                    coordinate(path, "-XMP-exif:GPSLongitude#"),
+                                ),
+                                expected,
+                                "{path:?}"
+                            );
                         }
                         assert!(search.window.loupe.tasks.errors().next().is_none());
                     }

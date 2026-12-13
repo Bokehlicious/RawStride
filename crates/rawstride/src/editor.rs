@@ -1413,7 +1413,10 @@ pub struct BatchEdits {
     /// value, and no `Clear` of a copyright-management field; a changed list field (Keywords,
     /// Creator …) only as an `Edit::Entries` of its added and removed entries (U12d-Q1), never
     /// a removal of Creator entries (U12d-Q2). Each structure list replaces the whole list,
-    /// with Location Created sent as an `Edit::Locations` to keep each image's own position.
+    /// with Location Created sent as an `Edit::Locations` to keep each image's own position. A
+    /// changed position is the window image's `Edit::Position`, after any Location Created edit,
+    /// with `keep_other: false` until the confirmation's check box sets it (ADR 0028 L1-Q9,
+    /// T552).
     pub others: Vec<Edit>,
     /// The changed fields given a value, in form order; never a list field (see `list_changes`).
     pub changed: Vec<EditorField>,
@@ -1472,7 +1475,8 @@ struct BatchLists {
 }
 
 impl BatchEdits {
-    fn position_change(&self) -> Option<&Option<PositionEdit>> {
+    /// The position the batch sets (`Some(Some(_))`) or empties (`Some(None)`), if it changes it.
+    pub fn position_change(&self) -> Option<&Option<PositionEdit>> {
         self.this_image.iter().find_map(|edit| match edit {
             Edit::Position { position, .. } => Some(position),
             _ => None,
@@ -1570,6 +1574,28 @@ pub fn apply_confirmation(batch: &BatchEdits, images: usize, skipped: usize) -> 
         lines.push(editor_text(&EditorText::SkippedFiles { files: skipped }));
     }
     lines
+}
+
+/// The confirmation's line about the other images' positions (ADR 0028 L1-Q5, T552), for a batch
+/// that sets or empties the position: `others` is the number of other images with metadata
+/// support, `differing` those that already have another position (set) or whose position is
+/// removed (emptied), each counted by the caller from the read. `None` when the batch does not
+/// change the position or `differing` is 0.
+pub fn apply_position_line(batch: &BatchEdits, others: usize, differing: usize) -> Option<String> {
+    if differing == 0 {
+        return None;
+    }
+    let text = match batch.position_change()? {
+        Some(_) => EditorText::OthersHavePosition {
+            images: differing,
+            others,
+        },
+        None => EditorText::PositionRemovedFrom {
+            images: differing,
+            others,
+        },
+    };
+    Some(editor_text(&text))
 }
 
 /// The editor's form for one image.
@@ -2722,8 +2748,10 @@ impl EditorForm {
     /// (a field whose text differs from its start text), never a chosen conflict value, and no
     /// `Clear` of a copyright-management field (ADR 0007 §8), which is emptied on the window's
     /// image only. A changed list field gives the other images only its added and removed
-    /// entries, Creator only its added ones (U12d-Q1, U12d-Q2, T180). Every field error together,
-    /// and no batch, when a field has one.
+    /// entries, Creator only its added ones (U12d-Q1, U12d-Q2, T180). A changed position (a
+    /// position line's text differs from the read one) gives them the window image's
+    /// `Edit::Position`, last (ADR 0028 L1, T552). Every field error together, and no batch,
+    /// when a field has one.
     pub fn batch_edits(&self) -> Result<BatchEdits, Vec<(EditorField, String)>> {
         let mut batch = BatchEdits {
             this_image: self.edits()?,
@@ -2738,6 +2766,14 @@ impl EditorForm {
             self.batch_field(state, &mut batch)?;
         }
         self.batch_lists(self.fields.len(), &mut batch);
+        // The position after any Location Created edit (ADR 0028 L1, T552); `keep_other` is set
+        // by the confirmation's check box.
+        if let Some(position) = batch.position_change().cloned() {
+            batch.others.push(Edit::Position {
+                position,
+                keep_other: false,
+            });
+        }
         Ok(batch)
     }
 
@@ -3763,6 +3799,16 @@ pub enum EditorText {
     },
     /// The confirmation's line counting the marked files without metadata support.
     SkippedFiles { files: usize },
+    /// The confirmation's line of a set position: `images` of the `others` other images already
+    /// have another position (ADR 0028 L1-Q5, T552).
+    OthersHavePosition { images: usize, others: usize },
+    /// The confirmation's line of an emptied position: removed from `images` of the `others`
+    /// other images (ADR 0028 L1-Q4, T552).
+    PositionRemovedFrom { images: usize, others: usize },
+    /// The confirmation's check box that keeps the other images' own positions (L1-Q9, T552).
+    LeavePositions,
+    /// Shown while the other images' positions are read before the confirmation (T552).
+    ReadingPositions { read: usize, total: usize },
     /// The confirmation's button that starts the writes.
     Write,
     /// Shown while the batch runs (U12c-Q5): the write `current` of `total`.
@@ -4074,6 +4120,33 @@ pub fn editor_text(text: &EditorText) -> String {
                 "Skipped: 1 file".to_string()
             } else {
                 format!("Skipped: {files} files")
+            }
+        }
+        EditorText::OthersHavePosition { images, others } => match (*images == 1, *others == 1) {
+            (true, true) => "1 of the 1 other image already has another position.".to_string(),
+            (true, false) => {
+                format!("1 of the {others} other images already has another position.")
+            }
+            (false, true) => {
+                format!("{images} of the 1 other image already have another position.")
+            }
+            (false, false) => {
+                format!("{images} of the {others} other images already have another position.")
+            }
+        },
+        EditorText::PositionRemovedFrom { images, others } => {
+            if *others == 1 {
+                format!("The position is removed from {images} of the 1 other image.")
+            } else {
+                format!("The position is removed from {images} of the {others} other images.")
+            }
+        }
+        EditorText::LeavePositions => "Leave their positions as they are".to_string(),
+        EditorText::ReadingPositions { read, total } => {
+            if *total == 1 {
+                format!("Reading positions: {read} of 1 image")
+            } else {
+                format!("Reading positions: {read} of {total} images")
             }
         }
         EditorText::Write => "Write".to_string(),
@@ -6509,6 +6582,21 @@ mod tests {
             ),
             (EditorText::SkippedFiles { files: 1 }, "Skipped: 1 file"),
             (EditorText::SkippedFiles { files: 3 }, "Skipped: 3 files"),
+            (
+                EditorText::LeavePositions,
+                "Leave their positions as they are",
+            ),
+            (
+                EditorText::ReadingPositions {
+                    read: 120,
+                    total: 400,
+                },
+                "Reading positions: 120 of 400 images",
+            ),
+            (
+                EditorText::ReadingPositions { read: 0, total: 1 },
+                "Reading positions: 0 of 1 image",
+            ),
             (EditorText::Write, "Write"),
             (
                 EditorText::Writing {
@@ -8147,20 +8235,24 @@ mod tests {
     }
 
     #[test]
-    fn batch_names_position_once_and_only_edits_it_on_the_window_image() {
+    fn batch_names_position_once_and_sends_it_to_the_other_images_after_the_places() {
         let mut form = form_with(with_position(
             located(vec![position_fields(), oslo()], vec![]),
             PositionSource::Xmp,
         ));
         type_position(&mut form, PositionLine::Altitude, "25");
-        assert!(batch_of(&form).others.is_empty());
+        // A change of only the position goes to the other images too (T552).
+        assert_eq!(batch_of(&form).others, [position_edit(Some("25"))]);
         type_location(&mut form, CREATED, 0, CITY, "Bergen");
         let batch = batch_of(&form);
         assert_eq!(batch.this_image.last(), Some(&position_edit(Some("25"))));
         assert!(
             matches!(batch.this_image.first(), Some(Edit::Set { property, .. }) if property == CREATED)
         );
-        assert!(matches!(batch.others.as_slice(), [Edit::Locations { .. }]));
+        assert!(matches!(
+            batch.others.as_slice(),
+            [Edit::Locations { .. }, last] if *last == position_edit(Some("25"))
+        ));
         assert_eq!(batch.field_count(), 2);
         assert_eq!(
             apply_confirmation(&batch, 2, 0),
@@ -8180,6 +8272,72 @@ mod tests {
                 "Emptied: Position",
             ]
         );
+    }
+
+    #[test]
+    fn position_line_counts_other_images_in_singular_and_plural_and_is_left_out_at_zero() {
+        let mut form = form_with(with_position(Metadata::new(), PositionSource::Xmp));
+        type_into(&mut form, EditorField::Headline, "Hav");
+        assert_eq!(apply_position_line(&batch_of(&form), 3, 2), None);
+
+        type_position(&mut form, PositionLine::Coordinates, "60, 10");
+        let set = batch_of(&form);
+        assert!(matches!(
+            set.others.last(),
+            Some(Edit::Position {
+                position: Some(_),
+                keep_other: false
+            })
+        ));
+        for (others, differing, line) in [
+            (
+                3,
+                2,
+                "2 of the 3 other images already have another position.",
+            ),
+            (
+                3,
+                1,
+                "1 of the 3 other images already has another position.",
+            ),
+            (1, 1, "1 of the 1 other image already has another position."),
+        ] {
+            assert_eq!(
+                apply_position_line(&set, others, differing).as_deref(),
+                Some(line)
+            );
+        }
+        assert_eq!(apply_position_line(&set, 3, 0), None);
+
+        type_position(&mut form, PositionLine::Coordinates, "");
+        type_position(&mut form, PositionLine::Altitude, "");
+        let emptied = batch_of(&form);
+        assert!(matches!(
+            emptied.others.last(),
+            Some(Edit::Position {
+                position: None,
+                keep_other: false
+            })
+        ));
+        for (others, differing, line) in [
+            (
+                3,
+                2,
+                "The position is removed from 2 of the 3 other images.",
+            ),
+            (
+                3,
+                1,
+                "The position is removed from 1 of the 3 other images.",
+            ),
+            (1, 1, "The position is removed from 1 of the 1 other image."),
+        ] {
+            assert_eq!(
+                apply_position_line(&emptied, others, differing).as_deref(),
+                Some(line)
+            );
+        }
+        assert_eq!(apply_position_line(&emptied, 3, 0), None);
     }
 
     #[test]

@@ -14,8 +14,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The metadata window shows and edits the image's position under Location Created: a Position
   line with latitude and longitude (decimal degrees or degrees, minutes and seconds) and an
   Altitude line in metres. Removing or changing the places keeps the position, Paste All Fields
-  gives the position only to an image without one, and Apply to All Marked changes it on the
-  window's image only for now.
+  gives the position only to an image without one, and Apply to All Marked gives it to the other
+  marked images after a confirmation that says how many already have another position and
+  offers to leave their positions as they are.
 
 ### Changed
 
