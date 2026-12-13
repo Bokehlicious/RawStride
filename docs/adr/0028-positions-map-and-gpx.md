@@ -322,6 +322,12 @@ coastlines, lakes, borders and larger places (§2.5), enough to see where images
 not to place one on a street. L3's and L4's hand checks are made against that, not against the
 sketches' street-level background.
 
+### 4.4 The map's limits (decided by the owner, 2026-12-13)
+
+| # | Question | Answer |
+|---|---|---|
+| L-Q22 | How large an archive the map is measured on | 500,000 made-up positions, not the 250,000 of the catalog's measurements, so the archive can grow (owner, 2026-12-13). The limits: a zoom or a pan computes the clusters again in at most 50 ms (measured in L2); the Map view over All Photos opens in at most 1 s, and `latency.ps1` in a folder tab is unchanged with the Map view open (measured in L3). A limit not met: the owner chooses how to go on, as with the catalog's measurements (ADR 0030 K-Q59). How the map reaches it (only each hit's id and position fetched for the map; the filmstrip fetching only the cells shown; a catalog tab's 10,000 cap against a map of every hit) is settled in L2's and L3's questions |
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also
