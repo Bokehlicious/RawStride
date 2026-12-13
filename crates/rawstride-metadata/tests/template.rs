@@ -19,7 +19,7 @@ use rawstride_metadata::read::MetadataRead;
 use rawstride_metadata::reconcile::IimDigest;
 use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
 use rawstride_metadata::template_file::{TemplateFile, write_exiftool_config};
-use rawstride_metadata::value::{ConflictRule, LangAlt, StructValue, Value};
+use rawstride_metadata::value::{ConflictRule, LangAlt, PositionSource, StructValue, Value};
 use rawstride_metadata::variables::VariableError;
 use rawstride_metadata::write_plan::WriteNotice;
 
@@ -236,6 +236,27 @@ fn tag(et: &mut ExifTool, file: &Path, name: &str) -> String {
     .unwrap()
     .trim()
     .to_string()
+}
+
+/// ExifTool's JSON output for `file` with the named tags, without `SourceFile`.
+fn json_without_source_file(et: &mut ExifTool, file: &Path, tags: &[&str]) -> serde_json::Value {
+    let mut args = vec!["-j".to_string(), "-n".to_string(), "-struct".to_string()];
+    args.extend(tags.iter().map(|tag| tag.to_string()));
+    args.push(file.to_string_lossy().into_owned());
+    let out = et.execute(&args).unwrap();
+    let mut json: serde_json::Value = match serde_json::from_str(&out) {
+        Ok(json) => json,
+        Err(error) => panic!("ExifTool's -j output is not JSON ({error}): {out}"),
+    };
+    let objects = json
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ExifTool JSON is not an array: {out}"));
+    assert_eq!(objects.len(), 1, "{out}");
+    let object = objects[0]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("ExifTool JSON item is not an object: {out}"));
+    assert!(object.remove("SourceFile").is_some(), "{out}");
+    serde_json::Value::Object(object.clone())
 }
 
 fn read(et: &mut ExifTool, image: &Path) -> MetadataRead {
@@ -618,6 +639,62 @@ fn a_template_file_fills_every_kind_of_field() {
         )])))
     );
     s.assert_clean();
+
+    let bytes = std::fs::read(&file).unwrap();
+    assert_edit_report(
+        s.apply_file(&mut et, &file, &template),
+        WriteReport::Unchanged,
+        &[],
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    s.assert_clean();
+    s.remove();
+}
+
+#[test]
+fn a_place_template_does_not_write_the_camera_position() {
+    let mut et = exiftool();
+    let s = Scratch::new("camera-position-template");
+    let file = s.jpeg();
+    write(
+        &mut et,
+        &file,
+        &[
+            "-GPS:GPSLatitude=55.6",
+            "-GPS:GPSLatitudeRef=N",
+            "-GPS:GPSLongitude=13.2",
+            "-GPS:GPSLongitudeRef=E",
+            "-GPS:GPSAltitude=11.2",
+            "-GPS:GPSAltitudeRef#=0",
+        ],
+    );
+    let template = template_file(
+        &[(
+            LOCATION_CREATED,
+            Value::StructList(vec![structure(&[(CITY, text("Lund"))])]),
+        )],
+        &[],
+    );
+
+    assert_edit_report(s.apply_file(&mut et, &file, &template), written(&file), &[]);
+    let xmp = json_without_source_file(&mut et, &file, &["-XMP-iptcExt:LocationCreated"]);
+    let entry = &xmp["LocationCreated"][0];
+    assert_eq!(entry["City"], "Lund");
+    for field in [
+        "GPSLatitude",
+        "GPSLongitude",
+        "GPSAltitude",
+        "GPSAltitudeRef",
+    ] {
+        assert!(entry.get(field).is_none(), "{field}: {entry}");
+    }
+
+    let read = read(&mut et, &file);
+    let camera = read.reconciled.metadata.position().unwrap();
+    assert_eq!(camera.source, PositionSource::Camera);
+    assert!(!read.reconciled.metadata.has_xmp_gps());
+    assert!((camera.latitude.parse::<f64>().unwrap() - 55.6).abs() < 1e-9);
+    assert!((camera.longitude.parse::<f64>().unwrap() - 13.2).abs() < 1e-9);
 
     let bytes = std::fs::read(&file).unwrap();
     assert_edit_report(

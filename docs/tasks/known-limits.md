@@ -39,6 +39,11 @@ dropped is removed; git history and `done/` keep it.
 - **A Location Created that cannot be read is replaced.** *You notice:* an image whose info panel
   says that Location Created could not be used has only the new place or position there after one is
   written. It needs a damaged value from another program. (T544 and T547's review, 2026-12-13.)
+- **Images given a place earlier keep the camera's position in Location Created.** *You notice:* an
+  image that an older RawStride gave a place, by a template, at an import or in the metadata
+  window, has the camera's position stored as if you had set it. The position is the right one, but
+  it counts as your own, not the camera's. *Details:* the file does not say who wrote it, so
+  RawStride cannot tell them apart. (T553, 2026-12-13.)
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported

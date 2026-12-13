@@ -1,4 +1,4 @@
-# T552. Apply to All Marked gives the other images the position — Blocked: waits for T551 and T553
+# T552. Apply to All Marked gives the other images the position — Blocked: waits for T551
 
 - **Why:** ADR 0028 L1, the last task of the chain T546 → T547 → T548 → T549 → T550 → T551 →
   T552. A position changed in the metadata window goes to the other marked images only after a
@@ -90,3 +90,4 @@
 | 2026-12-13 | Blocked | Added (waits for T551) |
 | 2026-12-13 | Blocked | Cold read: the confirmation's state with a reading phase written out, and its cancel points (Cancel, Escape, `close_metadata_window`, `follow_catalog_metadata_window`; Previous / Next cannot happen while asking); the Looks like line names the window's "Writing …" line and the capture time window's reading; the position in the question and Changed / Emptied lines; read errors and `k` = 0 for both lines; the tolerance from T546; the tests through `FakeSubmit` and the state functions, plus one fixture test; `lib.rs` added |
 | 2026-12-13 | Blocked | Waits for T553 too: until then a metadata template writes the camera's position, which this task would count as the user's |
+| 2026-12-13 | Blocked | T553 is done; waits only for T551 |

@@ -26,6 +26,8 @@
 //!   other fields and every later entry kept; without a Location Created the result is a list of
 //!   one entry holding only that field. A field of any other list of structures (Location Shown,
 //!   Image Creator, …), and Append on a field of Location Created, are not allowed.
+//!   A position filled from the camera is left out of what is written when a place field changes
+//!   (ADR 0028 L1-Q13).
 //! - **A result equal to the current value** ([`same_value`]) is not set, so a template that is
 //!   already in the file gives no change and an empty write plan.
 //! - The cardinality limits come from `set` (`ValueError::TooMany`).
@@ -39,7 +41,9 @@ use std::fmt;
 
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::same_value;
-use crate::value::{LangAlt, Metadata, StructValue, Value, ValueError};
+use crate::value::{
+    LOCATION_POSITION, LangAlt, Metadata, PositionSource, StructValue, Value, ValueError,
+};
 
 /// The language of the default entry of a Lang Alt value.
 const X_DEFAULT: &str = "x-default";
@@ -216,8 +220,9 @@ fn apply_sub_field(
 }
 
 /// Replace on a field of Location Created (`field.property`): the field is set in the first entry
-/// of the image's list, the entry's other fields and every later entry kept; without a list, a
-/// list of one entry holding only that field (ADR 0017 U13-Q4).
+/// of the image's list, the entry's other fields and every later entry kept. A position the reader
+/// filled from the camera is left out when a place field changes (ADR 0028 L1-Q13); without a
+/// list, a list of one entry holding only that field (ADR 0017 U13-Q4).
 fn replace_in_first_entry(
     field: &TemplateField,
     sub: &str,
@@ -264,6 +269,18 @@ fn replace_in_first_entry(
     let result = Value::StructList(list);
     if current.is_some_and(|list| Value::StructList(list.clone()) == result) {
         return Ok(());
+    }
+    let mut result = result;
+    if !LOCATION_POSITION.contains(&sub)
+        && metadata
+            .position()
+            .is_some_and(|position| position.source == PositionSource::Camera)
+        && let Value::StructList(entries) = &mut result
+        && let Some(first) = entries.first_mut()
+    {
+        first
+            .fields
+            .retain(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()));
     }
     metadata.set(property, result)?;
     Ok(())
@@ -457,7 +474,7 @@ pub(crate) fn x_default(text: &str) -> Value {
 mod tests {
     use super::*;
     use crate::date::IptcDate;
-    use crate::value::Origin;
+    use crate::value::{Origin, Position};
 
     const CONTACT: &str = "Iptc4xmpCore:CreatorContactInfo";
     const EMAIL: &str = "Iptc4xmpCore:CiEmailWork";
@@ -465,6 +482,10 @@ mod tests {
 
     fn text(text: &str) -> Value {
         Value::Text(text.to_string())
+    }
+
+    fn number(number: &str) -> Value {
+        Value::Number(number.to_string())
     }
 
     fn list(entries: &[&str]) -> Value {
@@ -813,7 +834,12 @@ mod tests {
 
     const LOCATION: &str = "Iptc4xmpExt:LocationCreated";
     const CITY: &str = "Iptc4xmpExt:City";
+    const COUNTRY: &str = "Iptc4xmpExt:CountryName";
     const SUBLOCATION: &str = "Iptc4xmpExt:Sublocation";
+    const LATITUDE: &str = "exif:GPSLatitude";
+    const LONGITUDE: &str = "exif:GPSLongitude";
+    const ALTITUDE: &str = "exif:GPSAltitude";
+    const ALTITUDE_REF: &str = "exif:GPSAltitudeRef";
 
     fn entry(fields: &[(&str, Value)]) -> StructValue {
         StructValue {
@@ -844,6 +870,207 @@ mod tests {
             ]))
         );
         assert_eq!(changed(&metadata), [LOCATION]);
+    }
+
+    #[test]
+    fn a_camera_position_is_left_out_when_a_place_field_changes() {
+        let mut metadata = read(&[(
+            LOCATION,
+            Value::StructList(vec![
+                entry(&[
+                    (CITY, text("Göteborg")),
+                    (ALTITUDE, number("11.2")),
+                    (ALTITUDE_REF, number("0")),
+                    (LONGITUDE, number("13.2")),
+                    (LATITUDE, number("55.6")),
+                ]),
+                entry(&[
+                    (CITY, text("Malmö")),
+                    (LONGITUDE, number("12.998")),
+                    (LATITUDE, number("55.605")),
+                ]),
+            ]),
+        )]);
+        metadata.insert_position(
+            Position {
+                latitude: "55.6".to_string(),
+                longitude: "13.2".to_string(),
+                altitude: Some("11.2".to_string()),
+                source: PositionSource::Camera,
+            },
+            false,
+        );
+
+        assert_eq!(
+            after(
+                &mut metadata,
+                sub_field(LOCATION, CITY, Mode::Replace, Some(text("Lund")))
+            ),
+            Some(Value::StructList(vec![
+                entry(&[(CITY, text("Lund"))]),
+                entry(&[
+                    (CITY, text("Malmö")),
+                    (LONGITUDE, number("12.998")),
+                    (LATITUDE, number("55.605")),
+                ]),
+            ]))
+        );
+    }
+
+    #[test]
+    fn several_place_fields_leave_only_the_place() {
+        let mut metadata = read(&[(
+            LOCATION,
+            Value::StructList(vec![entry(&[
+                (ALTITUDE, number("11.2")),
+                (ALTITUDE_REF, number("0")),
+                (LONGITUDE, number("13.2")),
+                (LATITUDE, number("55.6")),
+            ])]),
+        )]);
+        metadata.insert_position(
+            Position {
+                latitude: "55.6".to_string(),
+                longitude: "13.2".to_string(),
+                altitude: Some("11.2".to_string()),
+                source: PositionSource::Camera,
+            },
+            false,
+        );
+        assert_eq!(
+            apply(
+                &template(vec![
+                    sub_field(LOCATION, CITY, Mode::Replace, Some(text("Lund"))),
+                    sub_field(LOCATION, COUNTRY, Mode::Replace, Some(text("Sweden"))),
+                ]),
+                &mut metadata
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            value_of(&metadata, LOCATION),
+            Some(&Value::StructList(vec![entry(&[
+                (CITY, text("Lund")),
+                (COUNTRY, text("Sweden")),
+            ])]))
+        );
+    }
+
+    #[test]
+    fn a_place_already_there_does_not_write_a_camera_position() {
+        let mut metadata = read(&[(
+            LOCATION,
+            Value::StructList(vec![entry(&[
+                (CITY, text("Lund")),
+                (ALTITUDE, number("11.2")),
+                (ALTITUDE_REF, number("0")),
+                (LONGITUDE, number("13.2")),
+                (LATITUDE, number("55.6")),
+            ])]),
+        )]);
+        metadata.insert_position(
+            Position {
+                latitude: "55.6".to_string(),
+                longitude: "13.2".to_string(),
+                altitude: Some("11.2".to_string()),
+                source: PositionSource::Camera,
+            },
+            false,
+        );
+        let before = metadata.clone();
+        assert_eq!(
+            apply(
+                &template(vec![sub_field(
+                    LOCATION,
+                    CITY,
+                    Mode::Replace,
+                    Some(text("Lund"))
+                )]),
+                &mut metadata
+            ),
+            Ok(())
+        );
+        assert!(changed(&metadata).is_empty());
+        assert_eq!(metadata, before);
+    }
+
+    #[test]
+    fn non_camera_sources_keep_the_position_fields_for_a_new_place() {
+        for source in [PositionSource::LocationCreated, PositionSource::Xmp] {
+            let mut metadata = read(&[(
+                LOCATION,
+                Value::StructList(vec![entry(&[
+                    (CITY, text("Göteborg")),
+                    (ALTITUDE, number("11.2")),
+                    (ALTITUDE_REF, number("0")),
+                    (LONGITUDE, number("13.2")),
+                    (LATITUDE, number("55.6")),
+                ])]),
+            )]);
+            metadata.insert_position(
+                Position {
+                    latitude: "55.6".to_string(),
+                    longitude: "13.2".to_string(),
+                    altitude: Some("11.2".to_string()),
+                    source,
+                },
+                true,
+            );
+            assert_eq!(
+                after(
+                    &mut metadata,
+                    sub_field(LOCATION, CITY, Mode::Replace, Some(text("Lund")))
+                ),
+                Some(Value::StructList(vec![entry(&[
+                    (CITY, text("Lund")),
+                    (ALTITUDE, number("11.2")),
+                    (ALTITUDE_REF, number("0")),
+                    (LONGITUDE, number("13.2")),
+                    (LATITUDE, number("55.6")),
+                ])]))
+            );
+        }
+    }
+
+    #[test]
+    fn a_template_position_is_applied_to_a_camera_position_entry() {
+        let mut metadata = read(&[(
+            LOCATION,
+            Value::StructList(vec![entry(&[
+                (ALTITUDE, number("11.2")),
+                (ALTITUDE_REF, number("0")),
+                (LONGITUDE, number("13.2")),
+                (LATITUDE, number("55.6")),
+            ])]),
+        )]);
+        metadata.insert_position(
+            Position {
+                latitude: "55.6".to_string(),
+                longitude: "13.2".to_string(),
+                altitude: Some("11.2".to_string()),
+                source: PositionSource::Camera,
+            },
+            false,
+        );
+        assert_eq!(
+            apply(
+                &template(vec![
+                    sub_field(LOCATION, LATITUDE, Mode::Replace, Some(number("56.1"))),
+                    sub_field(LOCATION, LONGITUDE, Mode::Replace, Some(number("14.2"))),
+                ]),
+                &mut metadata
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            value_of(&metadata, LOCATION),
+            Some(&Value::StructList(vec![entry(&[
+                (ALTITUDE, number("11.2")),
+                (ALTITUDE_REF, number("0")),
+                (LONGITUDE, number("14.2")),
+                (LATITUDE, number("56.1")),
+            ])]))
+        );
     }
 
     #[test]
