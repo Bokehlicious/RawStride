@@ -298,3 +298,9 @@ New ways of working are tried on one task or chain before they become a rule in 
   2. Two or three such issues are kept open; when one is solved, the reviewer proposes the next to
      the owner (more grow stale against the code). Each text is shown to the owner before it is
      published.
+- **A walkthrough before the questions** (2026-12-13), tried on ADR 0028 L3–L7. Before a step's
+  questions are written, the reviewer writes in Swedish, without technical terms, how a working day
+  looks when the step is done, compared with the ADR's sketches; the owner approves it as the
+  step's goal. A proposal that changes what the walkthrough describes says so in its own line. The
+  hand check follows the walkthrough. Judged after L7's hand check: kept if it caught a deviation
+  before the tasks, otherwise struck.
