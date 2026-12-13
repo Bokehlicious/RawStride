@@ -56,6 +56,11 @@ the file first, then the catalog):
 
 ![The parts of RawStride with a catalog](images/0030-catalog-architecture.png)
 
+The sketch shows the idea of 2026-11-19; what was built differs in places and is decided in
+§5.1–§5.7: for example the crates are named `rawstride-*`, the catalog's thumbnails lie in
+`thumbnails.sqlite` beside the catalog (K-Q87), a catalog tab lists at most 10,000 hits rather than
+fetching page by page (K-Q94), and there are no collections yet (K-Q7).
+
 ## 3. Decision
 
 ### 3.1 One global catalog
@@ -70,7 +75,8 @@ is still searchable; its images are shown as offline (§3.7).
   program; approved by the owner 2026-11-19, ADR 0002's licence check in K1). WAL, a single writer thread,
   readers as needed (architecture.md, `pw-catalog`).
 - A capped page cache (16–64 MB). A hit list holds image ids only; the rows are fetched page by
-  page as the contact sheet scrolls, so 100,000 hits cost little memory.
+  page as the contact sheet scrolls, so 100,000 hits cost little memory. [Not built: a catalog tab
+  lists at most the 10,000 newest hits, K-Q59, K-Q94 (owner, 2026-12-08 and 2026-12-10).]
 - Estimated size for 250,000 images: 0.3–0.5 GB (unmeasured; K0). Measured 2026-12-05 (T454,
   250,000 made-up images, `--release`, warm disk cache): `catalog.sqlite` 0.20 GB, of which the
   search table 0.10 GB; every search's median at most 0.082 s (`a`, a scan of all images, 0.075 s).
@@ -126,7 +132,8 @@ and a catalog tab.
   drive has none (K-Q3).
 - Commands **"Locate Folder…"** (a folder moved within a volume) and **"This Volume Moved to…"**
   (a disk under a new id). A single file that has moved is only **suggested** (same name, size and
-  capture time), never matched silently.
+  capture time), never matched silently. [The suggestion is not in K6: moved to `backlog.md`,
+  K-Q92.]
 - FAT32 keeps mtime in local time to 2 seconds; the change check allows for it.
 
 ### 3.6 Searching
@@ -143,19 +150,26 @@ and a catalog tab.
   check (K-Q6).
 - A place may be an IPTC field or a keyword; the quick search covers both. Only keywords follow
   the lower-case rule; the IPTC place fields keep their case, and the search ignores it.
-- Filter and sorting run in SQLite, not in memory, so they stay fast with 250,000 images.
+- Filter and sorting run in SQLite, not in memory, so they stay fast with 250,000 images. [The
+  value lists of "Filter…" are counted in Rust from the catalog's rows, T484, T488 (owner,
+  2026-12-08).]
 
 ### 3.7 The interface
 
 - The library gets a section **Catalog** (K-Q9) with: All Photos, Last Import, Missing; the
   volumes, connected or not; the folders of the catalog roots; later Collections and Smart
-  Collections (K-Q7).
+  Collections (K-Q7). [Built in K6c with more rows: Could Not Be Read, the years and months and No
+  Capture Date under All Photos, and the catalog folders as a tree under each disk, K-Q78, K-Q81,
+  K-Q95; collections not yet.]
 - An offline image is marked in the contact sheet. Its thumbnail is shown only if a disk cache
-  exists (K-Q8); "Open in {name}" and every write are refused with "Volume not connected".
+  exists (K-Q8); "Open in {name}" and every write are refused with "Volume not connected". [The
+  catalog's thumbnails exist since K6b, K-Q72; offline images as built: K-Q90, K-Q108–K-Q111.]
 - Each cell names the image's folder under the file name, since a hit list mixes folders; the
   inspector shows the folder, and "Show in File Explorer" (ADR 0019 §2.8) finds the file.
 - A **Catalog** menu in the menu bar (K-Q9) holds Update Catalog, the full re-read, the drift
-  check, Locate Folder… and This Volume Moved to….
+  check, Locate Folder… and This Volume Moved to…. [Locate Folder… and This Volume Moved to… are
+  in the right-click menu of the library's Catalog section instead, K-Q115, K-Q118; the drift
+  check is K7's.]
 - The status line shows indexing progress, and only while the catalog is being updated; the
   catalog's size is on the page Catalog (owner, 2026-12-06, K-Q34). The Tasks list shows the
   progress with Pause and the errors.
@@ -166,9 +180,17 @@ collections and disk thumbnail cache of K-Q7 and K-Q8, which are not part of the
 
 ![A catalog tab in the main window](images/0030-catalog-ui.png)
 
+The sketch shows the idea of 2026-11-19; what was built differs in places and is decided in
+§5.5–§5.7: for example the library's Catalog section holds the catalog folders as a tree under
+each disk, with years and months under All Photos (K-Q78, K-Q81), a catalog tab uses the search
+box and "Filter…" of a folder tab (K-Q60), the sizes are on the page Catalog rather than in the
+status line (K-Q34, K-Q89), and there are no collections yet (K-Q7).
+
 ### 3.8 Keeping it light
 
 - Nothing of the catalog is loaded at start until the Catalog section or a catalog tab is used.
+  [While the catalog is on, it is opened at start: the change check runs at each start, K-Q32,
+  and the library's Catalog section is shown, K-Q78.]
 - With the catalog turned off (the default until the owner turns it on), no SQLite file is
   created or opened, and V1–V8 are unchanged.
 
@@ -704,6 +726,8 @@ hours and is pausable as proposed. K-Q4, K-Q6 and K-Q13 have a note from K0. The
 
 - A catalog as the truth: nothing kept only in the catalog, except what K-Q7 may decide.
 - Collections, smart collections, a disk thumbnail cache, offline viewing (K-Q7, K-Q8): later.
+  [The thumbnail cache and offline images were built in K6b and K6d, K-Q72, K-Q90; collections
+  and smart collections are still later.]
 - A background service, or indexing while RawStride is closed.
 - Hierarchical keywords.
 - Search by place radius (ADR 0028).
