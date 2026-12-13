@@ -278,7 +278,7 @@ For scale: `pw-loupe` is about 51,000 lines (2026-11-19).
 | L-Q14 | "From a photo of the clock…" for the offset? | A later step (L7b), after the dialog is in use |
 | L-Q15 | What the Map view shows: the tab's shown images (after the filter), or all of the folder? | The shown images, as the contact sheet |
 
-### 4.1 L1's questions (decided by the owner, 2026-12-12: every proposal approved)
+### 4.1 L1's questions (decided by the owner, 2026-12-12 and 2026-12-13: every proposal approved)
 
 | # | Question | Answer |
 |---|---|---|
@@ -289,6 +289,10 @@ For scale: `pw-loupe` is about 51,000 lines (2026-11-19).
 | L1-Q5 | Several marked images | The position goes to the other images only when the user changed it. The confirmation says how many already have another position and offers to leave those images' positions as they are. A file that fails does not stop the others, and its error is shown |
 | L1-Q6 | Templates and the import | No position in the template window: it would give every image of an import the same place |
 | L1-Q7 | The export without a position (L-Q5) | ADR 0025 X-Q10's "All except GPS and serial numbers" is that option; §2.6 there now names what it removes |
+| L1-Q8 | Copy All Fields and Paste All Fields (decided 2026-12-13) | The position is copied with the other fields, but pasted only into an image without a position; an image that has one keeps it |
+| L1-Q9 | The confirmation's offer of L1-Q5 (decided 2026-12-13) | A check box that leaves those images' positions as they are, ticked from the start |
+| L1-Q10 | "Remove" on an entry of Location Created (decided 2026-12-13) | The position belongs to the image, not to the place: the place's fields go, the position stays until its own line is emptied |
+| L1-Q11 | An altitude without coordinates (decided 2026-12-13) | An altitude typed without coordinates gives the field's error. Emptying the coordinates removes the altitude too |
 
 **A fault found on the way (2026-12-12, read in the code):** changing one sub-field of Location
 Created (the city, for example) and choosing Apply to All Marked also gives the other images this
@@ -341,7 +345,8 @@ before ADR 0032 H2, which waits for L7 and not for L8.
 
 ## 6. Not included
 
-- Place search and reverse geocoding (L-Q4).
+- Place search and reverse geocoding (L-Q4): suggested place names are an item in
+  `docs/tasks/backlog.md`, taken up after L5.
 - Search by place radius (L-Q21): an item in `docs/tasks/backlog.md`.
 - Vector map tiles and a vector renderer.
 - Setting Location Shown in the Image from the map; the image direction (GPSImgDirection).

@@ -21,6 +21,18 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   catalog will use the encoding chosen in Settings and when existing index rows are read again
   after a change. Until then a folder set to Latin-1 can show different text from the catalog.
 
+- **Place names suggested from a position** (owner, 2026-12-13; left out of ADR 0028 by L-Q4).
+  When an image gets a position, on the map for example, RawStride would suggest city, country and
+  the other place fields that are empty. Taken up after ADR 0028 L5, when the owner has used the
+  map. To decide then:
+  - *The source:* an online service (more detail; needs the network, so after L9, and the service
+    learns where the images were taken; its terms are checked), or a list of places in the program
+    (no network; the map's Natural Earth data has only larger places, and a fuller list needs a
+    licence check, ADR 0002).
+  - *The rule* (the reviewer's proposal, not decided): only suggestions, only for empty fields,
+    and nothing written before the user accepts.
+  - *Which fields:* Location Created, the older City and Country fields, or both.
+
 - **DNG ratings can still fail while stepping very fast** (T450 hand check, 2026-12-05).
   The short retry helps at a moderate pace. The lock precheck still refuses some writes during
   very fast stepping, reproduced on copies. Decide whether to coordinate preview reads with
