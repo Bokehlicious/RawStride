@@ -574,3 +574,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T565](T565-catalog-page-says-profiles-changed.md) | The page Catalog says that a changed profile needs Update Catalog |
 | [T566](T566-catalog-hits-carry-editor-links.md) | The catalog's hits carry their editor links and the exports' preserved names |
 | [T567](T567-catalog-tab-keeps-links-per-file.md) | The catalog tab keeps each file's links, and finds its marks and hidden exports |
+| [T568](T568-catalog-tab-marks-edits-show-export.md) | The marks, Edits and Shift+R in a catalog tab from the catalog |

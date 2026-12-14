@@ -19,6 +19,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   offers to leave their positions as they are.
 - Settings ▸ Catalog says when the editor profiles have changed since the catalog folders were
   last checked, and that Catalog ▸ Update Catalog finds the edit files and exports again.
+- With an editor profile set, a catalog tab shows the edit marks on its thumbnails and the
+  inspector's Edits as a folder tab does, also for images on a disk that is not connected, and
+  Shift+R shows each image's own export. They show what the catalog found when it last checked
+  the folder.
 
 ### Changed
 

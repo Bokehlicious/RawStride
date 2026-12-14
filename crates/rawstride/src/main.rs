@@ -150,9 +150,9 @@ use rawstride::{
     refuse_unrejected_partners, rejected_images, same_path,
 };
 use rawstride::{
-    EditMarks, EditorFiles, Preserved, ProfileMatch, confirmed_matches, edit_marks,
-    edit_marks_hover_text, first_export, hidden_exports, image_matches, read_editor_files,
-    same_absolute_folder,
+    EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, confirmed_matches,
+    edit_marks, edit_marks_hover_text, first_export, hidden_exports, image_matches,
+    read_editor_files, same_absolute_folder,
 };
 use rawstride::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
 use rawstride::{
@@ -6954,7 +6954,23 @@ impl Loupe {
     }
 
     fn image_edits(&mut self, path: &Path) -> Vec<ProfileMatch> {
-        if self.is_catalog_offline(path) || !self.profiles_active() {
+        if !self.profiles_active() {
+            return Vec::new();
+        }
+        if let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                return Vec::new();
+            };
+            if search.missing.contains(path) {
+                return Vec::new();
+            }
+            return catalog_matches(
+                name,
+                search.links.get(path).map_or(&[][..], Vec::as_slice),
+                &self.settings.external_programs,
+            );
+        }
+        if self.is_catalog_offline(path) {
             return Vec::new();
         }
         let (Some(name), Some(folder)) = (
@@ -6985,7 +7001,7 @@ impl Loupe {
         &mut self,
         original: &Path,
     ) -> Option<(PathBuf, PathBuf, String, Option<SystemTime>)> {
-        if !self.show_export {
+        if !self.show_export || self.is_catalog_offline(original) {
             return None;
         }
         let matches = self.image_edits(original);
@@ -6999,13 +7015,19 @@ impl Loupe {
         ))
     }
 
-    /// Maps the active tab's resolved originals in one pass using its cached folder names.
+    /// Maps the active tab's resolved originals using catalog links or cached folder names.
     fn preview_paths(
         &mut self,
         paths: Vec<PathBuf>,
     ) -> (Vec<PathBuf>, HashMap<PathBuf, Option<SystemTime>>) {
         if !self.show_export || !self.profiles_active() {
             return (paths, HashMap::new());
+        }
+        if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) {
+            return shown_paths_with_export_times(paths, |original| {
+                self.shown_export(original)
+                    .map(|(path, _, _, modified)| (path, modified))
+            });
         }
         let Some(folder) = paths
             .iter()
@@ -8954,7 +8976,7 @@ impl Loupe {
                     let hovered = context_menu
                         && response.contains_pointer()
                         && !egui::Popup::is_any_open(ui.ctx());
-                    let marks = if tab.catalog.is_none() && self.settings.shell.edit_marks {
+                    let marks = if self.settings.shell.edit_marks {
                         edit_marks(&self.image_edits(path))
                     } else {
                         EditMarks::default()
@@ -12084,7 +12106,7 @@ impl Loupe {
         };
         let current = tab.current;
         let list = tab.preview_list(only_marked);
-        let show_edit_marks = tab.catalog.is_none() && self.settings.shell.edit_marks;
+        let show_edit_marks = self.settings.shell.edit_marks;
         let count = list.len();
         let cwd = std::env::current_dir().ok();
         // The held image of the compare, whose cell gets a dashed frame (U6-Q10, T153).
@@ -15260,7 +15282,12 @@ impl Loupe {
                     .as_deref()
                     .filter(|path| !self.is_catalog_offline(path));
                 let edits = if self.profiles_active() {
-                    connected.map(|path| self.image_edits(path))
+                    let subject = if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) {
+                        image.as_deref()
+                    } else {
+                        connected
+                    };
+                    subject.map(|path| self.image_edits(path))
                 } else {
                     None
                 };
@@ -21326,9 +21353,7 @@ fn draw_inspector(
         column_note(ui, &inspector_text(&InspectorText::NoImage));
         return [false; 5];
     };
-    if draw_image_column_heading(ui, tab, path, cwd) {
-        return [false; 5];
-    }
+    let offline = draw_image_column_heading(ui, tab, path, cwd);
     let colours = palette(shell.theme);
     let info_title = inspector_text(&InspectorText::Info);
     let edits_title = inspector_text(&InspectorText::Edits);
@@ -21362,7 +21387,8 @@ fn draw_inspector(
         ),
     ]
     .map(|(section, state, title)| {
-        if matches!(section, BandSection::InspectorEdits) && edits.is_none() {
+        let is_edits = matches!(section, BandSection::InspectorEdits);
+        if (is_edits && edits.is_none()) || (offline && !is_edits) {
             return false;
         }
         let band = draw_library_band(ui, section, state, title, "", &colours, has_focus);
@@ -29530,7 +29556,7 @@ mod tests {
                         ColumnState, ExternalProgram, OpenRequest, OpenStep, RatingKey, SortOrder,
                         dxo_photolab_profile, stamp_file,
                     };
-                    use rawstride_catalog::{Change, ImageRecord, Reader};
+                    use rawstride_catalog::{Change, EditorLink, ImageRecord, Reader};
                     use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
                     use rawstride_metadata::ExifTool;
                     use std::path::{Path, PathBuf};
@@ -31214,12 +31240,8 @@ mod tests {
                         let (shown, exports) = loupe.preview_paths(paths.clone());
                         assert_eq!(shown, paths);
                         assert!(exports.is_empty());
-                        assert_eq!(loupe.editor_files.len(), 1);
-                        assert_eq!(loupe.editor_files[0].0, connected.parent().unwrap());
-                        assert_eq!(
-                            loupe.editor_files_read,
-                            [connected.parent().unwrap().to_path_buf()].into()
-                        );
+                        assert!(loupe.editor_files.is_empty());
+                        assert!(loupe.editor_files_read.is_empty());
 
                         search.command(Command::GoToFolder);
                         let loupe = &search.window.loupe;
@@ -31337,16 +31359,17 @@ mod tests {
                                 ] {
                                     assert!(has(text), "{mode:?} did not show {text:?}");
                                 }
-                                for text in [
-                                    "INFO",
-                                    "EDITS",
-                                    "No edits",
-                                    "ALL CAMERA DATA",
-                                    "HISTOGRAM",
-                                    "ZOOM",
-                                    "CLIPPING",
-                                ] {
+                                for text in
+                                    ["INFO", "ALL CAMERA DATA", "HISTOGRAM", "ZOOM", "CLIPPING"]
+                                {
                                     assert!(!has(text), "{mode:?} showed {text:?}");
+                                }
+                                for text in ["EDITS", "No edit file or export found."] {
+                                    assert_eq!(
+                                        has(text),
+                                        mode == ViewMode::Grid,
+                                        "{mode:?}: {text}"
+                                    );
                                 }
                                 assert!(!shapes.iter().any(|shape| {
                                     matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("RawStrideOffline"))
@@ -37073,23 +37096,68 @@ mod tests {
                         );
                     }
 
+                    fn enable_edit_profile(search: &mut SearchWindow) {
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.shell.edit_marks = true;
+                        loupe.settings.external_programs.push(ExternalProgram {
+                            name: "Editor".into(),
+                            path: search.paths[0].with_file_name("editor.exe"),
+                            profile: dxo_photolab_profile(),
+                        });
+                    }
+
+                    fn store_edit_link(
+                        original: &ImageRecord,
+                        edit_file: Option<(&str, i64)>,
+                        export: Option<(&str, i64)>,
+                    ) -> Change {
+                        Change::SetLinks {
+                            volume_key: original.volume_key.clone(),
+                            folder: original.folder.clone(),
+                            file_name: original.file_name.clone(),
+                            links: vec![EditorLink {
+                                position: 0,
+                                program: "Editor".into(),
+                                edit_file: edit_file.map(|(name, _)| name.into()),
+                                edit_mtime_ns: edit_file
+                                    .map(|(_, seconds)| seconds * 1_000_000_000),
+                                export_file: export.map(|(name, _)| name.into()),
+                                export_mtime_ns: export.map(|(_, seconds)| seconds * 1_000_000_000),
+                            }],
+                        }
+                    }
+
+                    fn edit_mark_strokes(shapes: &[egui::epaint::ClippedShape]) -> (usize, usize) {
+                        let count =
+                            |colour| {
+                                shapes.iter().filter(|shape| {
+                                matches!(&shape.shape, egui::Shape::LineSegment { stroke, .. }
+                                    if stroke.color == colour)
+                            }).count()
+                            };
+                        (
+                            count(rawstride::image_area::EDIT_MARK),
+                            count(rawstride::image_area::EDIT_MARK_OLD),
+                        )
+                    }
+
                     #[test]
-                    fn catalog_cells_neither_read_editor_files_nor_paint_edit_marks() {
+                    fn catalog_cells_paint_stored_edit_marks_without_reading_disk_only_edits() {
                         let Some(mut search) = SearchWindow::new("catalog-cell-edit-marks") else {
                             return;
                         };
                         let folder = search.paths[0].parent().unwrap().to_path_buf();
                         std::fs::write(folder.join("sample-alder.jpg.dop"), []).unwrap();
-                        search.open_from_folder("alder");
+                        let birch = search.record(1);
+                        search.write_changes(vec![store_edit_link(
+                            &birch,
+                            Some(("sample-birch.jpg.dop", 10)),
+                            None,
+                        )]);
+                        search.open_from_folder("sample");
                         search.wait_for_reply();
-                        let loupe = &mut search.window.loupe;
-                        loupe.settings.shell.right_column = ColumnState::Collapsed;
-                        loupe.settings.shell.edit_marks = true;
-                        loupe.settings.external_programs.push(ExternalProgram {
-                            name: "Editor".into(),
-                            path: folder.join("editor.exe"),
-                            profile: dxo_photolab_profile(),
-                        });
+                        enable_edit_profile(&mut search);
+                        search.window.loupe.settings.shell.right_column = ColumnState::Collapsed;
                         let has_mark = |shapes: &[egui::epaint::ClippedShape]| {
                             shapes.iter().any(|shape| {
                                 matches!(&shape.shape, egui::Shape::LineSegment { stroke, .. }
@@ -37097,8 +37165,12 @@ mod tests {
                             })
                         };
                         let shapes = search.draw_frame(Vec::new());
-                        assert!(!has_mark(&shapes));
+                        assert_eq!(edit_mark_strokes(&shapes), (1, 0));
+                        let alder_label = text_clip(&shapes, "sample-alder.jpg");
+                        let birch_label = text_clip(&shapes, "sample-birch.jpg");
+                        assert!(alder_label.width() > birch_label.width());
                         assert!(search.window.loupe.editor_files.is_empty());
+                        assert!(search.window.loupe.editor_files_read.is_empty());
 
                         let pos = text_clip(&shapes, "sample-alder.jpg").center();
                         search.right_click_at(pos);
@@ -37112,6 +37184,302 @@ mod tests {
                                 .editor_files
                                 .iter()
                                 .any(|(path, _)| path == &folder)
+                        );
+                    }
+
+                    #[test]
+                    fn catalog_contact_sheet_and_filmstrip_paint_stored_edit_and_export_marks() {
+                        let Some(mut search) = SearchWindow::new("catalog-stored-marks") else {
+                            return;
+                        };
+                        let original = search.record(0);
+                        search.write_changes(vec![store_edit_link(
+                            &original,
+                            Some(("sample-alder.jpg.dop", 100)),
+                            Some(("sample-alder_DxO.jpg", 20)),
+                        )]);
+                        for file in ["sample-alder.jpg.dop", "sample-alder_DxO.jpg"] {
+                            assert!(!search.paths[0].with_file_name(file).exists());
+                        }
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        enable_edit_profile(&mut search);
+                        for mode in [ViewMode::Grid, ViewMode::Loupe] {
+                            search.window.loupe.switch_mode(mode).unwrap();
+                            assert_eq!(edit_mark_strokes(&search.draw_frame(Vec::new())), (1, 2));
+                            search.command(Command::EditMarks);
+                            assert_eq!(edit_mark_strokes(&search.draw_frame(Vec::new())), (0, 0));
+                            search.command(Command::EditMarks);
+                            let profile = std::mem::take(
+                                &mut search.window.loupe.settings.external_programs[0].profile,
+                            );
+                            assert_eq!(edit_mark_strokes(&search.draw_frame(Vec::new())), (0, 0));
+                            search.window.loupe.settings.external_programs[0].profile = profile;
+                        }
+                        assert!(search.window.loupe.editor_files.is_empty());
+                        assert!(search.window.loupe.editor_files_read.is_empty());
+                    }
+
+                    #[test]
+                    fn a_catalog_export_preserved_for_another_original_has_no_mark_or_edits_line() {
+                        let Some(mut search) = SearchWindow::new("catalog-unlinked-export") else {
+                            return;
+                        };
+                        let original = search.record(0);
+                        let mut export = original.clone();
+                        export.file_name = "sample-alder_DxO.jpg".into();
+                        search.write_changes(vec![
+                            Change::Upsert(export.clone()),
+                            Change::SetPreservedName {
+                                volume_key: export.volume_key,
+                                folder: export.folder,
+                                file_name: export.file_name,
+                                name: "IMG_9.ARW".into(),
+                            },
+                            store_edit_link(
+                                &original,
+                                Some(("sample-alder.jpg.dop", 10)),
+                                Some(("sample-alder_DxO.jpg", 20)),
+                            ),
+                        ]);
+                        enable_edit_profile(&mut search);
+                        search.open_from_folder("alder.jpg");
+                        search.wait_for_reply();
+                        search.window.loupe.settings.shell.right_column = ColumnState::Open;
+                        search.window.loupe.settings.shell.inspector_info = ColumnState::Collapsed;
+                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        search.window.loupe.settings.shell.inspector_edits = ColumnState::Open;
+                        let shapes = search.draw_frame(Vec::new());
+                        assert_eq!(edit_mark_strokes(&shapes), (1, 0));
+                        assert!(shapes.iter().any(|shape| matches!(
+                            &shape.shape, egui::Shape::Text(text)
+                                if text.galley.text().starts_with("Edit file: sample-alder.jpg.dop")
+                        )));
+                        assert!(!shapes.iter().any(|shape| matches!(
+                            &shape.shape, egui::Shape::Text(text)
+                                if text.galley.text().starts_with("Export:")
+                        )));
+                    }
+
+                    #[test]
+                    fn the_inspector_shows_stored_edits_for_connected_and_offline_images() {
+                        let Some(mut search) = SearchWindow::new("catalog-edits-inspector") else {
+                            return;
+                        };
+                        let original = search.record(0);
+                        let mut offline = original.clone();
+                        offline.volume_key = "edit-archive".into();
+                        offline.file_name = "archived.jpg".into();
+                        offline.label = Some("Archive label".into());
+                        let offline_path = rawstride::offline_image_path(
+                            &offline.volume_key,
+                            &offline.folder,
+                            &offline.file_name,
+                        );
+                        search.write_changes(vec![
+                            Change::Upsert(offline.clone()),
+                            store_edit_link(
+                                &original,
+                                Some(("connected.dop", 10)),
+                                Some(("connected.jpg", 20)),
+                            ),
+                            store_edit_link(
+                                &offline,
+                                Some(("archived.dop", 10)),
+                                Some(("archived-export.jpg", 20)),
+                            ),
+                        ]);
+                        let place =
+                            rawstride::catalog_place(search.paths[0].parent().unwrap()).unwrap();
+                        let drive = Drive {
+                            volume_key: Some(place.volume_key),
+                            ..Drive::new(place.letter, DriveKind::Fixed, None)
+                        };
+                        enable_edit_profile(&mut search);
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[drive]);
+                        let shell = &mut search.window.loupe.settings.shell;
+                        shell.right_column = ColumnState::Open;
+                        shell.inspector_info = ColumnState::Collapsed;
+                        shell.inspector_edits = ColumnState::Open;
+                        shell.right_column_width = 350;
+                        let time_text = |seconds| {
+                            crate::file_time_text(
+                                std::time::UNIX_EPOCH + Duration::from_secs(seconds),
+                            )
+                        };
+                        for (path, edit, export) in [
+                            (search.paths[0].clone(), "connected.dop", "connected.jpg"),
+                            (offline_path.clone(), "archived.dop", "archived-export.jpg"),
+                        ] {
+                            let tab = search.window.loupe.tabs.active_mut().unwrap();
+                            tab.current = tab.files.iter().position(|file| file == &path).unwrap();
+                            let shapes = search.draw_frame(Vec::new());
+                            let label = |text| {
+                                super::super::visible_menu_label(&shapes, text)
+                                    .unwrap_or_else(|| panic!("missing inspector text {text:?}"))
+                            };
+                            let band = label("EDITS");
+                            if path == offline_path {
+                                assert!(label("Archive label").y < band.y);
+                                assert!(
+                                    super::super::visible_menu_label(&shapes, "INFO").is_none()
+                                );
+                                assert_eq!(edit_mark_strokes(&shapes), (4, 0));
+                                let loupe = &mut search.window.loupe;
+                                loupe.show_export = true;
+                                assert!(loupe.shown_export(&path).is_none());
+                                assert_eq!(loupe.preview_paths(vec![path.clone()]).0, [path]);
+                                loupe.show_export = false;
+                            }
+                            let edit_line = format!("Edit file: {edit}, changed {}", time_text(10));
+                            let export_line =
+                                format!("Export: {export}, changed {}", time_text(20));
+                            assert!(band.y < label("Editor").y);
+                            assert!(label("Editor").y < label(&edit_line).y);
+                            assert!(label(&edit_line).y < label(&export_line).y);
+                            search.click_at(band);
+                            assert_eq!(
+                                search.window.loupe.settings.shell.inspector_edits,
+                                ColumnState::Collapsed
+                            );
+                            assert!(!search.sees_text(&edit_line));
+                            search.click_label("EDITS");
+                            assert!(search.sees_text(&edit_line));
+                        }
+                        search.window.loupe.settings.external_programs.clear();
+                        assert!(!search.sees_text("EDITS"));
+                        assert!(search.window.loupe.editor_files.is_empty());
+                        assert!(search.window.loupe.editor_files_read.is_empty());
+                    }
+
+                    #[test]
+                    fn a_renamed_editor_has_no_stored_marks_or_edits_lines() {
+                        let Some(mut search) = SearchWindow::new("catalog-renamed-editor") else {
+                            return;
+                        };
+                        search.write_changes(vec![store_edit_link(
+                            &search.record(0),
+                            Some(("sample-alder.jpg.dop", 10)),
+                            None,
+                        )]);
+                        enable_edit_profile(&mut search);
+                        search.window.loupe.settings.external_programs[0].name =
+                            "Renamed editor".into();
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        search.window.loupe.settings.shell.right_column = ColumnState::Open;
+                        search.window.loupe.settings.shell.inspector_info = ColumnState::Collapsed;
+                        search.window.loupe.settings.shell.inspector_edits = ColumnState::Open;
+                        let shapes = search.draw_frame(Vec::new());
+                        assert_eq!(edit_mark_strokes(&shapes), (0, 0));
+                        let has =
+                            |label| super::super::visible_menu_label(&shapes, label).is_some();
+                        assert!(has("No edit file or export found."));
+                        assert!(!has("Editor"));
+                        assert!(!has("Renamed editor"));
+                    }
+
+                    #[test]
+                    fn a_catalog_image_noticed_missing_loses_its_edit_marks() {
+                        let Some(mut search) = SearchWindow::new("catalog-missing-edit-marks")
+                        else {
+                            return;
+                        };
+                        search.write_changes(vec![store_edit_link(
+                            &search.record(0),
+                            Some(("sample-alder.jpg.dop", 10)),
+                            None,
+                        )]);
+                        enable_edit_profile(&mut search);
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        assert_eq!(edit_mark_strokes(&search.draw_frame(Vec::new())), (1, 0));
+                        let missing = search.paths[0].clone();
+                        std::fs::remove_file(&missing).unwrap();
+                        search
+                            .window
+                            .loupe
+                            .mark_missing_after_failure(&missing, &mut crate::VolumeCache::new());
+                        assert!(search.search().missing.contains(&missing));
+                        assert!(search.search().links.contains_key(&missing));
+                        assert_eq!(edit_mark_strokes(&search.draw_frame(Vec::new())), (0, 0));
+                    }
+
+                    #[test]
+                    fn shift_r_shows_each_catalog_export_from_its_own_folder() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-show-export", true)
+                        else {
+                            return;
+                        };
+                        let [alder, birch, cedar] = search.paths.clone();
+                        assert_ne!(alder.parent(), birch.parent());
+                        let names = ["sample-alder_DxO.jpg", "sample-birch_DxO.jpg"];
+                        let exports = [
+                            alder.with_file_name(names[0]),
+                            birch.with_file_name(names[1]),
+                        ];
+                        std::fs::copy(&alder, &exports[0]).unwrap();
+                        std::fs::copy(&birch, &exports[1]).unwrap();
+                        search.write_changes(vec![
+                            store_edit_link(&search.record(0), None, Some((names[0], 10))),
+                            store_edit_link(&search.record(1), None, Some((names[1], 20))),
+                        ]);
+                        enable_edit_profile(&mut search);
+                        search.window.loupe.settings.shell.sort = SortOrder {
+                            key: SortKey::Name,
+                            descending: false,
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert_eq!(
+                            search.tab().files,
+                            [cedar.clone(), alder.clone(), birch.clone()]
+                        );
+                        search.command(Command::ToggleView);
+                        search.window.loupe.loupe_move(crate::LoupeMove::To(1));
+                        search.press(egui::Key::R, egui::Modifiers::SHIFT);
+                        assert_eq!(
+                            search.window.loupe.shown_files,
+                            [cedar.clone(), exports[0].clone(), exports[1].clone()]
+                        );
+                        let assert_shown =
+                            |search: &mut SearchWindow, path: &Path, status: &str| {
+                                let start = Instant::now();
+                                until(|| {
+                                    search.draw_frame(Vec::new());
+                                    let loupe = &search.window.loupe;
+                                    assert!(loupe.show_export);
+                                    assert!(loupe.editor_files.is_empty());
+                                    assert!(loupe.editor_files_read.is_empty());
+                                    assert!(
+                                        start.elapsed() < Duration::from_secs(8),
+                                        "expected {path:?}, drew {:?} with {:?} and status {:?}",
+                                        loupe.last_preview_path,
+                                        loupe.last_frame_status,
+                                        loupe.next_status.line
+                                    );
+                                    loupe.last_frame_status == crate::Status::Ready
+                                        && loupe.last_preview_path.as_deref() == Some(path)
+                                        && loupe.next_status.line.contains(status)
+                                });
+                            };
+                        assert_shown(&mut search, &exports[0], "Export: sample-alder_DxO.jpg");
+                        search.press(egui::Key::ArrowRight, egui::Modifiers::NONE);
+                        assert_shown(&mut search, &exports[1], "Export: sample-birch_DxO.jpg");
+                        search.window.loupe.loupe_move(crate::LoupeMove::To(0));
+                        assert_shown(
+                            &mut search,
+                            &cedar,
+                            "No export of this image; the original is shown.",
+                        );
+                        assert_eq!(
+                            search.window.loupe.shown_export_times,
+                            exports
+                                .into_iter()
+                                .zip([10, 20].map(|seconds| {
+                                    Some(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+                                }))
+                                .collect(),
                         );
                     }
 

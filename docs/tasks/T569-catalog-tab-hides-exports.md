@@ -1,4 +1,4 @@
-# T569. ADR 0030 K8b: a catalog tab hides a confirmed export under its original — Blocked: waits for T568
+# T569. ADR 0030 K8b: a catalog tab hides a confirmed export under its original — Open
 
 - **Why:** ADR 0030 K-Q135, K-Q140, K-Q148 (§5.9; owner, 2026-12-13 and 2026-12-14). In a catalog
   tab a confirmed export is hidden under its original, as in a folder tab (ADR 0029 §2.3.2,
@@ -84,7 +84,9 @@
   exports (`backlog.md`, "Searching on exports"); a catalog tab following the index by itself (it
   follows at its next query, as every catalog value does). Known limits for Done (the reviewer
   writes them): an export deleted or Missing keeps its original's mark and Shift+R target until
-  the next check and the tab's next query (Shift+R then gives the preview's error); a profile
+  the next check and the tab's next query (Shift+R then gives the preview's error); an edit
+  file or export made or written again while the tab is open shows in its marks, Edits and
+  Shift+R only then too (T568's review); a profile
   changed in Settings (a pattern, a new program, the order) shows in a catalog tab only after
   Update Catalog and a reload of the tab; an export's subfolder renamed only in case (`Exports`
   to `exports`) is not found, so its export is not hidden, until the original's links are counted
@@ -99,3 +101,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (waits for the cold reads, the chain review and T568) |
 | 2026-12-14 | Blocked | Cold read: `main.rs` is enough; the count uses `shown_total`, Select All and Delete act on `visible`, View ▸ Show Exports as Own Images is enabled in a catalog tab. Corrected: `exports_stale` is already set after every drop and answer (point 2 names where; Remove from Catalog goes through a new query, not `drop_from_catalog_tabs`); the one-frame count after an answer accepted, as in a folder tab. Tests: a folder of their own and a `CatalogKind::Folder` tab (the fixture's three JPEGs would change the counts), their own records, links and file types; how P-Q33 is set up; the Missing case made meaningful (a Missing original is only counted, so its export is shown); the offline case with both records on the fake volume |
+| 2026-12-14 | Open | T568 is Done |
