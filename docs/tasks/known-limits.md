@@ -591,6 +591,23 @@ this file. Sorted by what the user does.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
 
+## Exports on thumbnails (ADR 0030 K8c)
+
+Each item starts with what a user notices, in plain words; the details and where it came from
+follow (`reviewing.md` §9). Sorted by what the user does.
+
+- **An export just saved shows a half-made picture.** *You notice:* right after the editing
+  program has written an export, its original's thumbnail may show the picture as it was while it
+  was being written, until the export is saved again or the folder is reloaded. *Details:* the
+  export's thumbnail is made when the folder is listed; a watch event during the write can list
+  it before the program has finished, and a later event that brings no new modification time does
+  not make it again. (T572, 2026-12-14.) A task only if it is seen in use.
+- **An export in a subfolder saved again keeps its old picture.** *You notice:* after an export
+  in a subfolder of the image folder (for example `Exports\{base}_DxO.jpg`) is saved again, the
+  original's thumbnail shows the old picture until something changes in the image folder itself
+  or View ▸ Reload Folder is used. *Details:* the folder watcher does not list subfolders, as for
+  the preview (T424). (T572, 2026-12-14.) A task only if it is seen in use.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

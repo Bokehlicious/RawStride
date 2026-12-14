@@ -463,6 +463,21 @@ pub fn confirmed_matches(
     matches
 }
 
+/// The export whose picture an original's thumbnail shows (ADR 0030 K-Q142, K-Q151, T572): in
+/// program order, the first match's export whose preserved file name names the original. An export
+/// not read yet, without the name or naming another file gives none, so a camera's JPEG is never
+/// shown as the finished picture. An export in a pattern subfolder counts.
+pub fn thumbnail_export(
+    matches: Vec<ProfileMatch>,
+    image_name: &str,
+    preserved_of: impl Fn(&FoundFile) -> Preserved,
+) -> Option<FoundFile> {
+    matches
+        .into_iter()
+        .filter_map(|matched| matched.export)
+        .find(|export| export_link(&preserved_of(export), image_name) == ExportLink::Confirmed)
+}
+
 /// Map hidden exports to their first eligible original (ADR 0029 §2.3.2, P-Q27, T417).
 pub fn hidden_exports(
     names: &[&str],
@@ -1154,6 +1169,43 @@ mod tests {
             Some("Exporter")
         );
         assert_eq!(first_export(&matches[..1]), None);
+    }
+
+    #[test]
+    fn thumbnail_export_is_the_first_programs_confirmed_export() {
+        let programs = [
+            dxo(),
+            program("Subfolder", Some(rules("", r"Exports\{base}_DxO.jpg"))),
+        ];
+        let files = EditorFiles::in_folder(names(&[("IMG_1_DxO.jpg", 10)]))
+            .with_subfolder(&["Exports".into()], names(&[("IMG_1_DxO.jpg", 30)]));
+        let adjacent = found("IMG_1_DxO.jpg", 10);
+        let subfolder = found(Path::new("Exports").join("IMG_1_DxO.jpg"), 30);
+        let named = |name: &str| Preserved::Name(name.into());
+        for (first, second, expected) in [
+            (named("IMG_1.ARW"), named("IMG_1.ARW"), &adjacent),
+            (named(" img_1.arw "), Preserved::Absent, &adjacent),
+            (Preserved::Unread, named("IMG_1.ARW"), &subfolder),
+            (Preserved::Absent, named("IMG_1.ARW"), &subfolder),
+            (named("IMG_2.ARW"), named("IMG_1.ARW"), &subfolder),
+            (Preserved::Unread, Preserved::Unread, &None),
+            (Preserved::Absent, Preserved::Absent, &None),
+            (named("IMG_2.ARW"), named("IMG_1.JPG"), &None),
+        ] {
+            let matches = image_matches("IMG_1.ARW", &programs, &files);
+            assert_eq!(matches.len(), 2);
+            assert_eq!(
+                &thumbnail_export(matches, "IMG_1.ARW", |export| {
+                    if export.relative.components().count() == 1 {
+                        first.clone()
+                    } else {
+                        second.clone()
+                    }
+                }),
+                expected,
+                "{first:?}, {second:?}"
+            );
+        }
     }
 
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);

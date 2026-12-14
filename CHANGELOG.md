@@ -24,6 +24,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Shift+R shows each image's own export. They show what the catalog found when it last checked
   the folder. An export is kept under its original there too, also one in a subfolder, and View ▸
   Show Exports as Own Images shows the exports again.
+- With an editor profile set, a folder tab's thumbnails in the contact sheet and the filmstrip
+  show the finished picture: an image's export whose saved original file name names the image is
+  shown in its cell, and the hover text of its edit marks names the export. The preview still
+  shows the original until Shift+R. View ▸ Show Exports on Thumbnails, on by default, turns this
+  off.
 
 ### Changed
 

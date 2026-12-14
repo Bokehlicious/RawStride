@@ -152,10 +152,11 @@ use rawstride::{
 };
 use rawstride::{
     EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, confirmed_matches,
-    edit_marks, edit_marks_hover_text, first_export, hidden_exports, image_matches,
-    read_editor_files, same_absolute_folder,
+    edit_marks, edit_marks_hover_text, export_thumbnail_hover_text, first_export, hidden_exports,
+    image_matches, read_editor_files, same_absolute_folder, thumbnail_export,
 };
 use rawstride::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
+use rawstride::{ExportPicture, changed_pictures};
 use rawstride::{
     ExposureButton, ExposureKeys, FixedKey, KeyAction, KeyChord, KeyMap, KeyView,
     clipping_text_with_key, error_text_with_key, exposure_button_hover, exposure_button_label,
@@ -230,7 +231,7 @@ use rawstride_metadata::{
     supports_rating,
 };
 use rawstride_render::{Textures, view_px};
-use rawstride_thumbcache::{Rgb8, ThumbError, ThumbWorker, ThumbnailRequest};
+use rawstride_thumbcache::{Rgb8, ThumbError, ThumbWorker, ThumbnailEvent, ThumbnailRequest};
 use rawstride_viewcore::native::NativeBackend;
 use rawstride_viewcore::{
     Channel, ClippingState, Config, ExposureMode, FocusMap, FocusState, Frame, ImageStatistics,
@@ -2583,6 +2584,15 @@ struct Loupe {
     thumb_generation: u64,
     thumb_textures: HashMap<usize, egui::TextureHandle>,
     stored_textures: HashMap<usize, egui::TextureHandle>,
+    /// The exports shown on their originals' thumbnails, by the original's file index in the
+    /// active tab (ADR 0030 K-Q142–K-Q144, T572).
+    export_pictures: HashMap<usize, ExportPicture>,
+    /// The state of the thumbnails of `export_pictures`, by the original's file index (ADR 0030
+    /// K-Q142–K-Q144, T572). It has one entry per file of `thumb_files`, as `thumb_grid`.
+    export_grid: ThumbGrid,
+    /// The textures of `export_grid`'s thumbnails, by the original's file index (ADR 0030
+    /// K-Q142–K-Q144, T572).
+    export_textures: HashMap<usize, egui::TextureHandle>,
     thumb_size: u32,
     /// The column count of the last drawn grid, so key navigation uses the same layout as the
     /// drawing (the scroll bar makes the drawing area narrower than the image area).
@@ -6580,6 +6590,12 @@ impl Loupe {
         self.thumb_grid = grid;
         self.thumb_textures = carried_map(std::mem::take(&mut self.thumb_textures), &moves);
         self.stored_textures = carried_map(std::mem::take(&mut self.stored_textures), &moves);
+        // The exports' pictures move with their originals (T572).
+        (self.export_grid, _) =
+            self.export_grid
+                .carried(self.thumb_generation, &self.thumb_files, &files);
+        self.export_textures = carried_map(std::mem::take(&mut self.export_textures), &moves);
+        self.export_pictures = carried_map(std::mem::take(&mut self.export_pictures), &moves);
         for gone in files_gone(&self.thumb_files, &files) {
             self.thumb_worker.forget_path(&gone);
         }
@@ -7184,6 +7200,87 @@ impl Loupe {
         true
     }
 
+    /// Finds the exports shown on the active tab's thumbnails anew and forgets the thumbnails of
+    /// those that changed (ADR 0030 K-Q142, K-Q144, K-Q146, T572): the cell shows the original's
+    /// picture until the new export's is ready, and a picture the worker kept of an export since
+    /// deleted or written again is not shown again. It asks for no metadata:
+    /// `update_hidden_exports` has asked for the exports' preserved names.
+    ///
+    /// Accepted: an export written again while its own thumbnail is being made may keep the old
+    /// picture until its next change, and a View toggle that removes and adds every picture makes
+    /// the exports' thumbnails anew instead of taking them from the worker's cache.
+    fn update_export_pictures(&mut self) {
+        let new = self.folder_export_pictures();
+        let old = std::mem::replace(&mut self.export_pictures, new);
+        for index in changed_pictures(&old, &self.export_pictures) {
+            self.export_grid.forget(index);
+            self.export_textures.remove(&index);
+            for picture in [old.get(&index), self.export_pictures.get(&index)]
+                .into_iter()
+                .flatten()
+            {
+                self.thumb_worker.forget_path(&picture.path);
+            }
+        }
+    }
+
+    /// The confirmed export of each image of the active folder tab, by file index (ADR 0030
+    /// K-Q142, T572). Empty without an active profile, with Show Exports on Thumbnails off
+    /// (K-Q141), with Show Exports as Own Images on (K-Q147), and in a catalog tab (T573). The
+    /// folder's names come from `editor_files_index`, so a folder is read once, not per image.
+    fn folder_export_pictures(&mut self) -> HashMap<usize, ExportPicture> {
+        let shell = &self.settings.shell;
+        if !self.profiles_active() || !shell.exports_on_thumbnails || shell.exports_as_images {
+            return HashMap::new();
+        }
+        let Some(tab) = self
+            .tabs
+            .active()
+            .filter(|tab| tab.folder.is_some() && tab.catalog.is_none())
+        else {
+            return HashMap::new();
+        };
+        let folders: HashSet<PathBuf> = tab
+            .files
+            .iter()
+            .filter_map(|path| path.parent())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect();
+        let names: HashMap<PathBuf, usize> = folders
+            .into_iter()
+            .map(|folder| {
+                let (index, _) = self.editor_files_index(&folder);
+                (folder, index)
+            })
+            .collect();
+        let Some(tab) = self.tabs.active() else {
+            return HashMap::new();
+        };
+        let cwd = std::env::current_dir().ok();
+        let programs = &self.settings.external_programs;
+        tab.files
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| !tab.exports_hidden.contains(*path))
+            .filter_map(|(index, path)| {
+                let name = path.file_name()?.to_str()?;
+                let (_, files) = self.editor_files.get(*names.get(path.parent()?)?)?;
+                let export =
+                    thumbnail_export(image_matches(name, programs, files), name, |found| {
+                        self.metadata
+                            .preserved(&export_key(path, &found.relative, cwd.as_deref()))
+                    })?;
+                let picture = ExportPicture {
+                    path: export_path(path, &export.relative),
+                    modified: export.modified,
+                };
+                Some((index, picture))
+            })
+            .collect()
+    }
+
     fn follow_hidden_exports(&mut self) {
         if self.show_export && !self.in_preview() {
             self.show_export = false;
@@ -7196,6 +7293,7 @@ impl Loupe {
         }
         let previous_position = self.tabs.active().and_then(Tab::position);
         let hidden_changed = self.update_hidden_exports();
+        self.update_export_pictures();
         if self.show_export {
             let position_changed = self.tabs.active().and_then(Tab::position) != previous_position;
             self.sync_visible_preview(position_changed);
@@ -8377,15 +8475,19 @@ impl Loupe {
         self.thumb_worker.set_generation(self.thumb_generation);
         self.set_stored_thumbnail_generation();
         self.stored_textures.clear();
+        self.export_textures.clear();
+        self.export_pictures.clear();
         // Every cell is asked for again, so the added files' stamps are taken anew (T254).
         self.added_files.forget_requests();
         let Some(tab) = self.tabs.active().cloned() else {
             self.thumb_grid = ThumbGrid::new(self.thumb_generation, 0);
+            self.export_grid = ThumbGrid::new(self.thumb_generation, 0);
             self.thumb_files.clear();
             self.thumb_textures.clear();
             return true;
         };
         self.thumb_grid = ThumbGrid::new(self.thumb_generation, tab.files.len());
+        self.export_grid = ThumbGrid::new(self.thumb_generation, tab.files.len());
         self.thumb_files = tab.files.clone();
         self.thumb_textures.clear();
         if tab.mode == ViewMode::Grid {
@@ -8576,7 +8678,9 @@ impl Loupe {
     /// the active tab's thumbnails of those files again (ADR 0024 §2.4, T232). The cores keep the
     /// values per path, so nothing is sent again on a mode, tab or folder switch; a file of
     /// another tab gets its thumbnail with the value when that tab is shown. The old texture
-    /// stays until the new thumbnail replaces it.
+    /// stays until the new thumbnail replaces it. A turn of an original is not seen on its export's
+    /// thumbnail (ADR 0030 K-Q147, T572); that one is made again when the export's own
+    /// orientation changed.
     fn follow_orientations(&mut self) {
         let changes = self.metadata.take_orientation_changes();
         if changes.is_empty() {
@@ -8595,6 +8699,18 @@ impl Loupe {
                     .collect()
             })
             .unwrap_or_default();
+        let (indexes, exports): (Vec<_>, Vec<_>) = self
+            .export_pictures
+            .iter()
+            .map(|(&index, picture)| (index, picture.path.clone()))
+            .unzip();
+        let exports = resolve_paths(&exports).unwrap_or_default();
+        let changed: HashSet<&PathBuf> = changes.iter().map(|(path, _)| path).collect();
+        for (index, export) in indexes.into_iter().zip(&exports) {
+            if changed.contains(export) {
+                self.export_grid.forget(index);
+            }
+        }
         for (path, value) in changes {
             self.core.set_orientation(path.clone(), value);
             self.second_core.set_orientation(path.clone(), value);
@@ -8638,6 +8754,11 @@ impl Loupe {
     /// when no later listing comes, but not after every answer. Other paths are not read.
     /// RawStride's own writes do not count (T255): while RawStride is writing the file
     /// (`tab_pending`), the mark is taken but nothing is made anew.
+    ///
+    /// The answer for an export shown on its original's cell (`export_pictures`, T572) has the
+    /// original's index and the export's path, and goes to `take_export_thumbnail`. An answer
+    /// whose path is neither the index's export nor its file is dropped: the picture changed while
+    /// it was made.
     fn poll_thumbnails(&mut self, ctx: &egui::Context) {
         let cwd = std::env::current_dir().ok();
         let mut volumes = VolumeCache::new();
@@ -8648,6 +8769,22 @@ impl Loupe {
                     // dropped; the request made after `forget` brings the right one (T232).
                     if event.orientation
                         != read_orientation(&self.metadata, cwd.as_deref(), &event.path)
+                    {
+                        continue;
+                    }
+                    if self
+                        .export_pictures
+                        .get(&event.index)
+                        .is_some_and(|picture| picture.path == event.path)
+                    {
+                        self.take_export_thumbnail(ctx, &event);
+                        continue;
+                    }
+                    if self
+                        .tabs
+                        .active()
+                        .and_then(|tab| tab.files.get(event.index))
+                        != Some(&event.path)
                     {
                         continue;
                     }
@@ -8724,6 +8861,95 @@ impl Loupe {
                 }
             }
         }
+    }
+
+    /// Takes the answer for an export shown on its original's cell (ADR 0030 K-Q144, K-Q146,
+    /// T572). One that could not be made leaves the original's picture and a line in the log, no
+    /// message.
+    fn take_export_thumbnail(&mut self, ctx: &egui::Context, event: &ThumbnailEvent) {
+        if !self.export_grid.apply(event) {
+            return;
+        }
+        let image = match &event.result {
+            Ok(image) => color_image(image)
+                .ok_or_else(|| shell_text(ShellText::InvalidThumbnail).to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        match image {
+            Ok(image) => {
+                let texture = ctx.load_texture(
+                    format!("export-thumbnail-{}-{}", self.thumb_generation, event.index),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.export_textures.insert(event.index, texture);
+            }
+            Err(error) => {
+                self.export_textures.remove(&event.index);
+                eprintln!(
+                    "rawstride: the export's thumbnail could not be made: {}: {error}",
+                    event.path.display()
+                );
+            }
+        }
+    }
+
+    /// Asks for the thumbnails of the exports shown on the cells `indexes`, the connected images
+    /// in view (ADR 0030 K-Q144, T572), each with its original's index, so the worker's visible
+    /// span holds it.
+    ///
+    /// The original's own thumbnail is always made too, since it is shown until the export's is
+    /// ready: a folder where every image is exported decodes both (accepted). The worker compares
+    /// requests by generation, index, cell size and orientation, not by path, so it refuses the
+    /// export's while the original's is queued or being made. The entry stays requested and is
+    /// asked for again at a later frame.
+    fn request_export_thumbnails(&mut self, indexes: &[usize], cell: u32, cwd: Option<&Path>) {
+        for index in self.export_grid.to_request_indexes(indexes, cell) {
+            let Some(picture) = self.export_pictures.get(&index) else {
+                continue;
+            };
+            self.thumb_worker.request(ThumbnailRequest {
+                generation: self.thumb_generation,
+                index,
+                path: picture.path.clone(),
+                cell,
+                orientation: read_orientation(&self.metadata, cwd, &picture.path),
+            });
+            self.export_grid.mark_requested(index, cell);
+        }
+    }
+
+    /// Whether the thumbnail of the file `index`, or of the export shown on its cell, is asked
+    /// for and not answered (T572).
+    fn thumbnail_requested(&self, index: usize) -> bool {
+        [&self.thumb_grid, &self.export_grid]
+            .into_iter()
+            .any(|grid| grid.state(index) == CellState::Requested)
+    }
+
+    /// What the cell of the file `index` shows of its export; `None` when it has none (T572). An
+    /// export has no stored picture here (T573).
+    fn export_cell(&self, index: usize) -> Option<ExportCell<&egui::TextureHandle>> {
+        self.export_pictures
+            .contains_key(&index)
+            .then(|| ExportCell {
+                state: self.export_grid.state(index),
+                texture: self.export_textures.get(&index),
+                stored: None,
+            })
+    }
+
+    /// The hover text of the marks on the cell of the file `index`: it names the export when the
+    /// cell shows it (ADR 0030 K-Q143, T572).
+    fn cell_marks_hover_text(&self, index: usize, marks: EditMarks, export_shown: bool) -> String {
+        self.export_pictures
+            .get(&index)
+            .filter(|_| export_shown)
+            .and_then(|picture| picture.path.file_name())
+            .map_or_else(
+                || edit_marks_hover_text(marks),
+                |name| export_thumbnail_hover_text(marks, &name.to_string_lossy()),
+            )
     }
 
     fn set_stored_thumbnail_generation(&mut self) {
@@ -8962,6 +9188,19 @@ impl Loupe {
                         self.thumb_grid.mark_requested(index, cell);
                     }
                 }
+                let exported: Vec<usize> = visible_files
+                    .iter()
+                    .copied()
+                    .filter(|index| {
+                        self.export_pictures.contains_key(index)
+                            && tab.files.get(*index).is_some_and(|path| {
+                                !tab.catalog
+                                    .as_ref()
+                                    .is_some_and(|search| search.is_offline(path))
+                            })
+                    })
+                    .collect();
+                self.request_export_thumbnails(&exported, cell, cwd.as_deref());
                 self.poll_thumbnails(&ctx);
 
                 let keep = visible_range(
@@ -8976,6 +9215,9 @@ impl Loupe {
                 let keep_files = tab.visible.get(keep).unwrap_or(&[]);
                 for index in self.thumb_grid.forget_not_in(keep_files) {
                     self.thumb_textures.remove(&index);
+                }
+                for index in self.export_grid.forget_not_in(keep_files) {
+                    self.export_textures.remove(&index);
                 }
                 self.poll_stored_thumbnails(&ctx, keep_files);
 
@@ -9022,7 +9264,7 @@ impl Loupe {
                     } else {
                         EditMarks::default()
                     };
-                    let marks_rect = paint_cell(
+                    let (marks_rect, export_shown) = paint_cell(
                         &painter,
                         CellRects {
                             cell: cell_rect,
@@ -9043,6 +9285,7 @@ impl Loupe {
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         self.stored_textures.get(&index),
+                        self.export_cell(index),
                         &image,
                         marked_width,
                     );
@@ -9051,7 +9294,11 @@ impl Loupe {
                             .hover_pos()
                             .is_some_and(|point| rect.contains(point))
                     {
-                        response.clone().on_hover_text(edit_marks_hover_text(marks));
+                        response.clone().on_hover_text(self.cell_marks_hover_text(
+                            index,
+                            marks,
+                            export_shown,
+                        ));
                     }
                     if response.double_clicked() && !after_button_click {
                         // The first click of the pair already made this image current.
@@ -9154,7 +9401,7 @@ impl Loupe {
                 }
                 if visible_files
                     .iter()
-                    .any(|&index| matches!(self.thumb_grid.state(index), CellState::Requested))
+                    .any(|&index| self.thumbnail_requested(index))
                 {
                     self.thumbs_waiting = true;
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -12243,13 +12490,24 @@ impl Loupe {
                         self.thumb_grid.mark_requested(index, cell);
                     }
                 }
+                let exported: Vec<usize> = cells
+                    .iter()
+                    .filter(|(index, path, ..)| {
+                        self.export_pictures.contains_key(index) && !self.is_catalog_offline(path)
+                    })
+                    .map(|(index, ..)| *index)
+                    .collect();
+                self.request_export_thumbnails(&exported, cell, cwd.as_deref());
                 self.poll_thumbnails(&ctx);
                 for index in self.thumb_grid.forget_not_in(keep_files) {
                     self.thumb_textures.remove(&index);
                 }
+                for index in self.export_grid.forget_not_in(keep_files) {
+                    self.export_textures.remove(&index);
+                }
                 if keep_files
                     .iter()
-                    .any(|&index| matches!(self.thumb_grid.state(index), CellState::Requested))
+                    .any(|&index| self.thumbnail_requested(index))
                 {
                     self.thumbs_waiting = true;
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -12287,7 +12545,7 @@ impl Loupe {
                 } else {
                     EditMarks::default()
                 };
-                let marks_rect = paint_cell(
+                let (marks_rect, export_shown) = paint_cell(
                     &painter,
                     CellRects {
                         cell: cell_rect,
@@ -12305,6 +12563,7 @@ impl Loupe {
                     self.thumb_grid.state(index),
                     self.thumb_textures.get(&index),
                     self.stored_textures.get(&index),
+                    self.export_cell(index),
                     &image,
                     marked_width,
                 );
@@ -12313,7 +12572,11 @@ impl Loupe {
                         .hover_pos()
                         .is_some_and(|point| rect.contains(point))
                 {
-                    response.clone().on_hover_text(edit_marks_hover_text(marks));
+                    response.clone().on_hover_text(self.cell_marks_hover_text(
+                        index,
+                        marks,
+                        export_shown,
+                    ));
                 }
                 if held.as_deref() == Some(path.as_path()) {
                     let frame = cell_rect.shrink(HELD_FRAME_INSET);
@@ -20048,16 +20311,38 @@ impl CellMark {
     }
 }
 
+/// What a cell can show of the export of its image (ADR 0030 K-Q142–K-Q146, T572).
+struct ExportCell<T> {
+    /// The state of the thumbnail made from the export's file.
+    state: CellState,
+    /// That thumbnail.
+    texture: Option<T>,
+    /// The export's thumbnail stored in the catalog (T573).
+    stored: Option<T>,
+}
+
+/// The picture a cell draws, its mark, and whether the picture is the export's (ADR 0030 K-Q144,
+/// K-Q146, T572). A connected image shows its export's thumbnail once that is ready, until then
+/// the export's stored one (not when the export's thumbnail could not be made), else its own. A
+/// missing or offline one shows a stored thumbnail only, the export's before its own.
 fn cell_picture<T>(
     state: &CellState,
     mark: CellMark,
     file: Option<T>,
     stored: Option<T>,
-) -> (Option<T>, CellMark) {
-    if mark == CellMark::None && *state == CellState::Ready {
-        (file, mark)
+    export: Option<ExportCell<T>>,
+) -> (Option<T>, CellMark, bool) {
+    let export = export.and_then(|export| match (mark, export.state) {
+        (CellMark::None, CellState::Ready) => export.texture.or(export.stored),
+        (CellMark::None, CellState::Failed(_) | CellState::NoPreview) => None,
+        _ => export.stored,
+    });
+    if export.is_some() {
+        (export, mark, true)
+    } else if mark == CellMark::None && *state == CellState::Ready {
+        (file, mark, false)
     } else {
-        (stored, mark)
+        (stored, mark, false)
     }
 }
 
@@ -20082,7 +20367,8 @@ fn paint_fitted_thumbnail(
 /// the dimming of a rejected image, the label bar (label pill, stars, file name, edit marks),
 /// then the frames:
 /// a marked cell has its outline outside the cell, the current cell inside, so a current marked
-/// cell shows both (owner, 2026-11-13). Returns the bounds of any edit marks drawn (T415).
+/// cell shows both (owner, 2026-11-13). Returns the bounds of any edit marks drawn (T415) and
+/// whether the thumbnail is the export's (T572).
 #[allow(clippy::too_many_arguments)] // one cell, with everything it shows
 fn paint_cell(
     painter: &egui::Painter,
@@ -20098,9 +20384,10 @@ fn paint_cell(
     state: CellState,
     texture: Option<&egui::TextureHandle>,
     stored: Option<&egui::TextureHandle>,
+    export: Option<ExportCell<&egui::TextureHandle>>,
     colours: &image_area::ImageAreaColours,
     marked_width: f32,
-) -> Option<egui::Rect> {
+) -> (Option<egui::Rect>, bool) {
     let CellRects {
         cell: cell_rect,
         image: image_rect,
@@ -20115,7 +20402,7 @@ fn paint_cell(
         colours.cell
     };
     painter.rect_filled(image_rect, 0.0, square);
-    let (picture, mark) = cell_picture(&state, mark, texture, stored);
+    let (picture, mark, export_shown) = cell_picture(&state, mark, texture, stored, export);
     if let Some(texture) = picture {
         paint_fitted_thumbnail(painter, image_rect, texture);
     }
@@ -20208,7 +20495,7 @@ fn paint_cell(
             egui::StrokeKind::Inside,
         );
     }
-    marks_rect
+    (marks_rect, export_shown)
 }
 
 fn paint_rating_glyphs(
@@ -22799,6 +23086,9 @@ fn prepare_loupe(
             thumb_generation: 0,
             thumb_textures: HashMap::new(),
             stored_textures: HashMap::new(),
+            export_pictures: HashMap::new(),
+            export_grid: ThumbGrid::new(0, 0),
+            export_textures: HashMap::new(),
             thumb_size: DEFAULT_THUMBNAIL_SIZE,
             grid_columns: 1,
             wheel_notches: 0.0,
@@ -22941,7 +23231,7 @@ fn main() -> ExitCode {
 mod tests {
     mod catalog_thumbnail_cells {
         use super::super::{
-            CellMark, CellState, ThumbGrid, cell_picture, stored_thumbnail_image,
+            CellMark, CellState, ExportCell, ThumbGrid, cell_picture, stored_thumbnail_image,
             update_stored_textures,
         };
         use rawstride_thumbcache::{Rgb8, ThumbnailEvent};
@@ -23048,13 +23338,20 @@ mod tests {
                     &CellState::Ready,
                     CellMark::None,
                     Some("file"),
-                    Some("stored")
+                    Some("stored"),
+                    None
                 ),
-                (Some("file"), CellMark::None)
+                (Some("file"), CellMark::None, false)
             );
             assert_eq!(
-                cell_picture(&CellState::Ready, CellMark::None, None, Some("stored")),
-                (None, CellMark::None)
+                cell_picture(
+                    &CellState::Ready,
+                    CellMark::None,
+                    None,
+                    Some("stored"),
+                    None
+                ),
+                (None, CellMark::None, false)
             );
         }
 
@@ -23067,12 +23364,12 @@ mod tests {
                 CellState::Failed("unreadable".into()),
             ] {
                 assert_eq!(
-                    cell_picture(&state, CellMark::None, None, Some("stored")),
-                    (Some("stored"), CellMark::None)
+                    cell_picture(&state, CellMark::None, None, Some("stored"), None),
+                    (Some("stored"), CellMark::None, false)
                 );
                 assert_eq!(
-                    cell_picture::<&str>(&state, CellMark::None, None, None),
-                    (None, CellMark::None)
+                    cell_picture::<&str>(&state, CellMark::None, None, None, None),
+                    (None, CellMark::None, false)
                 );
             }
         }
@@ -23084,13 +23381,20 @@ mod tests {
                     &CellState::Ready,
                     CellMark::Missing,
                     Some("file"),
-                    Some("stored")
+                    Some("stored"),
+                    None
                 ),
-                (Some("stored"), CellMark::Missing)
+                (Some("stored"), CellMark::Missing, false)
             );
             assert_eq!(
-                cell_picture(&CellState::Missing, CellMark::Missing, Some("file"), None),
-                (None, CellMark::Missing)
+                cell_picture(
+                    &CellState::Missing,
+                    CellMark::Missing,
+                    Some("file"),
+                    None,
+                    None
+                ),
+                (None, CellMark::Missing, false)
             );
         }
 
@@ -23101,14 +23405,75 @@ mod tests {
                     &CellState::Ready,
                     CellMark::Offline,
                     Some("file"),
-                    Some("stored")
+                    Some("stored"),
+                    None
                 ),
-                (Some("stored"), CellMark::Offline)
+                (Some("stored"), CellMark::Offline, false)
             );
             assert_eq!(
-                cell_picture(&CellState::Ready, CellMark::Offline, Some("file"), None),
-                (None, CellMark::Offline)
+                cell_picture(
+                    &CellState::Ready,
+                    CellMark::Offline,
+                    Some("file"),
+                    None,
+                    None
+                ),
+                (None, CellMark::Offline, false)
             );
+        }
+
+        #[test]
+        fn a_cell_shows_its_export_when_ready_and_its_own_picture_until_then() {
+            let failed = || CellState::Failed("unreadable".into());
+            let (live, stored) = (Some("export"), Some("export stored"));
+            for (state, mark, texture, stored, expected) in [
+                (CellState::Ready, CellMark::None, live, stored, "export"),
+                (CellState::Ready, CellMark::None, None, None, "file"),
+                (CellState::Requested, CellMark::None, live, None, "file"),
+                (CellState::Missing, CellMark::None, None, None, "file"),
+                (
+                    CellState::Requested,
+                    CellMark::None,
+                    None,
+                    stored,
+                    "export stored",
+                ),
+                (failed(), CellMark::None, None, stored, "file"),
+                (CellState::NoPreview, CellMark::None, None, stored, "file"),
+                (
+                    CellState::Ready,
+                    CellMark::Offline,
+                    live,
+                    stored,
+                    "export stored",
+                ),
+                (CellState::Ready, CellMark::Offline, live, None, "stored"),
+                (
+                    CellState::Missing,
+                    CellMark::Missing,
+                    None,
+                    stored,
+                    "export stored",
+                ),
+            ] {
+                let case = format!("{state:?}, {mark:?}, {texture:?}, {stored:?}");
+                let export = ExportCell {
+                    state,
+                    texture,
+                    stored,
+                };
+                assert_eq!(
+                    cell_picture(
+                        &CellState::Ready,
+                        mark,
+                        Some("file"),
+                        Some("stored"),
+                        Some(export)
+                    ),
+                    (Some(expected), mark, expected.starts_with("export")),
+                    "{case}"
+                );
+            }
         }
 
         #[test]
@@ -23142,6 +23507,7 @@ mod tests {
                         true,
                         mark,
                         CellState::Ready,
+                        None,
                         None,
                         None,
                         &colours,
@@ -27834,6 +28200,447 @@ mod tests {
                     Some(on)
                 );
                 assert!(loupe.exports_stale);
+            }
+        }
+
+        /// A folder tab whose originals' cells show their confirmed exports (ADR 0030 §5.9, T572).
+        mod export_thumbnails {
+            use super::*;
+            use crate::metadata::tests::FakeSubmit;
+            use rawstride::{
+                CellState, EditorProfile, ExternalProgram, NamePattern, dxo_photolab_profile,
+            };
+            use rawstride_metadata::{Rating, WorkerEvent};
+
+            const ORIGINAL: usize = 0;
+            const ADJACENT_EXPORT: usize = 1;
+            const BY_NAME: usize = 2;
+            const IN_SUBFOLDER: usize = 4;
+
+            struct ExportTab {
+                dir: PathBuf,
+                ctx: egui::Context,
+                loupe: Loupe,
+                /// The tab's files, in order.
+                paths: [PathBuf; 5],
+                subfolder_export: PathBuf,
+            }
+
+            impl ExportTab {
+                /// `IMG_1.ARW` has a confirmed export beside it and `IMG_3.ARW` one in `Exports`;
+                /// the export of `IMG_2.ARW` has no preserved name.
+                fn new(name: &str) -> Self {
+                    let mut tab = Self::unread(name);
+                    let files = [
+                        &tab.paths[ADJACENT_EXPORT],
+                        &tab.paths[3],
+                        &tab.subfolder_export,
+                    ];
+                    let mut worker = FakeSubmit::new([Ok(41), Ok(42)]);
+                    let metadata = &mut tab.loupe.metadata;
+                    metadata.request_export_values(files.map(PathBuf::clone).into(), &mut worker);
+                    for (id, path, original) in [
+                        (41, &tab.paths[ADJACENT_EXPORT], "IMG_1.ARW"),
+                        (42, &tab.subfolder_export, "IMG_3.ARW"),
+                    ] {
+                        worker.events.push_back(WorkerEvent::RatingsRead {
+                            id,
+                            result: Ok(HashMap::new()),
+                            orientations: HashMap::new(),
+                            capture_times: HashMap::new(),
+                            preserved_names: HashMap::from([(path.clone(), original.into())]),
+                        });
+                    }
+                    assert!(metadata.poll(&mut worker).is_empty());
+                    tab.loupe.follow_hidden_exports();
+                    tab
+                }
+
+                /// The tab before the exports' preserved names are read and followed.
+                fn unread(name: &str) -> Self {
+                    let dir = folder(name, &[]);
+                    std::fs::create_dir(dir.join("Exports")).unwrap();
+                    let ctx = egui::Context::default();
+                    ctx.all_styles_mut(|style| {
+                        style.animation_time = 0.0;
+                        style.interaction.tooltip_delay = 0.0;
+                        style.interaction.show_tooltips_only_when_still = false;
+                    });
+                    let (mut loupe, _) = contact_sheet(&ctx, &dir);
+                    let paths = [
+                        "IMG_1.ARW",
+                        "IMG_1_DxO.jpg",
+                        "IMG_2.ARW",
+                        "IMG_2_DxO.jpg",
+                        "IMG_3.ARW",
+                    ]
+                    .map(|name| dir.join(name));
+                    let subfolder_export = dir.join("Exports").join("IMG_3_DxO.jpg");
+                    for path in paths.iter().chain([&subfolder_export]) {
+                        std::fs::copy(dir.join("a.jpg"), path).unwrap();
+                    }
+                    let program = |name: &str, profile| ExternalProgram {
+                        name: name.into(),
+                        path: PathBuf::from("editor.exe"),
+                        profile,
+                    };
+                    loupe.settings.external_programs = vec![
+                        program("DxO PhotoLab", dxo_photolab_profile()),
+                        program(
+                            "Subfolder",
+                            EditorProfile {
+                                edit_file: None,
+                                export: NamePattern::parse(r"Exports\{base}_DxO.jpg").ok(),
+                            },
+                        ),
+                    ];
+                    loupe.tabs.open_in_active(dir.clone(), paths.to_vec(), 0);
+                    loupe.active_changed(false);
+                    Self {
+                        dir,
+                        ctx,
+                        loupe,
+                        paths,
+                        subfolder_export,
+                    }
+                }
+
+                fn draw(
+                    &mut self,
+                    filmstrip: bool,
+                    events: Vec<egui::Event>,
+                ) -> Vec<egui::epaint::ClippedShape> {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 700.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    };
+                    let loupe = &mut self.loupe;
+                    let mut output = self.ctx.run_ui(input, |ui| {
+                        if filmstrip {
+                            loupe.draw_filmstrip(ui, false);
+                        } else {
+                            let rect = ui.max_rect();
+                            loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
+                        }
+                    });
+                    output.textures_delta.clear();
+                    output.shapes
+                }
+
+                fn draw_until(&mut self, mut done: impl FnMut(&Loupe) -> bool) {
+                    let limit = Instant::now() + Duration::from_secs(10);
+                    while !done(&self.loupe) {
+                        assert!(Instant::now() < limit, "the thumbnails were not made");
+                        self.draw(false, Vec::new());
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+
+                /// Draws until every shown cell has its own thumbnail and those of its exports.
+                fn draw_until_ready(&mut self) {
+                    self.draw_until(|loupe| {
+                        let shown = &loupe.tabs.active().unwrap().visible;
+                        shown
+                            .iter()
+                            .all(|&index| loupe.thumb_grid.state(index) == CellState::Ready)
+                            && loupe
+                                .export_pictures
+                                .keys()
+                                .all(|&index| loupe.export_grid.state(index) == CellState::Ready)
+                    });
+                }
+
+                /// Whether the contact sheet draws the export's and the original's own thumbnail
+                /// of the file `index`.
+                fn drawn(&mut self, index: usize) -> (bool, bool) {
+                    let shapes = self.draw(false, Vec::new());
+                    let drawn = |texture: Option<&egui::TextureHandle>| {
+                        texture.is_some_and(|texture| has_texture(&shapes, texture.id()))
+                    };
+                    (
+                        drawn(self.loupe.export_textures.get(&index)),
+                        drawn(self.loupe.thumb_textures.get(&index)),
+                    )
+                }
+
+                fn pictures(&self) -> Vec<(usize, PathBuf)> {
+                    let mut pictures: Vec<_> = self
+                        .loupe
+                        .export_pictures
+                        .iter()
+                        .map(|(&index, picture)| (index, picture.path.clone()))
+                        .collect();
+                    pictures.sort();
+                    pictures
+                }
+
+                /// The folder's names are read again, as after a watch event.
+                fn listed_again(&mut self) {
+                    self.loupe.forget_editor_files(&self.dir);
+                    self.loupe.follow_hidden_exports();
+                }
+
+                fn finish(self) {
+                    let Self { dir, loupe, .. } = self;
+                    drop(loupe);
+                    remove_folder(&dir);
+                }
+            }
+
+            fn has_texture(shapes: &[egui::epaint::ClippedShape], id: egui::TextureId) -> bool {
+                shapes.iter().any(
+                    |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id),
+                )
+            }
+
+            #[test]
+            fn a_folder_tab_shows_confirmed_exports_on_their_originals_thumbnails() {
+                let mut tab = ExportTab::new("export-thumbnails");
+                assert_eq!(
+                    tab.pictures(),
+                    [
+                        (ORIGINAL, tab.paths[ADJACENT_EXPORT].clone()),
+                        (IN_SUBFOLDER, tab.subfolder_export.clone()),
+                    ]
+                );
+                tab.draw_until_ready();
+                for (index, export, own) in [
+                    (ORIGINAL, true, false),
+                    (IN_SUBFOLDER, true, false),
+                    (BY_NAME, false, true),
+                ] {
+                    assert_eq!(tab.drawn(index), (export, own), "{index}");
+                }
+
+                // The marks of the first cell are the leftmost of the top row.
+                let shapes = tab.draw(false, Vec::new());
+                let mark = shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::LineSegment { points, stroke }
+                            if stroke.color == rawstride::image_area::EDIT_MARK =>
+                        {
+                            Some(points[0].lerp(points[1], 0.5))
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| (a.y + a.x).total_cmp(&(b.y + b.x)))
+                    .unwrap();
+                let expected = "Exported. The thumbnail shows the export IMG_1_DxO.jpg.";
+                let mut seen = false;
+                for _ in 0..5 {
+                    let shapes = tab.draw(false, vec![egui::Event::PointerMoved(mark)]);
+                    seen |= shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+                    });
+                }
+                assert!(seen);
+
+                tab.loupe.last_frame_status = crate::Status::Ready;
+                let shapes = tab.draw(true, Vec::new());
+                for index in [ORIGINAL, IN_SUBFOLDER] {
+                    let loupe = &tab.loupe;
+                    assert!(has_texture(&shapes, loupe.export_textures[&index].id()));
+                    assert!(!has_texture(&shapes, loupe.thumb_textures[&index].id()));
+                }
+                tab.finish();
+            }
+
+            #[test]
+            fn an_export_not_read_yet_is_not_shown() {
+                let mut tab = ExportTab::unread("export-thumbnails-unread");
+                tab.loupe.follow_hidden_exports();
+                assert!(tab.pictures().is_empty());
+                tab.finish();
+            }
+
+            #[test]
+            fn exports_are_not_shown_with_the_setting_off_as_own_images_or_without_a_profile() {
+                let mut tab = ExportTab::new("export-thumbnails-off");
+                let programs = tab.loupe.settings.external_programs.clone();
+                for case in ["off", "own images", "no profile"] {
+                    let change = |tab: &mut ExportTab, programs: Vec<ExternalProgram>| {
+                        let ctx = tab.ctx.clone();
+                        match case {
+                            "off" => tab.loupe.run_command(&ctx, Command::ExportsOnThumbnails),
+                            "own images" => tab.loupe.run_command(&ctx, Command::ExportsAsImages),
+                            _ => {
+                                tab.loupe.settings.external_programs = programs;
+                                tab.loupe.editor_files.clear();
+                                tab.loupe.exports_stale = true;
+                            }
+                        }
+                        tab.loupe.follow_hidden_exports();
+                    };
+                    tab.draw_until_ready();
+                    assert_eq!(tab.drawn(ORIGINAL), (true, false), "{case}");
+                    change(&mut tab, Vec::new());
+                    assert!(tab.pictures().is_empty(), "{case}");
+                    assert!(tab.loupe.export_textures.is_empty(), "{case}");
+                    for index in [ORIGINAL, IN_SUBFOLDER] {
+                        assert_eq!(tab.drawn(index), (false, true), "{case}");
+                    }
+                    change(&mut tab, programs.clone());
+                    assert_eq!(tab.pictures().len(), 2, "{case}");
+                }
+                tab.finish();
+            }
+
+            #[test]
+            fn an_export_removed_or_written_again_is_followed_at_the_next_listing() {
+                let mut tab = ExportTab::new("export-thumbnails-listed");
+                tab.draw_until_ready();
+                let export = tab.paths[ADJACENT_EXPORT].clone();
+
+                let earlier = SystemTime::now() - Duration::from_secs(3600);
+                std::fs::File::options()
+                    .write(true)
+                    .open(&export)
+                    .and_then(|file| file.set_modified(earlier))
+                    .unwrap();
+                tab.listed_again();
+                assert_eq!(tab.loupe.export_grid.state(ORIGINAL), CellState::Missing);
+                assert_eq!(tab.loupe.export_grid.state(IN_SUBFOLDER), CellState::Ready);
+                tab.draw(false, Vec::new());
+                assert_ne!(tab.loupe.export_grid.state(ORIGINAL), CellState::Missing);
+                tab.draw_until_ready();
+                assert_eq!(tab.drawn(ORIGINAL), (true, false));
+
+                std::fs::remove_file(&export).unwrap();
+                tab.listed_again();
+                assert_eq!(
+                    tab.pictures(),
+                    [(IN_SUBFOLDER, tab.subfolder_export.clone())]
+                );
+                assert_eq!(tab.drawn(ORIGINAL), (false, true));
+
+                // The bytes cannot be decoded, so a picture still kept by the worker would show.
+                std::fs::write(&export, b"not a JPEG").unwrap();
+                tab.listed_again();
+                assert_eq!(tab.pictures().len(), 2);
+                tab.draw_until(|loupe| {
+                    assert_ne!(loupe.export_grid.state(ORIGINAL), CellState::Ready);
+                    matches!(
+                        loupe.export_grid.state(ORIGINAL),
+                        CellState::Failed(_) | CellState::NoPreview
+                    )
+                });
+                tab.finish();
+            }
+
+            #[test]
+            fn an_export_that_cannot_be_read_leaves_the_originals_thumbnail() {
+                let mut tab = ExportTab::new("export-thumbnails-unreadable");
+                std::fs::write(&tab.paths[ADJACENT_EXPORT], b"not a JPEG").unwrap();
+                tab.loupe.message = Some("kept".into());
+                let failed = |loupe: &Loupe| {
+                    matches!(
+                        loupe.export_grid.state(ORIGINAL),
+                        CellState::Failed(_) | CellState::NoPreview
+                    )
+                };
+                tab.draw_until(|loupe| {
+                    failed(loupe) && loupe.thumb_grid.state(ORIGINAL) == CellState::Ready
+                });
+                for _ in 0..3 {
+                    assert_eq!(tab.drawn(ORIGINAL), (false, true));
+                    assert!(failed(&tab.loupe));
+                }
+                assert_eq!(tab.loupe.message.as_deref(), Some("kept"));
+                tab.finish();
+            }
+
+            #[test]
+            fn a_turn_makes_only_the_turned_files_own_thumbnail_again() {
+                for (file, own, export) in [
+                    (ORIGINAL, CellState::Missing, CellState::Ready),
+                    (ADJACENT_EXPORT, CellState::Ready, CellState::Missing),
+                ] {
+                    let mut tab = ExportTab::new("export-thumbnails-turned");
+                    tab.draw_until_ready();
+                    let path = tab.paths[file].clone();
+                    let rating = Rating {
+                        stars: None,
+                        label: None,
+                    };
+                    tab.loupe
+                        .metadata
+                        .begin_known(vec![path.clone()], vec![(path, rating, Some(6), None)])
+                        .unwrap();
+                    tab.loupe.follow_orientations();
+                    assert_eq!(tab.loupe.thumb_grid.state(ORIGINAL), own);
+                    assert_eq!(tab.loupe.export_grid.state(ORIGINAL), export);
+                    assert_eq!(tab.loupe.export_grid.state(IN_SUBFOLDER), CellState::Ready);
+                    tab.finish();
+                }
+            }
+
+            #[test]
+            fn the_originals_thumbnail_is_shown_until_the_exports_is_ready() {
+                let mut tab = ExportTab::new("export-thumbnails-waiting");
+                tab.draw_until_ready();
+                tab.loupe.thumb_worker.pause();
+                let export = tab.paths[ADJACENT_EXPORT].clone();
+                tab.loupe.thumb_worker.forget_path(&export);
+                tab.loupe.export_grid.forget(ORIGINAL);
+                tab.loupe.thumbs_waiting = false;
+                assert_eq!(tab.drawn(ORIGINAL), (false, true));
+                assert_eq!(tab.loupe.export_grid.state(ORIGINAL), CellState::Requested);
+                assert!(tab.loupe.thumbs_waiting);
+                tab.loupe.thumb_worker.resume();
+                tab.draw_until_ready();
+                assert_eq!(tab.drawn(ORIGINAL), (true, false));
+                tab.finish();
+            }
+
+            #[test]
+            fn an_answer_for_an_export_no_longer_shown_does_not_replace_the_originals() {
+                let mut tab = ExportTab::new("export-thumbnails-late");
+                tab.draw_until_ready();
+                tab.loupe.thumb_worker.pause();
+                let export = tab.paths[ADJACENT_EXPORT].clone();
+                tab.loupe.thumb_worker.forget_path(&export);
+                tab.loupe.export_grid.forget(ORIGINAL);
+                tab.draw(false, Vec::new());
+                let own = tab.loupe.thumb_textures[&ORIGINAL].id();
+                let ctx = tab.ctx.clone();
+                tab.loupe.run_command(&ctx, Command::ExportsOnThumbnails);
+                tab.loupe.follow_hidden_exports();
+                tab.loupe.thumb_worker.resume();
+                for _ in 0..40 {
+                    assert_eq!(tab.drawn(ORIGINAL), (false, true));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(tab.loupe.thumb_textures[&ORIGINAL].id(), own);
+                assert!(tab.loupe.export_textures.is_empty());
+                tab.finish();
+            }
+
+            #[test]
+            fn the_exports_thumbnails_move_with_their_originals() {
+                let mut tab = ExportTab::new("export-thumbnails-moved");
+                tab.draw_until_ready();
+                let textures =
+                    [ORIGINAL, IN_SUBFOLDER].map(|index| tab.loupe.export_textures[&index].id());
+                tab.loupe.tabs.active_mut().unwrap().files.reverse();
+                tab.loupe.active_changed(false);
+                assert_eq!(
+                    tab.pictures(),
+                    [
+                        (0, tab.subfolder_export.clone()),
+                        (4, tab.paths[ADJACENT_EXPORT].clone()),
+                    ]
+                );
+                tab.loupe.follow_hidden_exports();
+                for (index, texture) in [(4, textures[0]), (0, textures[1])] {
+                    assert_eq!(tab.loupe.export_grid.state(index), CellState::Ready);
+                    assert_eq!(tab.loupe.export_textures[&index].id(), texture);
+                }
+                tab.finish();
             }
         }
 
@@ -35368,13 +36175,15 @@ mod tests {
                         }
                         assert!(!search.draws_missing_cell());
                         let loupe = &search.window.loupe;
-                        let (picture, mark) = crate::cell_picture(
+                        let (picture, mark, export_shown) = crate::cell_picture(
                             &loupe.thumb_grid.state(0),
                             crate::CellMark::for_path(Some(search.search()), &path),
                             loupe.thumb_textures.get(&0),
                             None,
+                            None,
                         );
                         assert!(picture.is_some());
+                        assert!(!export_shown);
                         assert_eq!(mark, crate::CellMark::None);
                         search.window.finish();
                         assert_eq!(

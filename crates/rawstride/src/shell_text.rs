@@ -904,6 +904,22 @@ pub fn edit_marks_hover_text(marks: EditMarks) -> String {
     .to_owned()
 }
 
+/// The hover text of the edit marks on a thumbnail that shows the export's picture: the marks and
+/// the export's file name (ADR 0030 K-Q143, T572). A cell without an export mark does not show an
+/// export; its text is the one of `edit_marks_hover_text`.
+pub fn export_thumbnail_hover_text(marks: EditMarks, export_name: &str) -> String {
+    match (marks.edited, marks.exported, marks.export_older) {
+        (true, true, true) => format!(
+            "Edited and exported; the export is older than the edit. The thumbnail shows the export {export_name}."
+        ),
+        (true, true, false) => {
+            format!("Edited and exported. The thumbnail shows the export {export_name}.")
+        }
+        (false, true, _) => format!("Exported. The thumbnail shows the export {export_name}."),
+        (_, false, _) => edit_marks_hover_text(marks),
+    }
+}
+
 /// The hover text of a button on a thumbnail in the contact sheet (ADR 0017 §2.8, T245): the
 /// command's menu text and the key its menu item shows, for example "Rotate Left (Ctrl+←)"; with
 /// no key, the menu text alone.
@@ -998,6 +1014,48 @@ mod tests {
                     exported,
                     export_older
                 }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn the_hover_text_of_a_thumbnail_showing_the_export_names_it() {
+        for (edited, exported, export_older, expected) in [
+            (
+                true,
+                true,
+                true,
+                "Edited and exported; the export is older than the edit. The thumbnail shows the \
+                 export IMG_1_DxO.jpg.",
+            ),
+            (
+                true,
+                true,
+                false,
+                "Edited and exported. The thumbnail shows the export IMG_1_DxO.jpg.",
+            ),
+            (
+                false,
+                true,
+                false,
+                "Exported. The thumbnail shows the export IMG_1_DxO.jpg.",
+            ),
+            (
+                true,
+                false,
+                false,
+                "Edited: an edit file lies beside the image.",
+            ),
+            (false, false, false, ""),
+        ] {
+            let marks = EditMarks {
+                edited,
+                exported,
+                export_older,
+            };
+            assert_eq!(
+                export_thumbnail_hover_text(marks, "IMG_1_DxO.jpg"),
                 expected
             );
         }

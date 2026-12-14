@@ -168,7 +168,7 @@ pub use editor_files::{
     EXPORT_AGE_MARGIN, EditMarks, EditorFiles, ExportLink, FolderNames, FoundFile, FoundName,
     Preserved, ProfileMatch, catalog_matches, confirmed_matches, edit_marks, export_link,
     export_older, first_export, hidden_exports, image_matches, links_need_update,
-    read_editor_files, read_folder_names, watched_suffixes,
+    read_editor_files, read_folder_names, thumbnail_export, watched_suffixes,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
 pub use editor_profile::{
@@ -288,14 +288,15 @@ pub use shell::{
 };
 pub use shell_text::{
     AboutText, KeyPageGroup, SettingsText, ShellText, UpdateText, about_text, command_text,
-    edit_marks_hover_text, exiftool_message, external_program_limit_text, fallback_text,
-    folder_changed_text, folder_gone_text, key_action_text, key_group_text, key_page_groups,
-    key_refusal_text, key_text, keys_save_error_text, mark_colour_name, menu_text, no_images_text,
-    open_error_text, path_resolution_error_text, pattern_error_text, prune_error_text,
-    recovery_text, removed_by_another_program_text, settings_save_error_text, settings_text,
-    shell_text, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
-    sorting_text, status_line_text, submenu_text, theme_text, thumb_button_hover_text,
-    update_error_text, update_text, update_window_title, version_text, window_title,
+    edit_marks_hover_text, exiftool_message, export_thumbnail_hover_text,
+    external_program_limit_text, fallback_text, folder_changed_text, folder_gone_text,
+    key_action_text, key_group_text, key_page_groups, key_refusal_text, key_text,
+    keys_save_error_text, mark_colour_name, menu_text, no_images_text, open_error_text,
+    path_resolution_error_text, pattern_error_text, prune_error_text, recovery_text,
+    removed_by_another_program_text, settings_save_error_text, settings_text, shell_text,
+    sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text, sorting_text,
+    status_line_text, submenu_text, theme_text, thumb_button_hover_text, update_error_text,
+    update_text, update_window_title, version_text, window_title,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
@@ -327,7 +328,8 @@ pub use thumb_buttons::{
     preview_only_marked,
 };
 pub use thumbs::{
-    AddedFiles, CellState, ThumbGrid, carried_map, color_image, files_gone, request_cell,
+    AddedFiles, CellState, ExportPicture, ThumbGrid, carried_map, changed_pictures, color_image,
+    files_gone, request_cell,
 };
 pub use watcher::{FolderWatcher, WatchEvent};
 

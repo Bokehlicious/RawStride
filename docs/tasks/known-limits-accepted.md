@@ -436,6 +436,15 @@ below; not asked about again unless seen in use.
   If a watch event during the write already read the final time, the half-written picture (or the
   preview's ordinary error) stays until Reload Folder. A task only if it is seen in use.
 
+**Accepted for good, 2026-12-14** (owner's decision K-Q151, ADR 0030 §5.9): the item below; not
+asked about again unless seen in use.
+
+- *The thumbnail and Shift+R can show different exports* (T572, 2026-12-14): with exports from
+  several programs, the thumbnail shows the export of the first program whose export names the
+  original, while Shift+R shows the first program's linked export. So when the first program's
+  export is not confirmed and a later program's is, the thumbnail and the preview's Show Export
+  show different files.
+
 ## The interface's look (ADR 0017 U19)
 
 **Accepted for good, 2026-12-01** (owner, at the sort after U19): every item below; not asked about

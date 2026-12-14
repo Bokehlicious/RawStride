@@ -1,4 +1,4 @@
-# T573. ADR 0030 K8c: the finished picture as the thumbnail in a catalog tab, offline too — Blocked: waits for T572
+# T573. ADR 0030 K8c: the finished picture as the thumbnail in a catalog tab, offline too — Open
 
 - **Why:** ADR 0030 K-Q137, K-Q142, K-Q145, K-Q146 (§5.9; owner, 2026-12-13 and 2026-12-14). In a
   catalog tab an original's cell shows its confirmed export's picture, as T572 makes a folder tab
@@ -168,3 +168,4 @@
 | 2026-12-14 | Blocked | Cold read: the fields exist as named (`EditorLink`'s through `hit.link`); `export_location` is reachable from `editor_files.rs`; the offline preview and compare use the original's `stored_textures`. Corrected: the stored export request skips a `Ready` export (it would be asked for every frame), in a method of its own called by the cells only, not by `request_loupe_stored`; a failed live export shows the original's, not the export's stored picture (T572 point 7 corrected to match); the constructor literal; the existing tests changed by the new field named, and `catalog_shell.rs` added for one; stored thumbnails in tests through `stored_loupe_thumbnail`; a Missing cell never has an export picture (point 6); a new query starts every map anew through `load_tab`, so the changed-`modified` test is replaced by a toggle in the open tab. Noted as a risk: T569's and the `sample-alder_DxO` catalog tests now make export requests with the setting on by default; they should hold |
 | 2026-12-14 | Blocked | The owner confirmed point 4's reading of K-Q145 (a connected image shows the export as its original is shown in a catalog tab; offline only the stored one); written into ADR 0030 §5.9's K-Q145 row |
 | 2026-12-14 | Blocked | Chain review: see T571's log; corrected as noted there |
+| 2026-12-14 | Open | T572 done |

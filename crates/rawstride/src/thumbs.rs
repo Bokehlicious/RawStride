@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use egui::ColorImage;
 use rawstride_thumbcache::{Rgb8, ThumbError, ThumbnailEvent};
@@ -253,6 +254,32 @@ pub fn files_gone(old: &[PathBuf], new: &[PathBuf]) -> Vec<PathBuf> {
         .filter(|path| !new.contains(path) && seen.insert(path))
         .cloned()
         .collect()
+}
+
+/// The export whose picture an original's cell shows (ADR 0030 K-Q142–K-Q144, T572).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportPicture {
+    /// The export's path, in the form of the tab's own paths.
+    pub path: PathBuf,
+    /// The export's modification time when its folder was listed, so an export written again is
+    /// a changed picture (K-Q146).
+    pub modified: Option<SystemTime>,
+}
+
+/// The file indexes, ascending, whose export picture was added, removed or differs between `old`
+/// and `new` (ADR 0030 K-Q146, T572).
+pub fn changed_pictures(
+    old: &HashMap<usize, ExportPicture>,
+    new: &HashMap<usize, ExportPicture>,
+) -> Vec<usize> {
+    let mut changed: Vec<usize> = old
+        .keys()
+        .chain(new.keys().filter(|index| !old.contains_key(index)))
+        .copied()
+        .filter(|index| old.get(index) != new.get(index))
+        .collect();
+    changed.sort_unstable();
+    changed
 }
 
 /// What is kept of one file another program added.
@@ -976,6 +1003,28 @@ mod tests {
             files_gone(&old, &paths(&["dir/A.jpg"])),
             paths(&["dir/a.jpg"])
         );
+    }
+
+    #[test]
+    fn changed_pictures_names_added_removed_and_changed_entries_in_ascending_order() {
+        let picture = |path: &str, seconds| ExportPicture {
+            path: PathBuf::from(path),
+            modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+        };
+        let old = HashMap::from([
+            (9, picture("removed.jpg", 1)),
+            (7, picture("old-name.jpg", 1)),
+            (5, picture("same.jpg", 1)),
+            (3, picture("written-again.jpg", 1)),
+        ]);
+        let new = HashMap::from([
+            (7, picture("new-name.jpg", 1)),
+            (5, picture("same.jpg", 1)),
+            (3, picture("written-again.jpg", 2)),
+            (1, picture("added.jpg", 1)),
+        ]);
+        assert_eq!(changed_pictures(&old, &new), [1, 3, 7, 9]);
+        assert!(changed_pictures(&new, &new).is_empty());
     }
 
     #[test]
