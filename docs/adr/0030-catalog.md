@@ -715,7 +715,7 @@ done:
   Shift+R and Show Exports as Own Images there, the edge cases (K-Q135, K-Q136, K-Q140, K-Q148,
   K-Q149); the owner's hand check.
 - **K8c** the finished picture as the thumbnail, in folder and catalog tabs, offline too (K-Q137,
-  K-Q141–K-Q147); the owner's hand check against the walkthrough above.
+  K-Q141–K-Q147, K-Q150, K-Q151); the owner's hand check against the walkthrough above.
 
 | # | Question | Answer |
 |---|---|---|
@@ -730,11 +730,13 @@ done:
 | K-Q142 | Which export the thumbnail shows | Only a confirmed export (its `xmpMM:PreservedFileName` names the original), so a camera's JPEG is never shown as the finished picture; with several programs' exports, the first program's, as with Shift+R (P-Q30); a confirmed export in a subfolder counts too (owner, 2026-12-14) |
 | K-Q143 | Where it is shown | The contact sheet and the filmstrip; the preview shows the original until Shift+R, as today. The export mark is drawn as before and tells that the cell shows the export; the tooltip over the marks names the export file (owner, 2026-12-14) |
 | K-Q144 | In a folder tab | The export's thumbnail is made as any thumbnail; until it is ready the original's is shown, so the cell is never empty (owner, 2026-12-14) |
-| K-Q145 | In a catalog tab and offline | The export's stored thumbnail in the catalog (K-Q137); an export not yet indexed gives the original's thumbnail (owner, 2026-12-14) |
+| K-Q145 | In a catalog tab and offline | The export's stored thumbnail in the catalog (K-Q137); an export not yet indexed gives the original's thumbnail (owner, 2026-12-14). **A connected image (owner, 2026-12-14, writing K8c's tasks T571–T573):** the export is shown as its original is shown in a catalog tab: the stored thumbnail until the one made from the file is ready, then that one; offline only the stored one |
 | K-Q146 | An export deleted, written again or unreadable | Deleted: the original's thumbnail again at the next listing or check. Written again: the new picture at the next change seen (as P-Q34). Unreadable: the original's thumbnail and a line in the log, no message (owner, 2026-12-14) |
 | K-Q147 | With the other settings and commands | With Show Exports as Own Images on, the original shows its own picture (otherwise two cells would look the same). Rating, label, Delete and Rotate act on the original; a turn is therefore not seen on the export's thumbnail, only in the preview and with the setting off (owner, 2026-12-14) |
 | K-Q148 | An export in a subfolder, a hit of its own in a catalog tab (raised by the chain review of T562–T565) | Hidden under its original too, as one in the original's own folder: only when confirmed (its `xmpMM:PreservedFileName` names the original) and its original is among the tab's hits; otherwise it is an image of its own. So each subject is shown once also when a profile exports into a subfolder. A folder tab never lists a subfolder's files, so nothing changes there (owner, 2026-12-14, writing K8b) |
 | K-Q149 | The inspector's Edits in a catalog tab | Read from the catalog's links, as the marks and Shift+R are (K-Q136), never from the disk, so the marks and Edits always agree; an image on a disk not connected shows its Edits too. What is shown is the catalog's state at its last check (owner, 2026-12-14, writing K8b) |
+| K-Q150 | The export on the thumbnail with View ▸ Edit Marks on Thumbnails off (raised by the chain review of T571–T573) | Accepted: the cell shows the export also then, with no mark or hover text naming it. Show Exports on Thumbnails is a setting of its own that can be turned off (owner, 2026-12-14, writing K8c) |
+| K-Q151 | "The first program's" export in K-Q142 (raised by the chain review of T571–T573) | The first program whose export is confirmed, so an export that is not confirmed is never shown as the finished picture. Shift+R keeps showing the first program's linked export (P-Q30); the two differ only when the first program's export is not confirmed (owner, 2026-12-14, writing K8c) |
 
 On the map (ADR 0028 L-Q20): the pair is one pin, the original's, and a position is written to the
 original only. K8 needs a schema change and one re-read of every image; the whole, with the
