@@ -1,4 +1,7 @@
-use crate::{EditorProfile, ExternalProgram, NamePattern, ProfileTexts, catalog_scan::time_ns};
+use crate::{
+    EditorProfile, ExportPicture, ExternalProgram, NamePattern, ProfileTexts, StoredName,
+    catalog_scan::time_ns,
+};
 use rawstride_catalog::{EditorLink, HitLink};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -388,6 +391,35 @@ pub fn catalog_matches(
         .collect()
 }
 
+/// The first confirmed export of an active profile (ADR 0030 K-Q142, K-Q145, T573).
+pub fn catalog_thumbnail_export(
+    known_folder: &str,
+    volume_key: &str,
+    image_name: &str,
+    links: &[HitLink],
+    programs: &[ExternalProgram],
+) -> Option<ExportPicture> {
+    let active = active_program_names(programs);
+    let (link, export_file) = links
+        .iter()
+        .filter(|hit| {
+            active.contains(hit.link.program.as_str())
+                && catalog_export_link(hit, image_name) == ExportLink::Confirmed
+        })
+        .filter_map(|hit| Some((&hit.link, hit.link.export_file.as_deref()?)))
+        .min_by_key(|(link, _)| link.position)?;
+    let (folder, file_name) = rawstride_catalog::export_location(known_folder, export_file);
+    Some(ExportPicture {
+        path: export_file.split('\\').collect(),
+        modified: link.export_mtime_ns.and_then(time_from_ns),
+        stored: Some(StoredName {
+            volume_key: volume_key.into(),
+            folder,
+            file_name: file_name.into(),
+        }),
+    })
+}
+
 /// The metadata read state of an export (ADR 0029 §2.3.2, P-Q26, T417).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preserved {
@@ -704,6 +736,50 @@ mod tests {
         ] {
             assert!(catalog_matches(image_name, links, inactive).is_empty());
         }
+    }
+
+    #[test]
+    fn catalog_thumbnail_export_requires_confirmation_and_prefers_the_first_active_link() {
+        let programs = [
+            dxo(),
+            program("Subfolder", Some(rules("", r"Exports\{base}_DxO.jpg"))),
+            program("Inactive", None),
+        ];
+        let original = "IMG_1.ARW";
+        let hit = |position, program: &ExternalProgram, path: &str, name: Option<&str>| HitLink {
+            link: EditorLink {
+                position,
+                program: program.name.clone(),
+                edit_file: None,
+                edit_mtime_ns: None,
+                export_file: Some(path.into()),
+                export_mtime_ns: Some(100),
+            },
+            export_preserved: name.map(str::to_owned),
+        };
+        for name in [None, Some(""), Some("IMG_2.ARW")] {
+            let links = [hit(0, &programs[0], "IMG_1_DxO.jpg", name)];
+            assert!(
+                catalog_thumbnail_export("photos", "volume", original, &links, &programs).is_none()
+            );
+        }
+        let links = [
+            hit(2, &programs[0], "IMG_1_DxO.jpg", Some(original)),
+            hit(0, &programs[2], "inactive.jpg", Some(original)),
+            hit(1, &programs[1], r"Exports\IMG_1_DxO.jpg", Some(original)),
+        ];
+        assert_eq!(
+            catalog_thumbnail_export("photos", "volume", original, &links, &programs),
+            Some(ExportPicture {
+                path: Path::new("Exports").join("IMG_1_DxO.jpg"),
+                modified: time_from_ns(100),
+                stored: Some(StoredName {
+                    volume_key: "volume".into(),
+                    folder: r"photos\Exports".into(),
+                    file_name: "IMG_1_DxO.jpg".into(),
+                }),
+            }),
+        );
     }
 
     #[test]

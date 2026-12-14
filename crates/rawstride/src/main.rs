@@ -151,9 +151,10 @@ use rawstride::{
     refuse_unrejected_partners, rejected_images, same_path,
 };
 use rawstride::{
-    EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, confirmed_matches,
-    edit_marks, edit_marks_hover_text, export_thumbnail_hover_text, first_export, hidden_exports,
-    image_matches, read_editor_files, same_absolute_folder, thumbnail_export,
+    EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, catalog_thumbnail_export,
+    confirmed_matches, edit_marks, edit_marks_hover_text, export_thumbnail_hover_text,
+    first_export, hidden_exports, image_matches, read_editor_files, same_absolute_folder,
+    thumbnail_export,
 };
 use rawstride::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
 use rawstride::{ExportPicture, changed_pictures};
@@ -2571,6 +2572,7 @@ struct Loupe {
     thumb_worker: ThumbWorker,
     thumb_grid: ThumbGrid,
     stored_thumbnails_asked: HashSet<usize>,
+    stored_exports_asked: HashSet<usize>,
     thumbs_waiting: bool,
     /// The active tab's files (in the tab's own form) the current `thumb_grid` was made for, so
     /// a change of those files carries the made thumbnails to their new places (ADR 0026 §3.5,
@@ -2584,6 +2586,7 @@ struct Loupe {
     thumb_generation: u64,
     thumb_textures: HashMap<usize, egui::TextureHandle>,
     stored_textures: HashMap<usize, egui::TextureHandle>,
+    stored_export_textures: HashMap<usize, egui::TextureHandle>,
     /// The exports shown on their originals' thumbnails, by the original's file index in the
     /// active tab (ADR 0030 K-Q142–K-Q144, T572).
     export_pictures: HashMap<usize, ExportPicture>,
@@ -5347,6 +5350,8 @@ impl Loupe {
     fn clear_stored_thumbnails(&mut self) {
         self.stored_thumbnails_asked.clear();
         self.stored_textures.clear();
+        self.stored_exports_asked.clear();
+        self.stored_export_textures.clear();
     }
 
     fn request_library_catalog(&mut self) {
@@ -6590,6 +6595,8 @@ impl Loupe {
         self.thumb_grid = grid;
         self.thumb_textures = carried_map(std::mem::take(&mut self.thumb_textures), &moves);
         self.stored_textures = carried_map(std::mem::take(&mut self.stored_textures), &moves);
+        self.stored_export_textures =
+            carried_map(std::mem::take(&mut self.stored_export_textures), &moves);
         // The exports' pictures move with their originals (T572).
         (self.export_grid, _) =
             self.export_grid
@@ -7210,11 +7217,41 @@ impl Loupe {
     /// picture until its next change, and a View toggle that removes and adds every picture makes
     /// the exports' thumbnails anew instead of taking them from the worker's cache.
     fn update_export_pictures(&mut self) {
-        let new = self.folder_export_pictures();
+        let shell = &self.settings.shell;
+        let new =
+            if !self.profiles_active() || !shell.exports_on_thumbnails || shell.exports_as_images {
+                HashMap::new()
+            } else if let Some(tab) = self.tabs.active()
+                && let Some(search) = &tab.catalog
+            {
+                tab.files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, path)| {
+                        !tab.exports_hidden.contains(*path) && !search.missing.contains(*path)
+                    })
+                    .filter_map(|(index, path)| {
+                        let known = search.known.get(path)?;
+                        let mut picture = catalog_thumbnail_export(
+                            &known.folder,
+                            &known.volume_key,
+                            &known.file_name,
+                            search.links.get(path)?,
+                            &self.settings.external_programs,
+                        )?;
+                        picture.path = export_path(path, &picture.path);
+                        Some((index, picture))
+                    })
+                    .collect()
+            } else {
+                self.folder_export_pictures()
+            };
         let old = std::mem::replace(&mut self.export_pictures, new);
         for index in changed_pictures(&old, &self.export_pictures) {
             self.export_grid.forget(index);
             self.export_textures.remove(&index);
+            self.stored_export_textures.remove(&index);
+            self.stored_exports_asked.remove(&index);
             for picture in [old.get(&index), self.export_pictures.get(&index)]
                 .into_iter()
                 .flatten()
@@ -7225,14 +7262,9 @@ impl Loupe {
     }
 
     /// The confirmed export of each image of the active folder tab, by file index (ADR 0030
-    /// K-Q142, T572). Empty without an active profile, with Show Exports on Thumbnails off
-    /// (K-Q141), with Show Exports as Own Images on (K-Q147), and in a catalog tab (T573). The
-    /// folder's names come from `editor_files_index`, so a folder is read once, not per image.
+    /// K-Q142, T572). The folder's names come from `editor_files_index`, so a folder is read
+    /// once, not per image.
     fn folder_export_pictures(&mut self) -> HashMap<usize, ExportPicture> {
-        let shell = &self.settings.shell;
-        if !self.profiles_active() || !shell.exports_on_thumbnails || shell.exports_as_images {
-            return HashMap::new();
-        }
         let Some(tab) = self
             .tabs
             .active()
@@ -7275,6 +7307,7 @@ impl Loupe {
                 let picture = ExportPicture {
                     path: export_path(path, &export.relative),
                     modified: export.modified,
+                    stored: None,
                 };
                 Some((index, picture))
             })
@@ -8475,6 +8508,7 @@ impl Loupe {
         self.thumb_worker.set_generation(self.thumb_generation);
         self.set_stored_thumbnail_generation();
         self.stored_textures.clear();
+        self.stored_export_textures.clear();
         self.export_textures.clear();
         self.export_pictures.clear();
         // Every cell is asked for again, so the added files' stamps are taken anew (T254).
@@ -8927,15 +8961,14 @@ impl Loupe {
             .any(|grid| grid.state(index) == CellState::Requested)
     }
 
-    /// What the cell of the file `index` shows of its export; `None` when it has none (T572). An
-    /// export has no stored picture here (T573).
+    /// What the cell of the file `index` shows of its export; `None` when it has none (T572, T573).
     fn export_cell(&self, index: usize) -> Option<ExportCell<&egui::TextureHandle>> {
         self.export_pictures
             .contains_key(&index)
             .then(|| ExportCell {
                 state: self.export_grid.state(index),
                 texture: self.export_textures.get(&index),
-                stored: None,
+                stored: self.stored_export_textures.get(&index),
             })
     }
 
@@ -8954,6 +8987,7 @@ impl Loupe {
 
     fn set_stored_thumbnail_generation(&mut self) {
         self.stored_thumbnails_asked.clear();
+        self.stored_exports_asked.clear();
         if let Some(reader) = self.catalog.thumbnail_reader() {
             reader.set_generation(self.thumb_generation);
         }
@@ -8981,6 +9015,7 @@ impl Loupe {
                     .insert(index)
                     .then(|| CatalogThumbnailRequest {
                         index,
+                        export: false,
                         volume_key: known.volume_key.clone(),
                         folder: known.folder.clone(),
                         file_name: known.file_name.clone(),
@@ -8990,6 +9025,35 @@ impl Loupe {
         reader.request(self.thumb_generation, requests, ctx);
     }
 
+    fn request_stored_exports(&mut self, indexes: &[usize], ctx: &egui::Context) {
+        let Some(reader) = self.catalog.thumbnail_reader() else {
+            return;
+        };
+        let requests = indexes
+            .iter()
+            .filter_map(|&index| {
+                if self.stored_exports_asked.contains(&index)
+                    || self.stored_export_textures.contains_key(&index)
+                    || self.export_grid.state(index) == CellState::Ready
+                {
+                    return None;
+                }
+                let stored = self.export_pictures.get(&index)?.stored.as_ref()?;
+                self.stored_exports_asked
+                    .insert(index)
+                    .then(|| CatalogThumbnailRequest {
+                        index,
+                        export: true,
+                        volume_key: stored.volume_key.clone(),
+                        folder: stored.folder.clone(),
+                        file_name: stored.file_name.clone(),
+                    })
+            })
+            .collect();
+        reader.request(self.thumb_generation, requests, ctx);
+    }
+
+    // The offline loupe and compare request and draw only the originals' stored textures (K-Q143).
     fn offline_loupe_sides(&self) -> [Option<(usize, OfflineKind)>; 2] {
         let Some(tab) = self.tabs.active() else {
             return [None, None];
@@ -9035,9 +9099,16 @@ impl Loupe {
             keep
         };
         update_stored_textures(
-            &mut self.stored_textures,
-            &mut self.stored_thumbnails_asked,
-            &self.thumb_grid,
+            (
+                &mut self.stored_textures,
+                &mut self.stored_thumbnails_asked,
+                &self.thumb_grid,
+            ),
+            (
+                &mut self.stored_export_textures,
+                &mut self.stored_exports_asked,
+                &self.export_grid,
+            ),
             keep,
             std::iter::from_fn(|| reader.try_recv()),
             ctx,
@@ -9164,6 +9235,7 @@ impl Loupe {
                 );
                 let visible_files = tab.visible.get(positions.clone()).unwrap_or(&[]);
                 self.request_stored_thumbnails(visible_files, &ctx);
+                self.request_stored_exports(visible_files, &ctx);
                 self.thumb_worker
                     .set_visible(index_span(visible_files.iter().copied()));
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
@@ -12468,6 +12540,7 @@ impl Loupe {
             let cell_of = |index: usize| cells.iter().find(|(file, ..)| *file == index);
             if thumbnail_gate(&self.last_frame_status) == ThumbGate::Run {
                 self.request_stored_thumbnails(keep_files, &ctx);
+                self.request_stored_exports(keep_files, &ctx);
                 self.thumb_worker
                     .set_visible(index_span(keep_files.iter().copied()));
                 // The contact sheet's cell size, so the same cached thumbnails are used.
@@ -16308,6 +16381,7 @@ impl Loupe {
             missing,
             offline: current_offline.map(|(index, kind)| OfflineShown {
                 kind,
+                // The preview always uses the original's stored thumbnail (K-Q143).
                 texture: self.stored_textures.get(&index),
             }),
             choice: ClipChoice {
@@ -16363,6 +16437,7 @@ impl Loupe {
                     missing: held_missing,
                     offline: held_offline.map(|(index, kind)| OfflineShown {
                         kind,
+                        // The held side of compare also uses the original's thumbnail (K-Q143).
                         texture: self.stored_textures.get(&index),
                     }),
                     ..shown
@@ -20256,26 +20331,43 @@ fn paint_edit_marks(
     Some(rect)
 }
 
+type StoredThumbnails<'a> = (
+    &'a mut HashMap<usize, egui::TextureHandle>,
+    &'a mut HashSet<usize>,
+    &'a ThumbGrid,
+);
+
 fn update_stored_textures(
-    textures: &mut HashMap<usize, egui::TextureHandle>,
-    asked: &mut HashSet<usize>,
-    grid: &ThumbGrid,
+    (textures, asked, grid): StoredThumbnails<'_>,
+    (export_textures, exports_asked, export_grid): StoredThumbnails<'_>,
     keep: &[usize],
-    answers: impl IntoIterator<Item = (u64, usize, Rgb8)>,
+    answers: impl IntoIterator<Item = (u64, usize, bool, Rgb8)>,
     ctx: &egui::Context,
 ) {
     asked.retain(|index| keep.contains(index));
     textures.retain(|index, _| keep.contains(index));
-    for (generation, index, image) in answers {
+    exports_asked.retain(|index| keep.contains(index));
+    export_textures.retain(|index, _| keep.contains(index));
+    for (generation, index, export, image) in answers {
         if !keep.contains(&index) {
             continue;
         }
+        let (textures, asked, grid, prefix) = if export {
+            (
+                &mut *export_textures,
+                &mut *exports_asked,
+                export_grid,
+                "catalog-export-thumbnail",
+            )
+        } else {
+            (&mut *textures, &mut *asked, grid, "catalog-thumbnail")
+        };
         let Some(image) = stored_thumbnail_image(grid, index, &image) else {
             asked.remove(&index);
             continue;
         };
         let texture = ctx.load_texture(
-            format!("catalog-thumbnail-{generation}-{index}"),
+            format!("{prefix}-{generation}-{index}"),
             image,
             egui::TextureOptions::LINEAR,
         );
@@ -23080,12 +23172,14 @@ fn prepare_loupe(
             thumb_worker,
             thumb_grid: ThumbGrid::new(0, 0),
             stored_thumbnails_asked: HashSet::new(),
+            stored_exports_asked: HashSet::new(),
             thumbs_waiting: false,
             thumb_files: Vec::new(),
             added_files: AddedFiles::default(),
             thumb_generation: 0,
             thumb_textures: HashMap::new(),
             stored_textures: HashMap::new(),
+            stored_export_textures: HashMap::new(),
             export_pictures: HashMap::new(),
             export_grid: ThumbGrid::new(0, 0),
             export_textures: HashMap::new(),
@@ -23249,21 +23343,19 @@ mod tests {
                 data: vec![1, 2, 3],
             };
             update_stored_textures(
-                &mut textures,
-                &mut asked,
-                &grid,
+                (&mut textures, &mut asked, &grid),
+                (&mut HashMap::new(), &mut HashSet::new(), &grid),
                 &[0, 1, 2],
-                [(1, 0, image.clone()), (1, 1, image.clone())],
+                [(1, 0, false, image.clone()), (1, 1, false, image.clone())],
                 &ctx,
             );
             assert!(textures.contains_key(&0));
 
             update_stored_textures(
-                &mut textures,
-                &mut asked,
-                &grid,
+                (&mut textures, &mut asked, &grid),
+                (&mut HashMap::new(), &mut HashSet::new(), &grid),
                 &[1],
-                [(1, 2, image.clone())],
+                [(1, 2, false, image.clone())],
                 &ctx,
             );
             assert_eq!(asked, HashSet::from([1]));
@@ -23272,11 +23364,10 @@ mod tests {
             assert!(asked.insert(0));
             assert!(asked.insert(2));
             update_stored_textures(
-                &mut textures,
-                &mut asked,
-                &grid,
+                (&mut textures, &mut asked, &grid),
+                (&mut HashMap::new(), &mut HashSet::new(), &grid),
                 &[0, 1, 2],
-                [(1, 0, image.clone()), (1, 2, image)],
+                [(1, 0, false, image.clone()), (1, 2, false, image)],
                 &ctx,
             );
             assert!(textures.contains_key(&0));
@@ -23303,32 +23394,57 @@ mod tests {
                 result: Ok(image.clone()),
             }));
             update_stored_textures(
-                &mut textures,
-                &mut asked,
-                &grid,
+                (&mut textures, &mut asked, &grid),
+                (&mut HashMap::new(), &mut HashSet::new(), &grid),
                 &[0, 1],
-                [(1, 0, image.clone())],
+                [(1, 0, false, image.clone())],
                 &ctx,
             );
             assert!(textures.is_empty());
             assert_eq!(asked, HashSet::from([1]));
 
-            update_stored_textures(&mut textures, &mut asked, &grid, &[0], [], &ctx);
+            update_stored_textures(
+                (&mut textures, &mut asked, &grid),
+                (&mut HashMap::new(), &mut HashSet::new(), &grid),
+                &[0],
+                [],
+                &ctx,
+            );
             assert!(asked.is_empty());
 
             assert!(grid.forget(0));
             assert!(asked.insert(0));
             assert!(asked.insert(1));
             update_stored_textures(
-                &mut textures,
-                &mut asked,
-                &grid,
+                (&mut textures, &mut asked, &grid),
+                (&mut HashMap::new(), &mut HashSet::new(), &grid),
                 &[0, 1],
-                [(1, 0, image.clone()), (1, 1, image)],
+                [(1, 0, false, image.clone()), (1, 1, false, image)],
                 &ctx,
             );
             assert!(textures.contains_key(&0));
             assert!(textures.contains_key(&1));
+        }
+
+        #[test]
+        fn stored_answers_for_the_same_index_go_to_their_own_texture_maps() {
+            let ctx = egui::Context::default();
+            let grid = ThumbGrid::new(1, 1);
+            let (mut originals, mut exports) = (HashMap::new(), HashMap::new());
+            let image = Rgb8 {
+                width: 1,
+                height: 1,
+                data: vec![1, 2, 3],
+            };
+            update_stored_textures(
+                (&mut originals, &mut HashSet::new(), &grid),
+                (&mut exports, &mut HashSet::new(), &grid),
+                &[0],
+                [(1, 0, true, image.clone()), (1, 0, false, image)],
+                &ctx,
+            );
+            assert_eq!(originals[&0].name(), "catalog-thumbnail-1-0");
+            assert_eq!(exports[&0].name(), "catalog-export-thumbnail-1-0");
         }
 
         #[test]
@@ -38001,6 +38117,406 @@ mod tests {
                                 export_mtime_ns: export.map(|(_, seconds)| seconds * 1_000_000_000),
                             }],
                         }
+                    }
+
+                    #[test]
+                    fn catalog_cells_prefer_the_live_export_and_fall_back_after_a_failure() {
+                        let Some(mut search) = SearchWindow::new("catalog-export-cell") else {
+                            return;
+                        };
+                        let (kind, records) = catalog_export_cells(&mut search, false);
+                        search.open_kind(kind.clone());
+                        let ctx = search.window.ctx.clone();
+                        let [original, export, ..] = &records[..] else {
+                            panic!("missing pair")
+                        };
+                        for (name, relative, export_record) in [
+                            ("IMG_1.ARW", "IMG_1_DxO.jpg", export),
+                            ("IMG_3.ARW", r"Exports\IMG_3_DxO.jpg", &records[5]),
+                        ] {
+                            let index = catalog_cell_index(&search, name);
+                            let path =
+                                crate::export_path(&search.tab().files[index], Path::new(relative));
+                            let loupe = &mut search.window.loupe;
+                            loupe.follow_hidden_exports();
+                            assert!(loupe.tabs.active().unwrap().exports_hidden.contains(&path));
+                            let picture = &loupe.export_pictures[&index];
+                            assert_eq!(picture.path, path);
+                            assert_eq!(
+                                picture.stored,
+                                Some(rawstride::StoredName {
+                                    volume_key: export_record.volume_key.clone(),
+                                    folder: export_record.folder.clone(),
+                                    file_name: export_record.file_name.clone(),
+                                })
+                            );
+                            loupe.request_stored_thumbnails(&[index], &ctx);
+                            loupe.request_stored_exports(&[index], &ctx);
+                            until(|| {
+                                loupe.poll_stored_thumbnails(&ctx, &[index]);
+                                loupe.stored_textures.contains_key(&index)
+                                    && loupe.stored_export_textures.contains_key(&index)
+                            });
+                            assert_eq!(
+                                catalog_cell_picture(loupe, index),
+                                (Some(loupe.stored_export_textures[&index].id()), true)
+                            );
+                            let marks = rawstride::EditMarks {
+                                edited: false,
+                                exported: true,
+                                export_older: false,
+                            };
+                            assert!(
+                                loupe
+                                    .cell_marks_hover_text(index, marks, true)
+                                    .contains(&export_record.file_name)
+                            );
+
+                            loupe.take_export_thumbnail(
+                                &ctx,
+                                &rawstride_thumbcache::ThumbnailEvent {
+                                    generation: loupe.thumb_generation,
+                                    index,
+                                    path: path.clone(),
+                                    orientation: None,
+                                    result: Ok(rawstride_thumbcache::Rgb8 {
+                                        width: 1,
+                                        height: 1,
+                                        data: vec![1, 2, 3],
+                                    }),
+                                },
+                            );
+                            assert_eq!(
+                                catalog_cell_picture(loupe, index),
+                                (Some(loupe.export_textures[&index].id()), true)
+                            );
+                            let stored = loupe.stored_export_textures.remove(&index).unwrap();
+                            loupe.stored_exports_asked.remove(&index);
+                            loupe.request_stored_exports(&[index], &ctx);
+                            assert!(!loupe.stored_exports_asked.contains(&index));
+                            loupe.stored_export_textures.insert(index, stored);
+
+                            let message = loupe.message.clone();
+                            std::fs::remove_file(&path).unwrap();
+                            loupe.export_grid.forget(index);
+                            loupe.request_export_thumbnails(&[index], 128, None);
+                            until(|| {
+                                loupe.poll_thumbnails(&ctx);
+                                matches!(
+                                    loupe.export_grid.state(index),
+                                    crate::CellState::Failed(_)
+                                )
+                            });
+                            assert_eq!(loupe.message, message);
+                            assert!(
+                                !loupe
+                                    .tabs
+                                    .active()
+                                    .unwrap()
+                                    .catalog
+                                    .as_ref()
+                                    .unwrap()
+                                    .missing
+                                    .contains(&loupe.thumb_files[index])
+                            );
+                            assert_eq!(
+                                catalog_cell_picture(loupe, index),
+                                (Some(loupe.stored_textures[&index].id()), false)
+                            );
+                            std::fs::copy(&search.paths[0], &path).unwrap();
+                        }
+                        search.write_changes(vec![Change::SetMissing {
+                            volume_key: original.volume_key.clone(),
+                            folder: original.folder.clone(),
+                            file_name: original.file_name.clone(),
+                            missing: true,
+                        }]);
+                        search.command(Command::ReloadFolder);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        let index = catalog_cell_index(&search, &export.file_name);
+                        let loupe = &mut search.window.loupe;
+                        loupe.follow_hidden_exports();
+                        assert!(loupe.tabs.active().unwrap().visible.contains(&index));
+                        assert!(!loupe.export_pictures.values().any(|picture| {
+                            picture
+                                .stored
+                                .as_ref()
+                                .is_some_and(|stored| stored.file_name == export.file_name)
+                        }));
+                        loupe.request_stored_thumbnails(&[index], &ctx);
+                        until(|| {
+                            loupe.poll_stored_thumbnails(&ctx, &[index]);
+                            loupe.stored_textures.contains_key(&index)
+                        });
+                        assert_eq!(
+                            catalog_cell_picture(loupe, index),
+                            (Some(loupe.stored_textures[&index].id()), false)
+                        );
+                    }
+
+                    fn catalog_export_cells(
+                        search: &mut SearchWindow,
+                        offline: bool,
+                    ) -> (CatalogKind, Vec<ImageRecord>) {
+                        enable_edit_profile(search);
+                        let folder = search.window.dir.0.join("Export pictures");
+                        std::fs::create_dir_all(folder.join("Exports")).unwrap();
+                        search
+                            .window
+                            .loupe
+                            .settings
+                            .external_programs
+                            .push(ExternalProgram {
+                                name: "Subfolder editor".into(),
+                                path: folder.join("subfolder-editor.exe"),
+                                profile: rawstride::EditorProfile {
+                                    edit_file: None,
+                                    export: Some(
+                                        rawstride::NamePattern::parse(r"Exports\{base}_DxO.jpg")
+                                            .unwrap(),
+                                    ),
+                                },
+                            });
+                        let place = rawstride::catalog_place(&folder).unwrap();
+                        let key = if offline {
+                            "catalog-export-cells-offline".into()
+                        } else {
+                            place.volume_key
+                        };
+                        let sample = search.record(0);
+                        let jpeg = std::fs::read(&search.paths[0]).unwrap();
+                        let mut changes = Vec::new();
+                        let mut records = Vec::new();
+                        for (original_name, relative, preserved) in [
+                            ("IMG_1.ARW", "IMG_1_DxO.jpg", Some("IMG_1.ARW")),
+                            ("IMG_2.ARW", "IMG_2_DxO.jpg", Some("IMG_2.ARW")),
+                            ("IMG_3.ARW", r"Exports\IMG_3_DxO.jpg", Some("IMG_3.ARW")),
+                            ("IMG_4.ARW", "IMG_4_DxO.jpg", Some("")),
+                            ("IMG_5.ARW", "IMG_5_DxO.jpg", None),
+                        ] {
+                            let [original, export] = [(original_name, "RAW"), (relative, "JPEG")]
+                                .map(|(name, file_type)| {
+                                    let path = folder.join(name);
+                                    std::fs::copy(&search.paths[0], &path).unwrap();
+                                    let parent =
+                                        rawstride::catalog_place(path.parent().unwrap()).unwrap();
+                                    let stamp = stamp_file(&path, &parent.path).unwrap();
+                                    ImageRecord {
+                                        volume_key: key.clone(),
+                                        folder: stamp.folder,
+                                        file_name: stamp.file_name,
+                                        size: stamp.size,
+                                        mtime_ns: stamp.mtime_ns,
+                                        file_type: Some(file_type.into()),
+                                        ..sample.clone()
+                                    }
+                                });
+                            let mut link = store_edit_link(&original, None, Some((relative, 20)));
+                            if relative.contains('\\')
+                                && let Change::SetLinks { links, .. } = &mut link
+                            {
+                                links[0].program = "Subfolder editor".into();
+                            }
+                            changes.extend([
+                                Change::Upsert(original.clone()),
+                                Change::Upsert(export.clone()),
+                                stored_loupe_thumbnail(&original, &jpeg),
+                                link,
+                            ]);
+                            if original_name != "IMG_2.ARW" {
+                                changes.push(stored_loupe_thumbnail(&export, &jpeg));
+                            }
+                            if let Some(name) = preserved {
+                                changes.push(Change::SetPreservedName {
+                                    volume_key: key.clone(),
+                                    folder: export.folder.clone(),
+                                    file_name: export.file_name.clone(),
+                                    name: name.into(),
+                                });
+                            }
+                            records.extend([original, export]);
+                        }
+                        search.write_changes(changes);
+                        search.window.loupe.catalog_opened();
+                        (
+                            CatalogKind::Folder {
+                                volume_key: key,
+                                folder: place.path,
+                                name: "Export pictures".into(),
+                            },
+                            records,
+                        )
+                    }
+
+                    fn catalog_cell_index(search: &SearchWindow, name: &str) -> usize {
+                        search
+                            .tab()
+                            .files
+                            .iter()
+                            .position(|path| path.file_name().unwrap() == name)
+                            .unwrap()
+                    }
+
+                    fn catalog_cell_picture(
+                        loupe: &crate::Loupe,
+                        index: usize,
+                    ) -> (Option<egui::TextureId>, bool) {
+                        let tab = loupe.tabs.active().unwrap();
+                        let mark =
+                            crate::CellMark::for_path(tab.catalog.as_ref(), &tab.files[index]);
+                        let (picture, _, export) = crate::cell_picture(
+                            &loupe.thumb_grid.state(index),
+                            mark,
+                            loupe.thumb_textures.get(&index),
+                            loupe.stored_textures.get(&index),
+                            loupe.export_cell(index),
+                        );
+                        (picture.map(egui::TextureHandle::id), export)
+                    }
+
+                    #[test]
+                    fn offline_catalog_cells_use_stored_exports_but_the_loupe_uses_the_original() {
+                        let Some(mut search) = SearchWindow::new("offline-catalog-export-cell")
+                        else {
+                            return;
+                        };
+                        let (kind, _) = catalog_export_cells(&mut search, true);
+                        search.open_catalog_with_offline(kind, &[]);
+                        let index = catalog_cell_index(&search, "IMG_1.ARW");
+                        let ctx = search.window.ctx.clone();
+                        let loupe = &mut search.window.loupe;
+                        loupe.follow_hidden_exports();
+                        loupe.tabs.active_mut().unwrap().current = index;
+                        loupe.request_loupe_stored(&ctx);
+                        assert_eq!(loupe.stored_thumbnails_asked, [index].into());
+                        assert!(loupe.stored_exports_asked.is_empty());
+                        until(|| {
+                            let shapes = search.draw_frame(Vec::new());
+                            let loupe = &search.window.loupe;
+                            loupe
+                                .stored_export_textures
+                                .get(&index)
+                                .is_some_and(|texture| loupe_mesh(&shapes, texture.id()))
+                        });
+                        let loupe = &mut search.window.loupe;
+                        assert!(loupe.thumb_textures.is_empty());
+                        assert!(loupe.export_textures.is_empty());
+                        assert!(!loupe.thumbnail_requested(index));
+                        let original = loupe.stored_textures[&index].id();
+                        let export = loupe.stored_export_textures[&index].id();
+                        loupe.settings.shell.filmstrip = false;
+                        loupe.switch_mode(ViewMode::Loupe).unwrap();
+                        until(|| {
+                            let shapes = search.draw_frame(Vec::new());
+                            assert!(!loupe_mesh(&shapes, export));
+                            loupe_mesh(&shapes, original)
+                        });
+                    }
+
+                    #[test]
+                    fn catalog_export_cells_follow_preserved_names_stored_availability_and_view_settings()
+                     {
+                        let Some(mut search) = SearchWindow::new("catalog-export-cell-settings")
+                        else {
+                            return;
+                        };
+                        let (kind, records) = catalog_export_cells(&mut search, true);
+                        search.open_catalog_with_offline(kind, &[]);
+                        let indexes = ["IMG_1.ARW", "IMG_2.ARW", "IMG_4.ARW", "IMG_5.ARW"]
+                            .map(|name| catalog_cell_index(&search, name));
+                        let [confirmed, no_stored, empty, unread] = indexes;
+                        let ctx = search.window.ctx.clone();
+                        let loupe = &mut search.window.loupe;
+                        loupe.follow_hidden_exports();
+                        assert!(loupe.export_pictures.contains_key(&no_stored));
+                        assert!(!loupe.export_pictures.contains_key(&empty));
+                        assert!(!loupe.export_pictures.contains_key(&unread));
+                        loupe.request_stored_thumbnails(&indexes, &ctx);
+                        loupe.request_stored_exports(&indexes, &ctx);
+                        until(|| {
+                            loupe.poll_stored_thumbnails(&ctx, &indexes);
+                            indexes
+                                .iter()
+                                .all(|index| loupe.stored_textures.contains_key(index))
+                                && loupe.stored_export_textures.contains_key(&confirmed)
+                        });
+                        for index in [no_stored, empty, unread] {
+                            assert_eq!(
+                                catalog_cell_picture(loupe, index),
+                                (Some(loupe.stored_textures[&index].id()), false)
+                            );
+                        }
+                        assert!(loupe.stored_exports_asked.contains(&no_stored));
+                        let before = loupe.stored_export_textures[&confirmed].id();
+                        loupe.toggle_exports_on_thumbnails();
+                        loupe.follow_hidden_exports();
+                        assert!(loupe.export_pictures.is_empty());
+                        assert!(loupe.stored_export_textures.is_empty());
+                        assert!(loupe.stored_exports_asked.is_empty());
+                        loupe.toggle_exports_on_thumbnails();
+                        loupe.follow_hidden_exports();
+                        loupe.request_stored_exports(&[confirmed], &ctx);
+                        assert!(loupe.stored_exports_asked.contains(&confirmed));
+                        until(|| {
+                            loupe.poll_stored_thumbnails(&ctx, &indexes);
+                            loupe.stored_export_textures.contains_key(&confirmed)
+                        });
+                        let after = loupe.stored_export_textures[&confirmed].id();
+                        assert_ne!(before, after);
+                        assert_eq!(catalog_cell_picture(loupe, confirmed), (Some(after), true));
+
+                        loupe.toggle_exports_as_images();
+                        loupe.follow_hidden_exports();
+                        assert!(loupe.export_pictures.is_empty());
+                        loupe.toggle_exports_as_images();
+                        loupe.follow_hidden_exports();
+                        assert!(!loupe.export_pictures.is_empty());
+                        loupe.settings.external_programs.clear();
+                        loupe.update_export_pictures();
+                        assert!(loupe.export_pictures.is_empty());
+                        search.assert_no_query();
+
+                        enable_edit_profile(&mut search);
+                        let [original, export, ..] = &records[..] else {
+                            panic!("missing pair")
+                        };
+                        search.write_changes(vec![store_edit_link(
+                            original,
+                            None,
+                            Some((&export.file_name, 30)),
+                        )]);
+                        search.command(Command::ReloadFolder);
+                        search.answer_catalog_with_offline(&[]);
+                        let index = catalog_cell_index(&search, "IMG_1.ARW");
+                        let loupe = &mut search.window.loupe;
+                        loupe.follow_hidden_exports();
+                        assert_eq!(
+                            loupe.export_pictures[&index].modified,
+                            Some(std::time::UNIX_EPOCH + Duration::from_secs(30)),
+                        );
+                        assert!(loupe.stored_export_textures.is_empty());
+                        search.write_changes(vec![Change::SetMissing {
+                            volume_key: export.volume_key.clone(),
+                            folder: export.folder.clone(),
+                            file_name: export.file_name.clone(),
+                            missing: true,
+                        }]);
+                        search.command(Command::ReloadFolder);
+                        search.answer_catalog_with_offline(&[]);
+                        let index = catalog_cell_index(&search, "IMG_1.ARW");
+                        let loupe = &mut search.window.loupe;
+                        loupe.follow_hidden_exports();
+                        assert!(!loupe.export_pictures.contains_key(&index));
+                        loupe.request_stored_thumbnails(&[index], &ctx);
+                        until(|| {
+                            loupe.poll_stored_thumbnails(&ctx, &[index]);
+                            loupe.stored_textures.contains_key(&index)
+                        });
+                        assert_eq!(
+                            catalog_cell_picture(loupe, index),
+                            (Some(loupe.stored_textures[&index].id()), false),
+                        );
                     }
 
                     #[test]

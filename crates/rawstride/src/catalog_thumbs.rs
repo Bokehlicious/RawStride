@@ -14,6 +14,7 @@ use rawstride_thumbcache::{Decoder, Rgb8, Scale};
 #[derive(Debug)]
 pub struct CatalogThumbnailRequest {
     pub index: usize,
+    pub export: bool,
     pub volume_key: String,
     pub folder: String,
     pub file_name: String,
@@ -25,7 +26,7 @@ struct Batch {
     context: egui::Context,
 }
 
-type Answer = (u64, usize, Rgb8);
+type Answer = (u64, usize, bool, Rgb8);
 
 fn next_group(waiting: &Receiver<Batch>, active: &AtomicU64) -> Option<(u64, Vec<Batch>)> {
     let first = waiting.recv().ok()?;
@@ -82,7 +83,7 @@ impl CatalogThumbnails {
                                 && let Ok(mut image) = decoder.decode(&jpeg, Scale::Full)
                                 && transform.convert_rgb8(&mut image.data).is_ok()
                             {
-                                decoded.push((generation, file.index, image));
+                                decoded.push((generation, file.index, file.export, image));
                             }
                         }
                         if !decoded.is_empty() {
@@ -136,7 +137,7 @@ impl CatalogThumbnails {
     pub fn try_recv(&self) -> Option<Answer> {
         self.answers
             .try_iter()
-            .find(|(generation, _, _)| *generation == self.generation.load(Relaxed))
+            .find(|(generation, _, _, _)| *generation == self.generation.load(Relaxed))
     }
 }
 
@@ -284,6 +285,7 @@ mod tests {
                 .enumerate()
                 .map(|(index, file)| CatalogThumbnailRequest {
                     index,
+                    export: false,
                     volume_key: VOLUME.into(),
                     folder: FOLDER.into(),
                     file_name: (*file).into(),
@@ -307,6 +309,7 @@ mod tests {
                     generation,
                     files: vec![CatalogThumbnailRequest {
                         index,
+                        export: false,
                         volume_key: VOLUME.into(),
                         folder: FOLDER.into(),
                         file_name: GOOD.into(),
@@ -333,7 +336,7 @@ mod tests {
         let fixture = Fixture::new();
         let worker = fixture.worker();
         request(&worker, 1, &[GOOD]);
-        let (generation, index, image) = answer(&worker);
+        let (generation, index, _, image) = answer(&worker);
         assert_eq!(
             (generation, index, image.width, image.height),
             (1, 0, 16, 8)

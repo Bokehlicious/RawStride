@@ -264,6 +264,15 @@ pub struct ExportPicture {
     /// The export's modification time when its folder was listed, so an export written again is
     /// a changed picture (K-Q146).
     pub modified: Option<SystemTime>,
+    /// The catalog row holding the export's display thumbnail, when indexed.
+    pub stored: Option<StoredName>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredName {
+    pub volume_key: String,
+    pub folder: String,
+    pub file_name: String,
 }
 
 /// The file indexes, ascending, whose export picture was added, removed or differs between `old`
@@ -1010,6 +1019,7 @@ mod tests {
         let picture = |path: &str, seconds| ExportPicture {
             path: PathBuf::from(path),
             modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+            stored: None,
         };
         let old = HashMap::from([
             (9, picture("removed.jpg", 1)),
@@ -1025,6 +1035,22 @@ mod tests {
         ]);
         assert_eq!(changed_pictures(&old, &new), [1, 3, 7, 9]);
         assert!(changed_pictures(&new, &new).is_empty());
+    }
+
+    #[test]
+    fn changed_pictures_includes_changes_to_the_stored_name() {
+        let mut picture = ExportPicture {
+            path: "export.jpg".into(),
+            modified: None,
+            stored: Some(StoredName {
+                volume_key: "volume".into(),
+                folder: "photos".into(),
+                file_name: "export.jpg".into(),
+            }),
+        };
+        let old = HashMap::from([(0, picture.clone())]);
+        picture.stored.as_mut().unwrap().folder = r"photos\Exports".into();
+        assert_eq!(changed_pictures(&old, &HashMap::from([(0, picture)])), [0]);
     }
 
     #[test]

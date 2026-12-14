@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T573](T573-catalog-tab-export-thumbnails.md) | ADR 0030 K8c: the finished picture as the thumbnail in a catalog tab, offline too | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

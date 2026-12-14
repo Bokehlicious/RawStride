@@ -579,3 +579,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T570](T570-thumbnail-count-off-window-thread.md) | The missing thumbnails are counted off the window thread |
 | [T571](T571-show-exports-on-thumbnails-setting.md) | The command View ▸ Show Exports on Thumbnails |
 | [T572](T572-folder-tab-export-thumbnails.md) | The finished picture as the thumbnail in a folder tab |
+| [T573](T573-catalog-tab-export-thumbnails.md) | The finished picture as the thumbnail in a catalog tab, offline too |

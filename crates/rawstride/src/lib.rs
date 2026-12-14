@@ -166,9 +166,9 @@ pub use editor::{
 };
 pub use editor_files::{
     EXPORT_AGE_MARGIN, EditMarks, EditorFiles, ExportLink, FolderNames, FoundFile, FoundName,
-    Preserved, ProfileMatch, catalog_matches, confirmed_matches, edit_marks, export_link,
-    export_older, first_export, hidden_exports, image_matches, links_need_update,
-    read_editor_files, read_folder_names, thumbnail_export, watched_suffixes,
+    Preserved, ProfileMatch, catalog_matches, catalog_thumbnail_export, confirmed_matches,
+    edit_marks, export_link, export_older, first_export, hidden_exports, image_matches,
+    links_need_update, read_editor_files, read_folder_names, thumbnail_export, watched_suffixes,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
 pub use editor_profile::{
@@ -328,8 +328,8 @@ pub use thumb_buttons::{
     preview_only_marked,
 };
 pub use thumbs::{
-    AddedFiles, CellState, ExportPicture, ThumbGrid, carried_map, changed_pictures, color_image,
-    files_gone, request_cell,
+    AddedFiles, CellState, ExportPicture, StoredName, ThumbGrid, carried_map, changed_pictures,
+    color_image, files_gone, request_cell,
 };
 pub use watcher::{FolderWatcher, WatchEvent};
 

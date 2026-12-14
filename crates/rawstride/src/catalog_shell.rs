@@ -622,6 +622,7 @@ mod tests {
             1,
             vec![crate::CatalogThumbnailRequest {
                 index: 0,
+                export: false,
                 volume_key: VOLUME.into(),
                 folder: "photos".into(),
                 file_name: "picture.jpg".into(),
