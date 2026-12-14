@@ -17,6 +17,7 @@
 - **Decided by the owner, 2026-12-13:** L2's questions (§4.5): the crate `rawstride-map` without
   egui, source A's Natural Earth data and how it enters the program, the clusters and their
   measurement.
+- **Decided by the owner, 2026-12-14:** L3's walkthrough, the step's goal (§4.6).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -357,6 +358,42 @@ sketches' street-level background.
   projection puts on one line).
 
 None of these can be seen up to zoom 12 (L2-Q6).
+
+### 4.6 L3's walkthrough (approved by the owner, 2026-12-14)
+
+The step's goal; the hand check follows it (`docs/tasks/reviewing.md` §12).
+
+The owner opens the folder of a trip, 270 images, and sees the contact sheet as usual. The row
+above has a switch, Contact Sheet | Map. With Map chosen, the map takes the contact sheet's place,
+zoomed so that all the folder's places are seen. Images close together are a round mark with a
+count; a single image is a pin of its own. The status line says "182 with a position · 88 without".
+The wheel zooms and the mouse drags the map; zooming in splits the groups.
+
+Under the map lies a filmstrip with the same images, each showing whether it has a position. A
+click on a group of 12 marks its images, and the filmstrip goes to the first of them. A rating with
+the usual keys applies to all 12, as in the contact sheet. A click on an image in the filmstrip
+shows its place on the map in a colour of its own.
+
+Enter opens the image in the preview, and Escape goes back to the map. A filter on three stars
+leaves only those images on the map. "Show only images without a position" leaves the 88 without
+one in the filmstrip. Back in the contact sheet the same images are marked, and the map is later
+found as it was left.
+
+In a catalog tab, a search for `fiskgjuse` shows on the map where the species was photographed over
+the years, images on a disk not connected included. An edited image and its export are one pin.
+
+**Approved with it:**
+1. The map shows all places the first time it is opened, and then stays where the user left it.
+2. "Show only images without a position" acts on the filmstrip only; the pins stay on the map. The
+   usual filters act on both.
+3. A click in the map's filmstrip works as in the contact sheet, not as in the preview's
+   filmstrip, where a click never changes the marking.
+4. Enter and Escape go between the map and the preview.
+
+**Differs from §2.2's sketches, as decided before:** no street-level background until L9 (§4.3); no
+GPX track (L-Q16); no Location section until L4; no position set or removed on the map until L5. A
+catalog tab's map shows the images the tab lists, at most 10,000, and the status line says when
+there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
 
 ## 5. Steps
 
