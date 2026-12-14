@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The latest catalog schema this build supports.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const THUMBNAILS_VERSION: i64 = 1;
 pub(crate) const THUMBNAILS_NAME: &str = "thumbnails.sqlite";
@@ -287,6 +287,27 @@ CREATE TABLE last_import_number (
     // in catalog_scan.rs treats a stamp with only one of sidecar_size and sidecar_mtime
     // as changed and reads the image at the next check.
     "UPDATE images SET sidecar_size = 0, sidecar_mtime = NULL WHERE latitude IS NOT NULL;",
+    // Keep editor links and export names (ADR 0030 §5.9, K-Q134). Existing images keep
+    // preserved_name NULL. T563 and T564 arrange to re-read only exports whose value
+    // was never read. The export index supports K8b's same-folder lookup by file name.
+    r"
+ALTER TABLE images ADD COLUMN preserved_name TEXT;
+                          -- XMP xmpMM:PreservedFileName, NULL unknown, '' read and absent
+ALTER TABLE roots ADD COLUMN link_profiles TEXT;
+                          -- profiles used for the last link count, NULL never counted
+CREATE TABLE editor_links (
+  image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  program TEXT NOT NULL,
+  edit_file TEXT,          -- relative to the image's folder, '\' separated
+  edit_mtime INTEGER,      -- nanoseconds since 1970-01-01 UTC, NULL unknown
+  export_file TEXT,        -- relative to the image's folder, '\' separated
+  export_mtime INTEGER,    -- nanoseconds since 1970-01-01 UTC, NULL unknown
+  CHECK (edit_file IS NOT NULL OR export_file IS NOT NULL),
+  PRIMARY KEY (image_id, position)
+) WITHOUT ROWID;
+CREATE INDEX editor_links_export ON editor_links(export_file);
+",
 ];
 
 // Match the candidate folder f.path against a SQL root path expression on the same volume.

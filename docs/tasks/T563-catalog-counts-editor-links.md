@@ -1,4 +1,4 @@
-# T563. ADR 0030 K8a: the editor links counted from a catalog listing — Blocked
+# T563. ADR 0030 K8a: the editor links counted from a catalog listing — Open
 
 - **Why:** ADR 0030 K-Q134, K-Q138, K-Q139 (§5.9). When indexing, the catalog matches the editor
   profiles' patterns against the file names it already lists (ADR 0029 §2.3.1's rules), and keeps
@@ -139,3 +139,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (waits for T562) |
 | 2026-12-14 | Blocked | Cold read: the named files are enough. Written out: `allow(dead_code)` on the new items until T564 (point 7); `image_links` keeps the pattern's spelling and `listing_links` writes the disk spelling of the subfolders; `\` joined by hand; the root `""`; the lower-case lookup; which files get names and what an entry error does; `u16::try_from`; a subfolder export is read again at the whole folder's check, not the watcher's; a hidden subfolder is not linked (the K-Q138 limit); how the tests build a hidden folder and an unreadable one |
+| 2026-12-14 | Open | T562 done |

@@ -568,3 +568,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T561](T561-import-error-line-stays.md) | The import window's error line stays while typing |
 | [T558](T558-map-clusters.md) | The map's clusters and their measurement |
 | [T559](T559-map-background-scene.md) | Source A's background as shapes for a view |
+| [T562](T562-catalog-schema-six-editor-links.md) | Schema 6: the editor links and the export's preserved name |

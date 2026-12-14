@@ -22,8 +22,8 @@ mod writer;
 pub use query::{Hit, Hits, Query, Scope, SortBy, image_values};
 pub use reader::Reader;
 pub use record::{
-    Change, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow, StoredStamp,
-    WriteReport,
+    Change, EditorLink, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow,
+    StoredLinks, StoredStamp, WriteReport,
 };
 pub use schema::SCHEMA_VERSION;
 pub use writer::Writer;

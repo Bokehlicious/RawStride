@@ -16,8 +16,8 @@ use rawstride_core::normalized_text;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Statement, named_params, params};
 
 use crate::{
-    CatalogError, CatalogIdentity, Change, ImageRecord, LanguageField, WriteReport, from_sqlite,
-    remove_thumbnail_files,
+    CatalogError, CatalogIdentity, Change, EditorLink, ImageRecord, LanguageField, WriteReport,
+    from_sqlite, remove_thumbnail_files,
     schema::{
         ThumbsOpenError, attach_thumbnails_classified, check_thumbnails_classified,
         detach_thumbnails, is_thumbnail_name, open_write, path_under_root, thumbnails_error,
@@ -271,6 +271,35 @@ fn apply_batch(
                 Change::Upsert(record) => {
                     store_record(&mut statements, &record)?;
                     report.upserted += 1;
+                }
+                Change::SetPreservedName {
+                    volume_key,
+                    folder,
+                    file_name,
+                    name,
+                } => {
+                    validate_volume_key(&volume_key)?;
+                    statements
+                        .set_preserved_name
+                        .execute(params![volume_key, folder, file_name, name])
+                        .map_err(from_sqlite)?;
+                }
+                Change::SetLinks {
+                    volume_key,
+                    folder,
+                    file_name,
+                    links,
+                } => statements.set_links(&volume_key, &folder, &file_name, &links)?,
+                Change::SetRootProfiles {
+                    volume_key,
+                    path,
+                    profiles,
+                } => {
+                    validate_volume_key(&volume_key)?;
+                    statements
+                        .set_root_profiles
+                        .execute(params![volume_key, path, profiles])
+                        .map_err(from_sqlite)?;
                 }
                 Change::SetThumbnail {
                     volume_key,
@@ -763,6 +792,11 @@ struct BatchStatements<'connection> {
     insert_folder: Statement<'connection>,
     find_folder: Statement<'connection>,
     upsert_image: Statement<'connection>,
+    set_preserved_name: Statement<'connection>,
+    set_root_profiles: Statement<'connection>,
+    find_image: Statement<'connection>,
+    clear_links: Statement<'connection>,
+    insert_link: Statement<'connection>,
     clear_keywords: Statement<'connection>,
     insert_keyword: Statement<'connection>,
     link_keyword: Statement<'connection>,
@@ -800,14 +834,14 @@ impl<'connection> BatchStatements<'connection> {
                     capture_time, xmp_capture_time, orientation, camera, lens,
                     focal_length, aperture, exposure_time, iso,
                     title, headline, description, copyright_notice, city, country, location,
-                    latitude, longitude
+                    latitude, longitude, preserved_name
                  ) VALUES (
                     :folder_id, :file_name, :size, :mtime, :sidecar_size, :sidecar_mtime, :unreadable,
                     0, :file_type, :stars, :label,
                     :capture_time, :xmp_capture_time, :orientation, :camera, :lens,
                     :focal_length, :aperture, :exposure_time, :iso,
                     :title, :headline, :description, :copyright_notice, :city, :country, :location,
-                    :latitude, :longitude
+                    :latitude, :longitude, NULL
                  )
                  ON CONFLICT (folder_id, file_name) DO UPDATE SET
                     size = excluded.size, mtime = excluded.mtime, missing = 0,
@@ -821,8 +855,33 @@ impl<'connection> BatchStatements<'connection> {
                     iso = excluded.iso, title = excluded.title, headline = excluded.headline,
                     description = excluded.description, copyright_notice = excluded.copyright_notice,
                     city = excluded.city, country = excluded.country, location = excluded.location,
-                    latitude = excluded.latitude, longitude = excluded.longitude
+                    latitude = excluded.latitude, longitude = excluded.longitude,
+                    preserved_name = excluded.preserved_name
                  RETURNING id",
+            )?,
+            set_preserved_name: connection.prepare(
+                "UPDATE images SET preserved_name = ?4
+                 WHERE file_name = ?3 AND folder_id = (
+                     SELECT f.id FROM folders AS f
+                     JOIN volumes AS v ON v.id = f.volume_id
+                     WHERE v.volume_key = ?1 AND f.path = ?2
+                 )",
+            )?,
+            set_root_profiles: connection.prepare(
+                "UPDATE roots SET link_profiles = ?3 WHERE path = ?2
+                 AND volume_id = (SELECT id FROM volumes WHERE volume_key = ?1)",
+            )?,
+            find_image: connection.prepare(
+                "SELECT i.id FROM images AS i
+                 JOIN folders AS f ON f.id = i.folder_id
+                 JOIN volumes AS v ON v.id = f.volume_id
+                 WHERE v.volume_key = ?1 AND f.path = ?2 AND i.file_name = ?3",
+            )?,
+            clear_links: connection.prepare("DELETE FROM editor_links WHERE image_id = ?1")?,
+            insert_link: connection.prepare(
+                "INSERT INTO editor_links
+                     (image_id, position, program, edit_file, edit_mtime, export_file, export_mtime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?,
             clear_keywords: connection.prepare("DELETE FROM image_keywords WHERE image_id = ?1")?,
             insert_keyword: connection.prepare("INSERT OR IGNORE INTO keywords (text) VALUES (?1)")?,
@@ -868,6 +927,39 @@ impl<'connection> BatchStatements<'connection> {
             delete_search: connection.prepare("DELETE FROM search WHERE rowid = ?1")?,
             insert_search: connection.prepare("INSERT INTO search(rowid, text) VALUES (?1, ?2)")?,
         })
+    }
+
+    fn set_links(
+        &mut self,
+        volume_key: &str,
+        folder: &str,
+        file_name: &str,
+        links: &[EditorLink],
+    ) -> Result<(), CatalogError> {
+        validate_volume_key(volume_key)?;
+        let image_id: Option<i64> = self
+            .find_image
+            .query_row(params![volume_key, folder, file_name], |row| row.get(0))
+            .optional()
+            .map_err(from_sqlite)?;
+        let Some(image_id) = image_id else {
+            return Ok(());
+        };
+        self.clear_links.execute([image_id]).map_err(from_sqlite)?;
+        for link in links {
+            self.insert_link
+                .execute(params![
+                    image_id,
+                    link.position,
+                    link.program,
+                    link.edit_file,
+                    link.edit_mtime_ns,
+                    link.export_file,
+                    link.export_mtime_ns,
+                ])
+                .map_err(from_sqlite)?;
+        }
+        Ok(())
     }
 
     fn remove_image(

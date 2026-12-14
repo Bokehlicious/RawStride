@@ -688,7 +688,7 @@ under the headings below; not asked about again unless seen in use.
   (K-Q102, T521, 2026-12-11). A task only if seen in use.
 - **An older RawStride cannot open the catalog.** *You notice:* after this version has been
   started with the catalog on, an older one says that the catalog was made by a newer version and
-  leaves it untouched; its catalog cannot be used. *Details:* the catalog's schema is 5 (T548),
+  leaves it untouched; its catalog cannot be used. *Details:* the catalog's schema is 6 (T548, T562),
   and every older version refuses a newer schema. (T548, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
 - **A few RAW files lack their position in the catalog.** *You notice:* nothing yet, as the catalog's
   positions are not shown or searched. A RAW file can lack its position there until it changes or

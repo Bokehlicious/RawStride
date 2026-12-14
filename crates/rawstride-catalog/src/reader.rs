@@ -9,8 +9,8 @@ use rusqlite::{
 };
 
 use crate::{
-    CatalogError, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow, StoredStamp,
-    from_sqlite,
+    CatalogError, EditorLink, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow,
+    StoredLinks, StoredStamp, from_sqlite,
     query::{MISSING, UNDATED, UNREADABLE},
     schema::{
         THUMBNAIL_MATCH, attach_thumbnails, check_thumbnails, detach_thumbnails, is_thumbnail_name,
@@ -23,12 +23,13 @@ pub(crate) const IMAGE_SELECT: &str = "SELECT v.volume_key, f.path, i.* FROM ima
      JOIN folders AS f ON f.id = i.folder_id
      JOIN volumes AS v ON v.id = f.volume_id";
 
-const THUMBNAIL_IMAGES: &str = "FROM main.images AS i
+const IMAGE_FROM: &str = "FROM main.images AS i
      JOIN main.folders AS f ON f.id = i.folder_id
      JOIN main.volumes AS v ON v.id = f.volume_id";
 
 type ThumbnailStamps = HashMap<(String, String), (i64, i64, Option<u16>)>;
 type ImageNeedingThumbnail = (String, String, i64, i64, Option<u16>);
+type RootProfiles = (String, String, Option<String>);
 
 /// A read-only catalog connection for use on one thread at a time.
 #[derive(Debug)]
@@ -73,7 +74,7 @@ impl Reader {
         self.connection
             .query_row(
                 &format!(
-                    "SELECT t.jpeg {THUMBNAIL_IMAGES}
+                    "SELECT t.jpeg {IMAGE_FROM}
                  JOIN thumbs.thumbnails AS t ON {THUMBNAIL_MATCH}
                  WHERE v.volume_key = ?1 AND f.path = ?2 AND i.file_name = ?3"
                 ),
@@ -96,7 +97,7 @@ impl Reader {
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT f.path, i.file_name, t.size, t.mtime, t.orientation {THUMBNAIL_IMAGES}
+                "SELECT f.path, i.file_name, t.size, t.mtime, t.orientation {IMAGE_FROM}
              JOIN thumbs.thumbnails AS t ON {THUMBNAIL_MATCH}
              WHERE v.volume_key = ?1 AND {under_root}"
             ))
@@ -188,6 +189,22 @@ impl Reader {
             .map_err(from_sqlite)
     }
 
+    /// Reads each catalog folder's last counted profiles in the same order as roots().
+    pub fn root_profiles(&self) -> Result<Vec<RootProfiles>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT v.volume_key, r.path, r.link_profiles
+                 FROM roots AS r JOIN volumes AS v ON v.id = r.volume_id
+                 ORDER BY v.volume_key COLLATE BINARY, r.path COLLATE BINARY",
+            )
+            .map_err(from_sqlite)?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .and_then(Iterator::collect)
+            .map_err(from_sqlite)
+    }
+
     /// Reads the library's folders, capture months and status counts in one snapshot.
     pub fn library(&self) -> Result<LibrarySummary, CatalogError> {
         let transaction = self
@@ -247,6 +264,118 @@ impl Reader {
                         unreadable: row.get("unreadable")?,
                     })
                 },
+            )
+            .and_then(Iterator::collect)
+            .map_err(from_sqlite)
+    }
+
+    /// Reads editor links under a path in byte order by folder and file name.
+    /// An empty root covers the whole volume.
+    pub fn links(&self, volume_key: &str, root: &str) -> Result<Vec<StoredLinks>, CatalogError> {
+        self.read_links(volume_key, root, &path_under_root(":path"))
+    }
+
+    /// Reads editor links for exactly one folder in byte order by file name.
+    pub fn folder_links(
+        &self,
+        volume_key: &str,
+        folder: &str,
+    ) -> Result<Vec<StoredLinks>, CatalogError> {
+        self.read_links(volume_key, folder, "f.path = :path")
+    }
+
+    fn read_links(
+        &self,
+        volume_key: &str,
+        path: &str,
+        path_filter: &str,
+    ) -> Result<Vec<StoredLinks>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT f.path, i.file_name, e.position, e.program,
+                        e.edit_file, e.edit_mtime, e.export_file, e.export_mtime
+                 {IMAGE_FROM}
+                 JOIN main.editor_links AS e ON e.image_id = i.id
+                 WHERE v.volume_key = :volume_key AND {path_filter}
+                 ORDER BY f.path COLLATE BINARY, i.file_name COLLATE BINARY, e.position"
+            ))
+            .map_err(from_sqlite)?;
+        let rows = statement
+            .query_map(
+                named_params! { ":volume_key": volume_key, ":path": path },
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        EditorLink {
+                            position: row.get(2)?,
+                            program: row.get(3)?,
+                            edit_file: row.get(4)?,
+                            edit_mtime_ns: row.get(5)?,
+                            export_file: row.get(6)?,
+                            export_mtime_ns: row.get(7)?,
+                        },
+                    ))
+                },
+            )
+            .map_err(from_sqlite)?;
+        let mut images: Vec<StoredLinks> = Vec::new();
+        for row in rows {
+            let (folder, file_name, link) = row.map_err(from_sqlite)?;
+            if let Some(image) = images.last_mut()
+                && image.folder == folder
+                && image.file_name == file_name
+            {
+                image.links.push(link);
+            } else {
+                images.push(StoredLinks {
+                    folder,
+                    file_name,
+                    links: vec![link],
+                });
+            }
+        }
+        Ok(images)
+    }
+
+    /// Lists readable images with unknown preserved names under a path, including missing images.
+    pub fn unread_preserved(
+        &self,
+        volume_key: &str,
+        root: &str,
+    ) -> Result<Vec<(String, String)>, CatalogError> {
+        self.read_unread_preserved(volume_key, root, &path_under_root(":path"))
+    }
+
+    /// Lists readable images with unknown preserved names in exactly one folder.
+    pub fn folder_unread_preserved(
+        &self,
+        volume_key: &str,
+        folder: &str,
+    ) -> Result<Vec<(String, String)>, CatalogError> {
+        self.read_unread_preserved(volume_key, folder, "f.path = :path")
+    }
+
+    fn read_unread_preserved(
+        &self,
+        volume_key: &str,
+        path: &str,
+        path_filter: &str,
+    ) -> Result<Vec<(String, String)>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT f.path, i.file_name {IMAGE_FROM}
+                 WHERE v.volume_key = :volume_key AND {path_filter}
+                   AND i.preserved_name IS NULL AND i.unreadable = 0
+                 ORDER BY f.path COLLATE BINARY, i.file_name COLLATE BINARY"
+            ))
+            .map_err(from_sqlite)?;
+        statement
+            .query_map(
+                named_params! { ":volume_key": volume_key, ":path": path },
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .and_then(Iterator::collect)
             .map_err(from_sqlite)
@@ -349,7 +478,7 @@ impl Reader {
 fn needing_thumbnail_filter() -> String {
     let under_root = path_under_root("?2");
     format!(
-        "{THUMBNAIL_IMAGES}
+        "{IMAGE_FROM}
          LEFT JOIN thumbs.thumbnails AS t ON {THUMBNAIL_MATCH}
          WHERE v.volume_key = ?1 AND {under_root} AND i.missing = 0 AND i.unreadable = 0
            AND t.image_id IS NULL"

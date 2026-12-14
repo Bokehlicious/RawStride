@@ -7,11 +7,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, config::DbConfig, types::Value};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, config::DbConfig, types::Value};
 
 use crate::{
-    CatalogError, CatalogIdentity, Change, ImageRecord, LanguageField, Reader, RootCounts, RootRow,
-    SCHEMA_VERSION, StoredStamp, WriteReport, Writer, check_version, default_path, from_sqlite,
+    CatalogError, CatalogIdentity, Change, EditorLink, ImageRecord, LanguageField, Reader,
+    RootCounts, RootRow, SCHEMA_VERSION, StoredLinks, StoredStamp, WriteReport, Writer,
+    check_version, default_path, from_sqlite,
     schema::{
         MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
         open_write,
@@ -1445,14 +1446,17 @@ fn schema_three_migration_preserves_images_and_starts_without_a_last_import() {
              INSERT INTO search (rowid, text) VALUES (30, 'first.jpg'), (31, 'second.jpg');",
         )
         .unwrap();
-    let before = image_rows(&connection);
-    assert_eq!(before.len(), 2);
+    let mut expected = image_rows(&connection);
+    assert_eq!(expected.len(), 2);
+    for row in &mut expected {
+        row.push(Value::Null);
+    }
     drop(connection);
 
     Writer::start(&path).unwrap().close().unwrap();
     let connection = open_read(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 5);
-    assert_eq!(image_rows(&connection), before);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 6);
+    assert_eq!(image_rows(&connection), expected);
     assert!(last_import_ids(&path).is_empty());
     let number_rows: i64 = connection
         .query_row("SELECT count(*) FROM last_import_number", [], |row| {
@@ -1460,6 +1464,18 @@ fn schema_three_migration_preserves_images_and_starts_without_a_last_import() {
         })
         .unwrap();
     assert_eq!(number_rows, 0);
+}
+
+fn create_image_values_index(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> Result<(), CatalogError> {
+    if version == 3 {
+        transaction
+            .execute_batch("CREATE INDEX image_values_field ON image_values(field, normalized)")
+            .map_err(from_sqlite)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1471,16 +1487,7 @@ fn schema_four_migration_marks_only_images_with_positions_for_rereading() {
     migrate_with(
         &mut connection,
         &MIGRATIONS[..4],
-        &|transaction, version| {
-            if version == 3 {
-                transaction
-                    .execute_batch(
-                        "CREATE INDEX image_values_field ON image_values(field, normalized)",
-                    )
-                    .map_err(from_sqlite)?;
-            }
-            Ok(())
-        },
+        &create_image_values_index,
     )
     .unwrap();
     assert_eq!(pragma::<i64>(&connection, "user_version"), 4);
@@ -1515,12 +1522,66 @@ fn schema_four_migration_marks_only_images_with_positions_for_rereading() {
         row[sidecar_size] = Value::Integer(0);
         row[sidecar_mtime] = Value::Null;
     }
+    for row in &mut expected {
+        row.push(Value::Null);
+    }
     drop(connection);
 
     Writer::start(&path).unwrap().close().unwrap();
     let connection = open_read(&path).unwrap();
-    assert_eq!(pragma::<i64>(&connection, "user_version"), 5);
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 6);
     assert_eq!(image_rows(&connection), expected);
+}
+
+#[test]
+fn schema_five_migration_keeps_images_and_starts_without_editor_links() {
+    let directory = TestDir::new("schema-six-migration");
+    let path = directory.catalog();
+    let mut connection = Connection::open(&path).unwrap();
+    create_schema_two(&connection);
+    migrate_with(
+        &mut connection,
+        &MIGRATIONS[..5],
+        &create_image_values_index,
+    )
+    .unwrap();
+    assert_eq!(pragma::<i64>(&connection, "user_version"), 5);
+    connection
+        .execute_batch(
+            "INSERT INTO volumes (id, volume_key) VALUES (10, 'test-volume');
+             INSERT INTO roots (volume_id, path) VALUES (10, 'photos');
+             INSERT INTO folders (id, volume_id, path) VALUES (20, 10, 'photos');
+             INSERT INTO images (id, folder_id, file_name, size, mtime, missing, unreadable,
+                                 orientation, title)
+                 VALUES (30, 20, 'readable.jpg', 10, 100, 1, 0, 6, 'A title'),
+                        (31, 20, 'unreadable.jpg', 11, 101, 0, 1, NULL, NULL);",
+        )
+        .unwrap();
+    let mut expected = image_rows(&connection);
+    assert_eq!(expected.len(), 2);
+    for row in &mut expected {
+        row.push(Value::Null);
+    }
+    drop(connection);
+
+    Writer::start(&path).unwrap().close().unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(pragma::<i64>(&reader.connection, "user_version"), 6);
+    assert_eq!(image_rows(&reader.connection), expected);
+    assert_eq!(
+        reader.unread_preserved(ROOT_VOLUME, "photos").unwrap(),
+        vec![("photos".into(), "readable.jpg".into())]
+    );
+    assert_eq!(
+        reader.root_profiles().unwrap(),
+        vec![(ROOT_VOLUME.into(), "photos".into(), None)]
+    );
+    assert_eq!(editor_link_count(&reader), 0);
+    assert!(schema_entry_exists(
+        &reader.connection,
+        "editor_links_export",
+        "index"
+    ));
 }
 
 #[test]
@@ -3183,6 +3244,364 @@ fn image_in(folder: &str, name: &str) -> ImageRecord {
         folder: folder.into(),
         ..image_record(name)
     }
+}
+
+fn editor_link_count(reader: &Reader) -> i64 {
+    reader
+        .connection
+        .query_row("SELECT count(*) FROM editor_links", [], |row| row.get(0))
+        .unwrap()
+}
+
+fn export_link() -> EditorLink {
+    EditorLink {
+        position: 4,
+        program: "Export editor".into(),
+        edit_file: None,
+        edit_mtime_ns: None,
+        export_file: Some("IMG_1.JPG".into()),
+        export_mtime_ns: Some(1_700_000_000_000_000_000),
+    }
+}
+
+fn set_links(image: &ImageRecord, links: Vec<EditorLink>) -> Change {
+    Change::SetLinks {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+        links,
+    }
+}
+
+fn set_preserved_name(image: &ImageRecord, name: &str) -> Change {
+    Change::SetPreservedName {
+        volume_key: image.volume_key.clone(),
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+        name: name.into(),
+    }
+}
+
+fn set_root_profiles(volume_key: &str, path: &str, profiles: &str) -> Change {
+    Change::SetRootProfiles {
+        volume_key: volume_key.into(),
+        path: path.into(),
+        profiles: profiles.into(),
+    }
+}
+
+#[test]
+fn editor_links_are_replaced_in_position_order_and_follow_moved_images() {
+    let directory = TestDir::new("editor-links");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let mut image = image_record("IMG_1.ARW");
+    let unknown = image_record("unknown.arw");
+    let export = export_link();
+    let edit = EditorLink {
+        position: 0,
+        program: "Edit editor".into(),
+        edit_file: Some(r"edits\IMG_1.edit".into()),
+        edit_mtime_ns: Some(-1),
+        export_file: None,
+        export_mtime_ns: None,
+    };
+    let report = write_batch(
+        &writer,
+        vec![
+            set_links(&unknown, vec![edit.clone()]),
+            add_root(ROOT_VOLUME, "photos"),
+            Change::Upsert(image.clone()),
+            set_links(&image, vec![export.clone(), edit.clone()]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        report,
+        WriteReport {
+            upserted: 1,
+            removed: 0,
+            roots_removed: 0,
+            missing_changed: 0
+        }
+    );
+    assert_eq!(reader.image_count().unwrap(), 1);
+    assert_eq!(editor_link_count(&reader), 2);
+    let mut expected = StoredLinks {
+        folder: image.folder.clone(),
+        file_name: image.file_name.clone(),
+        links: vec![edit, export.clone()],
+    };
+    assert_eq!(
+        reader.links(ROOT_VOLUME, "photos").unwrap(),
+        vec![expected.clone()]
+    );
+    assert_eq!(
+        reader.folder_links(ROOT_VOLUME, "photos").unwrap(),
+        vec![expected.clone()]
+    );
+
+    write_batch(&writer, vec![set_links(&image, vec![export.clone()])]).unwrap();
+    expected.links = vec![export.clone()];
+    assert_eq!(
+        reader.links(ROOT_VOLUME, "photos").unwrap(),
+        vec![expected.clone()]
+    );
+    write_batch(&writer, vec![set_links(&image, vec![])]).unwrap();
+    assert!(
+        reader
+            .folder_links(ROOT_VOLUME, "photos")
+            .unwrap()
+            .is_empty()
+    );
+
+    let child = image_in(r"photos\child", "IMG_2.ARW");
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(child.clone()),
+            set_links(&child, vec![export.clone()]),
+            set_links(&image, vec![export.clone()]),
+            Change::Upsert(image.clone()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        reader.folder_links(ROOT_VOLUME, "photos").unwrap(),
+        vec![expected.clone()]
+    );
+    assert_eq!(
+        reader.links(ROOT_VOLUME, "photos").unwrap(),
+        vec![
+            expected.clone(),
+            StoredLinks {
+                folder: child.folder,
+                file_name: child.file_name,
+                links: vec![export]
+            },
+        ]
+    );
+    write_batch(&writer, vec![move_folder(ROOT_VOLUME, "photos", "moved")]).unwrap();
+    image.folder = "moved".into();
+    expected.folder = image.folder.clone();
+    assert!(reader.links(ROOT_VOLUME, "photos").unwrap().is_empty());
+    assert_eq!(
+        reader.folder_links(ROOT_VOLUME, "moved").unwrap(),
+        vec![expected.clone()]
+    );
+
+    write_batch(
+        &writer,
+        vec![move_volume(ROOT_VOLUME, "new-volume", None, None)],
+    )
+    .unwrap();
+    image.volume_key = "new-volume".into();
+    assert!(reader.links(ROOT_VOLUME, "").unwrap().is_empty());
+    assert_eq!(
+        reader.folder_links("new-volume", "moved").unwrap(),
+        vec![expected]
+    );
+    write_batch(&writer, vec![remove_image(&image)]).unwrap();
+    assert!(
+        reader
+            .folder_links("new-volume", "moved")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(editor_link_count(&reader), 1);
+    writer.close().unwrap();
+}
+
+#[test]
+fn editor_links_cascade_when_removing_missing_images_and_catalog_folders() {
+    let directory = TestDir::new("editor-links-cascade");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let missing = image_record("missing.arw");
+    let present = image_record("present.arw");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "photos"),
+            Change::Upsert(missing.clone()),
+            Change::Upsert(present.clone()),
+            set_links(&missing, vec![export_link()]),
+            set_links(&present, vec![export_link()]),
+            mark_missing(&missing),
+        ],
+    )
+    .unwrap();
+    assert_eq!(editor_link_count(&reader), 2);
+    write_batch(&writer, vec![remove_missing(&missing)]).unwrap();
+    assert_eq!(editor_link_count(&reader), 1);
+    write_batch(&writer, vec![remove_root(ROOT_VOLUME, "photos")]).unwrap();
+    assert_eq!(editor_link_count(&reader), 0);
+    writer.close().unwrap();
+}
+
+#[test]
+fn invalid_editor_link_changes_roll_back_the_whole_batch() {
+    let directory = TestDir::new("editor-links-rollback");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = image_record("IMG_1.ARW");
+    let export = export_link();
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(image.clone()),
+            set_links(&image, vec![export.clone()]),
+        ],
+    )
+    .unwrap();
+    let expected = reader.links(ROOT_VOLUME, "").unwrap();
+    let replacement = EditorLink {
+        position: 0,
+        ..export.clone()
+    };
+    let no_files = EditorLink {
+        export_file: None,
+        export_mtime_ns: None,
+        ..export
+    };
+    for links in [vec![replacement.clone(), replacement], vec![no_files]] {
+        assert!(matches!(
+            write_batch(
+                &writer,
+                vec![mark_missing(&image), set_links(&image, links)]
+            ),
+            Err(CatalogError::Sqlite(_))
+        ));
+        assert_eq!(reader.links(ROOT_VOLUME, "").unwrap(), expected);
+        assert!(!reader.stamps(ROOT_VOLUME, "").unwrap()[0].missing);
+    }
+    let blank_volume = ImageRecord {
+        volume_key: " ".into(),
+        ..image
+    };
+    for change in [
+        set_links(&blank_volume, vec![]),
+        set_preserved_name(&blank_volume, ""),
+        set_root_profiles(" ", "photos", ""),
+    ] {
+        assert_eq!(
+            write_batch(&writer, vec![change]),
+            Err(CatalogError::InvalidRecord("volume_key".into()))
+        );
+    }
+    writer.close().unwrap();
+}
+
+#[test]
+fn preserved_names_distinguish_unknown_absent_and_read_values() {
+    let directory = TestDir::new("preserved-names");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = image_record("IMG_1.JPG");
+    let child = image_in(r"photos\child", "IMG_2.JPG");
+    let unknown = image_record("unknown.jpg");
+    let other_volume = ImageRecord {
+        volume_key: "other".into(),
+        ..image.clone()
+    };
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(child.clone()),
+            Change::Upsert(other_volume),
+            set_preserved_name(&unknown, "unknown.ARW"),
+            Change::Upsert(image.clone()),
+        ],
+    )
+    .unwrap();
+    let image_key = (image.folder.clone(), image.file_name.clone());
+    assert_eq!(
+        reader.unread_preserved(ROOT_VOLUME, "photos").unwrap(),
+        vec![image_key.clone(), (child.folder, child.file_name)]
+    );
+    assert_eq!(
+        reader
+            .folder_unread_preserved(ROOT_VOLUME, "photos")
+            .unwrap(),
+        vec![image_key.clone()]
+    );
+    assert_eq!(reader.image_count().unwrap(), 3);
+
+    for name in ["IMG_1.ARW", ""] {
+        write_batch(
+            &writer,
+            vec![
+                Change::Upsert(image.clone()),
+                set_preserved_name(&image, name),
+            ],
+        )
+        .unwrap();
+        let stored: String = reader
+            .connection
+            .query_row(
+                "SELECT i.preserved_name FROM images AS i
+                 JOIN folders AS f ON f.id = i.folder_id JOIN volumes AS v ON v.id = f.volume_id
+                 WHERE v.volume_key = ?1 AND i.file_name = ?2",
+                [ROOT_VOLUME, &image.file_name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, name);
+        assert!(
+            reader
+                .folder_unread_preserved(ROOT_VOLUME, "photos")
+                .unwrap()
+                .is_empty()
+        );
+    }
+    write_batch(&writer, vec![Change::Upsert(image)]).unwrap();
+    assert_eq!(
+        reader
+            .folder_unread_preserved(ROOT_VOLUME, "photos")
+            .unwrap(),
+        vec![image_key]
+    );
+    writer.close().unwrap();
+}
+
+#[test]
+fn root_profiles_are_stored_only_for_roots_and_follow_folder_moves() {
+    let directory = TestDir::new("root-profiles");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "photos"),
+            add_root(ROOT_VOLUME, "Other"),
+            add_root("another-volume", "photos"),
+            Change::Upsert(image_in(r"photos\child", "IMG_1.ARW")),
+            set_root_profiles(ROOT_VOLUME, "photos", "profile signature"),
+            set_root_profiles(ROOT_VOLUME, r"photos\child", "no root"),
+            set_root_profiles("unknown", "photos", "no volume"),
+            add_root(ROOT_VOLUME, "photos"),
+        ],
+    )
+    .unwrap();
+    let mut expected = vec![
+        ("another-volume".into(), "photos".into(), None),
+        (ROOT_VOLUME.into(), "Other".into(), None),
+        (
+            ROOT_VOLUME.into(),
+            "photos".into(),
+            Some("profile signature".into()),
+        ),
+    ];
+    assert_eq!(reader.root_profiles().unwrap(), expected);
+    write_batch(&writer, vec![move_folder(ROOT_VOLUME, "photos", "moved")]).unwrap();
+    expected[2].1 = "moved".into();
+    assert_eq!(reader.root_profiles().unwrap(), expected);
+    writer.close().unwrap();
 }
 
 fn folder_rows(path: &Path) -> Vec<(i64, String, String)> {

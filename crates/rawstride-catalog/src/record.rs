@@ -104,6 +104,26 @@ impl LanguageField {
 #[allow(clippy::large_enum_variant)] // The batch API takes image records by value.
 pub enum Change {
     Upsert(ImageRecord),
+    /// Stores the preserved file name read from an image. An empty name means absent.
+    SetPreservedName {
+        volume_key: String,
+        folder: String,
+        file_name: String,
+        name: String,
+    },
+    /// Replaces all editor links for an image.
+    SetLinks {
+        volume_key: String,
+        folder: String,
+        file_name: String,
+        links: Vec<EditorLink>,
+    },
+    /// Stores the profiles used to count links for a catalog folder.
+    SetRootProfiles {
+        volume_key: String,
+        path: String,
+        profiles: String,
+    },
     SetThumbnail {
         volume_key: String,
         folder: String,
@@ -188,6 +208,25 @@ pub struct StoredStamp {
     pub sidecar_mtime_ns: Option<i64>,
     pub missing: bool,
     pub unreadable: bool,
+}
+
+/// Files an editor profile found beside an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorLink {
+    pub position: u16,
+    pub program: String,
+    pub edit_file: Option<String>,
+    pub edit_mtime_ns: Option<i64>,
+    pub export_file: Option<String>,
+    pub export_mtime_ns: Option<i64>,
+}
+
+/// One image's stored editor links in position order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLinks {
+    pub folder: String,
+    pub file_name: String,
+    pub links: Vec<EditorLink>,
 }
 
 /// Image counts under one catalog folder.
