@@ -712,8 +712,8 @@ done:
   `xmpMM:PreservedFileName`, the change check and a changed profile (K-Q134, K-Q138, K-Q139);
   nothing new on screen; no hand check of its own, checked with K8b.
 - **K8b** the catalog tab: the export hidden under its original, the marks from the catalog,
-  Shift+R and Show Exports as Own Images there, the edge cases (K-Q135, K-Q136, K-Q140); the
-  owner's hand check.
+  Shift+R and Show Exports as Own Images there, the edge cases (K-Q135, K-Q136, K-Q140, K-Q148,
+  K-Q149); the owner's hand check.
 - **K8c** the finished picture as the thumbnail, in folder and catalog tabs, offline too (K-Q137,
   K-Q141–K-Q147); the owner's hand check against the walkthrough above.
 
@@ -733,6 +733,8 @@ done:
 | K-Q145 | In a catalog tab and offline | The export's stored thumbnail in the catalog (K-Q137); an export not yet indexed gives the original's thumbnail (owner, 2026-12-14) |
 | K-Q146 | An export deleted, written again or unreadable | Deleted: the original's thumbnail again at the next listing or check. Written again: the new picture at the next change seen (as P-Q34). Unreadable: the original's thumbnail and a line in the log, no message (owner, 2026-12-14) |
 | K-Q147 | With the other settings and commands | With Show Exports as Own Images on, the original shows its own picture (otherwise two cells would look the same). Rating, label, Delete and Rotate act on the original; a turn is therefore not seen on the export's thumbnail, only in the preview and with the setting off (owner, 2026-12-14) |
+| K-Q148 | An export in a subfolder, a hit of its own in a catalog tab (raised by the chain review of T562–T565) | Hidden under its original too, as one in the original's own folder: only when confirmed (its `xmpMM:PreservedFileName` names the original) and its original is among the tab's hits; otherwise it is an image of its own. So each subject is shown once also when a profile exports into a subfolder. A folder tab never lists a subfolder's files, so nothing changes there (owner, 2026-12-14, writing K8b) |
+| K-Q149 | The inspector's Edits in a catalog tab | Read from the catalog's links, as the marks and Shift+R are (K-Q136), never from the disk, so the marks and Edits always agree; an image on a disk not connected shows its Edits too. What is shown is the catalog's state at its last check (owner, 2026-12-14, writing K8b) |
 
 On the map (ADR 0028 L-Q20): the pair is one pin, the original's, and a position is written to the
 original only. K8 needs a schema change and one re-read of every image; the whole, with the
