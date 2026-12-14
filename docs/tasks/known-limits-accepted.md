@@ -535,6 +535,14 @@ under the headings below; not asked about again unless seen in use.
   profile in Settings, such as a new program or another file name pattern, a catalog tab shows
   the new edits and exports only after Catalog ▸ Update Catalog and F5. *Details:* a consequence
   of K-Q139; Settings ▸ Catalog says so. (T569, **Accepted for good, 2026-12-14**.)
+- **An export in a hidden folder is not tied to its original.** *You notice:* in a catalog tab an
+  image whose export lies in a hidden or system subfolder, or in a folder outside the catalog
+  folders, has no export mark, while a folder tab finds one in a hidden subfolder. *Details:* the
+  catalog's listing does not enter such folders (K-Q138). (T563, **Accepted for good, 2026-12-14**.)
+- **An export shows beside its original after its folder changed case.** *You notice:* when the
+  export's subfolder is renamed only in upper and lower case (`Exports` to `exports`), a catalog
+  tab can show the export as an image of its own. *Details:* the catalog compares the names
+  exactly, until the original's links are counted again. (T566's review, T569, **Accepted for good, 2026-12-14**.)
 - **The value lists in "Filter…" lag behind.** *You notice:* after a keyword or text write in
   RawStride, Update Catalog or a removed catalog folder, the catalog's value lists in "Filter…"
   show the change only after the next search, F5, turning the catalog off and on, or "Filter…" in a
@@ -683,6 +691,16 @@ under the headings below; not asked about again unless seen in use.
   page is opened again; the library's count follows at once. *Details:* the counts come from
   `refresh_catalog_page`, which runs only when the page opens. (T520, 2026-12-11.) A task only if
   seen in use.
+- **"The editor profiles have changed" stays while Settings is open.** *You notice:* the line on
+  the page Catalog stays after a check of the catalog folders finishes while Settings is open; it
+  goes the next time Settings is opened. A profile changed on the page External Programs shows
+  the line only after Save and the next opening. *Details:* the line is set where
+  `refresh_catalog_page` runs, as the counts are. (T565, **Accepted for good, 2026-12-14**.)
+- **A slow page with a large catalog.** *You notice:* the Catalog page may be slow to open, and
+  after each add, remove or Start a New Catalog…, with a large catalog. *Details:*
+  `refresh_catalog_page` counts every image per catalog folder (`root_counts`) on the window
+  thread; the query took 0.2 s on a copy of a catalog of 258,000 images, and 1.6 s when the file
+  was not in Windows' cache (2026-12-14). (T464's review, **Accepted for good, 2026-12-14**.)
 
 ### Starting RawStride and upgrading the catalog
 

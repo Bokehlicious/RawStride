@@ -578,15 +578,6 @@ this file. Sorted by what the user does.
   the catalog is turned off also when it is on but its file could not be opened. *Details:* the
   text is shown in every state but `Open`. (T478's independent review.) Corrected the
   next time that code is changed (owner, 2026-12-12).
-- **An export in a hidden folder is not tied to its original.** *You notice:* in a
-  catalog tab an image whose export lies in a hidden or system subfolder, or in a folder outside
-  the catalog folders, has no export mark, while a folder tab finds one in a hidden subfolder. *Details:* the catalog's listing does not enter such folders
-  (K-Q138; T563, 2026-12-14). A task only if seen in use.
-- **An export shows beside its original after its folder changed case.** *You notice:* when the
-  export's subfolder is renamed only in upper and lower case (`Exports` to `exports`), a catalog
-  tab can show the export as an image of its own. *Details:* the catalog compares the names
-  exactly, until the original's links are counted again. (T566's review, T569, 2026-12-14.) A
-  task only if seen in use.
 - **"Showing … of … images" counts hidden exports.** *You notice:* in a catalog tab with more
   than 10,000 hits, the status line's counts include the exports hidden under their originals.
   *Details:* they count the search's hits. (T569, 2026-12-14.) Gone when K9 removes the limit of
@@ -594,22 +585,11 @@ this file. Sorted by what the user does.
 
 ### Settings ▸ Catalog
 
-- **A slow page with a large catalog.** *You notice:* the Catalog page may be slow to open, and
-  after each add, remove or Start a New Catalog…, with a large catalog. *Details:*
-  `refresh_catalog_page` counts every image per catalog folder (`root_counts`) on the UI thread;
-  K3's hand check used a small folder only. (T464's review, 2026-12-06.) A task only if the page
-  is slow with a large catalog.
 - **A folder on a network drive not checked by hand.** *You notice:* nothing yet; a folder on a
   network drive should be refused. *Details:* a `\\server\share` path is refused by a test; a
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
-- **"The editor profiles have changed" stays while Settings is open.** *You notice:* the line on
-  the page Catalog stays after a check of the catalog folders finishes while Settings is open; it
-  goes the next time Settings is opened. A profile changed on the page External Programs shows
-  the line only after Save and the next opening. *Details:* the line is set where
-  `refresh_catalog_page` runs, as the counts are (T565, 2026-12-14). A task only if it confuses
-  in use.
 
 ## LibRaw (`pw-libraw`)
 
