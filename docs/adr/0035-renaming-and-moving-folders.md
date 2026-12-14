@@ -14,6 +14,12 @@
     folder too large for it) is deleted permanently only after a question, once the copy is
     verified (FO-Q21); the one exception to ADR 0018's rule;
   - dragging **images** to a folder is added to ADR 0021 (its §7, N-Q20–N-Q24, step N6).
+- **Moved and split by the owner, 2026-12-14 (FO-Q16 changed):** the steps within one drive
+  (FO1, FO3a, FO4a) come after ADR 0030 K9 and before ADR 0028 L6; the move to another drive
+  (FO2, FO3b, FO4b) stays after ADR 0021 N6. FO4a therefore builds Move Folder To…'s folder
+  choice (the folder dialog with favourites and recent folders, as N-Q11) and the drag and drop
+  look of §2.4; ADR 0021's shell steps and N6 reuse them. Until FO4b, a drag or a Move Folder To…
+  to another drive is refused with a line saying it comes later.
 - Date: 2026-12-11
 - Related:
   - ADR 0021 (renaming, copying and moving **images**): this ADR does the same for a **folder**,
@@ -221,7 +227,7 @@
 | FO-Q13 | Undo | Ctrl+Z within one drive, in U9b's list; none for another drive |
 | FO-Q14 | The owner's RAW editor | Checked on real files before FO1 |
 | FO-Q15 | "New Folder…" | Not in this ADR (§6) |
-| FO-Q16 | Where in the plan | After ADR 0021 N6 (the move to another drive, the folder choice, undo, the card rule and dragging are built there) and after ADR 0030 K6d (Locate Folder… builds the moving of catalog rows); placed in `plans/adr-0018-0025-steps.md` after N6 |
+| FO-Q16 | Where in the plan | Within one drive (FO1, FO3a, FO4a): after ADR 0030 K9, before ADR 0028 L6 (owner, 2026-12-14). Another drive (FO2, FO3b, FO4b): after ADR 0021 N6, which builds the verified copy and move (N4). Before: everything after N6 and K6d (2026-12-11) |
 | FO-Q17 | How a drag works | **Approved (owner, 2026-12-11):** as §2.4: starts after a few pixels, the target marked, a line saying what will happen, a closed folder opens after about a second, the tree scrolls at its edges, Esc cancels |
 | FO-Q18 | A target not allowed | **Approved (owner, 2026-12-11):** not marked; the pointer shows that the drop is not allowed |
 | FO-Q19 | A question before the move | **Approved (owner, 2026-12-11):** none within one drive (Ctrl+Z undoes); a short question for another drive |
@@ -236,8 +242,10 @@ Each step ends with `.\tools\check.ps1`. The check of FO-Q14 comes before FO1.
 |---|---|
 | **FO1** | The file part in `pw-metadata` beside `relocate.rs`, within one drive: the name check (§2.2), the refusals (§2.3, §2.5, the card rule), the rename or move of one folder in one call, its undo, and the reasons Windows gives; tests on temporary folders |
 | **FO2** | The move to another drive: the free-space check, the verified copy of a folder tree into the temporary folder, the final name, the source to the Recycle Bin or, after the question, deleted (FO-Q21), Stop, the move journal and its recovery at start (§2.3, §2.6); built on ADR 0021 N4's verified copy and move |
-| **FO3** | The catalog: moving a folder's rows and a catalog folder's own path without reading the images again (K-Q91's function, if K6d has not built it), in one transaction; K-Q46 for another drive |
-| **FO4** | The shell: the menu items and the windows; dragging in the tree (§2.4, sharing ADR 0021 N6's drag and drop look); the request to the metadata worker; the watches ended and started again; tabs, favourites, recent folders and the catalog following; Ctrl+Z; the question for another drive; progress and Stop in Tasks; the status line and Tasks errors; texts and glossary; independent code review; the owner's hand check |
+| **FO3a** | The catalog within one drive: a catalog folder's own path in `roots`, in one transaction with T531's `Change::MoveFolder` for its rows |
+| **FO3b** | The catalog after a move to another drive: K-Q46 (the old rows removed, the new place read) |
+| **FO4a** | The shell within one drive: the menu items and the windows; Move Folder To…'s folder choice; dragging in the folder and catalog trees (§2.4); the request to the metadata worker; the watches ended and started again; tabs, favourites, recent folders and the catalog following; Ctrl+Z; the status line and Tasks errors; a move to another drive refused until FO4b; texts and glossary; independent code review; the owner's hand check |
+| **FO4b** | The shell for another drive: the question (FO-Q19, FO-Q21), progress and Stop in Tasks, the move journal's recovery shown; the owner's hand check |
 
 ## 6. Not included
 

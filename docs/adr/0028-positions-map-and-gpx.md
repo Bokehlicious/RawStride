@@ -379,7 +379,8 @@ Order (owner, 2026-12-12): L1, L2, L3, L4, L9, L5, L6, L7, then L8 as the owner 
 before L5 because source A does not show streets, so an image cannot be placed on the right spot
 with it; source A stays the default and L9's map is turned on by the user (L-Q2). Before that the
 order was L1–L7, then L8 and L9. **Placed in the step plan** as order 11a (owner, 2026-12-03),
-before ADR 0032 H2, which waits for L7 and not for L8.
+before ADR 0032 H2, which waits for L7 and not for L8. **ADR 0030 K9 and K10 and ADR 0035's
+steps within one drive come between L5 and L6 (owner, 2026-12-14);** H2 still waits for L7.
 
 ## 6. Not included
 

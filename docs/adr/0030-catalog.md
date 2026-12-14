@@ -737,6 +737,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K7** | The drift check and the keyword report | K4 |
 | **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13) | K6, ADR 0029 P4 |
 | **K9** | Folders \| Catalog: the switch, each mode's tabs, no cap (K-Q124–K-Q133, owner, 2026-12-13) | K8 |
+| **K10** | Smart collections: saved searches over the catalog (owner, 2026-12-14); questions and a walkthrough first | K9 |
 
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.
@@ -761,10 +762,11 @@ one image, as a folder tab does (ADR 0029 P4), so the Map view in a catalog tab 
 subject (ADR 0028 L-Q20). Its walkthrough and decisions are §5.9 (K-Q134–K-Q140). The export as
 the thumbnail and the three filter rows wait in `backlog.md` until after the map.
 
-**K9 after ADR 0028 L7 (owner, 2026-12-13):** the switch Folders | Catalog and a catalog tab
-without a cap (§5.8) come when the GPS functions are done (L7), so they do not delay them; ADR
-0028 L8, the owner's choice, may come after K9. Until K9 the map in a catalog tab shows the cap
-in the status line (ADR 0028 L-Q19).
+**K9, ADR 0035's steps within one drive and K10 before ADR 0028 L6 (owner, 2026-12-14; before:
+K9 after L7, 2026-12-13):** the owner does not need the GPX functions yet. K9 comes after L5;
+ADR 0028 L8 may still come after it. Until K9 the map in a catalog tab shows the cap in the status
+line (ADR 0028 L-Q19). Since ADR 0035 FO4a comes after K9, renaming and moving folders in the
+catalog tree (§5.8, "The same") is built by FO4a, not by K9's tasks.
 
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects
@@ -816,8 +818,8 @@ hours and is pausable as proposed. K-Q4, K-Q6 and K-Q13 have a note from K0. The
 
 - A catalog as the truth: nothing kept only in the catalog, except what K-Q7 may decide.
 - Collections, smart collections, a disk thumbnail cache, offline viewing (K-Q7, K-Q8): later.
-  [The thumbnail cache and offline images were built in K6b and K6d, K-Q72, K-Q90; collections
-  and smart collections are still later.]
+  [The thumbnail cache and offline images were built in K6b and K6d, K-Q72, K-Q90; smart
+  collections are step K10 (owner, 2026-12-14); collections are still later.]
 - A background service, or indexing while RawStride is closed.
 - Hierarchical keywords.
 - Search by place radius: not in ADR 0028 either (its L-Q21, owner, 2026-12-13); an item in

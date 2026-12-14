@@ -81,14 +81,16 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **Positions and a map:** edit GPS coordinates, see images on a map, and match a GPX track to
-  capture times.
+- **Positions and a map:** edit GPS coordinates and see images on a map.
+- **Rename and move folders** within a drive, also by dragging, with the catalog and the open
+  tabs following.
+- **Smart collections:** saved searches over the whole catalog.
+- **Match a GPX track** to capture times.
 - **The camera's focus point for more cameras:** Panasonic, Fujifilm, Olympus/OM System, Canon
   and Ricoh.
 - **Rename, copy and move** selected images, with their sidecars, also by dragging them to a
   folder.
-- **Rename and move folders,** also by dragging and to another drive, with the catalog and the
-  open tabs following.
+- **Move folders to another drive,** with the catalog and the open tabs following.
 - **Export:** JPEG and TIFF at a chosen size, with colour conversion and metadata.
 - **The camera's crop frame:** the aspect ratio chosen in the camera shown on the image.
 - **Signed releases.**
