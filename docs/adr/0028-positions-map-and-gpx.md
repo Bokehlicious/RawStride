@@ -17,7 +17,8 @@
 - **Decided by the owner, 2026-12-13:** L2's questions (§4.5): the crate `rawstride-map` without
   egui, source A's Natural Earth data and how it enters the program, the clusters and their
   measurement.
-- **Decided by the owner, 2026-12-14:** L3's walkthrough, the step's goal (§4.6).
+- **Decided by the owner, 2026-12-14:** L3's walkthrough, the step's goal (§4.6), and L3's
+  questions (§4.7); L3-Q15 changes where L-Q22 is measured.
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -330,7 +331,7 @@ sketches' street-level background.
 
 | # | Question | Answer |
 |---|---|---|
-| L-Q22 | How large an archive the map is measured on | 500,000 made-up positions, not the 250,000 of the catalog's measurements, so the archive can grow (owner, 2026-12-13). The limits: a zoom or a pan computes the clusters again in at most 50 ms (measured in L2); the Map view over All Photos opens in at most 1 s, and `latency.ps1` in a folder tab is unchanged with the Map view open (measured in L3). A limit not met: the owner chooses how to go on, as with the catalog's measurements (ADR 0030 K-Q59). How the map reaches it (only each hit's id and position fetched for the map; the filmstrip fetching only the cells shown; a catalog tab's 10,000 cap against a map of every hit) is settled in L2's and L3's questions |
+| L-Q22 | How large an archive the map is measured on | 500,000 made-up positions, not the 250,000 of the catalog's measurements, so the archive can grow (owner, 2026-12-13). The limits: a zoom or a pan computes the clusters again in at most 50 ms (measured in L2); the Map view over All Photos opens in at most 1 s, and `latency.ps1` in a folder tab is unchanged with the Map view open (measured in L3). A limit not met: the owner chooses how to go on, as with the catalog's measurements (ADR 0030 K-Q59). How the map reaches it (only each hit's id and position fetched for the map; the filmstrip fetching only the cells shown; a catalog tab's 10,000 cap against a map of every hit) is settled in L2's and L3's questions. **Changed by L3-Q15 (owner, 2026-12-14):** L3 measures a full catalog tab of 10,000; the 500,000 of All Photos are measured in ADR 0030 K9 |
 
 ### 4.5 L2's questions (decided by the owner, 2026-12-13: every proposal approved)
 
@@ -394,6 +395,26 @@ the years, images on a disk not connected included. An edited image and its expo
 GPX track (L-Q16); no Location section until L4; no position set or removed on the map until L5. A
 catalog tab's map shows the images the tab lists, at most 10,000, and the status line says when
 there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
+
+### 4.7 L3's questions (decided by the owner, 2026-12-14: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L3-Q1 | The key | **T** switches between the contact sheet and the map; it can be changed in Settings as the other keys |
+| L3-Q2 | What is remembered | Each tab remembers whether it shows the map. At a new start the contact sheet is shown |
+| L3-Q3 | The map's colours | The map follows the theme: a muted dark map in the dark theme, a muted light one in the light theme. The filmstrip under it stays dark grey in both (ADR 0017 U1-Q4). Pins, groups and place names are clearly seen in both. The look of L9's online tiles in the dark theme is one of L9's questions |
+| L3-Q4 | Zoom and pan | The wheel zooms at the pointer; buttons + and −; a button "Show All" shows all places again |
+| L3-Q5 | An image whose place is outside what is shown | When it is chosen in the filmstrip, the map moves so that its pin is seen; the zoom is unchanged |
+| L3-Q6 | A click on a pin or a group | Marks its images; Ctrl+click adds or removes them. A click on the empty map does nothing |
+| L3-Q7 | A double click | On a group: zooms in so that it splits. On a single pin: opens the image in the preview |
+| L3-Q8 | Images at exactly the same point | They stay one group at the largest zoom too (L2-Q7); the user steps between them in the filmstrip |
+| L3-Q9 | Keys and the right-click menu | As in the contact sheet: rating, metadata, delete, and the right-click menu in the filmstrip. The arrows step in the filmstrip. A right-click on the map itself comes in L5 |
+| L3-Q10 | Marked images that the check box hides in the filmstrip | They stay marked, and the map shows it. Ctrl+A marks only what the filmstrip shows |
+| L3-Q11 | While a folder's positions are read | The map can be used at once and the pins are filled in. The status line says "Reading positions 120 of 270". A rating set meanwhile may go first |
+| L3-Q12 | A file that cannot be read | Not counted as without a position. The status line says how many could not be read; the others are shown as usual |
+| L3-Q13 | Something changes while the map is open | A position changed in the metadata window moves the pin at once. Changed and removed files are followed as in the contact sheet |
+| L3-Q14 | No image has a position | The whole world with the text "No images with a position"; the images stay in the filmstrip |
+| L3-Q15 | The measurement (**changes L-Q22**) | A catalog tab lists at most 10,000 images until ADR 0030 K9, so L3 measures a full tab of 10,000 on the map, which opens in at most 1 s; the 500,000 of All Photos are measured in K9. `latency.ps1` in a folder tab unchanged with the Map view open is still measured in L3 |
 
 ## 5. Steps
 
