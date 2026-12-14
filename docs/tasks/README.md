@@ -91,10 +91,14 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T562](T562-catalog-schema-six-editor-links.md) | ADR 0030 K8a: schema 6, the editor links and the export's preserved name | Open | Opus |
+| [T563](T563-catalog-counts-editor-links.md) | ADR 0030 K8a: the editor links counted from a catalog listing | Blocked: waits for T562 | Opus |
+| [T564](T564-catalog-index-keeps-editor-links.md) | ADR 0030 K8a: the index counts the editor links and reads the exports' preserved names | Blocked: waits for T563 | Opus |
+| [T565](T565-catalog-page-says-profiles-changed.md) | ADR 0030 K8a: the page Catalog says that a changed profile needs Update Catalog | Blocked: waits for T564 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T562 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T566 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

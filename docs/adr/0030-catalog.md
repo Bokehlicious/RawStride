@@ -738,6 +738,14 @@ On the map (ADR 0028 L-Q20): the pair is one pin, the original's, and a position
 original only. K8 needs a schema change and one re-read of every image; the whole, with the
 points left in `backlog.md`, was estimated at about 12–20 Opus tasks (unmeasured).
 
+**Only the exports are read again (owner, 2026-12-14, writing K8a's tasks T562–T565).** Instead
+of one re-read of every image, an image is read again only when a profile links it as an export
+and its `xmpMM:PreservedFileName` was never read (indexed before schema 6), once; every read
+after schema 6 stores the value. A profile added later therefore has the exports it links read
+once if their value was never read, a narrow exception to K-Q139's "No file is read again".
+The links themselves are counted from the listing at every change check, without reading any
+image.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
