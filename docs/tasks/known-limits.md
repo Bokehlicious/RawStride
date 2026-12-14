@@ -578,6 +578,11 @@ this file. Sorted by what the user does.
   the catalog is turned off also when it is on but its file could not be opened. *Details:* the
   text is shown in every state but `Open`. (T478's independent review.) Corrected the
   next time that code is changed (owner, 2026-12-12).
+- **An export in a hidden folder is not tied to its original.** *You notice:* nothing yet; once
+  catalog tabs show exports with their original (K8b), an export in a hidden or system
+  subfolder, or in a folder outside the catalog folders, is not found there, while a folder tab
+  finds one in a hidden subfolder. *Details:* the catalog's listing does not enter such folders
+  (K-Q138; T563, 2026-12-14). A task only if seen in use.
 
 ### Settings ▸ Catalog
 

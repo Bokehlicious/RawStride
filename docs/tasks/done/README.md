@@ -569,3 +569,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T558](T558-map-clusters.md) | The map's clusters and their measurement |
 | [T559](T559-map-background-scene.md) | Source A's background as shapes for a view |
 | [T562](T562-catalog-schema-six-editor-links.md) | Schema 6: the editor links and the export's preserved name |
+| [T563](T563-catalog-counts-editor-links.md) | The editor links counted from a catalog listing |

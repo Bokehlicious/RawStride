@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T563](T563-catalog-counts-editor-links.md) | ADR 0030 K8a: the editor links counted from a catalog listing | Open | Opus |
-| [T564](T564-catalog-index-keeps-editor-links.md) | ADR 0030 K8a: the index counts the editor links and reads the exports' preserved names | Blocked: waits for T563 | Opus |
+| [T564](T564-catalog-index-keeps-editor-links.md) | ADR 0030 K8a: the index counts the editor links and reads the exports' preserved names | Open | Opus |
 | [T565](T565-catalog-page-says-profiles-changed.md) | ADR 0030 K8a: the page Catalog says that a changed profile needs Update Catalog | Blocked: waits for T564 | Opus |
 
 ## Writing a task (owner and reviewer)

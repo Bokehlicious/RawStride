@@ -1,4 +1,4 @@
-# T564. ADR 0030 K8a: the index counts the editor links and reads the exports' preserved names — Blocked
+# T564. ADR 0030 K8a: the index counts the editor links and reads the exports' preserved names — Open
 
 - **Why:** ADR 0030 K-Q134, K-Q138, K-Q139 (§5.9). T562 gave the catalog its links and the
   export's `xmpMM:PreservedFileName`; T563 the plain functions that count the links from a
@@ -157,3 +157,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (waits for T563) |
 | 2026-12-14 | Blocked | Cold read: the named files are enough (`CatalogValues` derives `Default`; the other `CatalogIndex::new` calls can stay). Corrected: the `Upsert` and K-Q37's comparison are built in `CatalogIndex::poll`, not `send_records`, so `SetPreservedName` goes there and the value travels in `RecordBatch`; the profiles live in a `CatalogIndex` field passed to `Run::new`; one `Reader` for the plan's queries; "nothing flushed" corrected for a stop between batches. Added: a rule for a folder check counted while a root check runs (its newer links win in the drain); no signature while an image is uncertain; the full re-read; the changed-profile test spelled out; the fixture's helpers named. `set_profiles` is reached at start (after `CatalogIndex::new`) and on Save (beside `set_suffixes`) |
+| 2026-12-14 | Open | T563 done |

@@ -1,4 +1,5 @@
-use crate::{EditorProfile, ExternalProgram, NamePattern};
+use crate::{EditorProfile, ExternalProgram, NamePattern, ProfileTexts, catalog_scan::time_ns};
+use rawstride_catalog::EditorLink;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -97,6 +98,45 @@ pub fn read_folder_names(folder: &Path) -> io::Result<FolderNames> {
 
 fn active_profile(program: &ExternalProgram) -> Option<&EditorProfile> {
     program.profile.is_active().then_some(&program.profile)
+}
+
+#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
+pub fn profiles_active(programs: &[ExternalProgram]) -> bool {
+    programs
+        .iter()
+        .any(|program| active_profile(program).is_some())
+}
+
+/// Positions include programs without a profile. Moving, adding or removing one before an
+/// active profile requires Update Catalog and rewrites the affected links at the next check.
+/// This is acceptable because the list has at most five programs and rarely changes.
+#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
+pub fn profile_signature(programs: &[ExternalProgram]) -> String {
+    programs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, program)| {
+            let texts = ProfileTexts::from_profile(active_profile(program)?);
+            Some(format!(
+                "{index}\t{}\t{}\t{}",
+                program.name, texts.edit_file, texts.export
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Distinct nonempty subfolder paths used by active profiles, in rule order.
+#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
+pub(crate) fn pattern_subfolders(programs: &[ExternalProgram]) -> impl Iterator<Item = &[String]> {
+    let mut seen = HashSet::new();
+    programs
+        .iter()
+        .filter_map(active_profile)
+        .flat_map(|profile| [&profile.edit_file, &profile.export])
+        .flatten()
+        .map(|pattern| pattern.folders.as_slice())
+        .filter(move |folders| !folders.is_empty() && seen.insert(subfolder_key(folders)))
 }
 
 fn log_read_error(folder: &Path, error: &io::Error) {
@@ -205,9 +245,20 @@ pub fn image_matches(
     programs: &[ExternalProgram],
     files: &EditorFiles,
 ) -> Vec<ProfileMatch> {
+    positioned_matches(image_name, programs, files)
+        .map(|(_, matched)| matched)
+        .collect()
+}
+
+fn positioned_matches<'a>(
+    image_name: &'a str,
+    programs: &'a [ExternalProgram],
+    files: &'a EditorFiles,
+) -> impl Iterator<Item = (usize, ProfileMatch)> + 'a {
     programs
         .iter()
-        .filter_map(|program| {
+        .enumerate()
+        .filter_map(move |(position, program)| {
             let profile = active_profile(program)?;
             let edit_file = profile
                 .edit_file
@@ -220,10 +271,48 @@ pub fn image_matches(
             if edit_file.is_none() && export.is_none() {
                 return None;
             }
-            Some(ProfileMatch {
-                program: program.name.clone(),
+            Some((
+                position,
+                ProfileMatch {
+                    program: program.name.clone(),
+                    edit_file,
+                    export,
+                },
+            ))
+        })
+}
+
+/// Find the same files as the folder tab, with catalog paths and timestamps.
+#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
+pub fn image_links(
+    image_name: &str,
+    programs: &[ExternalProgram],
+    files: &EditorFiles,
+) -> Vec<EditorLink> {
+    fn link_file(found: Option<FoundFile>) -> (Option<String>, Option<i64>) {
+        found.map_or((None, None), |found| {
+            let path = found
+                .relative
+                .iter()
+                .map(|part| part.to_str())
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.join("\\"));
+            (path, found.modified.map(time_ns))
+        })
+    }
+
+    positioned_matches(image_name, programs, files)
+        .filter_map(|(position, matched)| {
+            let position = u16::try_from(position).ok()?;
+            let (edit_file, edit_mtime_ns) = link_file(matched.edit_file);
+            let (export_file, export_mtime_ns) = link_file(matched.export);
+            Some(EditorLink {
+                position,
+                program: matched.program,
                 edit_file,
-                export,
+                edit_mtime_ns,
+                export_file,
+                export_mtime_ns,
             })
         })
         .collect()
@@ -426,6 +515,90 @@ mod tests {
             relative: path.into(),
             modified: time(seconds),
         })
+    }
+
+    #[test]
+    fn signatures_track_active_profiles_and_their_positions() {
+        let inactive = program("Inactive", None);
+        assert!(!profiles_active(std::slice::from_ref(&inactive)));
+        assert_eq!(profile_signature(std::slice::from_ref(&inactive)), "");
+        let programs = [
+            dxo(),
+            inactive,
+            program("Second", Some(rules("", r"exports\{base}.jpg"))),
+        ];
+        assert!(profiles_active(&programs));
+        let signature = profile_signature(&programs);
+        assert_eq!(
+            signature,
+            "0\tDxO PhotoLab\t{file}.dop\t{base}_DxO.jpg\n2\tSecond\t\texports\\{base}.jpg"
+        );
+        let mut renamed = programs.clone();
+        renamed[2].name = "Renamed".into();
+        assert_ne!(profile_signature(&renamed), signature);
+        let mut changed_rule = programs.clone();
+        changed_rule[2].profile.export = NamePattern::parse("{base}_out.jpg").ok();
+        assert_ne!(profile_signature(&changed_rule), signature);
+        let mut reordered = programs.clone();
+        reordered.swap(0, 2);
+        assert_ne!(profile_signature(&reordered), signature);
+        assert_eq!(
+            profile_signature(&programs[1..]),
+            "1\tSecond\t\texports\\{base}.jpg"
+        );
+    }
+
+    #[test]
+    fn catalog_links_match_the_folder_tab_files_in_program_order() {
+        let programs = [
+            dxo(),
+            program("Inactive", None),
+            program("Second", Some(rules("", r"exports\Finished\{base}.jpg"))),
+        ];
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ArW.DoP", 72), ("IMG_1_DxO.JPG", 10)]))
+            .with_subfolder(
+                &["Exports".into(), "Finished".into()],
+                FolderNames::from_entries([FoundName {
+                    name: "Img_1.JPG".into(),
+                    modified: None,
+                }]),
+            );
+        let matches = image_matches("IMG_1.ARW", &programs, &files);
+        let expected = [
+            EditorLink {
+                position: 0,
+                program: "DxO PhotoLab".into(),
+                edit_file: Some("IMG_1.ArW.DoP".into()),
+                edit_mtime_ns: Some(72_000_000_000),
+                export_file: Some("IMG_1_DxO.JPG".into()),
+                export_mtime_ns: Some(10_000_000_000),
+            },
+            EditorLink {
+                position: 2,
+                program: "Second".into(),
+                edit_file: None,
+                edit_mtime_ns: None,
+                export_file: Some(r"exports\Finished\Img_1.JPG".into()),
+                export_mtime_ns: None,
+            },
+        ];
+        let links = image_links("IMG_1.ARW", &programs, &files);
+        assert_eq!(links, expected);
+        assert_eq!(links.len(), matches.len());
+        for (link, matched) in links.iter().zip(matches) {
+            assert_eq!(link.program, matched.program);
+            for (path, nanos, file) in [
+                (&link.edit_file, link.edit_mtime_ns, matched.edit_file),
+                (&link.export_file, link.export_mtime_ns, matched.export),
+            ] {
+                assert_eq!(
+                    path.as_ref()
+                        .map(|path| path.split('\\').collect::<PathBuf>()),
+                    file.as_ref().map(|file| file.relative.clone())
+                );
+                assert_eq!(nanos, file.and_then(|file| file.modified).map(time_ns));
+            }
+        }
     }
 
     #[test]

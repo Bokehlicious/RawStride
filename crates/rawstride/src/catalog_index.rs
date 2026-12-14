@@ -2436,7 +2436,7 @@ impl DiskThread {
         let root = &item.root;
         let (listed, folder, full) = match &item.work {
             Work::Root { full } => (
-                catalog_scan::list_root(root_dir, &root.path, &self.shared.stop),
+                catalog_scan::list_root(root_dir, &root.path, &self.shared.stop, false),
                 None,
                 *full,
             ),
@@ -2446,7 +2446,7 @@ impl DiskThread {
                     return None;
                 }
                 (
-                    catalog_scan::list_folder(&dir, folder, &self.shared.stop),
+                    catalog_scan::list_folder(&dir, folder, &self.shared.stop, false),
                     Some(folder.as_str()),
                     false,
                 )
@@ -2497,6 +2497,7 @@ impl DiskThread {
                     &stamps,
                     catalog_scan::is_fat(&root.volume_key),
                     full,
+                    &HashSet::new(),
                 );
                 if let Some(flights) = flights {
                     plan.read.retain(|stamp| !flights.contains(stamp));
