@@ -173,6 +173,7 @@ impl Tab {
         );
         if let Some(catalog) = &mut self.catalog {
             catalog.known = files.known;
+            catalog.links = files.links;
             catalog.moved = false;
         }
     }
@@ -1137,6 +1138,51 @@ mod tests {
         assert_eq!(tab.current, 0);
         assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
         assert!(tab.filter_values.values(&paths[1]).is_none());
+    }
+
+    #[test]
+    fn catalog_tab_replaces_links_on_each_answer() {
+        let link = |export: &str| rawstride_catalog::HitLink {
+            link: rawstride_catalog::EditorLink {
+                position: 0,
+                program: "Editor".into(),
+                edit_file: None,
+                edit_mtime_ns: None,
+                export_file: Some(export.into()),
+                export_mtime_ns: None,
+            },
+            export_preserved: None,
+        };
+        let order = SortOrder::default();
+        let mut tabs = Tabs::default();
+        let paths = files("shoot", 2);
+        let mut initial = catalog_hits(&paths);
+        initial.links = HashMap::from([
+            (paths[0].clone(), vec![link("first.jpg")]),
+            (paths[1].clone(), vec![link("second.jpg")]),
+        ]);
+        let expected_initial = initial.links.clone();
+        tabs.open_catalog(
+            CatalogKind::Search,
+            Filter::default(),
+            MetaFilter::default(),
+            order,
+            initial,
+            (0, 0),
+        );
+        assert_eq!(
+            tabs.active().unwrap().catalog.as_ref().unwrap().links,
+            expected_initial
+        );
+
+        let mut replacement = catalog_hits(&paths);
+        let expected = HashMap::from([(paths[0].clone(), vec![link("changed.jpg")])]);
+        replacement.links = expected.clone();
+        tabs.set_catalog_files(0, order, replacement, (0, 0));
+        assert_eq!(
+            tabs.active().unwrap().catalog.as_ref().unwrap().links,
+            expected
+        );
     }
 
     #[test]

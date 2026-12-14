@@ -1,4 +1,4 @@
-# T568. ADR 0030 K8b: the marks, Edits and Shift+R in a catalog tab from the catalog — Blocked: waits for T567
+# T568. ADR 0030 K8b: the marks, Edits and Shift+R in a catalog tab from the catalog — Open
 
 - **Why:** ADR 0030 K-Q136, K-Q149 (§5.9; owner, 2026-12-13 and 2026-12-14). A catalog tab
   shows the same three marks as a folder tab (edited, exported, export older than the edit; ADR
@@ -84,3 +84,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (waits for the cold reads, the chain review and T567) |
 | 2026-12-14 | Blocked | Cold read: `main.rs` is enough; every `image_edits` caller passes a path of the active tab (a compare closes when the tab changes); View ▸ Edit Marks on Thumbnails and Show Export are enabled in a catalog tab, Shift+R acts in the preview. Corrected: the offline inspector returns early in `draw_image_column_heading`, so point 3 says where Edits goes for an offline image; `shown_export` gets its own offline check. Added: only links of programs that still have an active profile (by name) count; the fixture's helpers (`record`, `write_changes`, `with_folders`); an export carrying a value is a hit until T569. In the existing tests only the assertions named change (`offline_paths_…`: the `editor_files` asserts; `catalog_cells_…`: the no-mark asserts, the Go to Folder half stays) |
+| 2026-12-14 | Open | T567 is Done |

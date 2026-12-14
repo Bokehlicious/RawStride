@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T567](T567-catalog-tab-keeps-links-per-file.md) | ADR 0030 K8b: the catalog tab keeps each file's links, and finds its marks and hidden exports | Open | Opus |
-| [T568](T568-catalog-tab-marks-edits-show-export.md) | ADR 0030 K8b: the marks, Edits and Shift+R in a catalog tab from the catalog | Blocked: waits for T567 | Opus |
+| [T568](T568-catalog-tab-marks-edits-show-export.md) | ADR 0030 K8b: the marks, Edits and Shift+R in a catalog tab from the catalog | Open | Opus |
 | [T569](T569-catalog-tab-hides-exports.md) | ADR 0030 K8b: a catalog tab hides a confirmed export under its original | Blocked: waits for T568 | Opus |
 
 ## Writing a task (owner and reviewer)

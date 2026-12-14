@@ -2,13 +2,15 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use rawstride_catalog::{Hit, Scope, SortBy};
+use rawstride_catalog::{Hit, HitLink, Scope, SortBy, export_location};
 use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
 use rawstride_metadata::Rating;
 
 use crate::catalog_volumes::{folder_on_letter, moved_path};
+use crate::editor_files::{ExportLink, active_program_names, catalog_export_link};
 use crate::library::list_names;
 use crate::meta_filter::{Condition, Field, ImageValues, Row};
+use crate::settings::ExternalProgram;
 use crate::sort::SortKey;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -101,6 +103,7 @@ pub struct CatalogSearch {
     pub disk_names: HashMap<String, String>,
     pub labels: HashMap<PathBuf, String>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
+    pub links: HashMap<PathBuf, Vec<HitLink>>,
     /// The next query answer should match the current image by its updated identity.
     pub moved: bool,
 }
@@ -232,6 +235,7 @@ pub struct CatalogFiles {
     pub paths: Vec<PathBuf>,
     pub values: HashMap<PathBuf, ImageValues>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
+    pub links: HashMap<PathBuf, Vec<HitLink>>,
     pub listed: u64,
     pub found: u64,
     pub offline: HashSet<PathBuf>,
@@ -283,9 +287,74 @@ pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> Catalog
                 xmp_capture_time: hit.xmp_capture_time,
             },
         );
+        if !hit.links.is_empty() {
+            files.links.insert(path.clone(), hit.links);
+        }
         files.paths.push(path);
     }
     files
+}
+
+/// Hide exports under their first eligible original in tab order (P-Q27, K-Q140).
+/// Only originals in the tab that are present and have an active profile can hide an export.
+/// Like `hidden_exports`, a candidate export cannot serve as an original. Here subfolder
+/// exports count too (K-Q148), and only confirmed links hide an export, never unread values
+/// (K-Q135). Compare exact catalog identities because offline paths come from `offline_image_path`.
+pub fn catalog_hidden_exports(
+    files: &[PathBuf],
+    known: &HashMap<PathBuf, CatalogFileMetadata>,
+    links: &HashMap<PathBuf, Vec<HitLink>>,
+    missing: &HashSet<PathBuf>,
+    programs: &[ExternalProgram],
+) -> HashMap<PathBuf, PathBuf> {
+    let active = active_program_names(programs);
+    if active.is_empty() || links.is_empty() {
+        return HashMap::new();
+    }
+
+    let images: HashMap<_, _> = files
+        .iter()
+        .filter_map(|path| {
+            let file = known.get(path)?;
+            let identity = (
+                file.volume_key.as_str(),
+                file.folder.as_str(),
+                file.file_name.as_str(),
+            );
+            Some((identity, path))
+        })
+        .collect();
+    let mut candidates: HashMap<&PathBuf, Vec<&PathBuf>> = HashMap::new();
+    for original in files.iter().filter(|path| !missing.contains(*path)) {
+        let (Some(file), Some(links)) = (known.get(original), links.get(original)) else {
+            continue;
+        };
+        for hit in links {
+            let Some(export) = hit.link.export_file.as_deref() else {
+                continue;
+            };
+            if !active.contains(hit.link.program.as_str())
+                || catalog_export_link(hit, &file.file_name) != ExportLink::Confirmed
+            {
+                continue;
+            }
+            let (folder, name) = export_location(&file.folder, export);
+            let identity = (file.volume_key.as_str(), folder.as_str(), name);
+            if let Some(&path) = images.get(&identity) {
+                candidates.entry(path).or_default().push(original);
+            }
+        }
+    }
+
+    candidates
+        .iter()
+        .filter_map(|(&export, originals)| {
+            let &original = originals
+                .iter()
+                .find(|original| !candidates.contains_key(*original))?;
+            Some((export.clone(), original.clone()))
+        })
+        .collect()
 }
 
 /// Names the distinct parent folders using the same disambiguation as the Recent list.
@@ -749,6 +818,224 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn editor_export(program: &str, file: &str, preserved: Option<&str>) -> HitLink {
+        HitLink {
+            link: rawstride_catalog::EditorLink {
+                position: 0,
+                program: program.into(),
+                edit_file: None,
+                edit_mtime_ns: None,
+                export_file: Some(file.into()),
+                export_mtime_ns: None,
+            },
+            export_preserved: preserved.map(str::to_owned),
+        }
+    }
+
+    fn catalog_hit(folder: &str, file_name: &str, links: Vec<HitLink>) -> Hit {
+        Hit {
+            volume_key: "disk".into(),
+            connected: false,
+            folder: folder.into(),
+            file_name: file_name.into(),
+            stars: None,
+            label: None,
+            orientation: None,
+            xmp_capture_time: None,
+            values: ImageValues::new(file_name),
+            links,
+        }
+    }
+
+    fn editor_program(name: &str) -> ExternalProgram {
+        ExternalProgram {
+            name: name.into(),
+            path: PathBuf::from("editor.exe"),
+            profile: crate::dxo_photolab_profile(),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn catalog_files_keep_links_by_connected_and_offline_path() {
+        let connected_link = editor_export("Editor", "a-out.jpg", Some("a.arw"));
+        let offline_link = editor_export("Editor", "b-out.jpg", None);
+        let mut connected = catalog_hit("photos", "a.arw", vec![connected_link.clone()]);
+        connected.connected = true;
+        let files = catalog_files(
+            vec![
+                connected,
+                catalog_hit("photos", "b.arw", vec![offline_link.clone()]),
+                catalog_hit("photos", "c.arw", vec![]),
+            ],
+            &HashMap::from([("disk".into(), 'E')]),
+        );
+        assert_eq!(
+            files.links,
+            HashMap::from([
+                (PathBuf::from(r"E:\photos\a.arw"), vec![connected_link]),
+                (
+                    offline_image_path("disk", "photos", "b.arw"),
+                    vec![offline_link]
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn catalog_hides_confirmed_offline_exports_next_to_the_original_and_in_subfolders() {
+        let mut other_disk = catalog_hit("Exports", "out.jpg", vec![]);
+        other_disk.volume_key = "other".into();
+        let answer = catalog_files(
+            vec![
+                catalog_hit(
+                    "",
+                    "original.arw",
+                    vec![
+                        editor_export("Editor", "out.jpg", Some("ORIGINAL.ARW")),
+                        editor_export("Editor", r"Exports\out.jpg", Some("original.arw")),
+                    ],
+                ),
+                catalog_hit("", "out.jpg", vec![]),
+                catalog_hit("Exports", "out.jpg", vec![]),
+                catalog_hit("exports", "out.jpg", vec![]),
+                catalog_hit("Exports", "OUT.jpg", vec![]),
+                other_disk,
+            ],
+            &HashMap::new(),
+        );
+        let original = offline_image_path("disk", "", "original.arw");
+        assert_eq!(
+            catalog_hidden_exports(
+                &answer.paths,
+                &answer.known,
+                &answer.links,
+                &HashSet::new(),
+                &[editor_program("Editor")],
+            ),
+            HashMap::from([
+                (offline_image_path("disk", "", "out.jpg"), original.clone()),
+                (offline_image_path("disk", "Exports", "out.jpg"), original),
+            ])
+        );
+    }
+
+    #[test]
+    fn catalog_hides_shared_exports_only_under_the_confirmed_raw_in_the_tab() {
+        let answer = catalog_files(
+            vec![
+                catalog_hit(
+                    "photos",
+                    "IMG_1.JPG",
+                    vec![editor_export("Editor", "IMG_1_DxO.jpg", Some("IMG_1.ARW"))],
+                ),
+                catalog_hit(
+                    "photos",
+                    "IMG_1.ARW",
+                    vec![
+                        editor_export("Editor", "IMG_1_DxO.jpg", Some("IMG_1.ARW")),
+                        editor_export("Editor", "unread.jpg", None),
+                        editor_export("Editor", "absent.jpg", Some("")),
+                        editor_export("Editor", "unlisted.jpg", Some("IMG_1.ARW")),
+                    ],
+                ),
+                catalog_hit("photos", "IMG_1_DxO.jpg", vec![]),
+                catalog_hit("photos", "unread.jpg", vec![]),
+                catalog_hit("photos", "absent.jpg", vec![]),
+                catalog_hit("photos", "unlisted.jpg", vec![]),
+            ],
+            &HashMap::new(),
+        );
+        let programs = [editor_program("Editor")];
+        let hidden = |files: &[PathBuf], missing: &HashSet<PathBuf>| {
+            catalog_hidden_exports(files, &answer.known, &answer.links, missing, &programs)
+        };
+        let files = &answer.paths[..5];
+        let raw = &files[1];
+        assert_eq!(
+            hidden(files, &HashSet::new()),
+            HashMap::from([(files[2].clone(), raw.clone())])
+        );
+        let without_raw: Vec<_> = files.iter().filter(|path| *path != raw).cloned().collect();
+        assert!(hidden(&without_raw, &HashSet::new()).is_empty());
+        assert!(hidden(files, &HashSet::from([raw.clone()])).is_empty());
+    }
+
+    #[test]
+    fn catalog_candidate_exports_cannot_hide_other_exports() {
+        let answer = catalog_files(
+            vec![
+                catalog_hit(
+                    "photos",
+                    "a.jpg",
+                    vec![editor_export("Editor", "b.jpg", Some("a.jpg"))],
+                ),
+                catalog_hit(
+                    "photos",
+                    "b.jpg",
+                    vec![editor_export("Editor", "c.jpg", Some("b.jpg"))],
+                ),
+                catalog_hit("photos", "c.jpg", vec![]),
+            ],
+            &HashMap::new(),
+        );
+        assert_eq!(
+            catalog_hidden_exports(
+                &answer.paths,
+                &answer.known,
+                &answer.links,
+                &HashSet::new(),
+                &[editor_program("Editor")],
+            ),
+            HashMap::from([(answer.paths[1].clone(), answer.paths[0].clone())])
+        );
+    }
+
+    #[test]
+    fn catalog_uses_the_first_eligible_original_with_an_active_profile() {
+        let answer = catalog_files(
+            vec![
+                catalog_hit(
+                    "photos",
+                    "original.arw",
+                    vec![editor_export(
+                        "First",
+                        r"Exports\out.jpg",
+                        Some("original.arw"),
+                    )],
+                ),
+                catalog_hit(
+                    r"photos\Exports",
+                    "original.arw",
+                    vec![editor_export("Second", "out.jpg", Some("original.arw"))],
+                ),
+                catalog_hit(r"photos\Exports", "out.jpg", vec![]),
+            ],
+            &HashMap::new(),
+        );
+        let mut programs = [editor_program("First"), editor_program("Second")];
+        let hidden = |programs: &[ExternalProgram]| {
+            catalog_hidden_exports(
+                &answer.paths,
+                &answer.known,
+                &answer.links,
+                &HashSet::new(),
+                programs,
+            )
+        };
+        let export = &answer.paths[2];
+        assert_eq!(
+            hidden(&programs),
+            HashMap::from([(export.clone(), answer.paths[0].clone())])
+        );
+        programs[0].profile = Default::default();
+        assert_eq!(
+            hidden(&programs),
+            HashMap::from([(export.clone(), answer.paths[1].clone())])
+        );
+        assert!(hidden(&programs[..1]).is_empty());
     }
 
     #[cfg(windows)]

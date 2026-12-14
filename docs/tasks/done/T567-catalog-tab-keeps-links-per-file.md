@@ -1,4 +1,4 @@
-# T567. ADR 0030 K8b: the catalog tab keeps each file's links, and finds its marks and hidden exports — Open
+# T567. ADR 0030 K8b: the catalog tab keeps each file's links, and finds its marks and hidden exports — Done
 
 - **Why:** ADR 0030 K-Q135, K-Q136, K-Q140, K-Q148, K-Q149 (§5.9). T566 gives each catalog hit its
   editor links and each linked export's stored preserved name. This task keeps them with the
@@ -95,3 +95,5 @@
 | 2026-12-14 | Blocked | Added (waits for the cold reads, the chain review and T566) |
 | 2026-12-14 | Blocked | Cold read: the named files are enough (the derives fit; every other `CatalogFiles` and `CatalogSearch` literal uses `..Default`; identity matching is sound, as `known` follows moves in place). Written out: test times in multiples of 100 ns; the subfolder's spelling differs from `image_matches` only where pattern and disk differ; the comment names the two differences from `hidden_exports`; the chain test's expected result. Seen, not changed: a value of only spaces counts as a name and breaks the link, as in a folder tab; `links` entries of a folder removed from the tab stay until the next answer (harmless: only paths in `files` are looked up) |
 | 2026-12-14 | Open | T566 is Done |
+| 2026-12-14 | Ready for review | Catalog answers retain editor links per file. Active-profile matches use the stored paths, times and preserved names. Confirmed exports hide under the first eligible original in tab order. Nine new tests; `check.ps1` all OK (4435 passed, 144 ignored, 0 failed). `Mode: ordinary`; `PW_TESTDATA: set`; `Tested state: HEAD 6900e1af50267212b2d9ffddbe1ac1b1e0399edf`; `Tested state: files 28fd2253a8b103b78db2f15d671ad552f209281469e19b2d0a2d2216df337a7a`; `Tested state: unchanged during the run`. |
+| 2026-12-14 | Done | Review: the diff matches every point and test of the task; only the named files changed; no findings. The reviewer's `check.ps1` all OK (4,435 passed, 144 ignored, 0 failed; no clippy warnings; same tested state as the agent's). No extra code review (one crate, four code files). No leftovers: the two things the cold read saw stay here |

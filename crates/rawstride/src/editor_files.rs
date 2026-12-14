@@ -1,9 +1,9 @@
 use crate::{EditorProfile, ExternalProgram, NamePattern, ProfileTexts, catalog_scan::time_ns};
-use rawstride_catalog::EditorLink;
+use rawstride_catalog::{EditorLink, HitLink};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A file name and time from disk (ADR 0029 §2.3.1, T413).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +98,14 @@ pub fn read_folder_names(folder: &Path) -> io::Result<FolderNames> {
 
 fn active_profile(program: &ExternalProgram) -> Option<&EditorProfile> {
     program.profile.is_active().then_some(&program.profile)
+}
+
+pub(crate) fn active_program_names(programs: &[ExternalProgram]) -> HashSet<&str> {
+    programs
+        .iter()
+        .filter(|program| active_profile(program).is_some())
+        .map(|program| program.name.as_str())
+        .collect()
 }
 
 pub fn profiles_active(programs: &[ExternalProgram]) -> bool {
@@ -327,6 +335,59 @@ pub fn image_links(
         .collect()
 }
 
+pub(crate) fn time_from_ns(ns: i64) -> Option<SystemTime> {
+    let duration = Duration::from_nanos(ns.unsigned_abs());
+    if ns < 0 {
+        UNIX_EPOCH.checked_sub(duration)
+    } else {
+        UNIX_EPOCH.checked_add(duration)
+    }
+}
+
+/// Rebuild the stored matches for active profiles in catalog position order.
+pub fn catalog_matches(
+    image_name: &str,
+    links: &[HitLink],
+    programs: &[ExternalProgram],
+) -> Vec<ProfileMatch> {
+    fn found_file(path: &str, modified_ns: Option<i64>) -> FoundFile {
+        FoundFile {
+            relative: path.split('\\').collect(),
+            modified: modified_ns.and_then(time_from_ns),
+        }
+    }
+
+    let active = active_program_names(programs);
+    let mut links: Vec<_> = links
+        .iter()
+        .filter(|hit| active.contains(hit.link.program.as_str()))
+        .collect();
+    links.sort_by_key(|hit| hit.link.position);
+    links
+        .into_iter()
+        .filter_map(|hit| {
+            let link = &hit.link;
+            let edit_file = link
+                .edit_file
+                .as_deref()
+                .map(|path| found_file(path, link.edit_mtime_ns));
+            let export = link
+                .export_file
+                .as_deref()
+                .filter(|_| catalog_export_link(hit, image_name).linked())
+                .map(|path| found_file(path, link.export_mtime_ns));
+            if edit_file.is_none() && export.is_none() {
+                return None;
+            }
+            Some(ProfileMatch {
+                program: link.program.clone(),
+                edit_file,
+                export,
+            })
+        })
+        .collect()
+}
+
 /// The metadata read state of an export (ADR 0029 §2.3.2, P-Q26, T417).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preserved {
@@ -373,6 +434,14 @@ pub fn export_link(preserved: &Preserved, image_name: &str) -> ExportLink {
         }
         Preserved::Name(_) => ExportLink::Broken,
     }
+}
+
+pub(crate) fn catalog_export_link(hit: &HitLink, image_name: &str) -> ExportLink {
+    let preserved = match &hit.export_preserved {
+        Some(value) if !value.is_empty() => Preserved::Name(value.clone()),
+        _ => Preserved::Absent,
+    };
+    export_link(&preserved, image_name)
 }
 
 /// Keep linked exports and existing edit files in program order (ADR 0029 §2.3.2, P-Q26, T417).
@@ -487,7 +556,6 @@ mod tests {
     use crate::dxo_photolab_profile;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::UNIX_EPOCH;
 
     fn program(name: &str, profile: Option<EditorProfile>) -> ExternalProgram {
         ExternalProgram {
@@ -524,6 +592,103 @@ mod tests {
             relative: path.into(),
             modified: time(seconds),
         })
+    }
+
+    #[test]
+    fn catalog_times_round_trip_on_both_sides_of_the_epoch() {
+        let duration = Duration::from_nanos(1_234_567_800);
+        for (time, ns) in [
+            (UNIX_EPOCH - duration, -1_234_567_800),
+            (UNIX_EPOCH, 0),
+            (UNIX_EPOCH + duration, 1_234_567_800),
+        ] {
+            assert_eq!(time_from_ns(time_ns(time)), Some(time));
+            assert_eq!(time_from_ns(ns).map(time_ns), Some(ns));
+        }
+    }
+
+    #[test]
+    fn catalog_matches_agree_with_confirmed_folder_matches_in_position_order() {
+        let programs = [
+            dxo(),
+            program("Subfolder", Some(rules("", r"Exports\{base}_DxO.jpg"))),
+        ];
+        let files = EditorFiles::in_folder(names(&[("IMG_1.ARW.dop", 72), ("IMG_1_DxO.jpg", 10)]))
+            .with_subfolder(&["Exports".into()], names(&[("IMG_1_DxO.jpg", 30)]));
+        let image_name = "IMG_1.ARW";
+        let preserved = "img_1.arw";
+        let mut links: Vec<_> = image_links(image_name, &programs, &files)
+            .into_iter()
+            .map(|link| HitLink {
+                link,
+                export_preserved: Some(preserved.into()),
+            })
+            .collect();
+        links.reverse();
+        let expected = confirmed_matches(
+            image_matches(image_name, &programs, &files),
+            image_name,
+            |_| Preserved::Name(preserved.into()),
+        );
+        assert_eq!(expected.len(), 2);
+        assert_eq!(catalog_matches(image_name, &links, &programs), expected);
+
+        // The catalog stores the subfolder as spelled on disk.
+        links[0].link.export_file = Some(r"exports\IMG_1_DxO.jpg".into());
+        let matches = catalog_matches(image_name, &links, &programs);
+        assert_eq!(
+            matches[1].export,
+            found(Path::new("exports").join("IMG_1_DxO.jpg"), 30)
+        );
+    }
+
+    #[test]
+    fn catalog_matches_apply_preserved_names_and_current_profiles() {
+        let programs = [dxo()];
+        let mut hit = HitLink {
+            link: EditorLink {
+                position: 0,
+                program: programs[0].name.clone(),
+                edit_file: Some("ÄBC.ARW.dop".into()),
+                edit_mtime_ns: None,
+                export_file: Some("ÄBC_DxO.jpg".into()),
+                export_mtime_ns: None,
+            },
+            export_preserved: None,
+        };
+        let image_name = "ÄBC.ARW";
+        for (preserved, export_kept) in [
+            (None, true),
+            (Some(""), true),
+            (Some("äbc.arw"), true),
+            (Some("ÄBD.ARW"), false),
+            (Some(" "), false),
+        ] {
+            hit.export_preserved = preserved.map(str::to_owned);
+            let matches = catalog_matches(image_name, std::slice::from_ref(&hit), &programs);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(
+                matches[0].edit_file,
+                Some(FoundFile {
+                    relative: "ÄBC.ARW.dop".into(),
+                    modified: None,
+                })
+            );
+            assert_eq!(matches[0].export.is_some(), export_kept);
+        }
+        hit.link.edit_file = None;
+        assert!(catalog_matches(image_name, std::slice::from_ref(&hit), &programs).is_empty());
+
+        hit.export_preserved = Some("äbc.arw".into());
+        let links = &[hit];
+        assert_eq!(catalog_matches(image_name, links, &programs).len(), 1);
+        for inactive in [
+            &[][..],
+            &[program("Renamed", Some(dxo_photolab_profile()))],
+            &[program("DxO PhotoLab", None)],
+        ] {
+            assert!(catalog_matches(image_name, links, inactive).is_empty());
+        }
     }
 
     #[test]

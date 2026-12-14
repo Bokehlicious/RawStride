@@ -115,7 +115,7 @@ pub use catalog_shell::{
 };
 pub use catalog_tab::{
     CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, OfflineKind, catalog_files,
-    folder_labels, month_capture_row, offline_image_path, sort_by,
+    catalog_hidden_exports, folder_labels, month_capture_row, offline_image_path, sort_by,
 };
 pub use catalog_text::{
     CatalogText, catalog_being_updated_text, catalog_conflict_text, catalog_counts_text,
@@ -166,9 +166,9 @@ pub use editor::{
 };
 pub use editor_files::{
     EXPORT_AGE_MARGIN, EditMarks, EditorFiles, ExportLink, FolderNames, FoundFile, FoundName,
-    Preserved, ProfileMatch, confirmed_matches, edit_marks, export_link, export_older,
-    first_export, hidden_exports, image_matches, links_need_update, read_editor_files,
-    read_folder_names, watched_suffixes,
+    Preserved, ProfileMatch, catalog_matches, confirmed_matches, edit_marks, export_link,
+    export_older, first_export, hidden_exports, image_matches, links_need_update,
+    read_editor_files, read_folder_names, watched_suffixes,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
 pub use editor_profile::{
