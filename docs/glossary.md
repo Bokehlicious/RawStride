@@ -325,6 +325,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Use the Catalog | the check box that turns the catalog on or off at Save. Restore Defaults unticks it and keeps the folder list (T458). |
 | – | Catalog Folders | the heading above the chosen folders on the page Catalog (T458). |
 | – | Add Folder… | the button on the page Catalog that opens the folder dialog Add a Catalog Folder (T458). |
+| – | The editor profiles have changed. Choose Update Catalog in the Catalog menu to find the edit files and exports again. | the line on the page Catalog when a connected catalog folder's links were counted with different editor profiles from the saved settings (ADR 0030 K-Q139, T565). |
 | – | Start a New Catalog… | the button that offers to keep a damaged catalog under a new name and create an empty catalog immediately upon confirmation (ADR 0030 K-Q27, T458). |
 | – | catalog folder | a folder the owner chose whose images the catalog keeps. Called a root in the code and in ADR 0030. |
 | – | catalog tab, Catalog | a tab showing images from the catalog. Its title is Catalog, All Photos, a month and year, No Capture Date, the name of a folder or disk, Last Import, Missing, or Could Not Be Read. A month's tab is named All Photos while the month's Capture Date row is absent from its applied filter. The title ends with ": {search text}" when the search box has text (ADR 0030 K-Q53, K-Q79–K-Q83, K-Q95 and K-Q123, T475, T499 and T540). |

@@ -124,6 +124,19 @@ pub fn profile_signature(programs: &[ExternalProgram]) -> String {
         .join("\n")
 }
 
+/// Whether any connected catalog folder was last checked with different editor profiles.
+pub fn links_need_update(
+    stored: &[(String, String, Option<String>)],
+    programs: &[ExternalProgram],
+) -> bool {
+    let signature = profile_signature(programs);
+    stored.iter().any(|(_, _, profiles)| {
+        profiles
+            .as_ref()
+            .is_some_and(|profiles| profiles != &signature)
+    })
+}
+
 /// Distinct nonempty subfolder paths used by active profiles, in rule order.
 pub(crate) fn pattern_subfolders(programs: &[ExternalProgram]) -> impl Iterator<Item = &[String]> {
     let mut seen = HashSet::new();
@@ -542,6 +555,41 @@ mod tests {
             profile_signature(&programs[1..]),
             "1\tSecond\t\texports\\{base}.jpg"
         );
+    }
+
+    #[test]
+    fn catalog_links_need_an_update_only_for_a_different_stored_signature() {
+        let programs = [dxo()];
+        let signature = profile_signature(&programs);
+        let never_counted = ("disk".into(), "Photos".into(), None);
+        let counted_without_profiles = ("disk".into(), "Archive".into(), Some(String::new()));
+        let current = ("disk".into(), "Photos".into(), Some(signature));
+
+        assert!(!links_need_update(&[], &programs));
+        assert!(!links_need_update(
+            std::slice::from_ref(&never_counted),
+            &[]
+        ));
+        assert!(!links_need_update(&[never_counted], &programs));
+        assert!(links_need_update(
+            std::slice::from_ref(&counted_without_profiles),
+            &programs,
+        ));
+        assert!(!links_need_update(
+            std::slice::from_ref(&current),
+            &programs
+        ));
+        assert!(links_need_update(
+            &[current.clone(), counted_without_profiles],
+            &programs,
+        ));
+
+        let mut renamed = programs.clone();
+        renamed[0].name = "Renamed".into();
+        assert!(links_need_update(std::slice::from_ref(&current), &renamed));
+        let mut changed_rule = programs;
+        changed_rule[0].profile.export = Some(NamePattern::parse("{base}_out.jpg").unwrap());
+        assert!(links_need_update(&[current], &changed_rule));
     }
 
     #[test]

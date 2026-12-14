@@ -75,10 +75,11 @@ use rawstride::{
     WorkerReads, catalog_being_updated_text, catalog_conflict_text, catalog_disk_text,
     catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text,
     catalog_opening_text, catalog_place, catalog_place_conflict, catalog_place_refusal_text,
-    catalog_replace_text, catalog_start_new_result_text, catalog_state_text, catalog_text,
-    catalog_thumbnails_text, catalog_write_error_text, folder_on_letter, index_reads_folder,
-    is_listed, lies_under, local_date_text, local_offset_seconds, locate_checking_text,
-    locate_done_text, locate_link_text, locate_none_found_text, locate_refusal_text, locate_target,
+    catalog_profiles_changed_text, catalog_replace_text, catalog_start_new_result_text,
+    catalog_state_text, catalog_text, catalog_thumbnails_text, catalog_write_error_text,
+    folder_on_letter, index_reads_folder, is_listed, lies_under, links_need_update,
+    local_date_text, local_offset_seconds, locate_checking_text, locate_done_text,
+    locate_link_text, locate_none_found_text, locate_refusal_text, locate_target,
     missing_cell_text, missing_change, missing_image_text, missing_refused_text,
     missing_skipped_text, new_volume_name, new_volume_text, offline_cell_text, offline_image_text,
     offline_loupe_status_text, offline_no_thumbnail_text, offline_skipped_text, old_volume_name,
@@ -2498,6 +2499,10 @@ struct Loupe {
     settings_catalog_drives: Vec<Drive>,
     settings_catalog_root_states: Vec<RootState>,
     settings_catalog_file_text: Option<String>,
+    /// Based on saved settings and refreshed with the counts. Draft changes, including unticking
+    /// Use the Catalog, take effect at Save. A check that finishes while Settings is open is
+    /// reflected when Settings is reopened.
+    settings_catalog_profiles_changed: bool,
     settings_catalog_thumbnails_text: Option<String>,
     settings_catalog_fill_progress: Option<IndexProgress>,
     settings_catalog_index_running: bool,
@@ -3111,6 +3116,21 @@ impl Loupe {
                 )
             })
             .collect();
+        self.settings_catalog_profiles_changed = self.catalog.state() == &CatalogState::Open
+            && self.catalog.root_profiles().is_ok_and(|mut stored| {
+                stored.retain(|(volume_key, path, _)| {
+                    matches!(
+                        root_state(
+                            volume_key,
+                            path,
+                            &self.settings_catalog_drives,
+                            Path::is_dir
+                        ),
+                        RootState::Connected(_)
+                    )
+                });
+                links_need_update(&stored, &self.settings.external_programs)
+            });
         self.settings_catalog_file_text = self
             .catalog
             .path()
@@ -3142,6 +3162,7 @@ impl Loupe {
         self.settings_catalog_drives.clear();
         self.settings_catalog_root_states.clear();
         self.settings_catalog_file_text = None;
+        self.settings_catalog_profiles_changed = false;
         self.settings_catalog_thumbnails_text = None;
         self.settings_catalog_fill_progress = None;
         self.settings_catalog_index_running = false;
@@ -3932,6 +3953,10 @@ impl Loupe {
                 egui::Button::new(catalog_text(CatalogText::AddFolder)),
             )
             .clicked();
+        if self.settings_catalog_profiles_changed {
+            ui.add_space(PANEL_ROW_SPACING);
+            ui.label(catalog_profiles_changed_text());
+        }
         if let Some(text) = &self.settings_catalog_file_text {
             ui.add_space(PANEL_ROW_SPACING);
             ui.label(text);
@@ -22650,6 +22675,7 @@ fn prepare_loupe(
             settings_catalog_drives: Vec::new(),
             settings_catalog_root_states: Vec::new(),
             settings_catalog_file_text: None,
+            settings_catalog_profiles_changed: false,
             settings_catalog_thumbnails_text: None,
             settings_catalog_fill_progress: None,
             settings_catalog_index_running: false,
@@ -28324,6 +28350,88 @@ mod tests {
                 window.loupe.refresh_catalog_page();
                 assert!(window.loupe.settings_catalog_file_text.is_none());
                 assert!(window.loupe.settings_catalog_thumbnails_text.is_none());
+            }
+
+            #[test]
+            #[cfg(windows)]
+            fn the_catalog_page_shows_profile_changes_for_connected_folders() {
+                use rawstride::{
+                    ExternalProgram, catalog_profiles_changed_text, dxo_photolab_profile,
+                };
+
+                let mut window = Window::new("catalog-profiles-page");
+                window.open();
+                let place = rawstride::catalog_place(&window.dir.0).unwrap();
+                let connected = IndexRoot {
+                    volume_key: place.volume_key,
+                    label: place.label,
+                    letter: place.letter,
+                    path: place.path,
+                };
+                let offline = sample_root();
+                let set_profiles = |root: &IndexRoot, profiles: &str| Change::SetRootProfiles {
+                    volume_key: root.volume_key.clone(),
+                    path: root.path.clone(),
+                    profiles: profiles.into(),
+                };
+                let write = |loupe: &mut Loupe, changes| {
+                    loupe.catalog.write(changes).unwrap();
+                    until(|| {
+                        assert!(loupe.catalog.poll_with_reports().errors.is_empty());
+                        !loupe.catalog.has_pending_writes()
+                    });
+                };
+                window.loupe.settings_catalog_drives = vec![Drive {
+                    letter: connected.letter,
+                    kind: DriveKind::Fixed,
+                    label: connected.label.clone(),
+                    volume_key: Some(connected.volume_key.clone()),
+                    has_disk: true,
+                }];
+                window.loupe.settings.external_programs = vec![ExternalProgram {
+                    name: "Editor".into(),
+                    path: PathBuf::from("editor.exe"),
+                    profile: dxo_photolab_profile(),
+                }];
+                let text = catalog_profiles_changed_text();
+
+                write(
+                    &mut window.loupe,
+                    vec![add_root(&offline), set_profiles(&offline, "old")],
+                );
+                window.loupe.load_catalog_draft(true);
+                window.loupe.refresh_catalog_page();
+                assert!(!window.loupe.settings_catalog_profiles_changed);
+                assert!(visible_menu_label(&window.page_frame(Vec::new()), &text).is_none());
+
+                write(
+                    &mut window.loupe,
+                    vec![add_root(&connected), set_profiles(&connected, "")],
+                );
+                window.loupe.load_catalog_draft(true);
+                window.loupe.refresh_catalog_page();
+                assert!(window.loupe.settings_catalog_profiles_changed);
+                assert!(visible_menu_label(&window.page_frame(Vec::new()), &text).is_some());
+
+                write(
+                    &mut window.loupe,
+                    vec![set_profiles(
+                        &connected,
+                        "0\tEditor\t{file}.dop\t{base}_DxO.jpg",
+                    )],
+                );
+                assert!(visible_menu_label(&window.page_frame(Vec::new()), &text).is_some());
+                window.loupe.refresh_catalog_page();
+                assert!(!window.loupe.settings_catalog_profiles_changed);
+                assert!(visible_menu_label(&window.page_frame(Vec::new()), &text).is_none());
+
+                window.loupe.settings.external_programs.clear();
+                window.loupe.refresh_catalog_page();
+                assert!(window.loupe.settings_catalog_profiles_changed);
+                assert!(window.loupe.catalog.turn_off().is_empty());
+                window.loupe.refresh_catalog_page();
+                assert!(!window.loupe.settings_catalog_profiles_changed);
+                assert!(visible_menu_label(&window.page_frame(Vec::new()), &text).is_none());
             }
 
             #[test]

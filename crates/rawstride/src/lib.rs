@@ -123,20 +123,21 @@ pub use catalog_text::{
     catalog_folder_not_connected_text, catalog_folder_text, catalog_index_notice_text,
     catalog_inside_text, catalog_listing_failed_text, catalog_missing_hits_text,
     catalog_no_folder_text, catalog_offline_listed_text, catalog_opening_text,
-    catalog_place_refusal_text, catalog_progress_text, catalog_reads_failed_text,
-    catalog_replace_text, catalog_root_not_found_text, catalog_search_capped_text,
-    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
-    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
-    catalog_search_updating_text, catalog_searching_text, catalog_start_new_result_text,
-    catalog_state_text, catalog_status_text, catalog_tab_title_text, catalog_text,
-    catalog_thumbnails_failed_text, catalog_thumbnails_text, catalog_unreadable_folders_text,
-    catalog_unreadable_text, catalog_write_error_text, locate_checking_text, locate_done_text,
-    locate_link_text, locate_none_found_text, locate_refusal_text, missing_cell_text,
-    missing_image_text, missing_refused_text, missing_skipped_text, month_name_text,
-    offline_cell_text, offline_folder_text, offline_image_text, offline_no_thumbnail_text,
-    offline_skipped_text, remove_missing_question_text, removed_from_catalog_text,
-    volume_checking_text, volume_done_text, volume_move_refusal_text, volume_none_found_text,
-    volume_not_connected_text, volume_question_text,
+    catalog_place_refusal_text, catalog_profiles_changed_text, catalog_progress_text,
+    catalog_reads_failed_text, catalog_replace_text, catalog_root_not_found_text,
+    catalog_search_capped_text, catalog_search_error_text, catalog_search_failed_text,
+    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
+    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text,
+    catalog_start_new_result_text, catalog_state_text, catalog_status_text, catalog_tab_title_text,
+    catalog_text, catalog_thumbnails_failed_text, catalog_thumbnails_text,
+    catalog_unreadable_folders_text, catalog_unreadable_text, catalog_write_error_text,
+    locate_checking_text, locate_done_text, locate_link_text, locate_none_found_text,
+    locate_refusal_text, missing_cell_text, missing_image_text, missing_refused_text,
+    missing_skipped_text, month_name_text, offline_cell_text, offline_folder_text,
+    offline_image_text, offline_no_thumbnail_text, offline_skipped_text,
+    remove_missing_question_text, removed_from_catalog_text, volume_checking_text,
+    volume_done_text, volume_move_refusal_text, volume_none_found_text, volume_not_connected_text,
+    volume_question_text,
 };
 pub use catalog_thumbs::{CatalogThumbnailRequest, CatalogThumbnails};
 pub use catalog_volume_move::{
@@ -166,8 +167,8 @@ pub use editor::{
 pub use editor_files::{
     EXPORT_AGE_MARGIN, EditMarks, EditorFiles, ExportLink, FolderNames, FoundFile, FoundName,
     Preserved, ProfileMatch, confirmed_matches, edit_marks, export_link, export_older,
-    first_export, hidden_exports, image_matches, read_editor_files, read_folder_names,
-    watched_suffixes,
+    first_export, hidden_exports, image_matches, links_need_update, read_editor_files,
+    read_folder_names, watched_suffixes,
 };
 pub use editor_layout::{EditorItem, EditorLayout};
 pub use editor_profile::{

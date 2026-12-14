@@ -596,6 +596,12 @@ this file. Sorted by what the user does.
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
+- **"The editor profiles have changed" stays while Settings is open.** *You notice:* the line on
+  the page Catalog stays after a check of the catalog folders finishes while Settings is open; it
+  goes the next time Settings is opened. A profile changed on the page External Programs shows
+  the line only after Save and the next opening. *Details:* the line is set where
+  `refresh_catalog_page` runs, as the counts are (T565, 2026-12-14). A task only if it confuses
+  in use.
 
 ## LibRaw (`pw-libraw`)
 

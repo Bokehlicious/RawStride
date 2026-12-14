@@ -17,6 +17,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   gives the position only to an image without one, and Apply to All Marked gives it to the other
   marked images after a confirmation that says how many already have another position and
   offers to leave their positions as they are.
+- Settings ▸ Catalog says when the editor profiles have changed since the catalog folders were
+  last checked, and that Catalog ▸ Update Catalog finds the edit files and exports again.
 
 ### Changed
 

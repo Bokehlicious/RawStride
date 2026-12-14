@@ -355,6 +355,10 @@ pub fn catalog_folder_text(state: &RootState, path: &str) -> String {
     }
 }
 
+pub fn catalog_profiles_changed_text() -> String {
+    "The editor profiles have changed. Choose Update Catalog in the Catalog menu to find the edit files and exports again.".into()
+}
+
 pub fn catalog_file_text(path: &Path, size: Option<u64>) -> String {
     let path = path.display();
     match size {
@@ -667,6 +671,14 @@ pub fn catalog_search_failed_text(error: &CatalogError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalog_explains_how_to_update_links_after_profiles_change() {
+        assert_eq!(
+            catalog_profiles_changed_text(),
+            "The editor profiles have changed. Choose Update Catalog in the Catalog menu to find the edit files and exports again.",
+        );
+    }
 
     #[test]
     fn volume_move_messages() {

@@ -1,4 +1,4 @@
-# T565. ADR 0030 K8a: the page Catalog says that a changed profile needs Update Catalog — Open
+# T565. ADR 0030 K8a: the page Catalog says that a changed profile needs Update Catalog — Done
 
 - **Why:** ADR 0030 K-Q139 (§5.9): after an editor profile is changed in Settings, the links are
   counted again at the next change check, and the page Catalog says that Update Catalog is
@@ -81,3 +81,5 @@
 | 2026-12-14 | Blocked | Added (waits for T564) |
 | 2026-12-14 | Blocked | Cold read: the files are enough (`main.rs`'s import list and the window state's struct literal are in `main.rs`). Written out: where the line goes and its spacing; the field cleared to `false`; the line is not updated when a check finishes while Settings stays open (as the counts); the drawn test's setup (`window.open()`, `load_catalog_draft(true)`, `page_frame`, `visible_menu_label`, `turn_off()`); the text got "the" before "edit files". No user text yet names a menu command, so the glossary's form "the Catalog menu" is used. Model: Opus (five code files) |
 | 2026-12-14 | Open | T564 done |
+| 2026-12-14 | Ready for review | The page Catalog shows the Update Catalog message when a connected folder was last checked with different editor profiles. The signature, text and drawn-page tests passed. `check.ps1` all OK (4420 passed, 144 ignored, 0 failed).<br>`Mode: ordinary`<br>`PW_TESTDATA: set`<br>Tested state at start and end:<br>`Tested state: HEAD 568a39a055d4504f9afcd0868d5052d1626085e7`<br>`Tested state: files 1b40eb0ddc2572766f3382b8ae3bc5c38eeee1a116a5b25cefbfa0671680e3fb`<br>`Tested state: unchanged during the run` |
+| 2026-12-14 | Done | Review: every point and test as written; the line drawn with `ui.label` between Add Folder and the file line, as the page's other lines. Noted, not changed: the drawn test writes the current signature as a literal instead of computing it, so it breaks if the signature's form changes but cannot pass by mistake. The reviewer's `check.ps1` all OK (4420 passed, 0 failed, 144 ignored; no clippy warnings; same tested state as the agent's run). No owner decision in this task. Leftovers: the line not updated while Settings stays open, in `known-limits.md` (Settings ▸ Catalog). `CHANGELOG.md`: one Added line. K8a's chain is done; its row in `plans/` awaits the owner's hand check with K8b |

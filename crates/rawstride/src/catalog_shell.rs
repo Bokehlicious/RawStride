@@ -16,6 +16,8 @@ use crate::catalog_thumbs::CatalogThumbnails;
 use crate::catalog_volumes::{CatalogPlace, Nesting, RootState, lies_under, nesting, root_state};
 use crate::library::Drive;
 
+type RootProfiles = (String, String, Option<String>);
+
 #[derive(Debug)]
 pub struct CatalogDraft {
     pub enabled: bool,
@@ -427,6 +429,10 @@ impl CatalogShell {
 
     pub fn root_counts(&self) -> Result<Vec<RootCounts>, CatalogError> {
         self.read_roots(Reader::root_counts)
+    }
+
+    pub fn root_profiles(&self) -> Result<Vec<RootProfiles>, CatalogError> {
+        self.read_roots(Reader::root_profiles)
     }
 
     fn read_roots<T>(
