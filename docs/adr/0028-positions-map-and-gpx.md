@@ -415,6 +415,9 @@ there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
 | L3-Q13 | Something changes while the map is open | A position changed in the metadata window moves the pin at once. Changed and removed files are followed as in the contact sheet |
 | L3-Q14 | No image has a position | The whole world with the text "No images with a position"; the images stay in the filmstrip |
 | L3-Q15 | The measurement (**changes L-Q22**) | A catalog tab lists at most 10,000 images until ADR 0030 K9, so L3 measures a full tab of 10,000 on the map, which opens in at most 1 s; the 500,000 of All Photos are measured in K9. `latency.ps1` in a folder tab unchanged with the Map view open is still measured in L3 |
+| L3-Q16 | A new search or filter while the map is open (raised by the chain review of T575–T580) | In a catalog tab a changed search or filter shows all the new places. In a folder tab the map stays where it is when the filter changes |
+| L3-Q17 | An image that leaves the list (a rating under a filter, a delete), so that another becomes current (raised by the chain review) | The map stays where it is until the user steps or clicks |
+| L3-Q18 | The preview opened with "Show only images without a position" ticked (raised by the chain review) | The preview steps through all the tab's shown images, since the check box acts on the filmstrip only |
 
 ## 5. Steps
 

@@ -91,10 +91,16 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T575](T575-positions-with-the-filter-values.md) | ADR 0028 L3: a tab knows its images' positions | Open | Opus |
+| [T576](T576-map-state-and-cluster-worker.md) | ADR 0028 L3: the map's state, its clusters in the background and its texts | Blocked: waits for T575 | Opus |
+| [T577](T577-map-view-drawn.md) | ADR 0028 L3: the map in the contact sheet's place | Blocked: waits for T576 | Opus |
+| [T578](T578-choosing-images-on-the-map.md) | ADR 0028 L3: choosing images on the map | Blocked: waits for T577 | Opus |
+| [T579](T579-filmstrip-under-the-map.md) | ADR 0028 L3: the filmstrip under the map | Blocked: waits for T578 | Opus |
+| [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab | Blocked: waits for T579 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T575 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T581 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
