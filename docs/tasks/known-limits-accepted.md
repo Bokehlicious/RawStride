@@ -702,6 +702,15 @@ under the headings below; not asked about again unless seen in use.
   thread; the query took 0.2 s on a copy of a catalog of 258,000 images, and 1.6 s when the file
   was not in Windows' cache (2026-12-14). (T464's review, **Accepted for good, 2026-12-14**.)
 
+### Updating the catalog
+
+- **Nothing shows while the missing thumbnails are counted.** *You notice:* after Catalog ▸
+  Update Catalog has finished, a few seconds can pass before the thumbnails' progress appears, and
+  nothing in the Tasks area says that the catalog is still working. *Details:* the count of the
+  missing thumbnails runs on a thread of its own after the change check; `progress()` is `None`
+  until a fill starts, and no progress shows at all when nothing is missing. (T570, **Accepted for
+  good, 2026-12-14**, owner, at the sort after T570's hand check.)
+
 ### Starting RawStride and upgrading the catalog
 
 - **A thumbnails file in use at start.** *You notice:* when another program holds

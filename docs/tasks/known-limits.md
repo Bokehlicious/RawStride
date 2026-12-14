@@ -591,15 +591,6 @@ this file. Sorted by what the user does.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
 
-### Updating the catalog
-
-- **Nothing shows while the missing thumbnails are counted.** *You notice:* after Catalog ▸
-  Update Catalog has finished, a few seconds can pass before the thumbnails' progress appears, and
-  nothing in the Tasks area says that the catalog is still working. *Details:* the count of the
-  missing thumbnails runs on a thread of its own after the change check; `progress()` is `None`
-  until a fill starts, and no progress shows at all when nothing is missing. (T570, 2026-12-14,
-  accepted in the task.)
-
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which
