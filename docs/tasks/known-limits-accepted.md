@@ -526,10 +526,15 @@ under the headings below; not asked about again unless seen in use.
 - **Offline images fill the list.** *You notice:* a catalog tab's 10,000 newest images count the
   offline ones too, so connected images can be left out of a large list. *Details:* one limit for
   both (K-Q94, K-Q97). (T529.) A task only if seen in use.
-- **No edit marks, and exports are not hidden.** *You notice:* a catalog tab's cells (contact
-  sheet and filmstrip) show no edit marks, and its exports show beside their originals.
-  *Details:* the editor files would be read per folder on the window thread. (T477, owner
-  2026-12-07.) A task only if seen in use.
+- **Edits and exports follow the catalog's last check.** *You notice:* an edit file or export
+  made, written again or deleted while a catalog tab is open changes the marks, Edits and Shift+R
+  only after the catalog has checked the folder and the tab is reloaded (F5); until then Shift+R
+  on an image whose export was deleted shows an error. *Details:* a consequence of K-Q140 and
+  K-Q149. (T568, T569, **Accepted for good, 2026-12-14**.)
+- **A changed editor profile needs Update Catalog.** *You notice:* after a change to an editor
+  profile in Settings, such as a new program or another file name pattern, a catalog tab shows
+  the new edits and exports only after Catalog ▸ Update Catalog and F5. *Details:* a consequence
+  of K-Q139; Settings ▸ Catalog says so. (T569, **Accepted for good, 2026-12-14**.)
 - **The value lists in "Filter…" lag behind.** *You notice:* after a keyword or text write in
   RawStride, Update Catalog or a removed catalog folder, the catalog's value lists in "Filter…"
   show the change only after the next search, F5, turning the catalog off and on, or "Filter…" in a

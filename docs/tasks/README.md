@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T569](T569-catalog-tab-hides-exports.md) | ADR 0030 K8b: a catalog tab hides a confirmed export under its original | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

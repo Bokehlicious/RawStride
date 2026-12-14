@@ -578,11 +578,19 @@ this file. Sorted by what the user does.
   the catalog is turned off also when it is on but its file could not be opened. *Details:* the
   text is shown in every state but `Open`. (T478's independent review.) Corrected the
   next time that code is changed (owner, 2026-12-12).
-- **An export in a hidden folder is not tied to its original.** *You notice:* nothing yet; once
-  catalog tabs show exports with their original (K8b), an export in a hidden or system
-  subfolder, or in a folder outside the catalog folders, is not found there, while a folder tab
-  finds one in a hidden subfolder. *Details:* the catalog's listing does not enter such folders
+- **An export in a hidden folder is not tied to its original.** *You notice:* in a
+  catalog tab an image whose export lies in a hidden or system subfolder, or in a folder outside
+  the catalog folders, has no export mark, while a folder tab finds one in a hidden subfolder. *Details:* the catalog's listing does not enter such folders
   (K-Q138; T563, 2026-12-14). A task only if seen in use.
+- **An export shows beside its original after its folder changed case.** *You notice:* when the
+  export's subfolder is renamed only in upper and lower case (`Exports` to `exports`), a catalog
+  tab can show the export as an image of its own. *Details:* the catalog compares the names
+  exactly, until the original's links are counted again. (T566's review, T569, 2026-12-14.) A
+  task only if seen in use.
+- **"Showing … of … images" counts hidden exports.** *You notice:* in a catalog tab with more
+  than 10,000 hits, the status line's counts include the exports hidden under their originals.
+  *Details:* they count the search's hits. (T569, 2026-12-14.) Gone when K9 removes the limit of
+  10,000.
 
 ### Settings ▸ Catalog
 

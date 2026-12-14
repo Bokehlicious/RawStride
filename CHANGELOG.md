@@ -22,7 +22,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - With an editor profile set, a catalog tab shows the edit marks on its thumbnails and the
   inspector's Edits as a folder tab does, also for images on a disk that is not connected, and
   Shift+R shows each image's own export. They show what the catalog found when it last checked
-  the folder.
+  the folder. An export is kept under its original there too, also one in a subfolder, and View ▸
+  Show Exports as Own Images shows the exports again.
 
 ### Changed
 

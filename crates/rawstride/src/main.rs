@@ -100,10 +100,11 @@ use rawstride::{
 use rawstride::{
     CATALOG_HIT_LIMIT, CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch,
     QueryAnswer, QueryRequest, catalog_files, catalog_folder_not_connected_text,
-    catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_capped_text,
-    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
-    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
-    catalog_search_updating_text, catalog_searching_text, month_capture_row, sort_by,
+    catalog_hidden_exports, catalog_missing_hits_text, catalog_offline_listed_text,
+    catalog_search_capped_text, catalog_search_error_text, catalog_search_failed_text,
+    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
+    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text,
+    month_capture_row, sort_by,
 };
 use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
@@ -4841,7 +4842,9 @@ impl Loupe {
                     known.volume_key == volume_key && known.file_name == file_name
                 }) && matches(file)
             }) {
-                already_marked |= !search.missing.insert(file.clone());
+                let inserted = search.missing.insert(file.clone());
+                self.exports_stale |= inserted;
+                already_marked |= !inserted;
             }
         }
         if !already_marked && self.catalog.state() == &CatalogState::Open {
@@ -4902,7 +4905,9 @@ impl Loupe {
         };
         let mut matches = Tabs::matching_file(cwd.as_deref(), file);
         for (_, search) in self.tabs.catalog_tabs_mut() {
+            let missing_count = search.missing.len();
             search.missing.retain(|other| !matches(other));
+            self.exports_stale |= search.missing.len() != missing_count;
         }
         if let Some(known) = known
             && let Some(letter) = window_disk(Some(file), cwd.as_deref(), true)
@@ -6643,6 +6648,7 @@ impl Loupe {
             parts.push(catalog_searching_text().to_owned());
         }
         if search.found > search.listed {
+            // Until K9 removes the cap, these counts include hidden export hits.
             parts.push(catalog_search_capped_text(search.listed, search.found));
         }
         if !search.offline.is_empty() {
@@ -7058,16 +7064,51 @@ impl Loupe {
         })
     }
 
-    /// Updates the active tab's hidden exports and requests preserved names for its exports
-    /// (ADR 0029 §2.3.2, P-Q27, P-Q28, T420).
+    /// Updates the active tab's hidden exports. For a folder tab, also requests preserved names
+    /// (ADR 0029 §2.3.2, P-Q27, P-Q28, T420; ADR 0030 K-Q135, T569).
     fn update_hidden_exports(&mut self) -> bool {
+        let profiles_active = self.profiles_active();
+        // load_catalog_files clears exports_hidden, so the status bar counts all listed hits
+        // in the frame that applies an answer. The next frame hides the confirmed exports.
+        if let Some(tab) = self.tabs.active_mut()
+            && let Some(search) = &tab.catalog
+        {
+            let hidden = if profiles_active && !self.settings.shell.exports_as_images {
+                catalog_hidden_exports(
+                    &tab.files,
+                    &search.known,
+                    &search.links,
+                    &search.missing,
+                    &self.settings.external_programs,
+                )
+            } else {
+                HashMap::new()
+            };
+            let hidden_files = hidden.keys().cloned().collect();
+            if hidden_files == tab.exports_hidden {
+                return false;
+            }
+            tab.exports_hidden = hidden_files;
+            let original = tab
+                .files
+                .get(tab.current)
+                .and_then(|path| hidden.get(path))
+                .and_then(|original| tab.files.iter().position(|path| path == original));
+            if let Some(index) = original {
+                tab.current = index;
+            }
+            let keep = original.or_else(|| tab.position().map(|_| tab.current));
+            self.refilter_active(keep);
+            return true;
+        }
+
         let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) else {
             return false;
         };
         let mut hidden = HashMap::new();
         let mut export_reads = Vec::new();
         let mut reread = false;
-        if self.profiles_active() {
+        if profiles_active {
             let (index, read_anew) = self.editor_files_index(&folder);
             let (Some(tab), Some((folder_key, files))) =
                 (self.tabs.active(), self.editor_files.get(index))
@@ -37124,6 +37165,365 @@ mod tests {
                                 export_file: export.map(|(name, _)| name.into()),
                                 export_mtime_ns: export.map(|(_, seconds)| seconds * 1_000_000_000),
                             }],
+                        }
+                    }
+
+                    #[test]
+                    fn catalog_folder_hides_confirmed_exports_and_keeps_current_on_the_original() {
+                        let Some(mut search) = SearchWindow::new("catalog-hidden-exports") else {
+                            return;
+                        };
+                        let folder = search.window.dir.0.join("Export test");
+                        std::fs::create_dir_all(folder.join("Exports")).unwrap();
+                        let place = rawstride::catalog_place(&folder).unwrap();
+                        let kind = CatalogKind::Folder {
+                            volume_key: place.volume_key.clone(),
+                            folder: place.path.clone(),
+                            name: "Export test".into(),
+                        };
+                        let sample = search.record(0);
+                        let mut changes = Vec::new();
+                        let names = [
+                            "IMG_1.ARW",
+                            "IMG_1_DxO.jpg",
+                            "IMG_2.ARW",
+                            "IMG_2_DxO.jpg",
+                            "IMG_3.ARW",
+                            "IMG_3_DxO.jpg",
+                        ];
+                        for (original_name, relative_export, preserved_name, program) in [
+                            ("IMG_1.ARW", "IMG_1_DxO.jpg", "IMG_1.ARW", "Editor"),
+                            ("IMG_2.ARW", "IMG_2_DxO.jpg", "", "Editor"),
+                            (
+                                "IMG_3.ARW",
+                                r"Exports\IMG_3_DxO.jpg",
+                                "IMG_3.ARW",
+                                "Subfolder editor",
+                            ),
+                        ] {
+                            let relative_export_path = Path::new(relative_export);
+                            let [original, export] = [
+                                (Path::new(original_name), "RAW"),
+                                (relative_export_path, "JPEG"),
+                            ]
+                            .map(|(relative, file_type)| {
+                                let path = folder.join(relative);
+                                std::fs::copy(&search.paths[0], &path).unwrap();
+                                let parent =
+                                    rawstride::catalog_place(path.parent().unwrap()).unwrap();
+                                let stamp = stamp_file(&path, &parent.path).unwrap();
+                                ImageRecord {
+                                    volume_key: parent.volume_key,
+                                    folder: stamp.folder,
+                                    file_name: stamp.file_name,
+                                    size: stamp.size,
+                                    mtime_ns: stamp.mtime_ns,
+                                    file_type: Some(file_type.into()),
+                                    ..sample.clone()
+                                }
+                            });
+                            changes.extend([
+                                Change::Upsert(original.clone()),
+                                Change::Upsert(export.clone()),
+                                Change::SetLinks {
+                                    volume_key: original.volume_key,
+                                    folder: original.folder,
+                                    file_name: original.file_name,
+                                    links: vec![EditorLink {
+                                        position: 0,
+                                        program: program.into(),
+                                        edit_file: None,
+                                        edit_mtime_ns: None,
+                                        export_file: Some(relative_export.into()),
+                                        export_mtime_ns: Some(export.mtime_ns),
+                                    }],
+                                },
+                                Change::SetPreservedName {
+                                    volume_key: export.volume_key,
+                                    folder: export.folder,
+                                    file_name: export.file_name,
+                                    name: preserved_name.into(),
+                                },
+                            ]);
+                        }
+                        search.write_changes(changes);
+                        let original = folder.join(names[0]);
+                        let export = folder.join(names[1]);
+                        let subfolder_export = folder.join("Exports").join(names[5]);
+                        let assert_cells = |search: &mut SearchWindow, show_exports| {
+                            let shapes = search.draw_frame(Vec::new());
+                            for name in names {
+                                let shown =
+                                    super::super::visible_menu_label(&shapes, name).is_some();
+                                assert_eq!(
+                                    shown,
+                                    show_exports || ![names[1], names[5]].contains(&name),
+                                    "{name}"
+                                );
+                            }
+                            assert_eq!(
+                                search.tab().shown_total(),
+                                if show_exports { 6 } else { 4 }
+                            );
+                            assert_eq!(search.tab().visible.len(), search.tab().shown_total());
+                        };
+
+                        search.window.loupe.settings.shell.right_column = ColumnState::Collapsed;
+                        search.open_kind(kind.clone());
+                        assert_cells(&mut search, true);
+                        assert!(search.tab().exports_hidden.is_empty());
+
+                        enable_edit_profile(&mut search);
+                        let loupe = &mut search.window.loupe;
+                        loupe.settings.external_programs.push(ExternalProgram {
+                            name: "Subfolder editor".into(),
+                            path: folder.join("subfolder-editor.exe"),
+                            profile: rawstride::EditorProfile {
+                                edit_file: None,
+                                export: Some(
+                                    rawstride::NamePattern::parse(r"Exports\{base}_DxO.jpg")
+                                        .unwrap(),
+                                ),
+                            },
+                        });
+                        search.command(Command::ReloadFolder);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert_eq!(search.tab().shown_total(), 6);
+                        assert_cells(&mut search, false);
+                        assert_eq!(
+                            search.tab().exports_hidden,
+                            [export.clone(), subfolder_export.clone()].into()
+                        );
+                        assert!(search.window.loupe.next_status.line.contains(" / 4"));
+                        assert!(!search.window.loupe.update_hidden_exports());
+                        assert!(search.window.loupe.editor_files.is_empty());
+                        assert!(search.window.loupe.editor_files_read.is_empty());
+
+                        search.command(Command::SelectAll);
+                        assert_eq!(search.tab().selection.count(), 4);
+                        for (index, path) in search.tab().files.iter().enumerate() {
+                            assert_eq!(
+                                search.tab().selection.is_marked(index),
+                                !search.tab().exports_hidden.contains(path)
+                            );
+                        }
+
+                        let request = search.search().request;
+                        search.command(Command::ExportsAsImages);
+                        assert_cells(&mut search, true);
+                        assert!(search.tab().exports_hidden.is_empty());
+                        let tab = search.window.loupe.tabs.active_mut().unwrap();
+                        tab.current = tab.files.iter().position(|path| path == &export).unwrap();
+                        search.command(Command::ExportsAsImages);
+                        assert_cells(&mut search, false);
+                        assert_eq!(search.tab().files[search.tab().current], original);
+                        assert_eq!(search.search().request, request);
+                        search.assert_no_query();
+
+                        // Reload keeps the current path through the answer, then follows the link.
+                        for (current, expected) in [
+                            (&export, original.clone()),
+                            (&subfolder_export, folder.join(names[4])),
+                        ] {
+                            search.command(Command::ExportsAsImages);
+                            assert_cells(&mut search, true);
+                            let tab = search.window.loupe.tabs.active_mut().unwrap();
+                            tab.current =
+                                tab.files.iter().position(|path| path == current).unwrap();
+                            let request = search.search().request;
+                            search.command(Command::ReloadFolder);
+                            search.draw_frame(Vec::new());
+                            search.command(Command::ExportsAsImages);
+                            search.wait_for_reply();
+                            assert_ne!(search.search().request, request);
+                            assert_eq!(&search.tab().files[search.tab().current], current);
+                            assert_cells(&mut search, false);
+                            assert_eq!(search.tab().files[search.tab().current], expected);
+                        }
+
+                        let mut jpeg = MetaFilter::default();
+                        jpeg.set_rows(vec![
+                            Row::new(FilterField::FileType, Condition::OneOf(vec!["JPEG".into()]))
+                                .unwrap(),
+                            Row::new(FilterField::FileName, Condition::Is(names[1].into()))
+                                .unwrap(),
+                        ]);
+                        for filter in [jpeg, MetaFilter::default()] {
+                            search.command(Command::FilterWindow);
+                            search.window.loupe.filter_window.as_mut().unwrap().draft =
+                                FilterDraft::from_filter(&filter);
+                            search.click_label("OK");
+                            search.wait_for_reply();
+                            if filter.is_active() {
+                                assert!(search.sees_text(names[1]));
+                                assert_eq!(search.tab().files, std::slice::from_ref(&export));
+                                assert!(search.tab().exports_hidden.is_empty());
+                            } else {
+                                assert_cells(&mut search, false);
+                            }
+                        }
+
+                        let request = search.search().request;
+                        let index = search
+                            .tab()
+                            .files
+                            .iter()
+                            .position(|path| path == &original)
+                            .unwrap();
+                        std::fs::remove_file(&original).unwrap();
+                        let loupe = &mut search.window.loupe;
+                        loupe.thumb_worker.forget_path(&original);
+                        loupe.thumb_grid.forget(index);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.search().missing.contains(&original)
+                                && matches!(
+                                    search.window.loupe.thumb_grid.state(index),
+                                    CellState::Failed(_)
+                                )
+                        });
+                        assert!(search.sees_text(names[1]));
+                        assert!(!search.tab().exports_hidden.contains(&export));
+                        assert_eq!(search.tab().shown_total(), 5);
+                        assert_eq!(search.search().request, request);
+                        search.assert_no_query();
+
+                        std::fs::copy(&search.paths[0], &original).unwrap();
+                        let loupe = &mut search.window.loupe;
+                        loupe.thumb_worker.forget_path(&original);
+                        loupe.thumb_grid.forget(index);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            !search.search().missing.contains(&original)
+                                && search.window.loupe.thumb_grid.state(index) == CellState::Ready
+                        });
+                        assert_cells(&mut search, false);
+                        assert!(search.tab().exports_hidden.contains(&export));
+                        assert_eq!(search.search().request, request);
+                        search.assert_no_query();
+
+                        let loupe = &mut search.window.loupe;
+                        assert!(loupe.drop_from_catalog_tabs(std::slice::from_ref(&original)));
+                        loupe.active_reordered();
+                        assert!(search.sees_text(names[1]));
+                        assert!(!search.tab().exports_hidden.contains(&export));
+                        assert_eq!(search.tab().shown_total(), 4);
+                        search.assert_no_query();
+
+                        search.write_changes(vec![Change::SetMissing {
+                            volume_key: place.volume_key,
+                            folder: place.path,
+                            file_name: names[0].into(),
+                            missing: true,
+                        }]);
+                        search.command(Command::ReloadFolder);
+                        search.draw_frame(Vec::new());
+                        search.wait_for_reply();
+                        assert!(search.sees_text(names[1]));
+                        assert_eq!(search.search().missing_hits, 1);
+                        assert!(!search.tab().files.contains(&original));
+                        assert!(!search.tab().exports_hidden.contains(&export));
+
+                        search.command(Command::CloseTab);
+                        let loupe = &mut search.window.loupe;
+                        assert!(loupe.catalog.turn_off().is_empty());
+                        loupe.open_catalog_kind(kind);
+                        assert!(loupe.tabs.tabs().iter().all(|tab| tab.catalog.is_none()));
+                    }
+
+                    #[test]
+                    fn catalog_export_follows_its_raw_in_a_pair_and_when_the_disk_is_offline() {
+                        let Some(mut search) = SearchWindow::new("catalog-hidden-paired-export")
+                        else {
+                            return;
+                        };
+                        enable_edit_profile(&mut search);
+                        let folder = search.window.dir.0.join("Export test");
+                        std::fs::create_dir(&folder).unwrap();
+                        let place = rawstride::catalog_place(&folder).unwrap();
+                        let sample = search.record(0);
+                        let names = ["IMG_4.ARW", "IMG_4.JPG", "IMG_4_DxO.jpg"];
+                        let paths = names.map(|name| folder.join(name));
+                        for path in &paths {
+                            std::fs::copy(&search.paths[0], path).unwrap();
+                        }
+
+                        for offline in [false, true] {
+                            let key = if offline {
+                                "catalog-export-offline-test-disk".to_owned()
+                            } else {
+                                place.volume_key.clone()
+                            };
+                            let [raw, jpeg, export] = [0, 1, 2].map(|index| {
+                                let stamp = stamp_file(&paths[index], &place.path).unwrap();
+                                ImageRecord {
+                                    volume_key: key.clone(),
+                                    folder: stamp.folder,
+                                    file_name: stamp.file_name,
+                                    size: stamp.size,
+                                    mtime_ns: stamp.mtime_ns,
+                                    file_type: Some(if index == 0 { "RAW" } else { "JPEG" }.into()),
+                                    ..sample.clone()
+                                }
+                            });
+                            let mut changes = vec![
+                                Change::Upsert(raw.clone()),
+                                Change::Upsert(export.clone()),
+                                store_edit_link(&raw, None, Some((names[2], 20))),
+                                Change::SetPreservedName {
+                                    volume_key: key.clone(),
+                                    folder: export.folder,
+                                    file_name: export.file_name,
+                                    name: raw.file_name,
+                                },
+                            ];
+                            if !offline {
+                                changes.push(store_edit_link(&jpeg, None, Some((names[2], 20))));
+                                changes.insert(1, Change::Upsert(jpeg));
+                            }
+                            search.write_changes(changes);
+                            let kind = CatalogKind::Folder {
+                                volume_key: key.clone(),
+                                folder: place.path.clone(),
+                                name: "Export test".into(),
+                            };
+                            if offline {
+                                search.window.loupe.open_catalog_kind(kind);
+                                search.answer_catalog_with_offline(&[]);
+                                search.draw_frame(Vec::new());
+                                let original =
+                                    rawstride::offline_image_path(&key, &place.path, names[0]);
+                                let export =
+                                    rawstride::offline_image_path(&key, &place.path, names[2]);
+                                assert_eq!(
+                                    search.search().offline,
+                                    [original.clone(), export.clone()].into()
+                                );
+                                assert_eq!(search.tab().exports_hidden, [export].into());
+                                assert_eq!(search.tab().shown_total(), 1);
+                                assert_eq!(search.tab().files[search.tab().visible[0]], original);
+                            } else {
+                                search.open_kind(kind);
+                                search.draw_frame(Vec::new());
+                                assert_eq!(search.tab().exports_hidden, [paths[2].clone()].into());
+                                assert_eq!(search.tab().shown_total(), 2);
+                                search.command(Command::ExportsAsImages);
+                                search.draw_frame(Vec::new());
+                                let tab = search.window.loupe.tabs.active_mut().unwrap();
+                                tab.current =
+                                    tab.files.iter().position(|path| path == &paths[2]).unwrap();
+                                search.command(Command::ExportsAsImages);
+                                search.draw_frame(Vec::new());
+                                assert_eq!(search.tab().files[search.tab().current], paths[0]);
+                                assert!(
+                                    search
+                                        .tab()
+                                        .visible
+                                        .iter()
+                                        .any(|&index| search.tab().files[index] == paths[1])
+                                );
+                            }
                         }
                     }
 

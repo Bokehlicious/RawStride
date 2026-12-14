@@ -1,4 +1,4 @@
-# T569. ADR 0030 K8b: a catalog tab hides a confirmed export under its original — Open
+# T569. ADR 0030 K8b: a catalog tab hides a confirmed export under its original — Done
 
 - **Why:** ADR 0030 K-Q135, K-Q140, K-Q148 (§5.9; owner, 2026-12-13 and 2026-12-14). In a catalog
   tab a confirmed export is hidden under its original, as in a folder tab (ADR 0029 §2.3.2,
@@ -30,8 +30,10 @@
        value, found in `tab.files` by equality), then `refilter_active(keep)` as the folder
        branch does.
      The folder branch is not changed.
-  2. **When it runs.** No new trigger is needed: `follow_hidden_exports` acts when
-     `exports_stale` is set, and it is set by `load_tab` (every catalog answer is applied through
+  2. **When it runs.** One new trigger (added at the review, 2026-12-14): a Missing mark set or
+     cleared while the tab is open (K-Q76) changes what is hidden (K-Q140), so `mark_missing` and
+     `clear_missing` set `exports_stale` when they change a tab's `missing`. Otherwise
+     `follow_hidden_exports` acts when `exports_stale` is set, and it is set by `load_tab` (every catalog answer is applied through
      it, Remove from Catalog's new query included), `active_changed` (a tab switch; Delete and the
      moves through `active_reordered` after `drop_from_catalog_tabs`; `replace_tab_files`), Save
      in Settings and `toggle_exports_as_images`. So an original deleted or moved leaves its
@@ -72,6 +74,11 @@
   - A search that finds only `IMG_1_DxO.jpg` (a File Type filter for JPEG): it is shown.
   - `IMG_1.ARW` marked Missing (`Change::SetMissing`), then the tab reloaded: the original is
     not listed (only counted), and `IMG_1_DxO.jpg` is shown as an image of its own (K-Q140).
+  - `IMG_1.ARW` deleted on disk while the tab is open and its export hidden (added at the
+    review): when its thumbnail read fails, it is marked Missing and `IMG_1_DxO.jpg` is shown
+    with no new query; the file put back and its thumbnail made again (as
+    `a_restored_catalog_thumbnail_clears_missing_from_both_tabs` does it): the export is hidden
+    again. The test must fail without the new trigger.
   - RAW+JPEG: `IMG_4.ARW` and `IMG_4.JPG` both linked to `IMG_4_DxO.jpg` with the value
     `IMG_4.ARW`: the export is hidden, under `IMG_4.ARW` (P-Q26).
   - Delete of `IMG_1.ARW` from the catalog tab (or `drop_from_catalog_tabs` with its path): the
@@ -102,3 +109,7 @@
 | 2026-12-14 | Blocked | Added (waits for the cold reads, the chain review and T568) |
 | 2026-12-14 | Blocked | Cold read: `main.rs` is enough; the count uses `shown_total`, Select All and Delete act on `visible`, View ▸ Show Exports as Own Images is enabled in a catalog tab. Corrected: `exports_stale` is already set after every drop and answer (point 2 names where; Remove from Catalog goes through a new query, not `drop_from_catalog_tabs`); the one-frame count after an answer accepted, as in a folder tab. Tests: a folder of their own and a `CatalogKind::Folder` tab (the fixture's three JPEGs would change the counts), their own records, links and file types; how P-Q33 is set up; the Missing case made meaningful (a Missing original is only counted, so its export is shown); the offline case with both records on the fake volume |
 | 2026-12-14 | Open | T568 is Done |
+| 2026-12-14 | Ready for review | Catalog tabs hide confirmed exports using stored links and follow the original by path. Two shell tests cover the requested cases. All check steps OK, 4443 passed, 144 ignored, 0 failed. `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD bf5231b1ee58d49862515310330499ea84f5ab63`<br>`Tested state: files 5522d2a0931552a9ade938ef0a7b5074d0c59b82771e574192415e0097d0965b`<br>`Tested state at end:`<br>`Tested state: HEAD bf5231b1ee58d49862515310330499ea84f5ab63`<br>`Tested state: files 5522d2a0931552a9ade938ef0a7b5074d0c59b82771e574192415e0097d0965b`<br>`Tested state: unchanged during the run` |
+| 2026-12-14 | Open | Review: the reviewer's `check.ps1` all OK (4443 passed, 0 failed, 144 ignored; no clippy warnings; same tested state, `5522d2a0…`). Points 1, 3 and 4 and every test listed are there and as written; only the named files changed. **Sent back; left to do,** found by reading the code, not run, and a fault in the task's text (point 2 said no new trigger was needed), not in the run: `mark_missing` and `clear_missing` change a tab's `missing`, which `catalog_hidden_exports` reads, but do not set `exports_stale`. An original found gone while the tab is open gets its Missing mark at once (K-Q76), but its export stays hidden until a reload, a tab switch or another trigger, against K-Q140; an original that comes back is likewise shown beside its export. Fix: set `exports_stale` in both when a tab's `missing` changed, with the test added under Tests to add. Point 2 and the tests are corrected |
+| 2026-12-14 | Ready for review | Setting or clearing a catalog tab's Missing mark now refreshes hidden exports. The thumbnail regression failed before the fix and passed afterwards, including restoration without a new query. All check steps OK, 4443 passed, 144 ignored, 0 failed. `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD bf5231b1ee58d49862515310330499ea84f5ab63`<br>`Tested state: files 3197d7ac6deb720a71a15431a747e8b6d9d9ad27695b17c7c84d9ce8034b0798`<br>`Tested state at end:`<br>`Tested state: HEAD bf5231b1ee58d49862515310330499ea84f5ab63`<br>`Tested state: files 3197d7ac6deb720a71a15431a747e8b6d9d9ad27695b17c7c84d9ce8034b0798`<br>`Tested state: unchanged during the run` |
+| 2026-12-14 | Done | Review: what was left is done: `mark_missing` and `clear_missing` set `exports_stale` only when a tab's `missing` changed, and the new test steps show the export when its original is found gone and hide it again when the file is back, with no new query. The whole diff matches the task; only the named files changed. The reviewer's `check.ps1` all OK (4,443 passed, 144 ignored, 0 failed; no clippy warnings; same tested state, `3197d7ac…`). That the test fails without the fix is the agent's statement, not run again. No extra code review (one crate, one code file). Where the leftovers went: what a catalog tab shows until the next check, and a profile changed in Settings, to `known-limits-accepted.md` (consequences of K-Q139, K-Q140 and K-Q149), where "No edit marks, and exports are not hidden" is removed; a subfolder renamed only in case, and the capped count with hidden exports in it, to `known-limits.md` |
