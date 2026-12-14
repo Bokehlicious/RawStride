@@ -695,17 +695,27 @@ shows each subject once, the edited ones as finished pictures. In "Filter…", E
 only the finished ones, and no what still waits for editing. Shift+R switches the preview between
 original and export, as in a folder tab. An image on a disk not connected still shows the finished
 picture from the catalog's thumbnails. Rating and keywords act on the original as before; the
-export is only shown. The finished picture as the thumbnail and the "Filter…" rows are not part of
-K8; they wait in `backlog.md` ("The finished picture as the thumbnail, and searching on exports")
-until after ADR 0028's map.
+export is only shown. The finished picture as the thumbnail is part of K8 (owner, 2026-12-14,
+below); the "Filter…" rows are not, and wait in `backlog.md` ("Searching on exports") until after
+ADR 0028's map, so the hand check leaves out the walkthrough's sentence on "Filter…".
 
-**Open, to be settled with the owner before K8's tasks are written: the walkthrough and K8's scope
-disagree** (raised 2026-12-13). The walkthrough says that the cells and a catalog search show the
-finished picture, also for a disk not connected (K-Q137 too), while the finished picture as the
-thumbnail is left out of K8. K8 as written would hide the export under its original and show the
-RAW with the export mark, so a catalog search would show less of the finished pictures than today,
-and the hand check against the walkthrough could not pass. Proposals, not decided: the thumbnail
-(`backlog.md`, its row 1) moves into K8, or the walkthrough is rewritten to what K8 gives.
+**The finished picture as the thumbnail moves into K8 (owner, 2026-12-14).** The walkthrough and
+K8's scope disagreed (raised 2026-12-13): the walkthrough has the cells and a catalog search show
+the finished picture, also for a disk not connected (K-Q137), while K8 as first written would
+hide the export under its original and show the RAW with the export mark. The owner chose to
+move the thumbnail (the former row 1 of `backlog.md`'s item) into K8, for folder tabs and catalog
+tabs alike, rather than rewrite the walkthrough. Its questions are K-Q141–K-Q147 below.
+
+**K8 in three parts (owner, 2026-12-14)**, each a chain of its own, written when the part before is
+done:
+- **K8a** the catalog keeps the links: the schema change, the profiles' patterns when indexing,
+  `xmpMM:PreservedFileName`, the change check and a changed profile (K-Q134, K-Q138, K-Q139);
+  nothing new on screen; no hand check of its own, checked with K8b.
+- **K8b** the catalog tab: the export hidden under its original, the marks from the catalog,
+  Shift+R and Show Exports as Own Images there, the edge cases (K-Q135, K-Q136, K-Q140); the
+  owner's hand check.
+- **K8c** the finished picture as the thumbnail, in folder and catalog tabs, offline too (K-Q137,
+  K-Q141–K-Q147); the owner's hand check against the walkthrough above.
 
 | # | Question | Answer |
 |---|---|---|
@@ -716,6 +726,13 @@ and the hand check against the walkthrough could not pass. Proposals, not decide
 | K-Q138 | Keeping up | The change check sees a new or changed edit file as it sees a sidecar (K-Q31); the watcher of open folders and RawStride's own writes follow as before (K4). An export in a folder outside the catalog folders is not linked (a known limit) (owner, 2026-12-13) |
 | K-Q139 | A profile changed in Settings | The links are counted again at the next change check; the page Catalog says that Update Catalog is needed. No file is read again, only listed (owner, 2026-12-13) |
 | K-Q140 | Edge cases | An export deleted: the original loses the mark at the next check. An original missing while its export exists: the export is shown as an image of its own. A RAW+JPEG whose export names the RAW: linked to the RAW (P-Q26). With the catalog off nothing of this applies (owner, 2026-12-13) |
+| K-Q141 | The thumbnail's setting | **View ▸ Show Exports on Thumbnails**, after Show Exports as Own Images, on by default; it applies only while a profile is active (owner, 2026-12-14) |
+| K-Q142 | Which export the thumbnail shows | Only a confirmed export (its `xmpMM:PreservedFileName` names the original), so a camera's JPEG is never shown as the finished picture; with several programs' exports, the first program's, as with Shift+R (P-Q30); a confirmed export in a subfolder counts too (owner, 2026-12-14) |
+| K-Q143 | Where it is shown | The contact sheet and the filmstrip; the preview shows the original until Shift+R, as today. The export mark is drawn as before and tells that the cell shows the export; the tooltip over the marks names the export file (owner, 2026-12-14) |
+| K-Q144 | In a folder tab | The export's thumbnail is made as any thumbnail; until it is ready the original's is shown, so the cell is never empty (owner, 2026-12-14) |
+| K-Q145 | In a catalog tab and offline | The export's stored thumbnail in the catalog (K-Q137); an export not yet indexed gives the original's thumbnail (owner, 2026-12-14) |
+| K-Q146 | An export deleted, written again or unreadable | Deleted: the original's thumbnail again at the next listing or check. Written again: the new picture at the next change seen (as P-Q34). Unreadable: the original's thumbnail and a line in the log, no message (owner, 2026-12-14) |
+| K-Q147 | With the other settings and commands | With Show Exports as Own Images on, the original shows its own picture (otherwise two cells would look the same). Rating, label, Delete and Rotate act on the original; a turn is therefore not seen on the export's thumbnail, only in the preview and with the setting off (owner, 2026-12-14) |
 
 On the map (ADR 0028 L-Q20): the pair is one pin, the original's, and a position is written to the
 original only. K8 needs a schema change and one re-read of every image; the whole, with the
@@ -735,7 +752,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K5** | A catalog tab with ADR 0022's search box and filter; value lists over the catalog | K3, ADR 0022 S1–S4 |
 | **K6** | The library's Catalog section; offline images; Locate Folder and This Volume Moved | K5 |
 | **K7** | The drift check and the keyword report | K4 |
-| **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13) | K6, ADR 0029 P4 |
+| **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13); the finished picture as the thumbnail, in folder and catalog tabs (owner, 2026-12-14); in three parts K8a–K8c (§5.9) | K6, ADR 0029 P4 |
 | **K9** | Folders \| Catalog: the switch, each mode's tabs, no cap (K-Q124–K-Q133, owner, 2026-12-13) | K8 |
 | **K10** | Smart collections: saved searches over the catalog (owner, 2026-12-14); questions and a walkthrough first | K9 |
 
@@ -760,7 +777,8 @@ images, Locate Folder and This Volume Moved. K7 still waits until the catalog ha
 **K8 before ADR 0028 L3 (owner, 2026-12-13):** a catalog tab shows an original and its export as
 one image, as a folder tab does (ADR 0029 P4), so the Map view in a catalog tab has one pin per
 subject (ADR 0028 L-Q20). Its walkthrough and decisions are §5.9 (K-Q134–K-Q140). The export as
-the thumbnail and the three filter rows wait in `backlog.md` until after the map.
+the thumbnail is part of K8 (owner, 2026-12-14, §5.9); the three filter rows wait in `backlog.md`
+until after the map.
 
 **K9, ADR 0035's steps within one drive and K10 before ADR 0028 L6 (owner, 2026-12-14; before:
 K9 after L7, 2026-12-13):** the owner does not need the GPX functions yet. K9 comes after L5;

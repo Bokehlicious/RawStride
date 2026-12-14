@@ -144,19 +144,14 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   ExifTool, and are dropped if it replaces it. Stays until ADR 0032 H9, where ExifTool's removal
   is decided (owner, 2026-12-04, sorted after H1).
 
-- **The finished picture as the thumbnail, and searching on exports** (owner, 2026-12-13). Takes in
-  two items of 2026-12-04: "The export as the thumbnail in the contact sheet" (after W10's hand
-  check: see the finished image when browsing a folder or a search result; a mark or frame for an
-  editor's crop was dropped by the owner the same day) and "Search for images with an export, yes
-  or no" (ADR 0030 K-Q62). The pairing of original and export in a catalog tab, its walkthrough
-  and its decisions moved to ADR 0030 §5.9 (K8, K-Q134–K-Q140, owner, 2026-12-13); what is left
-  here is for folder tabs and catalog tabs alike, an addition to ADR 0029, after ADR 0028's map.
-  Draft proposals, not decided:
-
-  | # | Question | Proposal |
-  |---|---|---|
-  | 1 | The finished picture as the thumbnail | A new View setting, **Show Exports on Thumbnails**, for folder tabs and catalog tabs alike, on by default while a profile is active. An image without an export shows the original as before. Rating, label, Delete and every command act on the original |
-  | 2 | Searching | Three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in both kinds of tab; in SQL in the catalog (on K8's links). Takes up K-Q62 |
+- **Searching on exports** (owner, 2026-12-13). Takes in "Search for images with an export, yes
+  or no" (2026-12-04, ADR 0030 K-Q62). The pairing of original and export in a catalog tab, its
+  walkthrough and its decisions moved to ADR 0030 §5.9 (K8, K-Q134–K-Q140, owner, 2026-12-13), and
+  the finished picture as the thumbnail (the item of 2026-12-04 "The export as the thumbnail in the
+  contact sheet") moved into K8 too (owner, 2026-12-14); what is left here is for folder tabs and
+  catalog tabs alike, an addition to ADR 0029, after ADR 0028's map. Draft proposal, not decided:
+  three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in
+  both kinds of tab; in SQL in the catalog (on K8's links). Takes up K-Q62.
 
 ## Technical work
 
