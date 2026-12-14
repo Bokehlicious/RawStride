@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T570](T570-thumbnail-count-off-window-thread.md) | The missing thumbnails are counted off the window thread | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

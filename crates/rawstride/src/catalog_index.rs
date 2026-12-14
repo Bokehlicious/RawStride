@@ -620,11 +620,15 @@ struct Shared {
     #[cfg(test)]
     after_thumbnail: Mutex<Option<Arc<AfterThumbnail>>>,
     #[cfg(test)]
+    before_fill_count: Mutex<Option<Arc<BeforeFillCount>>>,
+    #[cfg(test)]
     after_listing: Mutex<Option<Arc<AfterListing>>>,
 }
 
 #[cfg(test)]
 type AfterThumbnail = dyn Fn(&Path) + Send + Sync;
+#[cfg(test)]
+type BeforeFillCount = dyn Fn() + Send + Sync;
 #[cfg(test)]
 type AfterListing = dyn Fn(&mut catalog_scan::Listing) + Send + Sync;
 #[cfg(test)]
@@ -784,6 +788,8 @@ struct IndexWrite {
     fill_reply: Option<Sender<()>>,
 }
 
+type FillCounts = Vec<(ItemId, IndexRoot, Result<u64, CatalogError>)>;
+
 struct Run {
     shared: Arc<Shared>,
     notices: Receiver<Message>,
@@ -795,6 +801,7 @@ struct Run {
     ready_batches: VecDeque<PendingBatch>,
     unreadable: BTreeMap<PathBuf, ItemId>,
     fill_roots: Vec<(ItemId, IndexRoot)>,
+    fill_count: Option<Receiver<FillCounts>>,
     indexing: bool,
 }
 
@@ -826,6 +833,8 @@ impl Run {
                 #[cfg(test)]
                 after_thumbnail: Mutex::default(),
                 #[cfg(test)]
+                before_fill_count: Mutex::default(),
+                #[cfg(test)]
                 after_listing: Mutex::default(),
             }),
             notices,
@@ -837,6 +846,7 @@ impl Run {
             ready_batches: VecDeque::new(),
             unreadable: BTreeMap::new(),
             fill_roots: Vec::new(),
+            fill_count: None,
             indexing: false,
         }
     }
@@ -1041,8 +1051,31 @@ impl Run {
     }
 
     fn queue_fills(&mut self, path: &Path) -> Result<(), CatalogError> {
-        let mut roots = std::mem::take(&mut self.fill_roots);
-        for (id, root) in roots.drain(..) {
+        if let Some(count) = &self.fill_count {
+            let answer = match count.try_recv() {
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => Err(CatalogError::Thumbnails(
+                    "The count of missing thumbnails ended early".into(),
+                )),
+                Ok(answer) => Ok(answer),
+            };
+            self.fill_count = None;
+            for (id, root, total) in answer? {
+                if id.forgotten.load(Relaxed) || id.skip_fill.load(Relaxed) {
+                    continue;
+                }
+                let total = total?;
+                if total != 0
+                    && (self.shared.volume_check)(&root)
+                    && local_dir(&folder_on_letter(root.letter, &root.path)).is_ok()
+                {
+                    self.enqueue_with_total(root, Work::Fill, total);
+                }
+            }
+        }
+
+        let mut ready = Vec::new();
+        for (id, root) in std::mem::take(&mut self.fill_roots) {
             if id.forgotten.load(Relaxed) || id.skip_fill.load(Relaxed) {
                 continue;
             }
@@ -1056,12 +1089,45 @@ impl Run {
             {
                 continue;
             }
-            let total = Reader::open(path)
-                .and_then(|reader| reader.count_needing_thumbnails(&root.volume_key, &root.path))?;
-            if total != 0 {
-                self.enqueue_with_total(root, Work::Fill, total);
-            }
+            ready.push((id, root));
         }
+        if ready.is_empty() {
+            return Ok(());
+        }
+
+        let (send, receive) = mpsc::channel();
+        let path = path.to_owned();
+        let shared = self.shared.clone();
+        #[cfg(test)]
+        let hook = lock(&shared.before_fill_count).clone();
+        thread::Builder::new()
+            .name("catalog thumbnail count".into())
+            .spawn(move || {
+                background_priority();
+                #[cfg(test)]
+                if let Some(hook) = hook {
+                    hook();
+                }
+                let reader = Reader::open(&path);
+                let mut answer = Vec::with_capacity(ready.len());
+                for (id, root) in ready {
+                    if shared.stop.load(Relaxed) {
+                        return;
+                    }
+                    if id.forgotten.load(Relaxed) || id.skip_fill.load(Relaxed) {
+                        continue;
+                    }
+                    let total = match &reader {
+                        Ok(reader) => reader.count_needing_thumbnails(&root.volume_key, &root.path),
+                        Err(error) => Err(error.clone()),
+                    };
+                    answer.push((id, root, total));
+                }
+                drop(reader);
+                let _ = send.send(answer);
+            })
+            .map_err(|error| CatalogError::Thumbnails(error.to_string()))?;
+        self.fill_count = Some(receive);
         Ok(())
     }
 
@@ -1305,6 +1371,7 @@ impl CatalogIndex {
     pub fn needs_poll(&self) -> bool {
         self.run.as_ref().is_some_and(|run| {
             (run.indexing && !self.paused.load(Relaxed))
+                || run.fill_count.is_some()
                 || (!run.shared.fill_paused.load(Relaxed)
                     && ((!run.indexing && run.disks.iter().any(|disk| disk.active))
                         || !lock(&run.shared.fill_counts).active.is_empty()))
@@ -1341,6 +1408,7 @@ impl CatalogIndex {
     pub fn stop_fill(&mut self) {
         if let Some(run) = &mut self.run {
             run.fill_roots.clear();
+            run.fill_count = None;
             run.stop_fills_for(|_, _| true);
         }
     }
@@ -1622,6 +1690,7 @@ impl CatalogIndex {
                 start_disks(run, path, &self.reads, &self.live);
             }
             if !run.indexing
+                && run.fill_count.is_none()
                 && run.writes.is_empty()
                 && run
                     .disks
@@ -3500,11 +3569,35 @@ mod tests {
             });
         }
 
+        fn set_volume_check_after_fill(&mut self, check: Arc<VolumeCheck>) {
+            // A live run still uses the volume check with which it was created.
+            let mut notices = Vec::new();
+            self.finish_fill(&mut notices);
+            assert!(notices.is_empty());
+            self.index.volume_check = check;
+        }
+
         fn fill_hook(&mut self, roots: Vec<IndexRoot>, hook: Arc<AfterThumbnail>) {
             self.index.pause();
             self.index.start(roots, false);
             *lock(&self.index.run.as_ref().unwrap().shared.after_thumbnail) = Some(hook);
             self.index.resume();
+        }
+
+        fn hold_fill_count(
+            &mut self,
+            root: &IndexRoot,
+        ) -> (Receiver<thread::ThreadId>, Arc<AtomicBool>) {
+            let (started, events) = mpsc::channel();
+            let released = Arc::new(AtomicBool::new(false));
+            let release = released.clone();
+            self.index.start(vec![root.clone()], false);
+            *lock(&self.index.run.as_ref().unwrap().shared.before_fill_count) =
+                Some(Arc::new(move || {
+                    let _ = started.send(thread::current().id());
+                    until(|| release.load(Relaxed));
+                }));
+            (events, released)
         }
 
         fn wait_for_fill_event<T>(
@@ -3863,6 +3956,270 @@ mod tests {
             ]
         ));
         assert_eq!(fixture.reader().image_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_held_fill_count_keeps_polling_without_showing_progress() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        let (events, released) = fixture.hold_fill_count(&root);
+        let mut notices = Vec::new();
+        let worker = fixture.wait_for_fill_event(&events, &mut notices);
+        assert_ne!(worker, thread::current().id());
+        until(|| {
+            fixture.poll_fill(&mut notices);
+            !fixture.index.running()
+        });
+        assert!(!fixture.index.counting());
+        assert!(fixture.index.progress().is_none());
+        assert!(fixture.index.needs_poll());
+        fixture
+            .index
+            .run
+            .as_ref()
+            .unwrap()
+            .shared
+            .fill_paused
+            .store(true, Relaxed);
+        for _ in 0..3 {
+            fixture.poll_fill(&mut notices);
+            assert!(!fixture.index.running());
+            assert!(!fixture.index.counting());
+            assert!(fixture.index.progress().is_none());
+            assert!(fixture.index.needs_poll());
+        }
+        assert_eq!(notices, [IndexNotice::Finished]);
+        assert!(fixture.thumbnail_stamp(&root, "first.jpg").is_none());
+        fixture.index.resume();
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+        assert!(!fixture.index.needs_poll());
+    }
+
+    #[test]
+    fn forgetting_a_root_during_its_fill_count_is_silent() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        let (events, released) = fixture.hold_fill_count(&root);
+        let mut notices = Vec::new();
+        fixture.wait_for_fill_event(&events, &mut notices);
+        notices.extend(fixture.finish());
+        assert_eq!(notices, [IndexNotice::Finished]);
+        fixture.index.forget_root(&root.volume_key, &root.path);
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished]);
+        assert!(fixture.thumbnail_stamp(&root, "first.jpg").is_none());
+    }
+
+    #[test]
+    fn restarting_a_root_during_its_count_makes_each_thumbnail_once() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let first = Fixture::put_jpeg(&root, "first.jpg", 80);
+        let second = Fixture::put_jpeg(&root, "second.jpg", 80);
+        fixture.seed_without_thumbnails(
+            &root,
+            &[("first.jpg", false, false), ("second.jpg", false, false)],
+        );
+        let (events, released) = fixture.hold_fill_count(&root);
+        let mut notices = Vec::new();
+        fixture.wait_for_fill_event(&events, &mut notices);
+        notices.extend(fixture.finish());
+        let (made, making) = mpsc::channel();
+        *lock(&fixture.index.run.as_ref().unwrap().shared.after_thumbnail) =
+            Some(Arc::new(move |path| {
+                let _ = made.send(path.to_owned());
+            }));
+        fixture.index.start(vec![root.clone()], false);
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        let mut made: Vec<_> = making.try_iter().collect();
+        made.sort();
+        assert_eq!(made, [first, second]);
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+        assert!(fixture.thumbnail(&root, "second.jpg").is_some());
+        assert_eq!(events.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_stale_fill_count_error_does_not_stop_a_new_fill() {
+        for forget in [false, true] {
+            let mut fixture = Fixture::new();
+            let old = fixture.root("old", "one");
+            let new = if forget {
+                fixture.root("new", "one")
+            } else {
+                old.clone()
+            };
+            Fixture::put_jpeg(&new, "first.jpg", 80);
+            fixture.seed_without_thumbnails(&new, &[("first.jpg", false, false)]);
+            let (events, released) = fixture.hold_fill_count(&old);
+            let mut notices = Vec::new();
+            fixture.wait_for_fill_event(&events, &mut notices);
+            notices.extend(fixture.finish());
+
+            let run = fixture.index.run.as_mut().unwrap();
+            let id = run.items[&(old.volume_key.clone(), old.path.clone())]
+                .iter()
+                .find_map(Weak::upgrade)
+                .unwrap();
+            let (send, receive) = mpsc::channel();
+            run.fill_count = Some(receive);
+            send.send(vec![(
+                id,
+                old.clone(),
+                Err(CatalogError::Thumbnails("old count failed".into())),
+            )])
+            .unwrap();
+            if forget {
+                fixture.index.forget_root(&old.volume_key, &old.path);
+            }
+            fixture.index.start(vec![new.clone()], false);
+            released.store(true, Relaxed);
+            fixture.finish_fill(&mut notices);
+            assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+            assert!(fixture.thumbnail(&new, "first.jpg").is_some());
+        }
+    }
+
+    #[test]
+    fn a_disk_removed_during_its_fill_count_is_silent() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        let connected = Arc::new(AtomicBool::new(true));
+        let online = connected.clone();
+        fixture.index.volume_check = Arc::new(move |_| online.load(Relaxed));
+        let (events, released) = fixture.hold_fill_count(&root);
+        let mut notices = Vec::new();
+        fixture.wait_for_fill_event(&events, &mut notices);
+        notices.extend(fixture.finish());
+        connected.store(false, Relaxed);
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished]);
+        assert!(fixture.thumbnail_stamp(&root, "first.jpg").is_none());
+    }
+
+    #[test]
+    fn roots_ready_during_a_count_are_counted_together_next() {
+        let mut fixture = Fixture::new();
+        let empty = fixture.root("empty", "one");
+        let first = fixture.root("first", "one");
+        let second = fixture.root("second", "one");
+        for root in [&first, &second] {
+            Fixture::put_jpeg(root, "first.jpg", 80);
+            fixture.seed_without_thumbnails(root, &[("first.jpg", false, false)]);
+        }
+        let (events, released) = fixture.hold_fill_count(&empty);
+        let mut notices = Vec::new();
+        fixture.wait_for_fill_event(&events, &mut notices);
+        notices.extend(fixture.finish());
+        fixture
+            .index
+            .start(vec![first.clone(), second.clone()], false);
+        notices.extend(fixture.finish());
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        assert!(fixture.index.progress().is_none());
+        assert!(events.try_recv().is_err());
+        released.store(true, Relaxed);
+        until(|| {
+            fixture.poll_fill(&mut notices);
+            if let Some(progress) = fixture.index.progress() {
+                assert!(progress.thumbnails);
+                assert_eq!(progress.total, 2);
+                return true;
+            }
+            false
+        });
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        assert_eq!(events.try_iter().count(), 1);
+        for root in [&first, &second] {
+            assert!(fixture.thumbnail(root, "first.jpg").is_some());
+        }
+    }
+
+    #[test]
+    fn stopping_during_a_fill_count_leaves_the_next_run_free_to_fill() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        let (events, released) = fixture.hold_fill_count(&root);
+        let mut notices = Vec::new();
+        fixture.wait_for_fill_event(&events, &mut notices);
+        notices.extend(fixture.finish());
+        fixture.index.stop();
+        assert!(!fixture.index.needs_poll());
+        assert!(fixture.thumbnail_stamp(&root, "first.jpg").is_none());
+        released.store(true, Relaxed);
+        fixture.index.start(vec![root.clone()], false);
+        fixture.finish_fill(&mut notices);
+        assert_eq!(notices, [IndexNotice::Finished, IndexNotice::Finished]);
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+    }
+
+    #[test]
+    fn a_failed_fill_count_reports_one_failure_and_ends_the_run() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("first.jpg", false, false)]);
+        let (events, released) = fixture.hold_fill_count(&root);
+        let mut notices = Vec::new();
+        fixture.wait_for_fill_event(&events, &mut notices);
+        notices.extend(fixture.finish());
+        let cache = rawstride_catalog::thumbnails_path(fixture.catalog.path().unwrap());
+        assert!(fixture.catalog.turn_off().is_empty());
+        fs::remove_file(&cache).unwrap();
+        fs::create_dir(&cache).unwrap();
+        fixture.catalog.turn_on();
+        assert_eq!(fixture.catalog.state(), &CatalogState::Open);
+        released.store(true, Relaxed);
+        fixture.finish_fill(&mut notices);
+        assert!(matches!(
+            notices.as_slice(),
+            [
+                IndexNotice::Finished,
+                IndexNotice::ThumbnailsFailed {
+                    error: CatalogError::Thumbnails(_)
+                }
+            ]
+        ));
+        assert!(!fixture.index.needs_poll());
+    }
+
+    #[test]
+    fn a_zero_fill_count_ends_without_thumbnail_progress() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "first.jpg", 80);
+        fixture.scan(&root, false);
+        fixture.finish_fill(&mut Vec::new());
+        assert!(fixture.thumbnail(&root, "first.jpg").is_some());
+        fixture.index.start(vec![root], false);
+        let mut notices = Vec::new();
+        until(|| {
+            fixture.poll_fill(&mut notices);
+            assert!(
+                fixture
+                    .index
+                    .progress()
+                    .is_none_or(|progress| !progress.thumbnails)
+            );
+            fixture.index.run.is_none()
+        });
+        assert_eq!(notices, [IndexNotice::Finished]);
     }
 
     #[test]
@@ -6118,12 +6475,12 @@ mod tests {
             .index
             .start(vec![first.clone(), second.clone()], false);
         fixture.finish();
+        let connected = Arc::new(AtomicBool::new(true));
+        let volume_check = connected.clone();
+        fixture.set_volume_check_after_fill(Arc::new(move |_| volume_check.load(Relaxed)));
         fs::remove_file(old_first).unwrap();
         fs::remove_file(old_second).unwrap();
         Fixture::put(&second, "new.jpg");
-        let connected = Arc::new(AtomicBool::new(true));
-        let volume_check = connected.clone();
-        fixture.index.volume_check = Arc::new(move |_| volume_check.load(Relaxed));
         fixture.fake.set(|_| Err("disk disconnected".into()));
         fixture.block();
         fixture
@@ -6317,12 +6674,12 @@ mod tests {
         let root = fixture.root("photos", "original");
         let old = Fixture::put(&root, "old.jpg");
         fixture.scan(&root, false);
+        let original_present = Arc::new(AtomicBool::new(true));
+        let present = original_present.clone();
+        fixture.set_volume_check_after_fill(Arc::new(move |_| present.load(Relaxed)));
         fixture.fake.calls();
         fs::remove_file(old).unwrap();
         Fixture::put(&root, "replacement.jpg");
-        let original_present = Arc::new(AtomicBool::new(true));
-        let present = original_present.clone();
-        fixture.index.volume_check = Arc::new(move |_| present.load(Relaxed));
         fixture.index.pause();
         fixture.index.start(vec![root.clone()], false);
         original_present.store(false, Relaxed);
@@ -6346,14 +6703,14 @@ mod tests {
             let root = fixture.root("photos", "original");
             let old = Fixture::put(&root, "old.jpg");
             fixture.scan(&root, false);
+            let original_present = Arc::new(AtomicBool::new(true));
+            let present = original_present.clone();
+            fixture.set_volume_check_after_fill(Arc::new(move |_| present.load(Relaxed)));
             if missing {
                 fs::remove_file(old).unwrap();
             } else {
                 Fixture::put(&root, "new.jpg");
             }
-            let original_present = Arc::new(AtomicBool::new(true));
-            let present = original_present.clone();
-            fixture.index.volume_check = Arc::new(move |_| present.load(Relaxed));
             fixture.index.start(vec![root.clone()], false);
             // Leave the worker's one batch in the channel until the drive letter changes.
             until(|| lock(&fixture.index.live).is_empty());

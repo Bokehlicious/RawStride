@@ -576,3 +576,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T567](T567-catalog-tab-keeps-links-per-file.md) | The catalog tab keeps each file's links, and finds its marks and hidden exports |
 | [T568](T568-catalog-tab-marks-edits-show-export.md) | The marks, Edits and Shift+R in a catalog tab from the catalog |
 | [T569](T569-catalog-tab-hides-exports.md) | A catalog tab hides a confirmed export under its original |
+| [T570](T570-thumbnail-count-off-window-thread.md) | The missing thumbnails are counted off the window thread |
