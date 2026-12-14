@@ -153,6 +153,16 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in
   both kinds of tab; in SQL in the catalog (on K8's links). Takes up K-Q62.
 
+- **A badge naming the export's file type on the thumbnail** (owner, 2026-12-14, K8c's hand
+  check). A cell that shows its export's picture (ADR 0030 K-Q143) still has the original's name,
+  for example `_TN06997.ARW` under a JPEG picture, which reads as wrong. Proposal, chosen by the
+  owner over a number `2` and over `+ JPG` after the name (the name row is cut short when the stars
+  take its room): a small badge in a corner of the picture with the export's file type, for
+  example `JPG`, drawn only while the cell shows the export, in folder and catalog tabs, in the
+  contact sheet and the filmstrip. The name row stays the original's, the file that ratings and
+  turns act on. To decide in ADR 0030 before a task: the corner, the badge's look, and the text
+  for other types (`TIF`). A stack that opens in the grid is a larger question, not taken up.
+
 ## Technical work
 
 - **The next LibRaw release, and libjpeg-turbo 3.2.1** (release checks for 0.10.0, 2026-12-05,
