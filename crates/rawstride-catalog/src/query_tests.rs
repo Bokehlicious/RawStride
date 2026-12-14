@@ -7,9 +7,9 @@ use rawstride_core::{
 };
 
 use crate::{
-    Change, Hits, ImageRecord, LanguageField, LibrarySummary, Query, Reader, Scope, SortBy, Writer,
-    image_values,
-    query::{VALUE_COUNT_ROWS, VALUES_BY_ID},
+    Change, EditorLink, HitLink, Hits, ImageRecord, LanguageField, LibrarySummary, Query, Reader,
+    Scope, SortBy, Writer, export_location, image_values,
+    query::{EXPORT_BY_PATH, LINKS_BY_ID, VALUE_COUNT_ROWS, VALUES_BY_ID},
 };
 
 const VOLUME: &str = "test-volume";
@@ -499,6 +499,302 @@ fn values_by_id_use_the_primary_key_without_a_temporary_sort() {
         plan.iter().all(|line| !line.contains("USE TEMP B-TREE")),
         "{plan:?}"
     );
+}
+
+#[test]
+fn export_location_resolves_relative_windows_paths() {
+    for (folder, export, expected_folder) in [
+        ("photos", "IMG_1.jpg", "photos"),
+        ("photos", r"Exports\IMG_1.jpg", r"photos\Exports"),
+        (
+            "photos",
+            r"Exports\Finished\IMG_1.jpg",
+            r"photos\Exports\Finished",
+        ),
+        ("", r"Exports\IMG_1.jpg", "Exports"),
+        ("", "IMG_1.jpg", ""),
+    ] {
+        assert_eq!(
+            export_location(folder, export),
+            (expected_folder.to_owned(), "IMG_1.jpg")
+        );
+    }
+}
+
+fn set_links(record: &ImageRecord, links: Vec<EditorLink>) -> Change {
+    Change::SetLinks {
+        volume_key: record.volume_key.clone(),
+        folder: record.folder.clone(),
+        file_name: record.file_name.clone(),
+        links,
+    }
+}
+
+fn set_preserved_name(record: &ImageRecord, name: &str) -> Change {
+    Change::SetPreservedName {
+        volume_key: record.volume_key.clone(),
+        folder: record.folder.clone(),
+        file_name: record.file_name.clone(),
+        name: name.into(),
+    }
+}
+
+fn export_link(position: u16, export_file: &str) -> EditorLink {
+    EditorLink {
+        position,
+        program: "editor".into(),
+        edit_file: None,
+        edit_mtime_ns: None,
+        export_file: Some(export_file.into()),
+        export_mtime_ns: None,
+    }
+}
+
+#[test]
+fn query_keeps_ordered_editor_links_with_and_without_a_limit_and_offline() {
+    let directory = TestDir::new("editor-links");
+    let mut original = image("IMG_1.ARW");
+    original.capture_time = Some(100);
+    let export = image("IMG_1_DxO.jpg");
+    let mut other_volume_export = export.clone();
+    other_volume_export.volume_key = OTHER_VOLUME.into();
+    let first = EditorLink {
+        position: 0,
+        program: "editor-a".into(),
+        edit_file: Some("IMG_1.edit".into()),
+        edit_mtime_ns: Some(111),
+        export_file: Some(export.file_name.clone()),
+        export_mtime_ns: Some(222),
+    };
+    let second = EditorLink {
+        position: 2,
+        program: "editor-b".into(),
+        edit_file: Some(r"Edits\IMG_1.edit".into()),
+        edit_mtime_ns: Some(333),
+        export_file: None,
+        export_mtime_ns: None,
+    };
+    let reader = directory.write(vec![
+        Change::Upsert(original.clone()),
+        Change::Upsert(export.clone()),
+        Change::Upsert(other_volume_export.clone()),
+        set_links(&original, vec![second.clone(), first.clone()]),
+        set_preserved_name(&export, &original.file_name),
+        set_preserved_name(&other_volume_export, "OTHER.ARW"),
+    ]);
+    let expected = [
+        HitLink {
+            link: first,
+            export_preserved: Some(original.file_name.clone()),
+        },
+        HitLink {
+            link: second,
+            export_preserved: None,
+        },
+    ];
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let all = reader.query(&query).unwrap();
+    assert_eq!(hit_names(&all), [original.file_name, export.file_name]);
+    assert_eq!(all.hits[0].links, expected);
+    assert!(all.hits[1].links.is_empty());
+
+    let limit = Some(1);
+    let limited = reader.query(&Query { limit, ..query }).unwrap();
+    assert_eq!(limited.total, all.total);
+    assert_eq!(hit_names(&limited), [all.hits[0].file_name.as_str()]);
+    assert_eq!(limited.hits[0].links, expected);
+
+    let offline = reader
+        .query_with_offline(&Query {
+            connected: &[OTHER_VOLUME.into()],
+            limit,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(hit_names(&offline), [all.hits[0].file_name.as_str()]);
+    assert!(!offline.hits[0].connected);
+    assert_eq!(offline.hits[0].links, expected);
+}
+
+#[test]
+fn unreadable_hit_keeps_links_with_the_exports_stored_values() {
+    let directory = TestDir::new("editor-link-export-values");
+    let mut original = image("IMG_1.ARW");
+    original.unreadable = true;
+    let exports = [
+        (
+            r"Exports\Absent.jpg",
+            Some((r"photos\Exports", "Absent.jpg", Some(""), false)),
+            Some(""),
+        ),
+        (
+            r"Exports\Unknown.jpg",
+            Some((r"photos\Exports", "Unknown.jpg", None, false)),
+            None,
+        ),
+        ("Uncatalogued.png", None, None),
+        (
+            "Missing.jpg",
+            Some(("photos", "Missing.jpg", Some("IMG_1.ARW"), true)),
+            None,
+        ),
+        (
+            r"Exports\Finished\IMG_1.jpg",
+            Some((
+                r"photos\Exports\Finished",
+                "IMG_1.jpg",
+                Some("IMG_1.ARW"),
+                false,
+            )),
+            Some("IMG_1.ARW"),
+        ),
+        (r"exports\Absent.jpg", None, None),
+    ];
+    let mut changes = vec![Change::Upsert(original.clone())];
+    let mut expected = Vec::new();
+    for (position, (path, record, value)) in exports.into_iter().enumerate() {
+        if let Some((folder, file_name, stored, missing)) = record {
+            let mut export = image(file_name);
+            export.folder = folder.into();
+            changes.push(Change::Upsert(export.clone()));
+            if let Some(stored) = stored {
+                changes.push(set_preserved_name(&export, stored));
+            }
+            if missing {
+                changes.push(mark_missing(&export));
+            }
+        }
+        expected.push(HitLink {
+            link: export_link(position.try_into().unwrap(), path),
+            export_preserved: value.map(str::to_owned),
+        });
+    }
+    changes.push(set_links(
+        &original,
+        expected
+            .iter()
+            .map(|hit_link| hit_link.link.clone())
+            .collect(),
+    ));
+    let reader = directory.write(changes);
+    let hits = reader
+        .query(&Query {
+            scope: Scope::Unreadable,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: Some(10),
+        })
+        .unwrap();
+    assert_eq!(hit_names(&hits), ["IMG_1.ARW"]);
+    assert_eq!(hits.hits[0].links, expected);
+}
+
+#[test]
+fn query_finds_an_export_in_a_subfolder_of_the_volume_root() {
+    let directory = TestDir::new("root-editor-export");
+    let mut original = image("IMG_1.ARW");
+    original.folder.clear();
+    let mut export = image("IMG_1.jpg");
+    export.folder = "Exports".into();
+    let link = export_link(0, r"Exports\IMG_1.jpg");
+    let reader = directory.write(vec![
+        Change::Upsert(original.clone()),
+        Change::Upsert(export.clone()),
+        set_links(&original, vec![link.clone()]),
+        set_preserved_name(&export, &original.file_name),
+    ]);
+    let hits = search(
+        &reader,
+        &Filter::default(),
+        &rating_filter::Filter::default(),
+    );
+    let original = hits.hits.iter().find(|hit| hit.folder.is_empty()).unwrap();
+    assert_eq!(
+        original.links,
+        [HitLink {
+            link,
+            export_preserved: Some("IMG_1.ARW".into()),
+        }]
+    );
+}
+
+#[test]
+fn missing_hit_has_no_editor_links() {
+    let directory = TestDir::new("missing-editor-original");
+    let original = image("IMG_1.ARW");
+    let reader = directory.write(vec![
+        Change::Upsert(original.clone()),
+        set_links(&original, vec![export_link(0, "IMG_1.jpg")]),
+        mark_missing(&original),
+    ]);
+    for limit in [None, Some(10)] {
+        let hits = reader
+            .query(&Query {
+                scope: Scope::Missing,
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into()],
+                limit,
+            })
+            .unwrap();
+        assert_eq!(hit_names(&hits), ["IMG_1.ARW"]);
+        assert!(hits.hits[0].links.is_empty());
+    }
+}
+
+#[test]
+fn editor_links_and_exports_use_their_indexes_without_a_temporary_sort() {
+    let directory = TestDir::new("editor-links-plan");
+    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
+    for (sql, params, expected) in [
+        (
+            LINKS_BY_ID,
+            rusqlite::params![1_i64],
+            &["SEARCH editor_links USING PRIMARY KEY (image_id=?)"][..],
+        ),
+        (
+            EXPORT_BY_PATH,
+            rusqlite::params![1_i64, "photos", "plan.raw"],
+            &[
+                "SEARCH f USING COVERING INDEX sqlite_autoindex_folders_1 (volume_id=? AND path=?)",
+                "SEARCH i USING INDEX sqlite_autoindex_images_1 (folder_id=? AND file_name=?)",
+            ][..],
+        ),
+    ] {
+        let mut statement = reader
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let plan = statement
+            .query_map(params, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        for expected in expected {
+            assert!(
+                plan.iter().any(|line| line.starts_with(expected)),
+                "{plan:?}"
+            );
+        }
+        assert!(
+            plan.iter()
+                .all(|line| !line.contains("SCAN") && !line.contains("USE TEMP B-TREE")),
+            "{plan:?}"
+        );
+    }
 }
 
 #[test]

@@ -572,3 +572,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T563](T563-catalog-counts-editor-links.md) | The editor links counted from a catalog listing |
 | [T564](T564-catalog-index-keeps-editor-links.md) | The index counts the editor links and reads the exports' preserved names |
 | [T565](T565-catalog-page-says-profiles-changed.md) | The page Catalog says that a changed profile needs Update Catalog |
+| [T566](T566-catalog-hits-carry-editor-links.md) | The catalog's hits carry their editor links and the exports' preserved names |

@@ -19,7 +19,7 @@ mod record;
 mod schema;
 mod writer;
 
-pub use query::{Hit, Hits, Query, Scope, SortBy, image_values};
+pub use query::{Hit, HitLink, Hits, Query, Scope, SortBy, export_location, image_values};
 pub use reader::Reader;
 pub use record::{
     Change, EditorLink, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow,

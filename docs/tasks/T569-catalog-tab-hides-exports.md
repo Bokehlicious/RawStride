@@ -86,7 +86,9 @@
   writes them): an export deleted or Missing keeps its original's mark and Shift+R target until
   the next check and the tab's next query (Shift+R then gives the preview's error); a profile
   changed in Settings (a pattern, a new program, the order) shows in a catalog tab only after
-  Update Catalog and a reload of the tab. The accepted limit "No edit marks, and exports are not
+  Update Catalog and a reload of the tab; an export's subfolder renamed only in case (`Exports`
+  to `exports`) is not found, so its export is not hidden, until the original's links are counted
+  again (T566 compares exactly; T566's review). The accepted limit "No edit marks, and exports are not
   hidden" in `known-limits-accepted.md` (T477) no longer holds and is removed at Done.
 - **Rules:** `AGENTS.md`; `README.md`. No new user-visible text.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.

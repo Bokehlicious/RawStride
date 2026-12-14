@@ -479,6 +479,7 @@ mod tests {
                         orientation: None,
                         xmp_capture_time: None,
                         values: ImageValues::new(file_name),
+                        links: Vec::new(),
                     })
                     .collect(),
                 &HashMap::from([(key.into(), letter)]),
@@ -674,6 +675,7 @@ mod tests {
                 orientation: Some(turn),
                 xmp_capture_time: Some(time.into()),
                 values,
+                links: Vec::new(),
             }
         };
         let mut offline = hit("offline", "b", "Eagle", 2, "Red", 1, "2023:02:03 04:05:06");

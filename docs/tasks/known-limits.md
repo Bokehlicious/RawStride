@@ -770,6 +770,10 @@ Items a user cannot notice. Read when a task in the area is written.
   library request's `Reader` in the query worker) and put `catalog.state()` in the assertion's
   message. The cause is still not shown: the test alone passed 100 of 100 runs both before and
   after the wait. If it fails again, the message's state says what held the file; a task then.
+- *Two copies of an export's folder join:* `export_targets` (`catalog_scan.rs`) joins the
+  original's folder and the link's subfolders itself, while the query uses `export_location`
+  (`rawstride-catalog`, T566). They agree today; `export_targets` is made to call
+  `export_location` the next time that code is changed. (T566's review, 2026-12-14.)
 
 ### Documents
 
@@ -788,3 +792,8 @@ Items a user cannot notice. Read when a task in the area is written.
 - *A 5 s wait that ran out:* `interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker`
   (`rawstride-metadata`, `worker.rs`) failed once in a `check.ps1` run of T530 (2026-12-12) and
   passed in the next two. Which of its waits ran out was not noted. A task if it fails again.
+- *A test folder left from an earlier run:* `checking_an_added_root_keeps_another_roots_fill`
+  (`catalog_index.rs`) failed once in the reviewer's `check.ps1` run of T566 (2026-12-14) with
+  `AlreadyExists` at `fs::create_dir`: its `Fixture` names its folder
+  `rawstride-index-<process id>-<n>` in the temp folder and does not remove it, so a reused process
+  id meets an old folder (nine were left). It passed in the next run. A task if it fails again.
