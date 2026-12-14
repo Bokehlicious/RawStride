@@ -602,29 +602,13 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   export's thumbnail is made when the folder is listed; a watch event during the write can list
   it before the program has finished, and a later event that brings no new modification time does
   not make it again. (T572, 2026-12-14.) A task only if it is seen in use.
-- **An export in a subfolder saved again keeps its old picture.** *You notice:* after an export
-  in a subfolder of the image folder (for example `Exports\{base}_DxO.jpg`) is saved again, the
-  original's thumbnail shows the old picture until something changes in the image folder itself
-  or View ▸ Reload Folder is used. *Details:* the folder watcher does not list subfolders, as for
-  the preview (T424). (T572, 2026-12-14.) A task only if it is seen in use.
-- **A catalog tab shows a new or deleted export late.** *You notice:* in a catalog tab, after an
-  export is saved again or deleted, its original's thumbnail keeps the old picture until the
-  catalog has checked the folder and the tab is searched again. *Details:* a catalog tab takes the
-  export from the catalog's links, never from the disk (K-Q146), as its hidden exports and marks
-  do (T569). (T573, 2026-12-14.)
-- **An export's thumbnail is softer before it is made, and offline.** *You notice:* in a catalog
-  tab with large thumbnails, the finished picture looks softer until its own thumbnail is made,
-  and always on a disk that is not connected, as an offline original does. *Details:* until then
-  the export's thumbnail stored in the catalog is shown, at the catalog's size. (T573,
-  2026-12-14.)
-- **After Settings Save the old export's picture can stay.** *You notice:* when Settings ▸ Save
-  changes which program's export comes first, a catalog tab already open may keep showing the
-  other program's export picture until it is searched again or another tab is chosen.
-  *Details:* a stored thumbnail already on its way when the picture changes is still taken.
-  (T573, 2026-12-14.)
-- **With the catalog turned off, a catalog tab keeps its exports.** *You notice:* after the
-  catalog is turned off, a catalog tab still open goes on showing the exports from its last search
-  until it is searched again, as its hidden exports and marks do (T569). (T573, 2026-12-14.)
+- **An export saved again once kept its old picture.** *You notice:* after DxO PhotoLab saved
+  an export again, a folder tab's thumbnail kept showing the old export for a minute, until F5
+  (Reload Folder). *Details:* seen once at K8c's hand check (2026-12-14, `K:\k8b external`,
+  `_TN06997_DxO.jpg`), not seen when tried again; no cause found in the code. DxO deletes the old
+  export, waits about seven seconds, then writes the new file in under a tenth of a second; the
+  folder watcher reported each step. If it is seen again, log the folder's changes with their
+  times as then and compare. A task only if it is seen again.
 
 ## LibRaw (`pw-libraw`)
 

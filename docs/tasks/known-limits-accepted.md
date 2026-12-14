@@ -743,3 +743,29 @@ under the headings below; not asked about again unless seen in use.
   list has said that it could not be read. The file itself is not touched. Catalog ▸ Read Every
   Image Again… puts it right. *Details:* as for any changed image (ADR 0030 K-Q35), but here once
   for unchanged images too. (T548's independent review; accepted by the owner, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+
+## Exports on thumbnails (ADR 0030 K8c)
+
+- **An export in a subfolder saved again keeps its old picture.** *You notice:* after an export
+  in a subfolder of the image folder (for example `Exports\{base}_DxO.jpg`) is saved again, the
+  original's thumbnail shows the old picture until something changes in the image folder itself
+  or View ▸ Reload Folder is used. *Details:* the folder watcher does not list subfolders, as for
+  the preview (T424). (T572, 2026-12-14.) A task only if it is seen in use. Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
+- **A catalog tab shows a new or deleted export late.** *You notice:* in a catalog tab, after an
+  export is saved again or deleted, its original's thumbnail keeps the old picture until the
+  catalog has checked the folder and the tab is searched again. *Details:* a catalog tab takes the
+  export from the catalog's links, never from the disk (K-Q146), as its hidden exports and marks
+  do (T569). (T573, 2026-12-14.) Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
+- **An export's thumbnail is softer before it is made, and offline.** *You notice:* in a catalog
+  tab with large thumbnails, the finished picture looks softer until its own thumbnail is made,
+  and always on a disk that is not connected, as an offline original does. *Details:* until then
+  the export's thumbnail stored in the catalog is shown, at the catalog's size. (T573,
+  2026-12-14.) Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
+- **After Settings Save the old export's picture can stay.** *You notice:* when Settings ▸ Save
+  changes which program's export comes first, a catalog tab already open may keep showing the
+  other program's export picture until it is searched again or another tab is chosen.
+  *Details:* a stored thumbnail already on its way when the picture changes is still taken.
+  (T573, 2026-12-14.) Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
+- **With the catalog turned off, a catalog tab keeps its exports.** *You notice:* after the
+  catalog is turned off, a catalog tab still open goes on showing the exports from its last search
+  until it is searched again, as its hidden exports and marks do (T569). (T573, 2026-12-14.) Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
