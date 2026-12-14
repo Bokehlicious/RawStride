@@ -11506,6 +11506,13 @@ impl Loupe {
         self.exports_stale = true;
     }
 
+    /// View ▸ Show Exports on Thumbnails (ADR 0030 §5.9, K-Q141, T571).
+    fn toggle_exports_on_thumbnails(&mut self) {
+        let shell = &mut self.settings.shell;
+        shell.exports_on_thumbnails = !shell.exports_on_thumbnails;
+        self.exports_stale = true;
+    }
+
     fn toggle_show_export(&mut self) {
         self.show_export = !self.show_export;
         self.loupe_follows_visible();
@@ -14085,6 +14092,7 @@ impl Loupe {
             Command::ThumbnailButtons => Some(shell.thumbnail_buttons),
             Command::EditMarks => Some(shell.edit_marks),
             Command::ExportsAsImages => Some(shell.exports_as_images),
+            Command::ExportsOnThumbnails => Some(shell.exports_on_thumbnails),
             Command::Theme(theme) => Some(shell.theme == theme),
             Command::Sort(key) => Some(shell.sort.key == key),
             Command::SortDescending => Some(shell.sort.descending),
@@ -14227,6 +14235,7 @@ impl Loupe {
             Command::ThumbnailButtons => self.toggle_thumbnail_buttons(),
             Command::EditMarks => self.toggle_edit_marks(),
             Command::ExportsAsImages => self.toggle_exports_as_images(),
+            Command::ExportsOnThumbnails => self.toggle_exports_on_thumbnails(),
             Command::Theme(theme) => self.set_theme(ctx, theme),
             Command::Sort(key) => self.set_sort(
                 ctx,
@@ -27809,6 +27818,23 @@ mod tests {
             assert!(field_frame("job").width() < 480.0);
 
             remove_folder(&dir);
+        }
+
+        #[test]
+        fn show_exports_on_thumbnails_flips_the_setting_and_marks_the_exports_stale() {
+            let dir = folder("exports-on-thumbnails", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = contact_sheet(&ctx, &dir);
+            for on in [false, true] {
+                loupe.exports_stale = false;
+                loupe.run_command(&ctx, Command::ExportsOnThumbnails);
+                assert_eq!(loupe.settings.shell.exports_on_thumbnails, on);
+                assert_eq!(
+                    loupe.command_checked(Command::ExportsOnThumbnails),
+                    Some(on)
+                );
+                assert!(loupe.exports_stale);
+            }
         }
 
         #[test]

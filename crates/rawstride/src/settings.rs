@@ -102,6 +102,7 @@ const COMPANION_SUFFIXES: &str = "companion_suffixes";
 const THUMBNAIL_BUTTONS: &str = "thumbnail_buttons";
 const EDIT_MARKS: &str = "edit_marks";
 const EXPORTS_AS_IMAGES: &str = "exports_as_images";
+const EXPORTS_ON_THUMBNAILS: &str = "exports_on_thumbnails";
 /// The keys of the sharpening's three values: amount in whole percent, radius in pixels with one
 /// decimal, threshold in levels (ADR 0027 §3.3, W3-Q7, T317).
 const SHARPEN_AMOUNT: &str = "sharpen_amount";
@@ -318,6 +319,8 @@ pub struct ShellSettings {
     pub edit_marks: bool,
     /// Show exports as own images (ADR 0029 §2.3.2, P-Q28, T419).
     pub exports_as_images: bool,
+    /// Show exports on thumbnails (ADR 0030 §5.9, K-Q141, T571); on by default.
+    pub exports_on_thumbnails: bool,
     /// The sharpening's amount, radius and threshold, set on the Settings page Preview (ADR 0027
     /// §3.3, W3-Q7, T317); whether sharpening is on is not saved.
     pub sharpening: Sharpening,
@@ -414,6 +417,7 @@ impl Default for ShellSettings {
             thumbnail_buttons: true,
             edit_marks: true,
             exports_as_images: false,
+            exports_on_thumbnails: true,
             // Amount 80 %, radius 0.8 px, threshold 2 (ADR 0027 §3.3).
             sharpening: Sharpening::DEFAULT,
             shadows_amount: shadows::DEFAULT_AMOUNT,
@@ -580,6 +584,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             | THUMBNAIL_BUTTONS
             | EDIT_MARKS
             | EXPORTS_AS_IMAGES
+            | EXPORTS_ON_THUMBNAILS
             | AUTO_EXPOSURE_AT_START => match parse_bool(value) {
                 Some(on) => match key {
                     WINDOW_MAXIMIZED => shell.window_maximized = on,
@@ -598,6 +603,7 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     THUMBNAIL_BUTTONS => shell.thumbnail_buttons = on,
                     EDIT_MARKS => shell.edit_marks = on,
                     EXPORTS_AS_IMAGES => shell.exports_as_images = on,
+                    EXPORTS_ON_THUMBNAILS => shell.exports_on_thumbnails = on,
                     AUTO_EXPOSURE_AT_START => shell.auto_exposure_at_start = on,
                     _ => shell.columns_hidden = on,
                 },
@@ -1051,6 +1057,10 @@ fn shell_lines(shell: &ShellSettings) -> String {
     text.push_str(&format!(
         "{EXPORTS_AS_IMAGES} = {}\n",
         shell.exports_as_images
+    ));
+    text.push_str(&format!(
+        "{EXPORTS_ON_THUMBNAILS} = {}\n",
+        shell.exports_on_thumbnails
     ));
     // The sharpening's three values (T317).
     text.push_str(&format!(
@@ -1713,6 +1723,7 @@ mod tests {
              thumbnail_buttons = true\n\
              edit_marks = true\n\
              exports_as_images = false\n\
+             exports_on_thumbnails = true\n\
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\nshadows_amount = 50\n\
              auto_exposure_at_start = true\nclip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
              highlight_colour = red\nshadow_colour = blue\nfocus_colour = green\nfocus_point_colour = red\n\
@@ -1926,6 +1937,7 @@ mod tests {
             thumbnail_buttons: false,
             edit_marks: false,
             exports_as_images: true,
+            exports_on_thumbnails: false,
             sharpening: Sharpening {
                 amount: 150,
                 radius_tenths: 13,
@@ -3140,6 +3152,7 @@ mod tests {
                     "\nthumbnail_buttons = {on}\n\
                      edit_marks = true\n\
                      exports_as_images = false\n\
+                     exports_on_thumbnails = true\n\
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
                      clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
@@ -3184,6 +3197,60 @@ mod tests {
             assert_one_problem_on_line(&problems, 3);
             assert!(problems[0].contains("thumbnail_buttons"), "{problems:?}");
             assert!(settings.shell.thumbnail_buttons, "{value}");
+            assert_eq!(settings.shell, ShellSettings::default(), "{value}");
+            assert!(settings.create_iim, "{value}");
+        }
+    }
+
+    #[test]
+    fn exports_on_thumbnails_defaults_to_on() {
+        assert!(ShellSettings::default().exports_on_thumbnails);
+    }
+
+    #[test]
+    fn exports_on_thumbnails_is_written_after_exports_as_images_and_read() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for on in [true, false] {
+            let settings = Settings {
+                shell: ShellSettings {
+                    exports_on_thumbnails: on,
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(&format!(
+                "\nexports_as_images = false\nexports_on_thumbnails = {on}\n"
+            )));
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded, settings);
+        }
+    }
+
+    #[test]
+    fn a_file_without_exports_on_thumbnails_gives_on_and_no_problem() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nedit_marks = false\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(settings.shell.exports_on_thumbnails);
+        assert!(!settings.shell.edit_marks);
+    }
+
+    #[test]
+    fn a_bad_value_of_exports_on_thumbnails_keeps_on_and_names_the_line() {
+        for value in ["on", "off", "shown", "0", ""] {
+            let (_dir, path) = TempDir::with_file(&format!(
+                "# RawStride\ncreate_iim = true\nexports_on_thumbnails = {value}\n"
+            ));
+            let (settings, problems) = load_settings(&path);
+            assert_one_problem_on_line(&problems, 3);
+            assert!(
+                problems[0].contains("exports_on_thumbnails"),
+                "{problems:?}"
+            );
             assert_eq!(settings.shell, ShellSettings::default(), "{value}");
             assert!(settings.create_iim, "{value}");
         }
@@ -3961,6 +4028,7 @@ mod tests {
                      thumbnail_buttons = true\n\
                      edit_marks = true\n\
                      exports_as_images = false\n\
+                     exports_on_thumbnails = true\n\
                      sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
                      shadows_amount = 50\nauto_exposure_at_start = true\n\
                      clip_level = 100\ndeep_shadow_ev = 8\nfocus_threshold = 160\n\
@@ -4347,6 +4415,7 @@ mod tests {
             "companion_suffixes = dop, pp3, on1\nthumbnail_buttons = true\n\
              edit_marks = true\n\
              exports_as_images = false\n\
+             exports_on_thumbnails = true\n\
              sharpen_amount = 80\nsharpen_radius = 0.8\nsharpen_threshold = 2\n\
              shadows_amount = 50\n\
              auto_exposure_at_start = true\n\

@@ -1,4 +1,4 @@
-# T572. ADR 0030 K8c: the finished picture as the thumbnail in a folder tab — Blocked: waits for T571
+# T572. ADR 0030 K8c: the finished picture as the thumbnail in a folder tab — Open
 
 - **Why:** ADR 0030 K-Q142–K-Q144, K-Q146, K-Q147 (§5.9; owner, 2026-12-14). In a folder tab an
   original's cell in the contact sheet and the filmstrip shows its confirmed export's picture
@@ -189,3 +189,4 @@
 | 2026-12-14 | Blocked | Added (ADR 0030 K8c, second of T571 → T572 → T573). Waits for the cold reads, the chain review and T571 |
 | 2026-12-14 | Blocked | Cold read: doable; the routing by path works with the worker as it is (requests carry the tab's path, the visible span holds the original's index, a refused request stays requested and is asked for again); the trigger reaches every case before drawing; Opus kept. Corrected: `load_tab`'s no-tab branch and the constructor; `export_grid` carried with `thumb_grid`'s moves and always `thumb_files.len()` long; `forget_path` for every old and new picture path that changes (an export deleted and written again, a file that came back); `follow_orientations` forgets an export's entry when its own orientation is read; a `Ready` export without a texture and an `Ok` without an image fall through to the original; a failed export does not show its stored picture (also for T573); the `cell_picture` and `paint_cell` test calls named as changed; the hover text's whole `match`; the failed-export test stays in view. Accepted and said: the hover text is over the marks, so with Edit Marks off nothing names the export; a rewritten export shows the original until the new picture is made; the filmstrip exists in the preview only |
 | 2026-12-14 | Blocked | Chain review: see T571's log; corrected as noted there. The owner decided K-Q150 (the export shown also with Edit Marks off) and K-Q151 (the first program whose export is confirmed), so point 8 and the known limits now cite them |
+| 2026-12-14 | Open | T571 done |

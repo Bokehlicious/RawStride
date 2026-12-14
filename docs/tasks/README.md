@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T571](T571-show-exports-on-thumbnails-setting.md) | ADR 0030 K8c: the command View ▸ Show Exports on Thumbnails | Open | Sonnet |
-| [T572](T572-folder-tab-export-thumbnails.md) | ADR 0030 K8c: the finished picture as the thumbnail in a folder tab | Blocked: waits for T571 | Opus |
+| [T572](T572-folder-tab-export-thumbnails.md) | ADR 0030 K8c: the finished picture as the thumbnail in a folder tab | Open | Opus |
 | [T573](T573-catalog-tab-export-thumbnails.md) | ADR 0030 K8c: the finished picture as the thumbnail in a catalog tab, offline too | Blocked: waits for T572 | Opus |
 
 ## Writing a task (owner and reviewer)

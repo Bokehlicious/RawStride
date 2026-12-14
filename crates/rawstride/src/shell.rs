@@ -1067,6 +1067,8 @@ pub enum Command {
     EditMarks,
     /// Show exports as own images (ADR 0029 §2.3.2, P-Q28, T419).
     ExportsAsImages,
+    /// Show exports on thumbnails (ADR 0030 §5.9, K-Q141, T571).
+    ExportsOnThumbnails,
     Theme(Theme),
     /// Sort every tab by a key (View ▸ Sort By and the command bar's drop-down; ADR 0017 U14,
     /// T138).
@@ -1433,6 +1435,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::ThumbnailButtons, None),
             item(Command::EditMarks, None),
             item(Command::ExportsAsImages, None),
+            item(Command::ExportsOnThumbnails, None),
             MenuEntry::Separator,
             MenuEntry::Submenu(SubmenuKind::Theme, THEME_ITEMS),
         ],
@@ -2553,6 +2556,25 @@ mod tests {
             .map(|item| item.command)
             .collect();
         assert_eq!(on_shift_r, vec![Command::ShowExport]);
+    }
+
+    #[test]
+    fn exports_on_thumbnails_follows_exports_as_images_in_the_view_menu_only() {
+        let view = MENUS
+            .iter()
+            .find(|menu| menu.kind == MenuKind::View)
+            .unwrap();
+        assert!(view.entries.windows(2).any(|entries| {
+            entries
+                == [
+                    item(Command::ExportsAsImages, None),
+                    item(Command::ExportsOnThumbnails, None),
+                ]
+        }));
+        assert_eq!(Command::ExportsOnThumbnails.acts_in(), Where::Both);
+        assert!(!IMAGE_CONTEXT_MENU.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item(menu_item) if menu_item.command == Command::ExportsOnThumbnails)
+        }));
     }
 
     #[test]

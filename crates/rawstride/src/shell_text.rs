@@ -877,6 +877,7 @@ pub fn command_text(command: Command) -> String {
         Command::ThumbnailButtons => "Buttons on Thumbnails".to_owned(),
         Command::EditMarks => "Edit Marks on Thumbnails".to_owned(),
         Command::ExportsAsImages => "Show Exports as Own Images".to_owned(),
+        Command::ExportsOnThumbnails => "Show Exports on Thumbnails".to_owned(),
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
@@ -959,6 +960,10 @@ mod tests {
         assert_eq!(
             command_text(Command::ExportsAsImages),
             "Show Exports as Own Images"
+        );
+        assert_eq!(
+            command_text(Command::ExportsOnThumbnails),
+            "Show Exports on Thumbnails"
         );
     }
 
@@ -1146,6 +1151,7 @@ mod tests {
                 "Buttons on Thumbnails",
                 "Edit Marks on Thumbnails",
                 "Show Exports as Own Images",
+                "Show Exports on Thumbnails",
                 "Dark",
                 "Light",
                 "Search the Catalog",
@@ -1242,6 +1248,7 @@ mod tests {
             None,
             Some("I"),
             Some("F11"),
+            None,
             None,
             None,
             None,
