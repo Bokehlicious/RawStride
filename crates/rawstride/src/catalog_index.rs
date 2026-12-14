@@ -6,22 +6,24 @@ use std::fmt;
 use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rawstride_catalog::{CatalogError, Change, ImageRecord, LanguageField, Reader};
+use rawstride_catalog::{CatalogError, Change, EditorLink, ImageRecord, LanguageField, Reader};
 use rawstride_colour::TransformCache;
 use rawstride_metadata::{
     CatalogValues, MetadataWorker, WorkerEvent, sidecar_path, supports_sidecar,
 };
 use rawstride_thumbcache::{Decoder, Encoder, ThumbError, catalog_thumbnail};
 
+use crate::ExternalProgram;
 use crate::catalog_scan::{self, ListedImage};
 use crate::catalog_shell::{CatalogShell, CatalogState};
 use crate::catalog_volumes::{catalog_place, folder_on_letter, lies_under};
+use crate::editor_files::{profile_signature, profiles_active};
 use crate::filter_values::{exif_summary, exif_values_with_capture};
 use crate::meta_filter::{Field, Value};
 use crate::sort::CaptureTime;
@@ -238,6 +240,8 @@ type ItemId = Arc<ItemState>;
 struct ItemState {
     forgotten: AtomicBool,
     skip_fill: AtomicBool,
+    root_not_found: AtomicBool,
+    skipped_marks: AtomicBool,
     remaining: Mutex<u64>,
     quiet: bool,
     fill: bool,
@@ -388,7 +392,13 @@ struct Disk {
     active: bool,
 }
 
-type RecordBatch = Vec<(PathBuf, ListedImage, ImageRecord, Option<ImportMark>)>;
+type RecordBatch = Vec<(
+    PathBuf,
+    ListedImage,
+    ImageRecord,
+    Option<String>,
+    Option<ImportMark>,
+)>;
 
 enum Batch {
     Marks {
@@ -400,8 +410,23 @@ enum Batch {
 }
 
 enum Mark {
-    Missing { folder: String, file_name: String },
+    Missing {
+        folder: String,
+        file_name: String,
+    },
     Found(ListedImage),
+    // Matches the profiles' file names only (ADR 0029 §2.2), and is written after the
+    // item's reads. A previous SetLinks can still be in flight when planning compares
+    // against stored links. The next check counts again.
+    Links {
+        folder: String,
+        file_name: String,
+        links: Vec<EditorLink>,
+        listing: u64,
+    },
+    Profiles {
+        signature: String,
+    },
 }
 
 impl Mark {
@@ -432,6 +457,26 @@ impl Mark {
                     return None;
                 }
                 (stamp.folder, stamp.file_name, false)
+            }
+            Self::Links {
+                folder,
+                file_name,
+                links,
+                ..
+            } => {
+                return Some(Change::SetLinks {
+                    volume_key: root.volume_key.clone(),
+                    folder,
+                    file_name,
+                    links,
+                });
+            }
+            Self::Profiles { signature } => {
+                return Some(Change::SetRootProfiles {
+                    volume_key: root.volume_key.clone(),
+                    path: root.path.clone(),
+                    profiles: signature,
+                });
             }
         };
         Some(Change::SetMissing {
@@ -465,7 +510,19 @@ struct DeferredMarks {
     root: IndexRoot,
     folder: Option<String>,
     marks: Vec<Mark>,
+    listing: LinkListing,
     _counted: Option<Arc<CountedWork>>,
+}
+
+struct LinkListing {
+    number: u64,
+    folders: HashSet<String>,
+}
+
+struct CheckPlan {
+    read: Vec<ListedImage>,
+    marks: Vec<Mark>,
+    listing: LinkListing,
 }
 
 struct PendingBatch {
@@ -531,7 +588,7 @@ fn can_write(
         return false;
     }
     if local_dir(&folder_on_letter(root.letter, &root.path)).is_err() {
-        if !id.quiet && !id.fill {
+        if !id.quiet && !id.fill && !id.root_not_found.swap(true, Relaxed) {
             notices.push(IndexNotice::RootNotFound { root: root.clone() });
         }
         return false;
@@ -551,6 +608,8 @@ struct Shared {
     paused: Arc<AtomicBool>,
     fill_paused: Arc<AtomicBool>,
     yielding: Arc<Mutex<HashMap<char, Instant>>>,
+    profiles: Arc<Mutex<Vec<ExternalProgram>>>,
+    listings: AtomicU64,
     counts: Arc<Mutex<Counts>>,
     fill_counts: Arc<Mutex<Counts>>,
     waiting_disks: Mutex<HashSet<String>>,
@@ -560,10 +619,16 @@ struct Shared {
     batches: SyncSender<PendingBatch>,
     #[cfg(test)]
     after_thumbnail: Mutex<Option<Arc<AfterThumbnail>>>,
+    #[cfg(test)]
+    after_listing: Mutex<Option<Arc<AfterListing>>>,
 }
 
 #[cfg(test)]
 type AfterThumbnail = dyn Fn(&Path) + Send + Sync;
+#[cfg(test)]
+type AfterListing = dyn Fn(&mut catalog_scan::Listing) + Send + Sync;
+#[cfg(test)]
+type BeforeWrite = dyn FnMut(&mut Vec<Change>) + Send + Sync;
 
 impl Shared {
     fn counting(&self) -> bool {
@@ -712,6 +777,7 @@ impl Shared {
 struct IndexWrite {
     id: ItemId,
     receipt: Receiver<()>,
+    is_marks: bool,
     images: Vec<(InFlight, bool)>,
     _counted: Option<Arc<CountedWork>>,
     following: Option<PendingBatch>,
@@ -726,7 +792,7 @@ struct Run {
     started: Vec<(String, String)>,
     items: HashMap<(String, String), Vec<Weak<ItemState>>>,
     writes: VecDeque<IndexWrite>,
-    thumbnails: VecDeque<PendingBatch>,
+    ready_batches: VecDeque<PendingBatch>,
     unreadable: BTreeMap<PathBuf, ItemId>,
     fill_roots: Vec<(ItemId, IndexRoot)>,
     indexing: bool,
@@ -737,15 +803,19 @@ impl Run {
         paused: Arc<AtomicBool>,
         volume_check: Arc<VolumeCheck>,
         yielding: Arc<Mutex<HashMap<char, Instant>>>,
+        profiles: Arc<Mutex<Vec<ExternalProgram>>>,
     ) -> Self {
         let (notice_tx, notices) = mpsc::channel();
-        let (batch_tx, batches) = mpsc::sync_channel(1);
+        // Buffer up to two prepared batches while the UI is between polls.
+        let (batch_tx, batches) = mpsc::sync_channel(2);
         Self {
             shared: Arc::new(Shared {
                 stop: AtomicBool::new(false),
                 paused,
                 fill_paused: Arc::default(),
                 yielding,
+                profiles,
+                listings: AtomicU64::default(),
                 counts: Arc::default(),
                 fill_counts: Arc::default(),
                 waiting_disks: Mutex::default(),
@@ -755,6 +825,8 @@ impl Run {
                 batches: batch_tx,
                 #[cfg(test)]
                 after_thumbnail: Mutex::default(),
+                #[cfg(test)]
+                after_listing: Mutex::default(),
             }),
             notices,
             batches,
@@ -762,14 +834,16 @@ impl Run {
             started: Vec::new(),
             items: HashMap::new(),
             writes: VecDeque::new(),
-            thumbnails: VecDeque::new(),
+            ready_batches: VecDeque::new(),
             unreadable: BTreeMap::new(),
             fill_roots: Vec::new(),
             indexing: false,
         }
     }
 
-    fn collect_writes(&mut self) {
+    // The catalog shell reports write errors. A failed marks batch must also
+    // prevent us from submitting its later profile signature.
+    fn collect_writes(&mut self) -> bool {
         while let Some(write) = self.writes.front() {
             let result = write.receipt.try_recv();
             if result == Err(TryRecvError::Empty) {
@@ -780,12 +854,15 @@ impl Run {
             };
             if result.is_err() {
                 write.id.skip_fill.store(true, Relaxed);
+                if write.is_marks {
+                    return false;
+                }
                 continue;
             }
             if let Some(reply) = write.fill_reply {
                 let _ = reply.send(());
             }
-            self.thumbnails.extend(write.following);
+            self.ready_batches.extend(write.following);
             for (flight, unreadable) in write.images {
                 let path = &flight.key.1;
                 if unreadable {
@@ -797,6 +874,7 @@ impl Run {
                 }
             }
         }
+        true
     }
 
     fn enqueue(&mut self, root: IndexRoot, work: Work) {
@@ -1013,12 +1091,15 @@ pub struct CatalogIndex {
     volume_check: Arc<VolumeCheck>,
     paused: Arc<AtomicBool>,
     yielding: Arc<Mutex<HashMap<char, Instant>>>,
+    profiles: Arc<Mutex<Vec<ExternalProgram>>>,
     live: Arc<Mutex<HashSet<String>>>,
     forgotten: HashSet<(String, String)>,
     run: Option<Run>,
     fill_failed: bool,
     #[cfg(test)]
     upsert_batches: Vec<usize>,
+    #[cfg(test)]
+    before_write: Option<Box<BeforeWrite>>,
 }
 
 impl fmt::Debug for CatalogIndex {
@@ -1040,13 +1121,20 @@ impl CatalogIndex {
             volume_check: Arc::new(volume_matches),
             paused: Arc::default(),
             yielding: Arc::default(),
+            profiles: Arc::default(),
             live: Arc::default(),
             forgotten: HashSet::new(),
             run: None,
             fill_failed: false,
             #[cfg(test)]
             upsert_batches: Vec::new(),
+            #[cfg(test)]
+            before_write: None,
         }
+    }
+
+    pub fn set_profiles(&mut self, programs: Vec<ExternalProgram>) {
+        *lock(&self.profiles) = programs;
     }
 
     pub fn start(&mut self, roots: Vec<IndexRoot>, full: bool) {
@@ -1062,6 +1150,7 @@ impl CatalogIndex {
                 self.paused.clone(),
                 self.volume_check.clone(),
                 self.yielding.clone(),
+                self.profiles.clone(),
             )
         });
         let restarting: HashSet<_> = roots
@@ -1133,6 +1222,7 @@ impl CatalogIndex {
                 self.paused.clone(),
                 self.volume_check.clone(),
                 self.yielding.clone(),
+                self.profiles.clone(),
             )
         });
         run.enqueue(root, work);
@@ -1298,7 +1388,10 @@ impl CatalogIndex {
         };
         let mut notices = Vec::new();
         let mut fill_error = None;
-        run.collect_writes();
+        if !run.collect_writes() {
+            self.stop();
+            return notices;
+        }
         // Check before draining messages so the last indexing notices precede Finished.
         let finished = run.indexing && run.indexing_drained();
         while let Ok(message) = run.notices.try_recv() {
@@ -1337,7 +1430,26 @@ impl CatalogIndex {
         }
         let mut write_failed = false;
         while catalog.pending_writes() < 2 {
-            let Some(PendingBatch {
+            let Some(pending) = run
+                .ready_batches
+                .pop_front()
+                .or_else(|| run.batches.try_recv().ok())
+            else {
+                break;
+            };
+            // A signature in the last marks batch certifies the earlier link batches.
+            // Wait for their commit receipts before handing it to the writer.
+            if matches!(&pending.batch, Batch::Marks { marks, .. }
+                if matches!(marks.last(), Some(Mark::Profiles { .. })))
+                && run
+                    .writes
+                    .iter()
+                    .any(|write| write.is_marks && Arc::ptr_eq(&write.id, &pending.id))
+            {
+                run.ready_batches.push_front(pending);
+                break;
+            }
+            let PendingBatch {
                 id,
                 root,
                 gone,
@@ -1345,17 +1457,15 @@ impl CatalogIndex {
                 flights,
                 counted,
                 following,
-            }) = run
-                .thumbnails
-                .pop_front()
-                .or_else(|| run.batches.try_recv().ok())
-            else {
-                break;
-            };
+            } = pending;
+            let is_marks = matches!(batch, Batch::Marks { .. });
             if id.forgotten.load(Relaxed)
                 || (id.fill && fill_error.is_some())
                 || !can_write(&id, &root, &run.shared, &gone, &mut notices)
             {
+                if is_marks {
+                    id.skipped_marks.store(true, Relaxed);
+                }
                 continue;
             }
             #[cfg(test)]
@@ -1370,17 +1480,23 @@ impl CatalogIndex {
                     if folder.as_ref().is_some_and(|folder| {
                         local_dir(&folder_on_letter(root.letter, folder)).is_err()
                     }) {
+                        id.skipped_marks.store(true, Relaxed);
                         continue;
                     }
+                    // A reachable root can come back before the last batch. Its
+                    // signature still cannot certify any marks we skipped.
+                    let skipped_marks = id.skipped_marks.load(Relaxed);
                     marks
                         .into_iter()
+                        .filter(|mark| !skipped_marks || !matches!(mark, Mark::Profiles { .. }))
                         .filter_map(|mark| mark.revalidate(&root))
                         .collect::<Vec<_>>()
                 }
                 Batch::Records(records) => {
                     let mut changes = Vec::new();
                     let mut written_records = HashMap::<_, HashSet<_>>::new();
-                    for ((path, stamp, record, import), flight) in records.into_iter().zip(flights)
+                    for ((path, stamp, record, preserved_name, import), flight) in
+                        records.into_iter().zip(flights)
                     {
                         let mark = import.map(|import| Change::AddToLastImport {
                             number: import.number,
@@ -1397,7 +1513,15 @@ impl CatalogIndex {
                                     .insert(stamp.file_name);
                             }
                             images.push((flight, record.unreadable));
+                            let preserved_name =
+                                preserved_name.map(|name| Change::SetPreservedName {
+                                    volume_key: record.volume_key.clone(),
+                                    folder: record.folder.clone(),
+                                    file_name: record.file_name.clone(),
+                                    name,
+                                });
                             changes.push(Change::Upsert(record));
+                            changes.extend(preserved_name);
                         } else if current.is_some()
                             && let Some(import) = import.filter(|import| import.retry_on_change)
                         {
@@ -1428,11 +1552,25 @@ impl CatalogIndex {
                     changes
                 }
             };
-            if changes.is_empty() || !can_write(&id, &root, &run.shared, &gone, &mut notices) {
+            if changes.is_empty() {
+                continue;
+            }
+            if !can_write(&id, &root, &run.shared, &gone, &mut notices) {
+                if is_marks {
+                    id.skipped_marks.store(true, Relaxed);
+                }
                 continue;
             }
             #[cfg(test)]
             let size = images.len();
+            #[cfg(test)]
+            let changes = {
+                let mut changes = changes;
+                if let Some(before_write) = &mut self.before_write {
+                    before_write(&mut changes);
+                }
+                changes
+            };
             let result = catalog.write_with_receipt(changes).map(|receipt| {
                 for (number, files) in rereads {
                     let mark = ImportMark {
@@ -1456,6 +1594,7 @@ impl CatalogIndex {
                 run.writes.push_back(IndexWrite {
                     id,
                     receipt,
+                    is_marks,
                     images,
                     _counted: counted,
                     following,
@@ -1719,6 +1858,7 @@ impl DiskThread {
             root,
             folder,
             marks,
+            listing: _,
             _counted,
         } = marks;
         let directory = folder
@@ -1756,7 +1896,31 @@ impl DiskThread {
                 .all(|item| item.id.quiet || item.id.fill)
         {
             drop(queue);
-            for marks in deferred.drain(..) {
+            // Push order and listing order can differ when a watcher check runs
+            // between root chunks. Include folders even when their links did not change.
+            let mut newest = HashMap::new();
+            for item in deferred
+                .iter()
+                .filter(|item| !item.id.forgotten.load(Relaxed))
+            {
+                let folders = newest
+                    .entry(item.root.path.clone())
+                    .or_insert_with(HashMap::new);
+                for folder in &item.listing.folders {
+                    let number = folders.entry(folder.clone()).or_insert(item.listing.number);
+                    *number = (*number).max(item.listing.number);
+                }
+            }
+            for mut marks in deferred.drain(..) {
+                let folders = newest.get(&marks.root.path);
+                marks.marks.retain(|mark| match mark {
+                    Mark::Links {
+                        folder, listing, ..
+                    } => folders
+                        .and_then(|folders| folders.get(folder))
+                        .is_none_or(|number| listing >= number),
+                    _ => true,
+                });
                 self.flush_marks(marks);
             }
             queue = lock(&self.queue);
@@ -1940,7 +2104,7 @@ impl DiskThread {
             Batch::Marks { .. } | Batch::Thumbnails(..) => Vec::new(),
             Batch::Records(records) => records
                 .iter()
-                .map(|(path, stamp, _, _)| {
+                .map(|(path, stamp, _, _, _)| {
                     InFlight::new(
                         &self.shared.flights,
                         (root.volume_key.clone(), path.clone()),
@@ -2165,23 +2329,27 @@ impl DiskThread {
                     self.disk_gone(&item.id, &item.root);
                     return false;
                 }
-                let Some((images, planned_marks)) = plan else {
+                let Some(plan) = plan else {
                     return true;
                 };
                 if local_dir(&root_dir).is_err() {
                     self.root_not_found(item);
                     return true;
                 }
-                marks = planned_marks;
-                self.shared.add(&item.id, images.len() as u64);
-                for stamp in images {
+                marks = Some((plan.marks, plan.listing));
+                self.shared.add(&item.id, plan.read.len() as u64);
+                for stamp in plan.read {
                     let folder = folder_on_letter(item.root.letter, &stamp.folder);
                     let path = folder.join(&stamp.file_name);
                     folders.entry(folder).or_default().push((path, stamp));
                 }
             }
             Work::Files(files) => {
-                marks = Vec::new();
+                // Upserts preserve links at the same path. A move removes the old row and
+                // its links. The export stays behind, and the moved edit companion regains
+                // its link on a watcher or change check of the destination (ADR 0029 §2.6).
+                // Editor exports in unwatched subfolders are found by the next change check.
+                marks = None;
                 let mut verified = HashSet::new();
                 let inputs: Box<dyn Iterator<Item = &FileInput>> = match files {
                     FileInputs::Imported { files, .. } => Box::new(files.iter()),
@@ -2359,7 +2527,11 @@ impl DiskThread {
                             })
                             .max();
                         let summary = summaries.remove(path).flatten();
-                        let record = image_record(item, path, stamp, summary.as_ref(), result.ok());
+                        let mut values = result.ok();
+                        let preserved_name = values
+                            .as_mut()
+                            .map(|values| values.preserved_name.take().unwrap_or_default());
+                        let record = image_record(item, path, stamp, summary.as_ref(), values);
                         if !record.unreadable
                             && let (Some(stamps), Some(maker)) =
                                 (&thumbnail_stamps, thumbnail_maker.as_mut())
@@ -2386,7 +2558,7 @@ impl DiskThread {
                                 });
                             }
                         }
-                        records.push((path.clone(), stamp.clone(), record, import));
+                        records.push((path.clone(), stamp.clone(), record, preserved_name, import));
                         if records.len() == WRITE_BATCH
                             && !self.send_records(item, &mut records, &mut thumbnails)
                         {
@@ -2402,7 +2574,10 @@ impl DiskThread {
         if !records.is_empty() {
             self.send_records(item, &mut records, &mut thumbnails);
         }
-        if keep_disk && !marks.is_empty() {
+        if keep_disk
+            && !self.cancelled(item)
+            && let Some((marks, listing)) = marks
+        {
             deferred.push(DeferredMarks {
                 id: item.id.clone(),
                 root: item.root.clone(),
@@ -2411,6 +2586,7 @@ impl DiskThread {
                     _ => None,
                 },
                 marks,
+                listing,
                 _counted: item.counted.clone(),
             });
         }
@@ -2424,19 +2600,24 @@ impl DiskThread {
     }
 
     fn root_not_found(&self, item: &Item) {
-        self.notice(
-            item,
-            IndexNotice::RootNotFound {
-                root: item.root.clone(),
-            },
-        );
+        if !item.id.root_not_found.swap(true, Relaxed) {
+            self.notice(
+                item,
+                IndexNotice::RootNotFound {
+                    root: item.root.clone(),
+                },
+            );
+        }
     }
 
-    fn plan(&self, item: &Item, root_dir: &Path) -> Option<(Vec<ListedImage>, Vec<Mark>)> {
+    fn plan(&self, item: &Item, root_dir: &Path) -> Option<CheckPlan> {
         let root = &item.root;
+        let profiles = lock(&self.shared.profiles).clone();
+        let active = profiles_active(&profiles);
+        let listing_number = self.shared.listings.fetch_add(1, Relaxed);
         let (listed, folder, full) = match &item.work {
             Work::Root { full } => (
-                catalog_scan::list_root(root_dir, &root.path, &self.shared.stop, false),
+                catalog_scan::list_root(root_dir, &root.path, &self.shared.stop, active),
                 None,
                 *full,
             ),
@@ -2446,7 +2627,7 @@ impl DiskThread {
                     return None;
                 }
                 (
-                    catalog_scan::list_folder(&dir, folder, &self.shared.stop, false),
+                    catalog_scan::list_folder(&dir, folder, &self.shared.stop, active),
                     Some(folder.as_str()),
                     false,
                 )
@@ -2468,6 +2649,15 @@ impl DiskThread {
                 return None;
             }
         };
+        #[cfg(test)]
+        let listing = {
+            let mut listing = listing;
+            let after_listing = lock(&self.shared.after_listing).clone();
+            if let Some(after_listing) = after_listing {
+                after_listing(&mut listing);
+            }
+            listing
+        };
         let folders: Vec<_> = listing
             .unreadable_folders
             .iter()
@@ -2486,18 +2676,53 @@ impl DiskThread {
         // Take the in-flight stamps before the query. A write acknowledged during
         // the query can still be absent from the query's view of the catalog.
         let flights = folder.map(|folder| self.shared.folder_flights(root, folder));
-        let stamps = Reader::open(&self.path).and_then(|reader| match folder {
-            Some(folder) => reader.folder_stamps(&root.volume_key, folder),
-            None => reader.stamps(&root.volume_key, &root.path),
+        let counted = if active {
+            let subfolders = folder.map_or_else(Default::default, |folder| {
+                let dir = folder_on_letter(root.letter, folder);
+                catalog_scan::read_pattern_subfolders(root_dir, &dir, folder, &profiles)
+            });
+            catalog_scan::listing_links(&listing, &profiles, &subfolders)
+        } else {
+            catalog_scan::ListingLinks::default()
+        };
+        let inputs = Reader::open(&self.path).and_then(|reader| {
+            let volume = &root.volume_key;
+            let (stamps, links) = match folder {
+                Some(folder) => (
+                    reader.folder_stamps(volume, folder)?,
+                    reader.folder_links(volume, folder)?,
+                ),
+                None => (
+                    reader.stamps(volume, &root.path)?,
+                    reader.links(volume, &root.path)?,
+                ),
+            };
+            // Before schema 6 the catalog never read xmpMM:PreservedFileName (K-Q134).
+            // Read only linked exports with that value still unknown, once.
+            let mut reread = if full || counted.links.is_empty() {
+                HashSet::new()
+            } else {
+                catalog_scan::export_targets(&counted, &listing)
+            };
+            if !reread.is_empty() {
+                let unread: HashSet<_> = match folder {
+                    Some(folder) => reader.folder_unread_preserved(volume, folder)?,
+                    None => reader.unread_preserved(volume, &root.path)?,
+                }
+                .into_iter()
+                .collect();
+                reread.retain(|key| unread.contains(key));
+            }
+            Ok((stamps, links, reread))
         });
-        match stamps {
-            Ok(stamps) => {
+        match inputs {
+            Ok((stamps, stored_links, reread)) => {
                 let mut plan = catalog_scan::plan(
                     &listing,
                     &stamps,
                     catalog_scan::is_fat(&root.volume_key),
                     full,
-                    &HashSet::new(),
+                    &reread,
                 );
                 if let Some(flights) = flights {
                     plan.read.retain(|stamp| !flights.contains(stamp));
@@ -2510,15 +2735,44 @@ impl DiskThread {
                 // Both lists are sorted by (folder, file name). Preserve the exact listing
                 // stamp, even on volumes where planning tolerates rounded timestamps.
                 let mut found = plan.found.iter().peekable();
-                for stamp in listing.images {
+                for stamp in &listing.images {
                     if found.peek().is_some_and(|(folder, file_name)| {
                         *folder == stamp.folder && *file_name == stamp.file_name
                     }) {
                         found.next();
-                        marks.push(Mark::Found(stamp));
+                        marks.push(Mark::Found(stamp.clone()));
                     }
                 }
-                Some((plan.read, marks))
+                marks.extend(
+                    catalog_scan::link_changes(&counted, &listing, &stored_links)
+                        .into_iter()
+                        .map(|(folder, file_name, links)| Mark::Links {
+                            folder,
+                            file_name,
+                            links,
+                            listing: listing_number,
+                        }),
+                );
+                if folder.is_none() {
+                    marks.push(Mark::Profiles {
+                        signature: profile_signature(&profiles),
+                    });
+                }
+                let folders = listing
+                    .images
+                    .into_iter()
+                    .map(|image| image.folder)
+                    .chain(listing.names.into_keys())
+                    .chain(std::iter::once(folder.unwrap_or(&root.path).to_owned()))
+                    .collect();
+                Some(CheckPlan {
+                    read: plan.read,
+                    marks,
+                    listing: LinkListing {
+                        number: listing_number,
+                        folders,
+                    },
+                })
             }
             Err(error) => {
                 self.notice(
@@ -2851,6 +3105,7 @@ mod filter_round_trip {
 mod tests {
     use super::*;
     use crate::catalog_volumes::relative_path;
+    use crate::{NamePattern, dxo_photolab_profile};
     use rawstride_metadata::{LanguageTexts, Rating};
     use rawstride_thumbcache::Rgb8;
     use std::fs::{self, File};
@@ -2874,6 +3129,7 @@ mod tests {
             },
             orientation: Some(6),
             xmp_capture_time: Some("2024:02:03 04:05:06".into()),
+            preserved_name: None,
             title: LanguageTexts {
                 shown: Some("Title".into()),
                 others: vec!["Titre".into()],
@@ -3158,6 +3414,46 @@ mod tests {
     }
 
     impl Fixture {
+        fn register_root(&mut self, root: &IndexRoot) {
+            self.catalog
+                .write(vec![Change::AddRoot {
+                    volume_key: root.volume_key.clone(),
+                    label: root.label.clone(),
+                    letter: Some(root.letter),
+                    path: root.path.clone(),
+                }])
+                .unwrap();
+            until(|| {
+                assert!(self.catalog.poll().is_empty());
+                !self.catalog.has_pending_writes()
+            });
+        }
+
+        fn profiles(&self, root: &IndexRoot) -> Option<String> {
+            self.reader()
+                .root_profiles()
+                .unwrap()
+                .into_iter()
+                .find(|(volume, path, _)| volume == &root.volume_key && path == &root.path)
+                .unwrap()
+                .2
+        }
+
+        fn links(&self, root: &IndexRoot, name: &str) -> Vec<EditorLink> {
+            self.reader()
+                .folder_links(&root.volume_key, &root.path)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.file_name == name)
+                .map_or_else(Vec::new, |row| row.links)
+        }
+
+        fn unread_preserved(&self, root: &IndexRoot) -> Vec<(String, String)> {
+            self.reader()
+                .unread_preserved(&root.volume_key, &root.path)
+                .unwrap()
+        }
+
         fn seed_without_thumbnails(&mut self, root: &IndexRoot, files: &[(&str, bool, bool)]) {
             let item = Item {
                 id: Arc::default(),
@@ -4376,6 +4672,552 @@ mod tests {
         assert_eq!(calls.iter().map(Vec::len).sum::<usize>(), 450);
         assert!(calls.iter().all(|chunk| chunk.len() <= READ_CHUNK));
         assert_eq!(fixture.reader().image_count().unwrap(), 450);
+    }
+
+    fn editor_programs() -> Vec<ExternalProgram> {
+        vec![
+            ExternalProgram {
+                name: "DxO PhotoLab".into(),
+                path: PathBuf::new(),
+                profile: dxo_photolab_profile(),
+            },
+            ExternalProgram {
+                name: "Second editor".into(),
+                path: PathBuf::new(),
+                profile: crate::EditorProfile {
+                    export: Some(NamePattern::parse(r"Exports\{base}_DxO.jpg").unwrap()),
+                    ..Default::default()
+                },
+            },
+        ]
+    }
+
+    fn put_export(root: &IndexRoot, name: &str) -> PathBuf {
+        fs::create_dir(Fixture::path(root, "Exports")).unwrap();
+        Fixture::put(root, &format!(r"Exports\{name}"))
+    }
+
+    #[test]
+    fn first_check_counts_edit_files_and_exports_and_stores_preserved_names() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        let programs = editor_programs();
+        fixture.index.set_profiles(programs.clone());
+        Fixture::put(&root, "IMG_1.ARW");
+        let edit = Fixture::put(&root, "IMG_1.ARW.dop");
+        let export = Fixture::put(&root, "IMG_1_DxO.jpg");
+        Fixture::put(&root, "IMG_2.ARW");
+        Fixture::put(&root, "IMG_3.ARW");
+        put_export(&root, "IMG_3_DxO.jpg");
+        fixture.fake.set(move |paths| {
+            let mut reads = answers(paths);
+            for (path, result) in &mut reads {
+                if *path == export {
+                    *result = Ok(CatalogValues {
+                        preserved_name: Some("IMG_1.ARW".into()),
+                        ..values()
+                    });
+                }
+            }
+            Ok(reads)
+        });
+        let saw_value = Arc::new(AtomicBool::new(false));
+        let observed = saw_value.clone();
+        fixture.index.before_write = Some(Box::new(move |changes| {
+            if changes.windows(2).any(|pair| matches!(pair, [Change::Upsert(image),
+                Change::SetPreservedName { file_name, name, .. }]
+                if image.file_name == "IMG_1_DxO.jpg" && file_name == &image.file_name && name == "IMG_1.ARW")) {
+                observed.store(true, Relaxed);
+            }
+        }));
+
+        assert_eq!(fixture.scan(&root, false), [IndexNotice::Finished]);
+        let links = fixture.links(&root, "IMG_1.ARW");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].edit_file.as_deref(), Some("IMG_1.ARW.dop"));
+        let mtime = edit.metadata().unwrap().modified().unwrap();
+        assert_eq!(
+            links[0].edit_mtime_ns,
+            Some(crate::catalog_scan::time_ns(mtime))
+        );
+        assert_eq!(links[0].export_file.as_deref(), Some("IMG_1_DxO.jpg"));
+        assert!(fixture.links(&root, "IMG_2.ARW").is_empty());
+        let links = fixture.links(&root, "IMG_3.ARW");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].position, 1);
+        assert_eq!(
+            links[0].export_file.as_deref(),
+            Some(r"Exports\IMG_3_DxO.jpg")
+        );
+        assert!(fixture.unread_preserved(&root).is_empty());
+        assert!(saw_value.load(Relaxed));
+        assert_eq!(fixture.profiles(&root), Some(profile_signature(&programs)));
+    }
+
+    #[test]
+    fn change_checks_keep_up_with_edit_mtimes_and_removed_files_without_reads() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.index.set_profiles(editor_programs());
+        Fixture::put(&root, "IMG_1.ARW");
+        let edit = Fixture::put(&root, "IMG_1.ARW.dop");
+        let export = Fixture::put(&root, "IMG_1_DxO.jpg");
+        fixture.scan(&root, false);
+        fixture.fake.calls();
+        let mut expected = fixture.links(&root, "IMG_1.ARW");
+
+        touch(&edit);
+        fixture.scan(&root, false);
+        let mtime = edit.metadata().unwrap().modified().unwrap();
+        let mtime = crate::catalog_scan::time_ns(mtime);
+        assert_ne!(expected[0].edit_mtime_ns, Some(mtime));
+        expected[0].edit_mtime_ns = Some(mtime);
+        assert_eq!(fixture.links(&root, "IMG_1.ARW"), expected);
+
+        fs::remove_file(export).unwrap();
+        fixture.scan(&root, false);
+        expected[0].export_file = None;
+        expected[0].export_mtime_ns = None;
+        assert_eq!(fixture.links(&root, "IMG_1.ARW"), expected);
+        assert!(fixture.missing(&root, "IMG_1_DxO.jpg"));
+
+        fs::remove_file(edit).unwrap();
+        fixture.scan(&root, false);
+        assert!(fixture.links(&root, "IMG_1.ARW").is_empty());
+        assert!(fixture.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn changed_and_removed_profiles_recount_links_without_reads() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        let mut programs = editor_programs();
+        fixture.index.set_profiles(programs.clone());
+        Fixture::put(&root, "IMG_1.ARW");
+        Fixture::put(&root, "IMG_1.ARW.dop");
+        Fixture::put(&root, "IMG_1_DxO.jpg");
+        Fixture::put(&root, "IMG_3.ARW");
+        put_export(&root, "IMG_3_DxO.jpg");
+        fixture.scan(&root, false);
+        fixture.fake.calls();
+        let third = fixture.links(&root, "IMG_3.ARW");
+
+        programs[0].profile.export = Some(NamePattern::parse("{base}.jpg").unwrap());
+        fixture.index.set_profiles(programs.clone());
+        fixture.scan(&root, false);
+        let links = fixture.links(&root, "IMG_1.ARW");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].edit_file.as_deref(), Some("IMG_1.ARW.dop"));
+        assert_eq!(links[0].export_file, None);
+        assert_eq!(fixture.links(&root, "IMG_3.ARW"), third);
+        assert_eq!(fixture.profiles(&root), Some(profile_signature(&programs)));
+        assert!(fixture.fake.calls().is_empty());
+
+        programs[0].profile = dxo_photolab_profile();
+        fixture.index.set_profiles(programs.clone());
+        fixture.block();
+        fixture.index.start(vec![root.clone()], true);
+        fixture.wait_for_reads(1);
+        fixture.index.set_profiles(Vec::new());
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.fake.calls().concat().len(), 4);
+        let links = fixture.links(&root, "IMG_1.ARW");
+        assert_eq!(links[0].export_file.as_deref(), Some("IMG_1_DxO.jpg"));
+        assert_eq!(fixture.profiles(&root), Some(profile_signature(&programs)));
+
+        fixture.scan(&root, false);
+        assert!(
+            fixture
+                .reader()
+                .links(&root.volume_key, &root.path)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(fixture.profiles(&root).as_deref(), Some(""));
+        assert!(fixture.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn rereads_only_linked_legacy_exports_with_unknown_preserved_names() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.index.set_profiles(editor_programs());
+        Fixture::put(&root, "IMG_1.ARW");
+        let old_export = Fixture::put(&root, "IMG_1_DxO.jpg");
+        Fixture::put(&root, "IMG_2.ARW");
+        let unreadable = Fixture::put(&root, "IMG_2_DxO.jpg");
+        fixture.seed_without_thumbnails(
+            &root,
+            &[
+                ("IMG_1.ARW", false, false),
+                ("IMG_1_DxO.jpg", false, false),
+                ("IMG_2.ARW", false, false),
+                ("IMG_2_DxO.jpg", false, true),
+            ],
+        );
+        fixture.scan(&root, false);
+        assert_eq!(fixture.fake.calls(), [vec![old_export]]);
+        fixture.scan(&root, false);
+        assert!(fixture.fake.calls().is_empty());
+        assert!(fixture.image(&root, "IMG_2_DxO.jpg").unwrap().unreadable);
+        assert_eq!(
+            fixture.unread_preserved(&root),
+            [
+                (root.path.clone(), "IMG_1.ARW".into()),
+                (root.path.clone(), "IMG_2.ARW".into()),
+            ]
+        );
+
+        touch(&unreadable);
+        fixture.scan(&root, false);
+        assert_eq!(fixture.fake.calls(), [vec![unreadable]]);
+        assert!(!fixture.image(&root, "IMG_2_DxO.jpg").unwrap().unreadable);
+    }
+
+    #[test]
+    fn drops_the_preserved_name_when_an_export_changes_during_its_read() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.index.set_profiles(editor_programs());
+        Fixture::put(&root, "IMG_1.ARW");
+        let export = Fixture::put(&root, "IMG_1_DxO.jpg");
+        let changed = export.clone();
+        fixture.fake.set(move |paths| {
+            if paths.contains(&changed) {
+                touch(&changed);
+            }
+            Ok(paths
+                .iter()
+                .map(|path| {
+                    (
+                        path.clone(),
+                        Ok(CatalogValues {
+                            preserved_name: (*path == changed).then(|| "IMG_1.ARW".into()),
+                            ..values()
+                        }),
+                    )
+                })
+                .collect())
+        });
+        fixture.index.before_write = Some(Box::new(|changes| {
+            assert!(!changes.iter().any(|change| matches!(change,
+                Change::SetPreservedName { file_name, .. } if file_name == "IMG_1_DxO.jpg")));
+        }));
+        fixture.scan(&root, false);
+        assert!(fixture.image(&root, "IMG_1_DxO.jpg").is_none());
+
+        fixture.index.before_write = None;
+        fixture.fake.set(|paths| Ok(answers(paths)));
+        fixture.fake.calls();
+        fixture.scan(&root, false);
+        assert_eq!(fixture.fake.calls(), [vec![export]]);
+        assert!(fixture.image(&root, "IMG_1_DxO.jpg").is_some());
+        assert!(fixture.unread_preserved(&root).is_empty());
+    }
+
+    #[test]
+    fn watcher_counts_open_folder_links_including_exports_in_a_subfolder() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        let mut programs = editor_programs();
+        fixture.index.set_profiles(programs.clone());
+        Fixture::put(&root, "IMG_1.ARW");
+        Fixture::put(&root, "IMG_2.ARW");
+        put_export(&root, "IMG_1_DxO.jpg");
+        fixture.scan(&root, false);
+        let original_signature = profile_signature(&programs);
+        let original_links = fixture.links(&root, "IMG_1.ARW");
+        assert_eq!(
+            original_links[0].export_file.as_deref(),
+            Some(r"Exports\IMG_1_DxO.jpg")
+        );
+        fixture.fake.calls();
+
+        programs[0].name = "Renamed editor".into();
+        fixture.index.set_profiles(programs);
+        Fixture::put(&root, "IMG_2.ARW.dop");
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.links(&root, "IMG_1.ARW"), original_links);
+        let links = fixture.links(&root, "IMG_2.ARW");
+        assert_eq!(links[0].edit_file.as_deref(), Some("IMG_2.ARW.dop"));
+        assert_eq!(links[0].program, "Renamed editor");
+        assert_eq!(fixture.profiles(&root), Some(original_signature));
+        assert!(fixture.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn watcher_listing_between_root_chunks_wins_over_the_older_root_listing() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        let programs = editor_programs();
+        fixture.index.set_profiles(programs.clone());
+        Fixture::put(&root, "IMG_1.ARW");
+        Fixture::put(&root, "IMG_1_DxO.jpg");
+        for i in 0..=READ_CHUNK {
+            Fixture::put(&root, &format!("{i:02}.jpg"));
+        }
+        fixture.block();
+        fixture.index.start(vec![root.clone()], false);
+        fixture.wait_for_reads(1);
+        let edit = Fixture::put(&root, "IMG_1.ARW.dop");
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+
+        let links = fixture.links(&root, "IMG_1.ARW");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].edit_file.as_deref(), Some("IMG_1.ARW.dop"));
+        assert_eq!(links[0].export_file.as_deref(), Some("IMG_1_DxO.jpg"));
+        assert_eq!(fixture.profiles(&root), Some(profile_signature(&programs)));
+
+        // A newer listing whose links already match the catalog supersedes the older
+        // marks as well. Here the root observes an mtime that the watcher never sees.
+        let original_mtime = edit.metadata().unwrap().modified().unwrap();
+        touch(&edit);
+        fixture.block();
+        fixture.index.start(vec![root.clone()], true);
+        fixture.wait_for_reads(1);
+        File::options()
+            .write(true)
+            .open(edit)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
+        fixture.index.check_folder(root.clone(), root.path.clone());
+        fixture.release();
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert_eq!(fixture.links(&root, "IMG_1.ARW"), links);
+    }
+
+    #[test]
+    fn unreadable_subfolder_keeps_stored_links_and_the_check_stores_its_signature() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        let mut programs = editor_programs();
+        fixture.index.set_profiles(programs.clone());
+        Fixture::put(&root, "IMG_1.ARW");
+        put_export(&root, "IMG_1_DxO.jpg");
+        fixture.scan(&root, false);
+        let old_links = fixture.links(&root, "IMG_1.ARW");
+        assert_eq!(old_links.len(), 1);
+
+        programs[1].name = "Renamed editor".into();
+        fixture.index.set_profiles(programs.clone());
+        fixture.index.pause();
+        fixture.index.start(vec![root.clone()], false);
+        let subfolder = format!(r"{}\Exports", root.path);
+        let unreadable = subfolder.clone();
+        *lock(&fixture.index.run.as_ref().unwrap().shared.after_listing) =
+            Some(Arc::new(move |listing| {
+                listing.names.remove(&unreadable);
+                listing.images.retain(|image| image.folder != unreadable);
+                listing.unreadable_folders.push(unreadable.clone());
+            }));
+        fixture.index.resume();
+        assert_eq!(
+            fixture.finish(),
+            [
+                IndexNotice::UnreadableFolders {
+                    root: root.clone(),
+                    folders: vec![subfolder]
+                },
+                IndexNotice::Finished,
+            ]
+        );
+        assert_eq!(fixture.links(&root, "IMG_1.ARW"), old_links);
+        assert_eq!(fixture.profiles(&root), Some(profile_signature(&programs)));
+    }
+
+    #[test]
+    fn root_listing_after_a_standalone_watcher_check_wins_over_its_older_links() {
+        for add_export in [true, false] {
+            let mut fixture = Fixture::new();
+            let root = fixture.root("photos", "one");
+            let active = fixture.root("active", "one");
+            fixture.index.set_profiles(editor_programs());
+            Fixture::put(&active, "only.jpg");
+            let original = Fixture::put(&root, "IMG_1.ARW");
+            let edit = Fixture::put(&root, "IMG_1.ARW.dop");
+            fixture.block();
+            fixture.index.start(vec![active], false);
+            fixture.wait_for_reads(1);
+            // Queuing the root first would swallow a watcher check of the same root.
+            // A separate active item lets us order the quiet check before its waiting root.
+            fixture.index.check_folder(root.clone(), root.path.clone());
+            let queue = fixture.index.run.as_ref().unwrap().disks[0].queue.clone();
+            let started = Arc::new(AtomicBool::new(false));
+            let listed = started.clone();
+            let ready = Arc::new(AtomicBool::new(false));
+            let release = ready.clone();
+            fixture.fake.set(move |paths| {
+                if paths.contains(&original) && !listed.swap(true, Relaxed) {
+                    assert!(lock(&queue).active_root.is_none());
+                    until(|| release.load(Relaxed));
+                }
+                Ok(answers(paths))
+            });
+            fixture.release();
+            until(|| {
+                fixture.poll();
+                started.load(Relaxed)
+            });
+            fixture.index.start(vec![root.clone()], false);
+            if add_export {
+                put_export(&root, "IMG_1_DxO.jpg");
+            } else {
+                // The watcher counted the edit file. The root will see the same empty
+                // links as the catalog and produce no link mark to replace that change.
+                fs::remove_file(edit).unwrap();
+            }
+            ready.store(true, Relaxed);
+            assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+            let links = fixture.links(&root, "IMG_1.ARW");
+            if add_export {
+                assert_eq!(links.len(), 2);
+                assert_eq!(links[0].edit_file.as_deref(), Some("IMG_1.ARW.dop"));
+                assert_eq!(
+                    links[1].export_file.as_deref(),
+                    Some(r"Exports\IMG_1_DxO.jpg")
+                );
+            } else {
+                assert!(links.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_links_batch_prevents_the_later_profile_signature() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        fixture.index.set_profiles(editor_programs());
+        for i in 0..=WRITE_BATCH {
+            Fixture::put(&root, &format!("{i:03}.ARW"));
+        }
+        fixture.scan(&root, false);
+        let signature = fixture.profiles(&root);
+        let mut programs = editor_programs();
+        programs[0].name = "Renamed editor".into();
+        fixture.index.set_profiles(programs);
+        for i in 0..=WRITE_BATCH {
+            Fixture::put(&root, &format!("{i:03}.ARW.dop"));
+        }
+        let mut first = true;
+        fixture.index.before_write = Some(Box::new(move |changes| {
+            if first && let Some(Change::SetLinks { links, .. }) = changes.first_mut() {
+                assert_eq!(links.len(), 1);
+                links.push(links[0].clone()); // Duplicate position fails the SQLite batch.
+                first = false;
+            }
+        }));
+        fixture.index.start(vec![root.clone()], false);
+        let mut errors = Vec::new();
+        until(|| {
+            errors.extend(fixture.catalog.poll());
+            fixture.index.poll(&mut fixture.catalog);
+            !fixture.index.running() && !fixture.catalog.has_pending_writes()
+        });
+        assert_eq!(errors.len(), 1);
+        assert_eq!(fixture.profiles(&root), signature);
+        assert!(
+            fixture
+                .reader()
+                .links(&root.volume_key, &root.path)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_skipped_links_batch_prevents_the_later_profile_signature() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        let mut programs = editor_programs();
+        fixture.index.set_profiles(programs.clone());
+        for i in 0..=WRITE_BATCH {
+            Fixture::put(&root, &format!("{i:03}.ARW"));
+        }
+        fixture.scan(&root, false);
+        fixture.finish_fill(&mut Vec::new());
+        let signature = fixture.profiles(&root);
+        assert_eq!(signature, Some(profile_signature(&programs)));
+
+        programs[0].name = "Renamed editor".into();
+        fixture.index.set_profiles(programs);
+        for i in 0..=WRITE_BATCH {
+            Fixture::put(&root, &format!("{i:03}.ARW.dop"));
+        }
+        fixture.index.start(vec![root.clone()], false);
+        until(|| lock(&fixture.index.live).is_empty());
+        let run = fixture.index.run.as_mut().unwrap();
+        let first = run.batches.try_recv().unwrap();
+        let last = run.batches.try_recv().unwrap();
+        assert!(matches!(&first.batch, Batch::Marks { marks, .. }
+            if marks.len() == WRITE_BATCH && marks.iter().all(|mark| matches!(mark, Mark::Links { .. }))));
+        assert!(matches!(&last.batch, Batch::Marks { marks, .. }
+            if matches!(marks.as_slice(), [Mark::Links { .. }, Mark::Profiles { .. }])));
+        run.ready_batches.push_back(first);
+
+        let directory = Fixture::path(&root, "");
+        let moved = fixture.dir.join("moved");
+        fs::rename(&directory, &moved).unwrap();
+        assert_eq!(
+            fixture.poll(),
+            [IndexNotice::RootNotFound { root: root.clone() }]
+        );
+        fs::rename(moved, directory).unwrap();
+
+        fixture
+            .index
+            .run
+            .as_mut()
+            .unwrap()
+            .ready_batches
+            .push_back(last);
+        assert_eq!(fixture.finish(), [IndexNotice::Finished]);
+        assert!(fixture.links(&root, "000.ARW").is_empty());
+        let links = fixture.links(&root, &format!("{WRITE_BATCH:03}.ARW"));
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].program, "Renamed editor");
+        assert_eq!(fixture.profiles(&root), signature);
+    }
+
+    #[test]
+    fn a_stopped_check_or_a_removed_disk_publishes_neither_links_nor_signature() {
+        for stopped in [true, false] {
+            let mut fixture = Fixture::new();
+            let root = fixture.root("photos", "one");
+            fixture.register_root(&root);
+            let connected = Arc::new(AtomicBool::new(true));
+            let disk = connected.clone();
+            fixture.index.volume_check = Arc::new(move |_| disk.load(Relaxed));
+            fixture.index.set_profiles(editor_programs());
+            Fixture::put(&root, "IMG_1.ARW");
+            Fixture::put(&root, "IMG_1.ARW.dop");
+            fixture.seed_without_thumbnails(&root, &[("IMG_1.ARW", false, false)]);
+            Fixture::put(&root, "new.jpg");
+            fixture.block();
+            fixture.index.start(vec![root.clone()], false);
+            fixture.wait_for_reads(1);
+            if stopped {
+                fixture.index.stop();
+            } else {
+                connected.store(false, Relaxed);
+            }
+            fixture.release();
+            until(|| lock(&fixture.index.live).is_empty());
+            fixture.finish();
+            assert!(fixture.links(&root, "IMG_1.ARW").is_empty());
+            assert_eq!(fixture.profiles(&root), None);
+        }
     }
 
     #[test]

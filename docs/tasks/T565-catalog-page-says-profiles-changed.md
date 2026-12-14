@@ -1,4 +1,4 @@
-# T565. ADR 0030 K8a: the page Catalog says that a changed profile needs Update Catalog — Blocked
+# T565. ADR 0030 K8a: the page Catalog says that a changed profile needs Update Catalog — Open
 
 - **Why:** ADR 0030 K-Q139 (§5.9): after an editor profile is changed in Settings, the links are
   counted again at the next change check, and the page Catalog says that Update Catalog is
@@ -80,3 +80,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (waits for T564) |
 | 2026-12-14 | Blocked | Cold read: the files are enough (`main.rs`'s import list and the window state's struct literal are in `main.rs`). Written out: where the line goes and its spacing; the field cleared to `false`; the line is not updated when a check finishes while Settings stays open (as the counts); the drawn test's setup (`window.open()`, `load_catalog_draft(true)`, `page_frame`, `visible_menu_label`, `turn_off()`); the text got "the" before "edit files". No user text yet names a menu command, so the glossary's form "the Catalog menu" is used. Model: Opus (five code files) |
+| 2026-12-14 | Open | T564 done |

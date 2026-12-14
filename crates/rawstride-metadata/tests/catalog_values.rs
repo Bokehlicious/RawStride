@@ -201,6 +201,26 @@ fn raw_rating_capture_time_and_position_come_from_the_sidecar() {
 }
 
 #[test]
+fn reads_the_preserved_file_name_with_the_other_catalog_values() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("preserved-name");
+    let export = dir.fixture("frame_DxO.jpg", JPEG);
+    let plain = dir.fixture("frame.jpg", JPEG);
+    write(
+        &mut tool,
+        &export,
+        &["-XMP-xmpMM:PreservedFileName=frame.ARW"],
+    );
+
+    let batch = tool.read_catalog_values(&[export, plain]).unwrap();
+    let names: Vec<_> = batch
+        .iter()
+        .map(|(_, values)| values.as_ref().unwrap().preserved_name.as_deref())
+        .collect();
+    assert_eq!(names, [Some("frame.ARW"), None]);
+}
+
+#[test]
 fn jpeg_orientation_comes_from_embedded_xmp() {
     let (mut tool, _) = exiftool();
     let dir = TestDir::new("jpeg-orientation");

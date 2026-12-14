@@ -100,7 +100,6 @@ fn active_profile(program: &ExternalProgram) -> Option<&EditorProfile> {
     program.profile.is_active().then_some(&program.profile)
 }
 
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn profiles_active(programs: &[ExternalProgram]) -> bool {
     programs
         .iter()
@@ -110,7 +109,6 @@ pub fn profiles_active(programs: &[ExternalProgram]) -> bool {
 /// Positions include programs without a profile. Moving, adding or removing one before an
 /// active profile requires Update Catalog and rewrites the affected links at the next check.
 /// This is acceptable because the list has at most five programs and rarely changes.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn profile_signature(programs: &[ExternalProgram]) -> String {
     programs
         .iter()
@@ -127,7 +125,6 @@ pub fn profile_signature(programs: &[ExternalProgram]) -> String {
 }
 
 /// Distinct nonempty subfolder paths used by active profiles, in rule order.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub(crate) fn pattern_subfolders(programs: &[ExternalProgram]) -> impl Iterator<Item = &[String]> {
     let mut seen = HashSet::new();
     programs
@@ -283,7 +280,6 @@ fn positioned_matches<'a>(
 }
 
 /// Find the same files as the folder tab, with catalog paths and timestamps.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn image_links(
     image_name: &str,
     programs: &[ExternalProgram],

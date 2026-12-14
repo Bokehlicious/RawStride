@@ -3834,15 +3834,17 @@ impl Loupe {
             self.settings_window = None;
             self.close_key_page();
             self.save_settings_window(chosen);
-            if let Some(draft) = catalog {
-                self.save_catalog_page(draft, &stored, catalog_was_enabled);
-            }
             // The editor profiles may have changed (T415).
             self.editor_files.clear();
             self.editor_files_read.clear();
             self.exports_stale = true;
             self.folder_watcher
                 .set_suffixes(watched_suffixes(&self.settings.external_programs));
+            self.catalog_index
+                .set_profiles(self.settings.external_programs.clone());
+            if let Some(draft) = catalog {
+                self.save_catalog_page(draft, &stored, catalog_was_enabled);
+            }
             if let Some(map) = keys {
                 self.save_key_page(map);
             }
@@ -22584,10 +22586,11 @@ fn prepare_loupe(
             move || ctx.request_repaint()
         }))
         .map_err(|error| CatalogError::Thread(error.to_string()));
-        let catalog_index = CatalogIndex::new(
+        let mut catalog_index = CatalogIndex::new(
             catalog.path().map(Path::to_path_buf),
             Arc::new(|| Ok(Box::new(WorkerReads::start()?))),
         );
+        catalog_index.set_profiles(settings.external_programs.clone());
         let mut loupe = Loupe {
             catalog,
             catalog_hit_limit: CATALOG_HIT_LIMIT,

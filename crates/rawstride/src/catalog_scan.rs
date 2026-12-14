@@ -232,14 +232,12 @@ pub fn enters_folder(root_dir: &Path, folder: &Path) -> bool {
 }
 
 #[derive(Debug, Default)]
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub struct PatternSubfolders {
     pub names: BTreeMap<String, FolderNames>,
     pub unreadable: Vec<String>,
 }
 
 /// Read the extra names a nonrecursive listing needs for editor profiles.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn read_pattern_subfolders(
     root_dir: &Path,
     dir: &Path,
@@ -317,7 +315,6 @@ fn find_pattern_subfolder(
 }
 
 #[derive(Debug, Default)]
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub struct ListingLinks {
     pub links: BTreeMap<(String, String), Vec<EditorLink>>,
     pub uncertain: HashSet<(String, String)>,
@@ -326,7 +323,6 @@ pub struct ListingLinks {
 /// Follow ADR 0029 §2.3.1: match each image independently, without regard to case,
 /// in program order and excluding self-matches. An incomplete listing can hide
 /// a match, so an uncertain image keeps its stored links.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn listing_links(
     listing: &Listing,
     programs: &[ExternalProgram],
@@ -418,7 +414,6 @@ fn listed_key(image: &ListedImage) -> (String, String) {
 }
 
 /// Return changes for listed images with a complete view of their matches.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn link_changes(
     counted: &ListingLinks,
     listing: &Listing,
@@ -452,7 +447,6 @@ pub fn link_changes(
 }
 
 /// Find linked exports whose metadata can be read from this listing.
-#[allow(dead_code)] // Used by the index from T564 (ADR 0030 K8a).
 pub fn export_targets(counted: &ListingLinks, listing: &Listing) -> HashSet<(String, String)> {
     let listed: HashSet<_> = listing
         .images
