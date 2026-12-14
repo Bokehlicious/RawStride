@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T574](T574-rotate-says-export-unchanged.md) | ADR 0030 K8c: a turn on a cell showing its export says so | Open | Sonnet |
 
 ## Writing a task (owner and reviewer)
 

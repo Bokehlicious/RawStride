@@ -29,7 +29,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   name names the image is shown in its cell, and the hover text of its edit marks names the
   export. In a catalog tab this also works for images on a disk that is not connected, from the
   export's thumbnail stored in the catalog. The preview still shows the original until Shift+R.
-  View ▸ Show Exports on Thumbnails, on by default, turns this off.
+  View ▸ Show Exports on Thumbnails, on by default, turns this off. Rotating an image whose
+  thumbnail shows its export turns the original only, and the status line says so.
 
 ### Changed
 

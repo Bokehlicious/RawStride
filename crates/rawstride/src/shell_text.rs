@@ -920,6 +920,19 @@ pub fn export_thumbnail_hover_text(marks: EditMarks, export_name: &str) -> Strin
     }
 }
 
+/// The status text after rotating originals whose thumbnails show their exports (ADR 0030 K-Q147, T574).
+pub fn rotated_export_unchanged_text(count: usize, export_name: &str) -> String {
+    if count == 1 {
+        format!(
+            "The original was rotated. The thumbnail shows its export {export_name}, which is not rotated."
+        )
+    } else {
+        format!(
+            "{count} originals were rotated. Their thumbnails show their exports, which are not rotated."
+        )
+    }
+}
+
 /// The hover text of a button on a thumbnail in the contact sheet (ADR 0017 §2.8, T245): the
 /// command's menu text and the key its menu item shows, for example "Rotate Left (Ctrl+←)"; with
 /// no key, the menu text alone.
@@ -1059,6 +1072,18 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn rotation_status_names_one_export_and_counts_multiple_originals() {
+        assert_eq!(
+            rotated_export_unchanged_text(1, "IMG_1_DxO.jpg"),
+            "The original was rotated. The thumbnail shows its export IMG_1_DxO.jpg, which is not rotated."
+        );
+        assert_eq!(
+            rotated_export_unchanged_text(3, "IMG_1_DxO.jpg"),
+            "3 originals were rotated. Their thumbnails show their exports, which are not rotated."
+        );
     }
 
     #[test]

@@ -153,8 +153,8 @@ use rawstride::{
 use rawstride::{
     EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, catalog_thumbnail_export,
     confirmed_matches, edit_marks, edit_marks_hover_text, export_thumbnail_hover_text,
-    first_export, hidden_exports, image_matches, read_editor_files, same_absolute_folder,
-    thumbnail_export,
+    first_export, hidden_exports, image_matches, read_editor_files, rotated_export_unchanged_text,
+    same_absolute_folder, thumbnail_export,
 };
 use rawstride::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStopped};
 use rawstride::{ExportPicture, changed_pictures};
@@ -8972,6 +8972,24 @@ impl Loupe {
             })
     }
 
+    /// Whether the active tab's cell draws its export's picture (ADR 0030 K-Q147, T574).
+    fn cell_shows_export(&self, index: usize) -> bool {
+        let Some(tab) = self.tabs.active() else {
+            return false;
+        };
+        let Some(path) = tab.files.get(index) else {
+            return false;
+        };
+        cell_picture(
+            &self.thumb_grid.state(index),
+            CellMark::for_path(tab.catalog.as_ref(), path),
+            self.thumb_textures.get(&index),
+            self.stored_textures.get(&index),
+            self.export_cell(index),
+        )
+        .2
+    }
+
     /// The hover text of the marks on the cell of the file `index`: it names the export when the
     /// cell shows it (ADR 0030 K-Q143, T572).
     fn cell_marks_hover_text(&self, index: usize, marks: EditMarks, export_shown: bool) -> String {
@@ -12797,12 +12815,35 @@ impl Loupe {
     /// thread when it has stopped). A turn changes no marking, filter or current image, and
     /// moves nothing; a refused turn says why.
     fn rotate(&mut self, ctx: &egui::Context, clockwise: bool) {
+        let (all, skipped) = self.key_targets_split();
         let targets = self.writable_targets();
         if targets.is_empty() {
             return;
         }
         match self.metadata.turn(&targets, clockwise) {
             Ok(asks) => {
+                if skipped == 0
+                    && targets.len() == all.len()
+                    && let Some(tab) = self.tabs.active()
+                    && tab.mode == ViewMode::Grid
+                {
+                    let mut shown = targets
+                        .iter()
+                        .filter_map(|target| tab.files.iter().position(|file| file == target))
+                        .filter(|&index| self.cell_shows_export(index));
+                    if let Some(first) = shown.next() {
+                        let count = 1 + shown.count();
+                        let name = self
+                            .export_pictures
+                            .get(&first)
+                            .and_then(|picture| picture.path.file_name())
+                            .unwrap_or_default();
+                        self.message = Some(rotated_export_unchanged_text(
+                            count,
+                            &name.to_string_lossy(),
+                        ));
+                    }
+                }
                 for path in asks {
                     if self.orientation_reader.request(path.clone()) {
                         self.orientation_reads = self.orientation_reads.saturating_add(1);
@@ -28666,6 +28707,79 @@ mod tests {
                     assert_eq!(tab.drawn(ORIGINAL), (false, true));
                     assert!(failed(&tab.loupe));
                 }
+                assert_eq!(tab.loupe.message.as_deref(), Some("kept"));
+                tab.finish();
+            }
+
+            #[test]
+            fn turning_originals_names_or_counts_the_exports_shown() {
+                for (marked, expected) in [
+                    (
+                        &[][..],
+                        "The original was rotated. The thumbnail shows its export IMG_1_DxO.jpg, which is not rotated.",
+                    ),
+                    (
+                        &[ORIGINAL, IN_SUBFOLDER][..],
+                        "2 originals were rotated. Their thumbnails show their exports, which are not rotated.",
+                    ),
+                    (
+                        &[ORIGINAL, BY_NAME][..],
+                        "The original was rotated. The thumbnail shows its export IMG_1_DxO.jpg, which is not rotated.",
+                    ),
+                ] {
+                    let mut tab = ExportTab::new("export-thumbnails-turn-status");
+                    tab.draw_until_ready();
+                    let active = tab.loupe.tabs.active_mut().unwrap();
+                    active.current = ORIGINAL;
+                    active.selection.all(marked);
+                    tab.loupe.run_command(&tab.ctx, Command::RotateRight);
+                    assert_eq!(tab.loupe.message.as_deref(), Some(expected), "{marked:?}");
+                    tab.finish();
+                }
+            }
+
+            #[test]
+            fn turning_keeps_the_status_in_preview_or_when_no_target_shows_an_export() {
+                for (index, mode, exports_on) in [
+                    (BY_NAME, ViewMode::Grid, true),
+                    (ORIGINAL, ViewMode::Loupe, true),
+                    (ORIGINAL, ViewMode::Grid, false),
+                ] {
+                    let mut tab = ExportTab::new("export-thumbnails-turn-keeps-status");
+                    tab.draw_until_ready();
+                    if !exports_on {
+                        tab.loupe
+                            .run_command(&tab.ctx, Command::ExportsOnThumbnails);
+                        tab.loupe.follow_hidden_exports();
+                    }
+                    let active = tab.loupe.tabs.active_mut().unwrap();
+                    active.current = index;
+                    active.mode = mode;
+                    tab.loupe.message = Some("kept".into());
+                    tab.loupe.run_command(&tab.ctx, Command::RotateRight);
+                    assert_eq!(
+                        tab.loupe.message.as_deref(),
+                        Some("kept"),
+                        "{index}, {mode:?}, {exports_on}"
+                    );
+                    tab.finish();
+                }
+            }
+
+            #[test]
+            fn turning_keeps_the_status_when_the_export_thumbnail_failed() {
+                let mut tab = ExportTab::new("export-thumbnails-turn-failed-export");
+                std::fs::write(&tab.paths[ADJACENT_EXPORT], b"not a JPEG").unwrap();
+                tab.draw_until(|loupe| {
+                    matches!(
+                        loupe.export_grid.state(ORIGINAL),
+                        CellState::Failed(_) | CellState::NoPreview
+                    ) && loupe.thumb_grid.state(ORIGINAL) == CellState::Ready
+                });
+                assert_eq!(tab.drawn(ORIGINAL), (false, true));
+                tab.loupe.tabs.active_mut().unwrap().current = ORIGINAL;
+                tab.loupe.message = Some("kept".into());
+                tab.loupe.run_command(&tab.ctx, Command::RotateRight);
                 assert_eq!(tab.loupe.message.as_deref(), Some("kept"));
                 tab.finish();
             }
