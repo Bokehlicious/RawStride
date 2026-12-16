@@ -1,14 +1,19 @@
 //! Painting and pointer controls for the Map view (ADR 0028 L3).
 
-use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
-use rawstride_map::{ClusterIndex, Layer, MapData, MapView, Scene, built_in, scene};
+use std::collections::HashSet;
+use std::path::Path;
 
-use crate::Theme;
+use egui::{
+    Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2,
+};
+use rawstride_map::{ClusterItem, Layer, MapData, MapView, Scene, built_in, scene};
+
 use crate::map_text::{
     show_all_places_hover, show_all_places_text, zoom_in_hover, zoom_in_text, zoom_out_hover,
     zoom_out_text,
 };
 use crate::shell_text::map_cluster_count_text;
+use crate::{BuiltClusters, Tab, Theme, image_area};
 
 #[derive(Debug)]
 pub struct MapColours {
@@ -58,11 +63,65 @@ impl MapColours {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapPinStyle {
     Plain,
     Marked,
     Current,
+}
+
+#[derive(Debug)]
+pub struct PinSelection<'a> {
+    current: Option<&'a Path>,
+    marked: HashSet<&'a Path>,
+}
+
+impl<'a> PinSelection<'a> {
+    pub fn from_tab(tab: &'a Tab) -> Self {
+        let current = tab.position().and_then(|_| tab.files.get(tab.current));
+        let marked = tab
+            .visible
+            .iter()
+            .filter(|&&index| tab.selection.is_marked(index))
+            .filter_map(|&index| tab.files.get(index).map(|path| path.as_path()))
+            .collect();
+        Self {
+            current: current.map(|path| path.as_path()),
+            marked,
+        }
+    }
+
+    fn style(&self, built: &BuiltClusters, pin: ClusterItem) -> (MapPinStyle, bool) {
+        let mut current = false;
+        let mut marked = false;
+        for path in built
+            .index
+            .members(pin.key)
+            .into_iter()
+            .filter_map(|index| built.pins.get(index as usize).map(|pin| pin.path.as_path()))
+        {
+            current |= self.current == Some(path);
+            marked |= self.marked.contains(path);
+        }
+        let style = if current {
+            MapPinStyle::Current
+        } else if marked {
+            MapPinStyle::Marked
+        } else {
+            MapPinStyle::Plain
+        };
+        (style, marked)
+    }
+}
+
+fn outer_ring(style: MapPinStyle, marked: bool, theme: Theme) -> Option<Stroke> {
+    (style == MapPinStyle::Current && marked).then(|| {
+        let colour = match theme {
+            Theme::Dark => image_area::MARKED,
+            Theme::Light => MapPinStyle::Marked.colours().0,
+        };
+        Stroke::new(2.0, colour)
+    })
 }
 
 impl MapPinStyle {
@@ -204,21 +263,57 @@ pub fn paint_map_text(
     painter.galley(pos, galley, colours.label);
 }
 
+fn drawn_pins(
+    rect: Rect,
+    view: MapView,
+    built: &BuiltClusters,
+) -> impl DoubleEndedIterator<Item = (ClusterItem, Pos2)> {
+    let min = view.to_world_point([-PIN_MARGIN, -PIN_MARGIN]);
+    let max = view.to_world_point([view.width + PIN_MARGIN, view.height + PIN_MARGIN]);
+    built
+        .index
+        .query(view.zoom, min, max)
+        .into_iter()
+        .map(move |pin| {
+            let [x, y] = view.to_screen(pin.position);
+            (pin, pos2(rect.min.x + x as f32, rect.min.y + y as f32))
+        })
+}
+
+pub fn hit_pin(
+    rect: Rect,
+    view: MapView,
+    built: &BuiltClusters,
+    selection: &PinSelection<'_>,
+    pointer: Pos2,
+) -> Option<ClusterItem> {
+    drawn_pins(rect, view, built).rev().find_map(|(pin, pos)| {
+        let distance = pos.distance(pointer);
+        if distance > MapPinStyle::Current.radius(pin.count) + 2.0 {
+            return None;
+        }
+        let (style, _) = selection.style(built, pin);
+        (distance <= style.radius(pin.count) + 2.0).then_some(pin)
+    })
+}
+
 pub fn paint_pins(
     painter: &Painter,
     rect: Rect,
     view: MapView,
-    index: &ClusterIndex,
-    ring: Color32,
+    built: &BuiltClusters,
+    selection: &PinSelection<'_>,
+    theme: Theme,
 ) {
-    let min = view.to_world_point([-PIN_MARGIN, -PIN_MARGIN]);
-    let max = view.to_world_point([view.width + PIN_MARGIN, view.height + PIN_MARGIN]);
-    for pin in index.query(view.zoom, min, max) {
-        let [x, y] = view.to_screen(pin.position);
-        let pos = pos2(rect.min.x + x as f32, rect.min.y + y as f32);
-        let style = MapPinStyle::Plain;
+    let ring = map_colours(theme).ring;
+    for (pin, pos) in drawn_pins(rect, view, built) {
+        let (style, marked) = selection.style(built, pin);
         let (fill, text) = style.colours();
-        painter.circle(pos, style.radius(pin.count), fill, Stroke::new(2.0, ring));
+        let radius = style.radius(pin.count);
+        if let Some(outer) = outer_ring(style, marked, theme) {
+            painter.circle_stroke(pos, radius + 2.0, outer);
+        }
+        painter.circle(pos, radius, fill, Stroke::new(2.0, ring));
         if pin.count > 1 {
             painter.text(
                 pos,
@@ -231,10 +326,10 @@ pub fn paint_pins(
     }
 }
 
-/// Updates the drawn view for pointer input, and reports a click on Show All.
-pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> bool {
+/// Updates the view for a wheel or drag and returns the map surface's click response.
+pub fn map_pointer(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> Response {
     let id = ui.make_persistent_id("map");
-    let response = ui.interact(rect, id, egui::Sense::drag());
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     if enabled {
         if let Some(pointer) = response.hover_pos() {
             let zoom = f64::from(ui.input(|input| input.smooth_scroll_delta.y)) / 100.0;
@@ -248,6 +343,11 @@ pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) 
             view.pan_by(f64::from(delta.x), f64::from(delta.y));
         }
     }
+    response
+}
+
+/// Draws the controls above the map and reports a click on Show All.
+pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> bool {
     let mut controls = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("map-controls")
@@ -275,7 +375,95 @@ pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NON_TEXT_CONTRAST, TEXT_CONTRAST, THEMES, contrast_ratio};
+    use crate::{MapPin, NON_TEXT_CONTRAST, TEXT_CONTRAST, THEMES, contrast_ratio};
+    use rawstride_map::{ClusterIndex, WorldPoint};
+
+    fn clusters(positions: &[WorldPoint]) -> BuiltClusters {
+        BuiltClusters {
+            index: ClusterIndex::build(positions, &|| false).unwrap(),
+            pins: positions
+                .iter()
+                .enumerate()
+                .map(|(index, &point)| MapPin {
+                    point,
+                    path: format!("{index}.jpg").into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn hit_testing_uses_the_topmost_circle_and_the_current_radius() {
+        let view = MapView::new(256.0, 256.0, 12.0).unwrap();
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(256.0, 256.0));
+        let left = WorldPoint { x: 0.4, y: 0.5 };
+        let right = WorldPoint {
+            x: left.x + 41.0 / 256.0,
+            y: left.y,
+        };
+        let mut points = vec![left; 100];
+        points.extend([right; 100]);
+        let built = clusters(&points);
+        let selection = PinSelection {
+            current: Some(Path::new("0.jpg")),
+            marked: HashSet::new(),
+        };
+        let pins: Vec<_> = drawn_pins(rect, view, &built).collect();
+        let [(first, left), (last, right)] = pins.as_slice() else {
+            panic!("expected two drawn clusters");
+        };
+        let hit = |pos| hit_pin(rect, view, &built, &selection, pos).map(|pin| pin.key);
+        assert_eq!(hit(*left + vec2(22.0, 0.0)), Some(last.key));
+        assert_eq!(hit(*right + vec2(19.9, 0.0)), Some(last.key));
+        assert_eq!(hit(*right + vec2(20.1, 0.0)), None);
+        assert_eq!(hit(*left + vec2(-22.9, 0.0)), Some(first.key));
+        assert_eq!(hit(*left + vec2(-23.1, 0.0)), None);
+    }
+
+    #[test]
+    fn current_overrides_marked_fill_and_only_a_marked_current_pin_has_the_outer_ring() {
+        let built = clusters(&[
+            WorldPoint { x: 0.1, y: 0.5 },
+            WorldPoint { x: 0.1, y: 0.5 },
+            WorldPoint { x: 0.5, y: 0.5 },
+            WorldPoint { x: 0.9, y: 0.5 },
+        ]);
+        let view = MapView::new(256.0, 256.0, 12.0).unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(256.0, 256.0));
+        let selection = PinSelection {
+            current: Some(Path::new("0.jpg")),
+            marked: [Path::new("1.jpg"), Path::new("2.jpg")].into(),
+        };
+        let styles: Vec<_> = drawn_pins(rect, view, &built)
+            .map(|(pin, _)| selection.style(&built, pin))
+            .collect();
+        assert_eq!(
+            styles,
+            [
+                (MapPinStyle::Current, true),
+                (MapPinStyle::Marked, true),
+                (MapPinStyle::Plain, false),
+            ]
+        );
+        for theme in THEMES {
+            let ring = outer_ring(styles[0].0, styles[0].1, theme).unwrap();
+            assert_eq!(ring.width, 2.0);
+            assert_eq!(
+                ring.color,
+                match theme {
+                    Theme::Dark => image_area::MARKED,
+                    Theme::Light => MapPinStyle::Marked.colours().0,
+                }
+            );
+            let colours = map_colours(theme);
+            for background in [colours.land, colours.sea] {
+                assert!(contrast_ratio(ring.color, background) >= NON_TEXT_CONTRAST);
+            }
+            for (style, marked) in [(MapPinStyle::Current, false), styles[1], styles[2]] {
+                assert!(outer_ring(style, marked, theme).is_none());
+            }
+        }
+    }
 
     #[test]
     fn map_labels_and_pins_have_contrast_in_both_themes() {

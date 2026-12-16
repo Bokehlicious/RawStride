@@ -36,6 +36,42 @@ impl Selection {
         self.anchor = Some(index);
     }
 
+    /// Marks or toggles a map group in display order and returns the new current image.
+    pub fn click_group(
+        &mut self,
+        files: &[usize],
+        ctrl: bool,
+        visible: &[usize],
+        current: usize,
+    ) -> usize {
+        let Some(&first) = files.first() else {
+            return current;
+        };
+        self.anchor = Some(first);
+        if !ctrl {
+            self.all(files);
+        } else if files.iter().all(|index| self.marked.contains(index)) {
+            for index in files {
+                self.marked.remove(index);
+            }
+            return if files.contains(&current) {
+                visible
+                    .iter()
+                    .copied()
+                    .find(|index| self.marked.contains(index))
+                    .unwrap_or(current)
+            } else {
+                current
+            };
+        } else {
+            if self.marked.is_empty() {
+                self.marked.insert(current);
+            }
+            self.marked.extend(files.iter().copied());
+        }
+        first
+    }
+
     /// Shift+click and Shift+navigation: the marking becomes every visible image between the anchor
     /// and `index` (inclusive, by display position). With nothing marked, `current` becomes the
     /// anchor first. If only the anchor is not visible, only `index` is marked. If `index` is not
@@ -123,6 +159,34 @@ mod tests {
     /// The `app.js` setup: 12 images, all visible.
     fn twelve() -> Vec<usize> {
         (0..12).collect()
+    }
+
+    #[test]
+    fn groups_replace_add_and_remove_marks_with_a_display_order_fallback() {
+        let visible = [8, 4, 2, 1, 0, 3];
+        let mut selection = Selection::default();
+        let current = selection.click_group(&[1, 0], true, &visible, 2);
+        assert_eq!(current, 1);
+        assert_eq!(selection.marked_in(&visible), [2, 1, 0]);
+
+        let current = selection.click_group(&[8, 4], false, &visible, current);
+        assert_eq!(current, 8);
+        assert_eq!(selection.marked_in(&visible), [8, 4]);
+        let current = selection.click_group(&[4, 1, 0], true, &visible, current);
+        assert_eq!(current, 4);
+        assert_eq!(selection.marked_in(&visible), [8, 4, 1, 0]);
+
+        let current = selection.click_group(&[4, 1, 0], true, &visible, current);
+        assert_eq!(current, 8);
+        assert_eq!(selection.marked_in(&visible), [8]);
+        assert_eq!(selection.anchor(), Some(4));
+        selection.extend_to(&visible, current, 1);
+        assert_eq!(selection.marked_in(&visible), [4, 2, 1]);
+
+        let current = selection.click_group(&[4, 2, 1], true, &visible, 1);
+        assert_eq!(current, 1);
+        assert_eq!(selection.count(), 0);
+        assert_eq!(selection.anchor(), Some(4));
     }
 
     #[test]

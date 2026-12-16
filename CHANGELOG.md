@@ -36,7 +36,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   with nearby images gathered into numbered circles. The wheel zooms, dragging pans, and +, − and
   Show All sit at the top left. A folder tab reads the positions while the map is shown; a catalog
   tab has them already, also for images on a disk that is not connected. The status line says how
-  many images have a position, and each tab keeps its own map and place on it.
+  many images have a position, and each tab keeps its own map and place on it. A click on a
+  circle marks its images (Ctrl+click adds or removes them) so the usual keys act on them, and the
+  marking carries over to the contact sheet; a double click zooms in on a group or opens the
+  preview of a single image. The current and marked images are coloured on the map, and the map
+  follows when you step to an image outside it.
 
 ### Changed
 

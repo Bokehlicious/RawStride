@@ -1,4 +1,4 @@
-# T579. ADR 0028 L3: the filmstrip under the map — Blocked: waits for T578
+# T579. ADR 0028 L3: the filmstrip under the map — Open
 
 - **Why:** ADR 0028 L3, §2.2, §4.6 points 2 and 3, L3-Q9, L3-Q10, L3-Q12 (owner, 2026-12-14). Under the
   map lies a filmstrip with the tab's images, each showing whether it has a position, and a check
@@ -105,3 +105,4 @@
 | 2026-12-14 | Blocked | Added (ADR 0028 L3); waits for T578 |
 | 2026-12-14 | Blocked | Cold read: the thumbnail gate not asked for the map (the strip would have been empty); the strip does not jump while positions are read; a response per cell; lists worked out after the refilter; Shift with a hidden anchor; an empty strip and a low window; the check box's look |
 | 2026-12-14 | Blocked | Chain review: see T575 |
+| 2026-12-16 | Open | T578 done |

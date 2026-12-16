@@ -1,10 +1,14 @@
 //! Per-tab state, positions and framing for the Map view (ADR 0028 L3).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use rawstride_map::{LatLon, MapView, SOURCE_A_MAX_ZOOM, WorldPoint, to_world};
+use rawstride_map::{
+    CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, SOURCE_A_MAX_ZOOM, WorldPoint, to_world,
+};
 
 use crate::filter_values::ImagePosition;
+use crate::map_clusters::BuiltClusters;
 use crate::tabs::Tab;
 
 pub const FIT_MARGIN: f64 = 60.0;
@@ -19,6 +23,10 @@ pub struct TabMap {
     pub view: Option<KeptView>,
     /// "Show only images without a position" (§4.6 point 2).
     pub only_without: bool,
+    /// The current image when this tab's map was last drawn.
+    pub followed: Option<PathBuf>,
+    /// An image with a known position chosen by navigation since the last map frame.
+    pub follow_target: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +96,92 @@ pub fn images_without_position(tab: &Tab) -> Vec<usize> {
     visible_positions(tab)
         .filter_map(|(index, _, position)| matches!(position, Position::Without).then_some(index))
         .collect()
+}
+
+/// Resolves possibly older cluster members against the tab's current visible list.
+pub fn cluster_files(tab: &Tab, built: &BuiltClusters, key: ClusterKey) -> Vec<usize> {
+    let paths: HashSet<_> = built
+        .index
+        .members(key)
+        .into_iter()
+        .filter_map(|index| built.pins.get(index as usize))
+        .map(|pin| pin.path.as_path())
+        .collect();
+    tab.visible
+        .iter()
+        .copied()
+        .filter(|&index| {
+            tab.files
+                .get(index)
+                .is_some_and(|path| paths.contains(path.as_path()))
+        })
+        .collect()
+}
+
+/// Finds the first whole zoom at which the group's members appear as separate items.
+pub fn splitting_zoom(
+    built: &BuiltClusters,
+    key: ClusterKey,
+    zoom: f64,
+    max_zoom: f64,
+) -> Option<f64> {
+    if !zoom.is_finite() || !max_zoom.is_finite() {
+        return None;
+    }
+    let members = built.index.members(key);
+    let mut points = members
+        .iter()
+        .filter_map(|&index| built.pins.get(index as usize).map(|pin| pin.point));
+    let first = points.next()?;
+    let (mut min, mut max) = (first, first);
+    for point in points {
+        min.x = min.x.min(point.x);
+        min.y = min.y.min(point.y);
+        max.x = max.x.max(point.x);
+        max.y = max.y.max(point.y);
+    }
+    min.x -= 1e-9;
+    min.y -= 1e-9;
+    max.x += 1e-9;
+    max.y += 1e-9;
+    // At higher zooms the index still returns this last level.
+    let last = max_zoom.min(f64::from(CLUSTER_MAX_ZOOM) + 1.0);
+    let mut step = (zoom.floor() + 1.0).max(0.0);
+    while step <= last {
+        let splits = built
+            .index
+            .query(step, min, max)
+            .into_iter()
+            .filter(|item| {
+                built
+                    .index
+                    .members(item.key)
+                    .into_iter()
+                    .all(|index| members.binary_search(&index).is_ok())
+            })
+            .take(2)
+            .count()
+            == 2;
+        if splits {
+            return Some(step);
+        }
+        step += 1.0;
+    }
+    None
+}
+
+impl Tab {
+    /// Queue a pan only for an active choice, with a position already available at that choice.
+    pub(crate) fn queue_map_follow(&mut self, previous: usize) {
+        if !self.map.shown || self.current == previous {
+            return;
+        }
+        self.map.follow_target = self
+            .files
+            .get(self.current)
+            .filter(|path| matches!(self.filter_values.position(path), ImagePosition::At { .. }))
+            .cloned();
+    }
 }
 
 pub fn fitted_view(pins: &[MapPin], width: f64, height: f64) -> Option<MapView> {
@@ -164,7 +258,52 @@ mod tests {
                 zoom: 3.0,
             }),
             only_without: true,
+            ..TabMap::default()
         }
+    }
+
+    fn built(pins: Vec<MapPin>) -> BuiltClusters {
+        let points: Vec<_> = pins.iter().map(|pin| pin.point).collect();
+        BuiltClusters {
+            index: rawstride_map::ClusterIndex::build(&points, &|| false).unwrap(),
+            pins,
+        }
+    }
+
+    fn group(built: &BuiltClusters) -> ClusterKey {
+        built.index.query(0.0, point(0.0, 0.0), point(1.0, 1.0))[0].key
+    }
+
+    #[test]
+    fn cluster_files_match_paths_in_the_new_display_order() {
+        let built = built(vec![
+            pin("first.jpg", 0.5, 0.5),
+            pin("filtered.jpg", 0.5, 0.5),
+            pin("gone.jpg", 0.5, 0.5),
+            pin("last.jpg", 0.5, 0.5),
+        ]);
+        let files = ["new.jpg", "last.jpg", "filtered.jpg", "first.jpg"].map(PathBuf::from);
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("photos".into(), files.to_vec(), 0);
+        let tab = tabs.active_mut().unwrap();
+        tab.visible = vec![3, 0, 1];
+        assert_eq!(cluster_files(tab, &built, group(&built)), [3, 1]);
+        tab.visible = vec![0];
+        assert!(cluster_files(tab, &built, group(&built)).is_empty());
+    }
+
+    #[test]
+    fn the_first_splitting_zoom_respects_the_limit_and_coincident_points_do_not_split() {
+        let separate = built(vec![pin("a.jpg", 0.5, 0.5), pin("b.jpg", 0.51, 0.5)]);
+        let key = group(&separate);
+        assert_eq!(splitting_zoom(&separate, key, 0.6, 12.0), Some(4.0));
+        assert_eq!(splitting_zoom(&separate, key, 3.0, 3.0), None);
+        assert_eq!(splitting_zoom(&separate, key, 0.6, 3.0), None);
+        let coincident = built(vec![pin("a.jpg", 0.5, 0.5), pin("b.jpg", 0.5, 0.5)]);
+        assert_eq!(
+            splitting_zoom(&coincident, group(&coincident), 0.0, 12.0),
+            None
+        );
     }
 
     #[test]

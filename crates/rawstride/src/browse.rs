@@ -644,8 +644,10 @@ impl Tab {
         } else {
             self.selection.click(index);
         }
+        let previous = self.current;
         self.current = index;
         self.refilter(ratings_ready, rating_of, Some(self.current));
+        self.queue_map_follow(previous);
         self.current
     }
 
@@ -672,6 +674,27 @@ impl Tab {
             self.selection.click(index);
         }
         self.current = index;
+        self.refilter(ratings_ready, rating_of, Some(self.current));
+        self.current
+    }
+
+    /// A map group click over the visible file indexes in display order.
+    pub fn click_group(
+        &mut self,
+        files: &[usize],
+        ctrl: bool,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> usize {
+        if files.is_empty() {
+            return self.current;
+        }
+        if let [index] = *files {
+            return self.click(index, ctrl, false, ratings_ready, rating_of);
+        }
+        self.current = self
+            .selection
+            .click_group(files, ctrl, &self.visible, self.current);
         self.refilter(ratings_ready, rating_of, Some(self.current));
         self.current
     }
@@ -728,8 +751,10 @@ impl Tab {
         let Some(index) = self.step_target(to, only_marked) else {
             return self.current;
         };
+        let previous = self.current;
         self.current = index;
         self.refilter(ratings_ready, rating_of, Some(self.current));
+        self.queue_map_follow(previous);
         self.current
     }
 
@@ -792,7 +817,9 @@ impl Tab {
         if !list.contains(&self.current)
             && let Some(&first) = list.first()
         {
+            let previous = self.current;
             self.current = first;
+            self.queue_map_follow(previous);
         }
         self.current
     }
@@ -1229,6 +1256,22 @@ mod tests {
         assert_eq!(t.click(7, true, false, true, &of(&ratings)), 2);
         assert_eq!(t.click(7, false, true, true, &of(&ratings)), 2);
         assert_eq!(*t, before);
+    }
+
+    #[test]
+    fn a_map_group_uses_the_same_refilter_as_a_cell_click() {
+        let (mut tabs, mut ratings) = setup();
+        let t = tab(&mut tabs);
+        t.filter.stars = StarFilter::Stars(3);
+        t.filter.condition = StarCondition::AtLeast;
+        t.refilter(true, &of(&ratings), None);
+        assert_eq!(t.visible, [1, 2]);
+        assert_eq!(t.click_group(&[1, 2], false, true, &of(&ratings)), 1);
+        assert_eq!(t.selection.marked_in(&t.visible), [1, 2]);
+        ratings.remove(&name(2));
+        assert_eq!(t.click_group(&[1, 2], false, true, &of(&ratings)), 1);
+        assert_eq!(t.visible, [1]);
+        assert_eq!(t.selection.marked_in(&t.visible), [1]);
     }
 
     /// ADR 0019 §2.9, E-Q16 (T221): a right-click on an image that is not visible changes nothing,

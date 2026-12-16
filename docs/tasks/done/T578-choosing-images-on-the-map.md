@@ -1,4 +1,4 @@
-# T578. ADR 0028 L3: choosing images on the map — Open
+# T578. ADR 0028 L3: choosing images on the map — Done
 
 - **Why:** ADR 0028 L3, §2.2 (selection both ways), §4.6, L3-Q5–L3-Q8 (owner, 2026-12-14). A click on a
   group marks its images, so the usual keys act on them; the marking and the current image are seen on
@@ -97,3 +97,5 @@
 | 2026-12-14 | Blocked | Cold read: where the followed image is kept and reset; double click with Ctrl; the anchor after Ctrl+click; the splitting zoom's signature and what it counts; the click handled before the painting; the outer ring's colour; tests for `map_draw.rs` |
 | 2026-12-14 | Blocked | Chain review: see T575 |
 | 2026-12-16 | Open | T577 done |
+| 2026-12-16 | Ready for review | Added map selection and following with twelve tests. All checks passed with 4528 passed, 144 ignored and 0 failed.<br>Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD bd7831bc8fd1f9e2714a26b7844cab58080ab972<br>Tested state: files dc9975b612f3b5c4b05e7699c3e96816162c6ec6f243de13c90d093a56fccc7e<br>Tested state at end:<br>Tested state: HEAD bd7831bc8fd1f9e2714a26b7844cab58080ab972<br>Tested state: files dc9975b612f3b5c4b05e7699c3e96816162c6ec6f243de13c90d093a56fccc7e<br>Tested state: unchanged during the run |
+| 2026-12-16 | Done | Review: the diff matches points 1–6 and every test asked for is there; only the named files changed; no user-visible texts, no panic paths. The reviewer's `check.ps1`: all OK, 4528 passed, 0 failed, 144 ignored, no clippy warnings, the same `files` hash as the agent's run. No extra code review (one crate, eight files). Noted for the owner's hand check of L3, nothing else left: the map surface now senses clicks as well as drags, so a pan may start only after egui's drag threshold; opening the preview on the first marked image makes the map follow it on the return. |
