@@ -19,6 +19,8 @@
   measurement.
 - **Decided by the owner, 2026-12-14:** L3's walkthrough, the step's goal (§4.6), and L3's
   questions (§4.7); L3-Q15 changes where L-Q22 is measured.
+- **Decided by the owner, 2026-12-16:** L3's measurement accepted, a click frame of 21–22 ms on a
+  cluster of 3,780 included (L-Q22).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -331,7 +333,7 @@ sketches' street-level background.
 
 | # | Question | Answer |
 |---|---|---|
-| L-Q22 | How large an archive the map is measured on | 500,000 made-up positions, not the 250,000 of the catalog's measurements, so the archive can grow (owner, 2026-12-13). The limits: a zoom or a pan computes the clusters again in at most 50 ms (measured in L2); the Map view over All Photos opens in at most 1 s, and `latency.ps1` in a folder tab is unchanged with the Map view open (measured in L3). A limit not met: the owner chooses how to go on, as with the catalog's measurements (ADR 0030 K-Q59). How the map reaches it (only each hit's id and position fetched for the map; the filmstrip fetching only the cells shown; a catalog tab's 10,000 cap against a map of every hit) is settled in L2's and L3's questions. **Changed by L3-Q15 (owner, 2026-12-14):** L3 measures a full catalog tab of 10,000; the 500,000 of All Photos are measured in ADR 0030 K9 |
+| L-Q22 | How large an archive the map is measured on | 500,000 made-up positions, not the 250,000 of the catalog's measurements, so the archive can grow (owner, 2026-12-13). The limits: a zoom or a pan computes the clusters again in at most 50 ms (measured in L2); the Map view over All Photos opens in at most 1 s, and `latency.ps1` in a folder tab is unchanged with the Map view open (measured in L3). A limit not met: the owner chooses how to go on, as with the catalog's measurements (ADR 0030 K-Q59). How the map reaches it (only each hit's id and position fetched for the map; the filmstrip fetching only the cells shown; a catalog tab's 10,000 cap against a map of every hit) is settled in L2's and L3's questions. **Changed by L3-Q15 (owner, 2026-12-14):** L3 measures a full catalog tab of 10,000; the 500,000 of All Photos are measured in ADR 0030 K9. **Measured in L3 (owner, 2026-12-16):** the tab of 10,000 opens on the map in 33 ms; `latency.ps1` in a folder tab is unchanged with the Map view open (first change 5.2 ms with it, 5.0 ms without); a click on a cluster of 3,780 has a release frame of 21–22 ms, above 16 ms, which the owner accepts, as it did not feel slow in the hand check |
 
 ### 4.5 L2's questions (decided by the owner, 2026-12-13: every proposal approved)
 

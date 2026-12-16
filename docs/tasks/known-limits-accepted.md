@@ -744,6 +744,16 @@ under the headings below; not asked about again unless seen in use.
   Image Again… puts it right. *Details:* as for any changed image (ADR 0030 K-Q35), but here once
   for unchanged images too. (T548's independent review; accepted by the owner, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
 
+## The Map view (ADR 0028 L3)
+
+- **A click on a very large cluster can take one frame too long.** *You notice:* clicking a
+  cluster of several thousand images may make the map stutter for a moment as they are marked.
+  *Details:* T580 measured, without the GPU's time, a release frame of 21–22 ms when a cluster of
+  3,780 is chosen in a tab of 10,000 hits, above a 60 Hz frame's 16 ms; every other measured frame
+  stayed below 16 ms and the map opened in 33 ms (limit 1 s). It did not feel slow in L3's hand
+  check (ADR 0028 L-Q22). (T580 review, 2026-12-16.) Accepted for good, 2026-12-16 (owner, at the
+  sort after ADR 0028 L3).
+
 ## Exports on thumbnails (ADR 0030 K8c)
 
 - **An export in a subfolder saved again keeps its old picture.** *You notice:* after an export
