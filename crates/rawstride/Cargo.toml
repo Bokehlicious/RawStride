@@ -27,6 +27,7 @@ rawstride-ingest.workspace = true
 rawstride-core.workspace = true
 rawstride-colour.workspace = true
 rawstride-catalog.workspace = true
+rawstride-map.workspace = true
 egui.workspace = true
 eframe.workspace = true
 rfd = { version = "=0.17.2", default-features = false }

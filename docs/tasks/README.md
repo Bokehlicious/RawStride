@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T576](T576-map-state-and-cluster-worker.md) | ADR 0028 L3: the map's state, its clusters in the background and its texts | Open | Opus |
-| [T577](T577-map-view-drawn.md) | ADR 0028 L3: the map in the contact sheet's place | Blocked: waits for T576 | Opus |
+| [T577](T577-map-view-drawn.md) | ADR 0028 L3: the map in the contact sheet's place | Open | Opus |
 | [T578](T578-choosing-images-on-the-map.md) | ADR 0028 L3: choosing images on the map | Blocked: waits for T577 | Opus |
 | [T579](T579-filmstrip-under-the-map.md) | ADR 0028 L3: the filmstrip under the map | Blocked: waits for T578 | Opus |
 | [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab | Blocked: waits for T579 | Opus |

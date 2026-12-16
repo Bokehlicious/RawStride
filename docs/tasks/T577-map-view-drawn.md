@@ -1,4 +1,4 @@
-# T577. ADR 0028 L3: the map in the contact sheet's place — Blocked: waits for T576
+# T577. ADR 0028 L3: the map in the contact sheet's place — Open
 
 - **Why:** ADR 0028 L3, §2.2, §4.6, L3-Q1–L3-Q4, L3-Q11, L3-Q12, L3-Q14 (owner, 2026-12-14). The user
   switches a tab between the contact sheet and the map, sees where its images were taken, and zooms
@@ -138,3 +138,4 @@
 | 2026-12-14 | Blocked | Added (ADR 0028 L3); waits for T576 |
 | 2026-12-14 | Blocked | Cold read: a user's own `T` kept, as for Show Crop; the view kept and the counts said only when the filter's read is finished; nothing acts beside Settings or the import window; the empty start tab has no map; the clusters cleared at every change of tab; the empty tab's text; `+` and `−` as texts (T576) |
 | 2026-12-14 | Blocked | Chain review: see T575 |
+| 2026-12-16 | Open | T576 done |

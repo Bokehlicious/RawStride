@@ -1,4 +1,4 @@
-# T576. ADR 0028 L3: the map's state, its clusters in the background and its texts — Open
+# T576. ADR 0028 L3: the map's state, its clusters in the background and its texts — Done
 
 - **Why:** ADR 0028 L3, L2-Q7 (the clusters are built outside the interface's thread), L3-Q2, L3-Q4,
   L3-Q5, L3-Q11, L3-Q12, L3-Q14 (§4.7; owner, 2026-12-14). This task makes the part of the Map view
@@ -130,3 +130,5 @@
 | 2026-12-14 | Blocked | Added (ADR 0028 L3); waits for T575 |
 | 2026-12-14 | Blocked | Cold read: every `pub` item re-exported (dead-code warnings); what `clear` forgets; `view_showing` at the world's edge; `Debug` on both structs; `MapSwitch` defined; the fitted view clamped |
 | 2026-12-16 | Open | T575 done |
+| 2026-12-16 | Ready for review | Added per-tab map state, visible positions and framing, the cancellable cluster worker, and the Map view texts. Fifteen tests added. All seven checks OK. Mode: ordinary; PW_TESTDATA: set; start: Tested state: HEAD 5a6d75058640671a6876ee904cb1db85d17240a6, Tested state: files 43c6e0f5d0ce4cdf16236c0d13d445e81ba875c17f443eb8a0500a2f734db6f0; end: Tested state: HEAD 5a6d75058640671a6876ee904cb1db85d17240a6, Tested state: files 43c6e0f5d0ce4cdf16236c0d13d445e81ba875c17f443eb8a0500a2f734db6f0; Tested state: unchanged during the run. |
+| 2026-12-16 | Done | Review: all seven points and the tests as written; `rawstride-map` is the only dependency added, as the task allows. Extra code review (a fresh agent, approved by the owner; a background thread with cancellation): no bugs, no deviations. Notes, all theoretical and left here: `building()` stays true if `ClusterIndex::build` gives `None` without a stop (over `u32::MAX` pins) or the thread panics; no test has an answer arrive after `clear` or a newer request (the generation check in `built()`); the newest-request test would also pass without `try_iter().last()`; the drop test shows only that the drop returns; the pins are kept twice; `building()` turns false when `built()` collects the answer. `check.ps1` all OK: 4503 passed, 144 ignored, 0 failed, no clippy warnings. Leftovers: none. No change log line: nothing a user sees. T577 set Open. |

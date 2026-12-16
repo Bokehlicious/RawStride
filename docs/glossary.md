@@ -132,6 +132,9 @@ Every other property already uses IPTC's English name in both languages.
 | Nästa flik / Föregående flik | Next Tab / Previous Tab | |
 | – | Search | the command bar's search box's hint text and the key action Ctrl+F (ADR 0022 S3-Q1, S3-Q2); added by T342. Also the hint of the All Camera Data section's search box (ADR 0023 A2-Q2), added by T370. |
 | – | Filter… | the View ▸ Filter menu item and the key action Ctrl+Shift+F (ADR 0022 S4-Q2), added by T344 |
+| – | Contact Sheet; Map | the Map view switch (ADR 0028 L3, T576) |
+| – | Show All; Show all places on the map; +; −; Zoom in; Zoom out | the Map view's framing and zoom buttons and their hover texts (ADR 0028 L3, T576) |
+| – | No images with a position; Show only images without a position; {with} with a position · {without} without; Reading positions {done} of {total} …; Has a position; No position | the Map view's empty state, filmstrip filter, position counts, progress and position labels (ADR 0028 L3, T576) |
 | Bibliotek, Uppgifter, Inspektör | Library, Tasks, Inspector | column titles |
 | Sidokolumner, Vänster kolumn | Side Columns, Left Column | |
 | Fäll ihop kolumnen / Visa kolumnen | Collapse Column / Show Column | |

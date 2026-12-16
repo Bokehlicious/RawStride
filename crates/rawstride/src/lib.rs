@@ -52,6 +52,9 @@ pub mod library;
 pub mod library_catalog;
 pub mod library_text;
 mod loupe_text;
+mod map_clusters;
+mod map_state;
+mod map_text;
 pub mod meta_filter;
 mod monitor_profile;
 mod moves;
@@ -232,6 +235,16 @@ pub use loupe_text::{
     no_match_text, no_preview_text, offline_loupe_status_text, offline_side_text, position_text,
     reading_metadata_text, sharpen_button_label, source_text, status_line, unreadable_images_text,
     zoom_text,
+};
+pub use map_clusters::{BuiltClusters, MapClusters};
+pub use map_state::{
+    FIT_MARGIN, FIT_MAX_ZOOM, KeptView, MapImages, MapPin, TabMap, fitted_view,
+    images_without_position, map_images, shown_view, view_showing,
+};
+pub use map_text::{
+    MapSwitch, has_position_text, map_switch_text, no_position_text, no_positions_text,
+    only_without_text, position_counts_text, reading_positions_text, show_all_places_hover,
+    show_all_places_text, zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
 };
 pub use monitor_profile::{
     MonitorProfile, ProfileSource, load_monitor_profile, primary_monitor_profile_path,

@@ -8,6 +8,7 @@ use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels
 use crate::catalog_text::catalog_tab_title_text;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, TabValues};
+use crate::map_state::TabMap;
 use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
@@ -29,6 +30,7 @@ pub struct Tab {
     pub files: Vec<PathBuf>,
     pub current: usize,
     pub mode: ViewMode,
+    pub map: TabMap,
     /// The filter of this tab (ADR 0014 Q1: per tab, reset when the folder is opened again).
     pub filter: Filter,
     /// Text and metadata conditions for this folder (ADR 0022).
@@ -97,6 +99,7 @@ impl Tab {
             .checked_sub(1)
             .map_or(0, |last| pos.min(last));
         self.mode = ViewMode::Grid;
+        self.map = TabMap::default();
         self.exports_hidden.clear();
         // Without a filter every file is shown; no rating is needed for that.
         self.refilter(true, &|_| None, None);
