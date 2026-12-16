@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| T583 | ADR 0028 L4: the Location section in the inspector | Open | Opus |
-| T584 | ADR 0028 L4: Show on Map, Copy and the Location section in the preview | Blocked | Opus |
+| T584 | ADR 0028 L4: Show on Map, Copy and the Location section in the preview | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

@@ -29,6 +29,7 @@ use rawstride::filter_text::{
     BetweenPart, FilterText, between_parts, condition_text, field_label, filter_button_text,
     filter_text, group_label, missing_text, value_count_text, value_hint, values_error_text,
 };
+use rawstride::filter_values::ImagePosition;
 use rawstride::filter_values::SearchCounts;
 use rawstride::filter_window::{DraftRow, FilterDraft, NARROW_ABOVE, list_entries, narrow_entries};
 use rawstride::focus::FocusCache;
@@ -39,8 +40,8 @@ use rawstride::library::{
 use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog};
 use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::map_draw::{
-    MapBackground, PinSelection, hit_pin, map_colours, map_controls, map_pointer, paint_map_text,
-    paint_pins, paint_position_mark,
+    MapBackground, PinSelection, hit_pin, location_map_height, location_map_point, map_colours,
+    map_controls, map_pointer, paint_location_map, paint_map_text, paint_pins, paint_position_mark,
 };
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
@@ -225,6 +226,10 @@ use rawstride::{
     catalog_counts_text, catalog_index_notice_text, catalog_progress_text, catalog_status_text,
 };
 use rawstride::{current as style_lab_current, image_area_from};
+use rawstride::{
+    location_line, location_section_text, location_source_text, no_position_text,
+    position_unreadable_text,
+};
 use rawstride::{reading_metadata_text, unreadable_images_text};
 #[cfg(debug_assertions)]
 use rawstride::{set as set_style_lab, values_text};
@@ -240,6 +245,7 @@ use rawstride_metadata::{
     PositionRead, PositionSource, PreparedDelete, Rating, WriteSetup, same_position,
     supports_rating,
 };
+use rawstride_metadata::{PositionOrigin, position_origin};
 use rawstride_render::{Textures, view_px};
 use rawstride_thumbcache::{Rgb8, ThumbError, ThumbWorker, ThumbnailEvent, ThumbnailRequest};
 use rawstride_viewcore::native::NativeBackend;
@@ -2692,6 +2698,10 @@ struct Loupe {
     /// `draw_grid` every frame it runs.
     grid_note: Option<GridNote>,
     map_background: Option<MapBackground>,
+    /// The background of the inspector's small map (ADR 0028 L4, T583), apart from the Map
+    /// view's so neither's kept scene is made again each frame; loaded when the Location section
+    /// first shows a map.
+    location_background: Option<MapBackground>,
     map_clusters: Option<MapClusters>,
     /// The note taken at a relist or a placement of the active tab, waiting for the next
     /// `draw_grid` of that tab to keep its top image where it was (T242).
@@ -11905,7 +11915,8 @@ impl Loupe {
     /// Exif summary and the metadata cache know how long the image has been the current one
     /// (ADR 0017 §2.1, T110). Each section asks for its read only while the right column and the
     /// section are open (in the preview: the preview's column and its Info, T111); the metadata
-    /// waits while the metadata window is open. Called after the frame's keys, so an image changed
+    /// waits while the metadata window is open. The Metadata and Location sections share one read
+    /// (T583). Called after the frame's keys, so an image changed
     /// by a key is followed in the same frame.
     fn follow_inspector(&mut self, ctx: &egui::Context) {
         let cwd = std::env::current_dir().ok();
@@ -11932,9 +11943,13 @@ impl Loupe {
         ) {
             ctx.request_repaint();
         }
+        // The Location section uses the Metadata section's read (ADR 0028 §2.7, L4-Q1, T583).
         let metadata_wait = self.metadata.inspector_request(
             image.as_deref(),
-            !in_preview && column_open && shell.inspector_metadata == ColumnState::Open,
+            !in_preview
+                && column_open
+                && (shell.inspector_metadata == ColumnState::Open
+                    || shell.inspector_location == ColumnState::Open),
             self.metadata_window.is_some(),
             now,
             &mut self.metadata_worker,
@@ -16160,7 +16175,8 @@ impl Loupe {
                 });
                 let (exif, metadata) = (&self.exif, &self.metadata);
                 let tab = self.tabs.active();
-                let mut toggled = [false; 5];
+                let mut toggled = [false; 6];
+                let location_background = &mut self.location_background;
                 let shown = egui::Panel::right("right-column")
                     .resizable(true)
                     .default_size(clamp_column_width(
@@ -16186,6 +16202,7 @@ impl Loupe {
                                     edits.as_deref(),
                                     &histogram,
                                     &mut self.inspector_camera_view,
+                                    location_background,
                                     &mut self.search_took_key,
                                     &mut self.library_has_focus,
                                 );
@@ -16198,7 +16215,7 @@ impl Loupe {
                     self.settings.shell.right_column = ColumnState::Collapsed;
                 }
                 let sections = &mut self.settings.shell;
-                let [info, edits, metadata, camera_data, histogram] = toggled;
+                let [info, edits, metadata, camera_data, histogram, location] = toggled;
                 if info {
                     sections.inspector_info = sections.inspector_info.toggled();
                 }
@@ -16213,6 +16230,9 @@ impl Loupe {
                 }
                 if histogram {
                     sections.inspector_histogram = sections.inspector_histogram.toggled();
+                }
+                if location {
+                    sections.inspector_location = sections.inspector_location.toggled();
                 }
             }
             ColumnState::Collapsed => {
@@ -21344,6 +21364,7 @@ enum BandSection {
     InspectorMetadata,
     InspectorCameraData,
     InspectorHistogram,
+    InspectorLocation,
     PreviewInfo,
     PreviewZoom,
     PreviewHistogram,
@@ -21371,6 +21392,7 @@ fn band_menu(section: BandSection) -> &'static [BandItem] {
         | BandSection::InspectorMetadata
         | BandSection::InspectorCameraData
         | BandSection::InspectorHistogram
+        | BandSection::InspectorLocation
         | BandSection::PreviewInfo
         | BandSection::PreviewZoom
         | BandSection::PreviewHistogram
@@ -22291,10 +22313,12 @@ fn draw_folder_list(
 
 /// The inspector's contents (ADR 0017 §2.1, T110): the file name of the current image (wrapped,
 /// never cut), then Info, Edits (ADR 0029 §2.3.1, T416) while a profile is active, Metadata,
-/// All Camera Data (ADR 0023 A2, T371) and Histogram (§2.6, U7-Q7, T142), open or collapsed
-/// as `shell` says. Every text comes from `inspector_text.rs`, `info_panel.rs`
-/// (`panel_text`, `info_panel`), `camera_data_text.rs`, `preview_text.rs` (`histogram_text`) or
-/// `UNSUPPORTED_TEXT`, or is data. Returns which section headers were clicked.
+/// All Camera Data (ADR 0023 A2, T371), Histogram (§2.6, U7-Q7, T142) and Location (ADR 0028
+/// L4, T583), open or collapsed as `shell` says. An image on a disk not connected shows only
+/// Edits and Location (L4-Q9). Every text comes from `inspector_text.rs`, `info_panel.rs`
+/// (`panel_text`, `info_panel`), `camera_data_text.rs`, `preview_text.rs` (`histogram_text`),
+/// `location_text.rs`, `map_text.rs` or `UNSUPPORTED_TEXT`, or is data. Returns which section
+/// headers were clicked.
 #[allow(clippy::too_many_arguments)] // shared data and the inspector's interaction state
 fn draw_inspector(
     ui: &mut egui::Ui,
@@ -22307,12 +22331,13 @@ fn draw_inspector(
     edits: Option<&[ProfileMatch]>,
     histogram: &HistogramPanel,
     camera_view: &mut CameraDataView,
+    location_background: &mut Option<MapBackground>,
     search_took_key: &mut bool,
     has_focus: &mut bool,
-) -> [bool; 5] {
+) -> [bool; 6] {
     let Some(path) = image else {
         column_note(ui, &inspector_text(&InspectorText::NoImage));
-        return [false; 5];
+        return [false; 6];
     };
     let offline = draw_image_column_heading(ui, tab, path, cwd);
     let colours = palette(shell.theme);
@@ -22346,10 +22371,16 @@ fn draw_inspector(
             shell.inspector_histogram,
             histogram_text(HistogramText::Section),
         ),
+        (
+            BandSection::InspectorLocation,
+            shell.inspector_location,
+            location_section_text(),
+        ),
     ]
     .map(|(section, state, title)| {
         let is_edits = matches!(section, BandSection::InspectorEdits);
-        if (is_edits && edits.is_none()) || (offline && !is_edits) {
+        let shown_offline = is_edits || matches!(section, BandSection::InspectorLocation);
+        if (is_edits && edits.is_none()) || (offline && !shown_offline) {
             return false;
         }
         let band = draw_library_band(ui, section, state, title, "", &colours, has_focus);
@@ -22375,12 +22406,152 @@ fn draw_inspector(
                     );
                 }
                 BandSection::InspectorHistogram => draw_histogram(ui, histogram),
+                BandSection::InspectorLocation => {
+                    // An offline image's position is the catalog's; no file is read for it.
+                    let catalog = offline.then(|| {
+                        tab.map_or(ImagePosition::Unknown, |tab| {
+                            tab.filter_values.position(path)
+                        })
+                    });
+                    let state = location_state(metadata.inspector_state(path), catalog);
+                    draw_location_section(ui, state, shell.theme, location_background);
+                }
                 _ => {}
             }
             ui.add_space(PANEL_ROW_SPACING);
         }
         band.toggled
     })
+}
+
+/// What the Location section shows for the current image (ADR 0028 L4, §2.2, T583), apart from
+/// how it is drawn; T584 uses it outside the drawing as well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LocationState {
+    /// A position, in signed decimal degrees and metres; `origin` is `None` for the catalog's
+    /// coordinates of an offline image.
+    Position {
+        latitude: f64,
+        longitude: f64,
+        altitude: Option<f64>,
+        origin: Option<PositionOrigin>,
+    },
+    /// No position, or a file type without metadata support (L4-Q7).
+    NoPosition,
+    /// The inspector's read has not answered yet.
+    Reading,
+    /// The read failed, or a position could not be read.
+    Unreadable,
+}
+
+/// The Location section's state from the inspector's metadata read (§2.7, L4-Q1) or, for an
+/// image on a disk not connected, `catalog`: the catalog's position, `tab.filter_values`'s, which
+/// is used instead of the read (L4-Q9).
+fn location_state(read: InspectorState<'_>, catalog: Option<ImagePosition>) -> LocationState {
+    if let Some(position) = catalog {
+        return match position {
+            ImagePosition::At {
+                latitude,
+                longitude,
+            } => LocationState::Position {
+                latitude,
+                longitude,
+                altitude: None,
+                origin: None,
+            },
+            ImagePosition::None | ImagePosition::Unknown => LocationState::NoPosition,
+            ImagePosition::Unreadable => LocationState::Unreadable,
+        };
+    }
+    let read = match read {
+        InspectorState::Unsupported => return LocationState::NoPosition,
+        InspectorState::Loading => return LocationState::Reading,
+        InspectorState::Error(_) => return LocationState::Unreadable,
+        InspectorState::Ready(read) => read,
+    };
+    let metadata = &read.reconciled.metadata;
+    let Some(position) = metadata.position() else {
+        return LocationState::NoPosition;
+    };
+    // The read's validation should never let text through that is not a number.
+    let number = |text: &str| {
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    let altitude = match position.altitude.as_deref() {
+        None => Some(None),
+        Some(text) => number(text).map(Some),
+    };
+    match (
+        number(&position.latitude),
+        number(&position.longitude),
+        altitude,
+    ) {
+        (Some(latitude), Some(longitude), Some(altitude)) => LocationState::Position {
+            latitude,
+            longitude,
+            altitude,
+            origin: position_origin(metadata),
+        },
+        _ => LocationState::Unreadable,
+    }
+}
+
+/// Takes the small map's place in the column: the column's width, two thirds of it high.
+fn location_map_area(ui: &mut egui::Ui) -> egui::Rect {
+    let width = ui.available_width();
+    ui.allocate_exact_size(
+        egui::vec2(width, location_map_height(width)),
+        egui::Sense::hover(),
+    )
+    .0
+}
+
+/// The Location section (ADR 0028 L4, §4.8, L4-Q2, L4-Q3, L4-Q7, L4-Q11, T583): the small map
+/// and the position's line and source; `No position`; while reading, the Metadata section's
+/// reading text in an empty area of the map's size, so the section keeps its height while the
+/// user steps; or that the position could not be read. The background is loaded when a map is
+/// first shown. It takes no input (T584 adds the click).
+fn draw_location_section(
+    ui: &mut egui::Ui,
+    state: LocationState,
+    theme: Theme,
+    background: &mut Option<MapBackground>,
+) {
+    match state {
+        LocationState::Position {
+            latitude,
+            longitude,
+            altitude,
+            origin,
+        } => {
+            if let Some(point) = location_map_point(latitude, longitude) {
+                let rect = location_map_area(ui);
+                let background = background.get_or_insert_with(MapBackground::load);
+                paint_location_map(&ui.painter_at(rect), rect, background, point, theme);
+            }
+            ui.add(egui::Label::new(location_line(latitude, longitude, altitude)).wrap());
+            if let Some(origin) = origin {
+                column_note(ui, location_source_text(origin));
+            }
+        }
+        LocationState::NoPosition => {
+            ui.add(egui::Label::new(no_position_text()).wrap());
+        }
+        LocationState::Reading => {
+            let width = ui.available_width();
+            let height = location_map_height(width);
+            ui.allocate_ui(egui::vec2(width, height), |ui| {
+                ui.set_min_size(egui::vec2(width, height));
+                ui.add(egui::Label::new(panel_text(&PanelText::Loading)).wrap());
+            });
+        }
+        LocationState::Unreadable => {
+            ui.add(egui::Label::new(position_unreadable_text()).wrap());
+        }
+    }
 }
 
 fn catalog_folder<'a>(
@@ -23754,6 +23925,7 @@ fn prepare_loupe(
             search_took_key: false,
             grid_note: None,
             map_background: None,
+            location_background: None,
             map_clusters: None,
             grid_anchor: None,
             library_took_f5: false,
@@ -24638,6 +24810,7 @@ mod tests {
         assert!(band_menu(BandSection::InspectorInfo).is_empty());
         assert!(band_menu(BandSection::InspectorMetadata).is_empty());
         assert!(band_menu(BandSection::InspectorHistogram).is_empty());
+        assert!(band_menu(BandSection::InspectorLocation).is_empty());
         assert!(band_menu(BandSection::PreviewInfo).is_empty());
         assert!(band_menu(BandSection::PreviewZoom).is_empty());
         assert!(band_menu(BandSection::PreviewHistogram).is_empty());
@@ -28604,6 +28777,227 @@ mod tests {
 
     // --- The window's icon (ADR 0031 RL-Q11, T226) ---
 
+    /// The Location section's state and drawing (ADR 0028 L4, T583).
+    mod location_section {
+        use super::super::{InspectorState, LocationState, draw_location_section, location_state};
+        use super::read_with;
+        use rawstride::Theme;
+        use rawstride::filter_values::ImagePosition;
+        use rawstride::map_draw::{location_map_height, map_colours};
+        use rawstride_metadata::{Position, PositionOrigin, PositionSource};
+
+        fn position(latitude: &str, altitude: Option<&str>, source: PositionSource) -> Position {
+            Position {
+                latitude: latitude.into(),
+                longitude: "18.0686".into(),
+                altitude: altitude.map(Into::into),
+                source,
+            }
+        }
+
+        /// A read holding `shown` as the image's position and `camera` as the camera's.
+        fn read(
+            shown: Option<Position>,
+            camera: Option<Position>,
+        ) -> rawstride_metadata::read::MetadataRead {
+            let mut read = read_with(Vec::new());
+            let metadata = &mut read.reconciled.metadata;
+            if let Some(shown) = shown {
+                metadata.insert_position(shown, true);
+            }
+            if let Some(camera) = camera {
+                metadata.insert_camera_position(camera);
+            }
+            read
+        }
+
+        fn at(latitude: f64, altitude: Option<f64>, origin: PositionOrigin) -> LocationState {
+            LocationState::Position {
+                latitude,
+                longitude: 18.0686,
+                altitude,
+                origin: Some(origin),
+            }
+        }
+
+        #[test]
+        fn a_read_position_is_the_cameras_when_xmp_equals_the_cameras_and_else_added() {
+            let camera = position("59.3293", Some("12.4"), PositionSource::Camera);
+            let only_camera = read(Some(camera.clone()), Some(camera.clone()));
+            assert_eq!(
+                location_state(InspectorState::Ready(&only_camera), None),
+                at(59.3293, Some(12.4), PositionOrigin::Camera)
+            );
+            // `exif:GPS*` in XMP equal to the camera's (T582's `insert_camera_position`).
+            let equal = read(
+                Some(position("59.32933", None, PositionSource::Xmp)),
+                Some(camera.clone()),
+            );
+            assert_eq!(
+                location_state(InspectorState::Ready(&equal), None),
+                at(59.32933, None, PositionOrigin::Camera)
+            );
+            let differing = read(
+                Some(position("59.4", Some("-3"), PositionSource::Xmp)),
+                Some(camera),
+            );
+            assert_eq!(
+                location_state(InspectorState::Ready(&differing), None),
+                at(59.4, Some(-3.0), PositionOrigin::Added)
+            );
+            let added = read(
+                Some(position("0", None, PositionSource::LocationCreated)),
+                None,
+            );
+            assert_eq!(
+                location_state(InspectorState::Ready(&added), None),
+                LocationState::Position {
+                    latitude: 0.0,
+                    longitude: 18.0686,
+                    altitude: None,
+                    origin: Some(PositionOrigin::Added),
+                }
+            );
+        }
+
+        #[test]
+        fn each_inspector_state_gives_its_location_state() {
+            let none = read(None, None);
+            assert_eq!(
+                location_state(InspectorState::Ready(&none), None),
+                LocationState::NoPosition
+            );
+            assert_eq!(
+                location_state(InspectorState::Unsupported, None),
+                LocationState::NoPosition
+            );
+            assert_eq!(
+                location_state(InspectorState::Loading, None),
+                LocationState::Reading
+            );
+            assert_eq!(
+                location_state(InspectorState::Error("ExifTool failed"), None),
+                LocationState::Unreadable
+            );
+            for (latitude, altitude) in [("north", None), ("59.3", Some("high")), ("NaN", None)] {
+                let bad = read(
+                    Some(position(latitude, altitude, PositionSource::Xmp)),
+                    None,
+                );
+                assert_eq!(
+                    location_state(InspectorState::Ready(&bad), None),
+                    LocationState::Unreadable,
+                    "{latitude} {altitude:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn each_catalog_position_gives_its_location_state_without_the_read() {
+            let shown = read(Some(position("1", Some("5"), PositionSource::Camera)), None);
+            for ready in [false, true] {
+                let state = |position| {
+                    let read = if ready {
+                        InspectorState::Ready(&shown)
+                    } else {
+                        InspectorState::Loading
+                    };
+                    location_state(read, Some(position))
+                };
+                assert_eq!(
+                    state(ImagePosition::At {
+                        latitude: -33.8688,
+                        longitude: 151.2093,
+                    }),
+                    LocationState::Position {
+                        latitude: -33.8688,
+                        longitude: 151.2093,
+                        altitude: None,
+                        origin: None,
+                    }
+                );
+                assert_eq!(state(ImagePosition::None), LocationState::NoPosition);
+                assert_eq!(state(ImagePosition::Unknown), LocationState::NoPosition);
+                assert_eq!(state(ImagePosition::Unreadable), LocationState::Unreadable);
+            }
+        }
+
+        /// The section drawn 240 points wide: its rectangle and its shapes.
+        fn draw(state: LocationState) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+            let ctx = egui::Context::default();
+            let mut background = None;
+            let mut rect = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    rect = ui
+                        .scope(|ui| {
+                            ui.set_width(240.0);
+                            draw_location_section(ui, state, Theme::Dark, &mut background);
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            output.textures_delta.clear();
+            (rect, output.shapes)
+        }
+
+        /// The small map's area: the rectangle filled with the sea's colour.
+        fn map_area(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+            let sea = map_colours(Theme::Dark).sea;
+            shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(filled) if filled.fill == sea => Some(filled.rect),
+                _ => None,
+            })
+        }
+
+        fn has_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> bool {
+            shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(painted) => painted.galley.text() == text,
+                _ => false,
+            })
+        }
+
+        #[test]
+        fn while_reading_the_section_keeps_the_height_of_a_shown_positions_map() {
+            let (_, shapes) = draw(at(59.3293, Some(12.0), PositionOrigin::Camera));
+            let map = map_area(&shapes).expect("a shown position has a map");
+            assert!((map.width() - 240.0).abs() <= 1.0, "{map:?}");
+            assert!(
+                (map.height() - location_map_height(map.width())).abs() <= 1.0,
+                "{map:?}"
+            );
+            let (reading, shapes) = draw(LocationState::Reading);
+            assert!(
+                (reading.height() - map.height()).abs() <= 1.0,
+                "{reading:?} {map:?}"
+            );
+            // An empty area: no background and no pin.
+            assert!(map_area(&shapes).is_none());
+            assert!(
+                !shapes
+                    .iter()
+                    .any(|shape| matches!(shape.shape, egui::Shape::Circle(_)))
+            );
+            assert!(has_text(&shapes, "Reading metadata …"));
+        }
+
+        #[test]
+        fn a_position_beyond_the_maps_latitudes_gives_the_line_without_a_map() {
+            let (_, shapes) = draw(at(86.0, None, PositionOrigin::Added));
+            assert!(map_area(&shapes).is_none());
+            assert!(has_text(&shapes, "86.00000, 18.06860"));
+            assert!(has_text(&shapes, "Source: Added"));
+        }
+    }
+
     #[test]
     fn window_icon_is_the_128_px_png() {
         let icon = super::window_icon().unwrap();
@@ -29052,6 +29446,86 @@ mod tests {
                 shapes.iter().any(
                     |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id),
                 )
+            }
+
+            /// The Location section shows the original's position, not that of the export hidden
+            /// under it, since the original is the current image (ADR 0028 L-Q20, L4-Q6, T583).
+            #[test]
+            fn the_location_section_shows_the_originals_position_over_a_hidden_export() {
+                let mut tool = match rawstride_metadata::ExifTool::start() {
+                    Ok(tool) => tool,
+                    Err(error) => {
+                        eprintln!("Skipped: ExifTool is unavailable: {error}");
+                        return;
+                    }
+                };
+                let mut tab = ExportTab::new("export-location");
+                let original = tab.paths[ORIGINAL].clone();
+                let export = tab.paths[ADJACENT_EXPORT].clone();
+                let sidecar = rawstride_metadata::sidecar_path(&original);
+                for (tags, path, done) in [
+                    (["50", "8"], &sidecar, "1 image files created"),
+                    (["20", "30"], &export, "1 image files updated"),
+                ] {
+                    let result = tool
+                        .execute(&[
+                            "-overwrite_original".into(),
+                            format!("-XMP-exif:GPSLatitude={}", tags[0]),
+                            format!("-XMP-exif:GPSLongitude={}", tags[1]),
+                            path.display().to_string(),
+                        ])
+                        .unwrap();
+                    assert!(result.contains(done), "{result}");
+                }
+                let shown = tab.loupe.tabs.active().unwrap();
+                assert!(!shown.visible.contains(&ADJACENT_EXPORT));
+                assert_eq!(shown.current, ORIGINAL);
+                let shell = &mut tab.loupe.settings.shell;
+                shell.columns_hidden = false;
+                shell.right_column = rawstride::ColumnState::Open;
+                shell.inspector_info = rawstride::ColumnState::Collapsed;
+                shell.inspector_metadata = rawstride::ColumnState::Collapsed;
+                shell.inspector_location = rawstride::ColumnState::Open;
+                let ExportTab { ctx, loupe, .. } = &mut tab;
+                let mut frame = || {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1000.0, 700.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            loupe.draw_columns(ui);
+                            egui::CentralPanel::default()
+                                .show(ui, |ui| loupe.draw(ui, &mut Vec::new(), false));
+                        },
+                    );
+                    output.textures_delta.clear();
+                    loupe.follow_inspector(ctx);
+                    let shown = |text: &str| visible_menu_label(&output.shapes, text).is_some();
+                    let answered = !matches!(
+                        loupe.metadata.inspector_state(&original),
+                        crate::InspectorState::Loading
+                    );
+                    (
+                        answered,
+                        shown("50.00000, 8.00000"),
+                        shown("20.00000, 30.00000"),
+                        shown("Source: Added"),
+                    )
+                };
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !frame().0 {
+                    assert!(
+                        Instant::now() < limit,
+                        "the inspector's read did not answer"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert_eq!(frame(), (true, true, false, true));
+                tab.finish();
             }
 
             #[test]
@@ -41848,6 +42322,386 @@ mod tests {
                         assert_eq!(search.window.loupe.inspector_camera_view.search, "camera");
                         search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
                         assert!(search.tab().catalog.is_none());
+                    }
+
+                    // ---------- the inspector's Location section (ADR 0028 L4, T583) ----------
+
+                    impl SearchWindow {
+                        /// The right column open with the Location section open and Info and
+                        /// Metadata collapsed, so the section is in view.
+                        fn show_location(&mut self) {
+                            let shell = &mut self.window.loupe.settings.shell;
+                            shell.columns_hidden = false;
+                            shell.right_column = ColumnState::Open;
+                            shell.inspector_info = ColumnState::Collapsed;
+                            shell.inspector_metadata = ColumnState::Collapsed;
+                            shell.inspector_location = ColumnState::Open;
+                        }
+
+                        /// A frame followed by the inspector's reads, as the app's frame does.
+                        fn inspector_frame(&mut self) -> Vec<egui::epaint::ClippedShape> {
+                            let shapes = self.draw_frame(Vec::new());
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            loupe.follow_inspector(ctx);
+                            shapes
+                        }
+
+                        /// The current image is `path`; the frame drawn once the inspector's read
+                        /// of it has answered.
+                        fn location_frame(
+                            &mut self,
+                            path: &Path,
+                        ) -> Vec<egui::epaint::ClippedShape> {
+                            let tab = self.window.loupe.tabs.active_mut().unwrap();
+                            tab.current = tab.files.iter().position(|file| file == path).unwrap();
+                            assert_eq!(
+                                crate::inspector_subject(self.window.loupe.tabs.active(), None)
+                                    .as_deref(),
+                                Some(path)
+                            );
+                            until(|| {
+                                self.inspector_frame();
+                                !matches!(
+                                    self.window.loupe.metadata.inspector_state(path),
+                                    crate::InspectorState::Loading
+                                )
+                            });
+                            self.inspector_frame()
+                        }
+                    }
+
+                    /// The small map: the sea-coloured rectangle the column's width.
+                    fn location_map(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+                        let sea = rawstride::map_draw::map_colours(rawstride::Theme::Dark).sea;
+                        shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(filled)
+                                if filled.fill == sea && filled.rect.width() > 100.0 =>
+                            {
+                                Some(filled.rect)
+                            }
+                            _ => None,
+                        })
+                    }
+
+                    fn shows(shapes: &[egui::epaint::ClippedShape], text: &str) -> bool {
+                        super::super::visible_menu_label(shapes, text).is_some()
+                    }
+
+                    /// Whether a shown text starts with `start` (a line with or without the
+                    /// altitude).
+                    fn shows_start(shapes: &[egui::epaint::ClippedShape], start: &str) -> bool {
+                        shapes.iter().any(|shape| match &shape.shape {
+                            egui::Shape::Text(text) => text.galley.text().starts_with(start),
+                            _ => false,
+                        })
+                    }
+
+                    fn write_tags(tool: &mut ExifTool, path: &Path, tags: &[&str]) {
+                        let mut arguments = vec!["-overwrite_original".to_owned()];
+                        arguments.extend(tags.iter().map(|tag| (*tag).to_owned()));
+                        arguments.push(path.display().to_string());
+                        let result = tool.execute(&arguments).unwrap();
+                        assert!(result.contains("1 image files updated"), "{result}");
+                    }
+
+                    /// The camera's position 59.3293 N, 18.0686 E, 12 m in the file's Exif.
+                    const CAMERA_GPS: [&str; 6] = [
+                        "-EXIF:GPSLatitude=59.3293",
+                        "-EXIF:GPSLatitudeRef#=N",
+                        "-EXIF:GPSLongitude=18.0686",
+                        "-EXIF:GPSLongitudeRef#=E",
+                        "-EXIF:GPSAltitude=12",
+                        "-EXIF:GPSAltitudeRef#=0",
+                    ];
+
+                    /// Takes the inspector's frame and the worker's answers to `read_metadata`.
+                    fn follow_reads(
+                        ctx: &egui::Context,
+                        loupe: &mut crate::Loupe,
+                        reads: &mut Vec<PathBuf>,
+                    ) {
+                        loupe.follow_inspector(ctx);
+                        while let Ok(event) = loupe.metadata_worker.try_recv() {
+                            if let rawstride_metadata::WorkerEvent::MetadataRead { path, .. } =
+                                event
+                            {
+                                reads.push(path);
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn the_location_section_reads_only_the_image_stopped_on_and_nothing_collapsed()
+                    {
+                        let Some(mut search) = SearchWindow::new("location-reads") else {
+                            return;
+                        };
+                        if let Err(error) = ExifTool::start() {
+                            eprintln!("Skipped: ExifTool is unavailable: {error}");
+                            return;
+                        }
+                        search.show_location();
+                        let files = search.tab().files.clone();
+                        assert_eq!(files.len(), 3);
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        let mut reads = Vec::new();
+                        // Collapsed, it stops on the last image; open, it steps away from it at
+                        // once and stops on the first, so a read sent while collapsed would show
+                        // as the wrong image.
+                        for (open, steps) in [(false, [0, 1, 2]), (true, [1, 2, 0])] {
+                            loupe.settings.shell.inspector_location = if open {
+                                ColumnState::Open
+                            } else {
+                                ColumnState::Collapsed
+                            };
+                            assert_eq!(
+                                loupe.settings.shell.inspector_metadata,
+                                ColumnState::Collapsed
+                            );
+                            // Each image passed quickly, well inside the 200 ms delay.
+                            for index in steps {
+                                loupe.tabs.active_mut().unwrap().current = index;
+                                follow_reads(ctx, loupe, &mut reads);
+                            }
+                            let stopped = Instant::now();
+                            if open {
+                                until(|| {
+                                    follow_reads(ctx, loupe, &mut reads);
+                                    !reads.is_empty()
+                                });
+                                assert!(
+                                    stopped.elapsed() >= crate::inspector::INSPECTOR_READ_DELAY
+                                );
+                            }
+                            let quiet = Instant::now();
+                            while quiet.elapsed() < Duration::from_millis(1500) {
+                                follow_reads(ctx, loupe, &mut reads);
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            let expected = if open {
+                                vec![files[0].clone()]
+                            } else {
+                                Vec::new()
+                            };
+                            assert_eq!(reads, expected, "open: {open}");
+                        }
+                    }
+
+                    #[test]
+                    fn the_location_section_shows_the_position_its_source_or_why_there_is_none() {
+                        let Some(mut search) = SearchWindow::new("location-shown") else {
+                            return;
+                        };
+                        let mut tool = match ExifTool::start() {
+                            Ok(tool) => tool,
+                            Err(error) => {
+                                eprintln!("Skipped: ExifTool is unavailable: {error}");
+                                return;
+                            }
+                        };
+                        let folder = search.paths[0].parent().unwrap().to_owned();
+                        let [camera, both, added] = search.paths.clone();
+                        // `gone.jpg` is listed but not on disk, so its read fails.
+                        let [plain, unsupported, gone] =
+                            ["plain.jpg", "notes.png", "gone.jpg"].map(|name| folder.join(name));
+                        std::fs::copy(&camera, &plain).unwrap();
+                        std::fs::copy(&camera, &unsupported).unwrap();
+                        write_tags(&mut tool, &camera, &CAMERA_GPS);
+                        // The camera's position and the same one in XMP, as a program that copies
+                        // it writes it.
+                        let mut equal = CAMERA_GPS.to_vec();
+                        equal.extend([
+                            "-XMP-exif:GPSLatitude=59.3293",
+                            "-XMP-exif:GPSLongitude=18.0686",
+                        ]);
+                        write_tags(&mut tool, &both, &equal);
+                        write_tags(
+                            &mut tool,
+                            &added,
+                            &["-XMP-exif:GPSLatitude=40", "-XMP-exif:GPSLongitude=5"],
+                        );
+                        let files = vec![
+                            camera.clone(),
+                            both.clone(),
+                            added.clone(),
+                            plain.clone(),
+                            unsupported.clone(),
+                            gone.clone(),
+                        ];
+                        search.window.loupe.tabs.open_in_active(folder, files, 0);
+                        search.show_location();
+
+                        let shapes = search.location_frame(&camera);
+                        assert!(shows(&shapes, "LOCATION"));
+                        assert!(shows(&shapes, "59.32930, 18.06860 · 12 m"));
+                        assert!(shows(&shapes, "Source: Camera"));
+                        let map = location_map(&shapes).expect("a position shows the map");
+                        assert!(
+                            (map.height() - map.width() * 2.0 / 3.0).abs() <= 1.0,
+                            "{map:?}"
+                        );
+                        let pin = shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Circle(circle) if map.contains(circle.center) => {
+                                Some(circle.center)
+                            }
+                            _ => None,
+                        });
+                        assert!(
+                            pin.is_some_and(|pin| pin.distance(map.center()) < 1.0),
+                            "{pin:?} {map:?}"
+                        );
+
+                        let shapes = search.location_frame(&both);
+                        assert!(shows_start(&shapes, "59.32930, 18.06860"));
+                        assert!(shows(&shapes, "Source: Camera"));
+                        assert!(location_map(&shapes).is_some());
+
+                        let shapes = search.location_frame(&added);
+                        assert!(shows(&shapes, "40.00000, 5.00000"));
+                        assert!(shows(&shapes, "Source: Added"));
+                        assert!(location_map(&shapes).is_some());
+
+                        for path in [&plain, &unsupported] {
+                            let shapes = search.location_frame(path);
+                            assert!(shows(&shapes, "No position"), "{path:?}");
+                            assert!(location_map(&shapes).is_none(), "{path:?}");
+                            assert!(!shows_start(&shapes, "Source:"), "{path:?}");
+                        }
+
+                        let shapes = search.location_frame(&gone);
+                        assert!(shows(&shapes, "Position could not be read"));
+                        assert!(location_map(&shapes).is_none());
+                    }
+
+                    #[test]
+                    fn a_position_saved_in_the_metadata_window_shows_after_the_window_closes() {
+                        let Some(mut search) = SearchWindow::with_writes("location-save", false)
+                        else {
+                            return;
+                        };
+                        let current = search.tab().files[search.tab().current].clone();
+                        write_tags(&mut ExifTool::start().unwrap(), &current, &CAMERA_GPS);
+                        search.show_location();
+                        let shapes = search.location_frame(&current);
+                        assert!(shows(&shapes, "Source: Camera"));
+
+                        search.press(egui::Key::M, egui::Modifiers::NONE);
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search
+                                .window
+                                .loupe
+                                .metadata_window
+                                .as_ref()
+                                .is_some_and(|window| matches!(&window.body, WindowBody::Form(_)))
+                        });
+                        let window = search.window.loupe.metadata_window.as_mut().unwrap();
+                        let WindowBody::Form(state) = &mut window.body else {
+                            panic!("metadata form did not open");
+                        };
+                        *state
+                            .form
+                            .position_text_mut(crate::PositionLine::Coordinates)
+                            .unwrap() = "60, 10".into();
+                        search.click_label("OK");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            search.window.loupe.metadata_window.is_none()
+                        });
+                        until(|| shows(&search.inspector_frame(), "Source: Added"));
+                        let shapes = search.inspector_frame();
+                        assert!(shows_start(&shapes, "60.00000, 10.00000"));
+                        assert!(!shows(&shapes, "Source: Camera"));
+                        assert!(location_map(&shapes).is_some());
+                    }
+
+                    #[test]
+                    fn an_offline_image_shows_the_catalogs_coordinates_without_reading_its_file() {
+                        let Some(mut search) = SearchWindow::new("location-offline") else {
+                            return;
+                        };
+                        // Without ExifTool no read could answer, and none coming would show nothing.
+                        if let Err(error) = ExifTool::start() {
+                            eprintln!("Skipped: ExifTool is unavailable: {error}");
+                            return;
+                        }
+                        let mut record = search.record(0);
+                        record.volume_key = "location-archive".into();
+                        record.file_name = "faraway.jpg".into();
+                        record.latitude = Some(-33.8688);
+                        record.longitude = Some(151.2093);
+                        let path = rawstride::offline_image_path(
+                            &record.volume_key,
+                            &record.folder,
+                            &record.file_name,
+                        );
+                        search.write_changes(vec![Change::Upsert(record)]);
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        assert!(search.search().is_offline(&path));
+                        assert_eq!(
+                            search.tab().filter_values.position(&path),
+                            rawstride::filter_values::ImagePosition::At {
+                                latitude: -33.8688,
+                                longitude: 151.2093,
+                            }
+                        );
+                        let index = search
+                            .tab()
+                            .files
+                            .iter()
+                            .position(|file| *file == path)
+                            .unwrap();
+                        let other = usize::from(index == 0);
+                        assert!(search.search().is_offline(&search.tab().files[other]));
+                        search.show_location();
+                        // The section, drawn without following the inspector, so no read is sent
+                        // and no answer is taken by the frame's poll before it is counted below.
+                        search.window.loupe.tabs.active_mut().unwrap().current = index;
+                        let shapes = search.draw_frame(Vec::new());
+                        assert!(shows(&shapes, "LOCATION"));
+                        assert!(shows(&shapes, "-33.86880, 151.20930"));
+                        assert!(!shows_start(&shapes, "Source:"));
+                        assert!(location_map(&shapes).is_some());
+                        // Every section but Edits and Location is hidden.
+                        assert!(!shows(&shapes, "INFO"));
+
+                        // Stepping onto the offline image and staying on it for 1.5 s, long past
+                        // the 200 ms delay, sends no metadata read: the worker answers none.
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        let mut reads = Vec::new();
+                        loupe.tabs.active_mut().unwrap().current = other;
+                        follow_reads(ctx, loupe, &mut reads);
+                        loupe.tabs.active_mut().unwrap().current = index;
+                        let stopped = Instant::now();
+                        while stopped.elapsed() < Duration::from_millis(1500) {
+                            follow_reads(ctx, loupe, &mut reads);
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        assert!(reads.is_empty(), "{reads:?}");
+                        assert!(matches!(
+                            loupe.metadata.inspector_state(&path),
+                            crate::InspectorState::Loading
+                        ));
+                    }
+
+                    #[test]
+                    fn the_location_band_toggles_its_setting_which_is_saved_and_read() {
+                        let Some(mut search) = SearchWindow::new("location-band") else {
+                            return;
+                        };
+                        search.show_location();
+                        search.window.loupe.settings.shell.inspector_location =
+                            ColumnState::Collapsed;
+                        let file = search.window.dir.0.join("settings.txt");
+                        for expected in [ColumnState::Open, ColumnState::Collapsed] {
+                            search.click_label("LOCATION");
+                            let settings = &search.window.loupe.settings;
+                            assert_eq!(settings.shell.inspector_location, expected);
+                            rawstride::save_settings(&file, settings).unwrap();
+                            let (loaded, problems) = rawstride::load_settings(&file);
+                            assert!(problems.is_empty(), "{problems:?}");
+                            assert_eq!(loaded.shell.inspector_location, expected);
+                        }
                     }
 
                     #[test]

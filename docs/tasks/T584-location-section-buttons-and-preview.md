@@ -1,4 +1,4 @@
-# T584. ADR 0028 L4: Show on Map, Copy and the Location section in the preview — Blocked
+# T584. ADR 0028 L4: Show on Map, Copy and the Location section in the preview — Open
 
 - **Why:** ADR 0028 L4, §4.8, L4-Q1, L4-Q4, L4-Q5, L4-Q7, L4-Q9 (owner, 2026-12-16). The Location
   section of T583 gets its two buttons and a place in the preview's right column, so the user goes
@@ -113,3 +113,4 @@
 | 2026-12-16 | Blocked | Added (ADR 0028 L4); waits for T583 |
 | 2026-12-16 | Blocked | Cold read: `shell_text.rs` added (`command_text` matches every command) and a real enabled rule; the drawing functions take the commands; the map moved through a pending `show_point` applied in `draw_map`, since the map's size is known only there; the map set, not toggled; the marking as a plain click, not through `strip_click`; the preview left through `switch_mode` as Escape does (the test of Escape not opening the preview dropped: it never does); the preview's read branch; offline kinds `NotConnected` and `NotUnique`; the fixture extended for the columns and the clipboard |
 | 2026-12-16 | Blocked | Chain review: see T583. Here: `shell.rs` added; Copy from `location_coordinates`, and a test that `parse_coordinates` reads it back; `show_point` from the Map view's own pin when there is one; the offline test in `SearchWindow`; the glossary's Copy texts; a test of the original's position with the export shown |
+| 2026-12-16 | Open | T583 Done |

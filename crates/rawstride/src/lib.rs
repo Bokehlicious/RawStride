@@ -51,6 +51,7 @@ mod keymap;
 pub mod library;
 pub mod library_catalog;
 pub mod library_text;
+mod location_text;
 mod loupe_text;
 mod map_clusters;
 pub mod map_draw;
@@ -228,6 +229,10 @@ pub use info_panel::{
 pub use keymap::{
     FixedKey, KEYS_FILE, KeyAction, KeyGroup, KeyMap, KeyRefusal, KeyView, fixed_key, is_fixed,
     is_modifier_key, keys_path, load_key_map, save_key_map,
+};
+pub use location_text::{
+    location_coordinates, location_line, location_section_text, location_source_text,
+    position_unreadable_text,
 };
 pub use loupe_text::{
     ExposureButton, PROFILE_UNUSABLE_TEXT, READING_RATINGS_TEXT, compare_side_text, error_text,

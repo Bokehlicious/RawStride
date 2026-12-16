@@ -589,3 +589,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab |
 | [T581](T581-filmstrip-scroll-bar-and-strip-ctrl-click.md) | A scroll bar under the filmstrip; Ctrl+click in the map's strip |
 | [T582](T582-position-origin-camera-or-added.md) | ADR 0028 L4: a position's origin, Camera or Added |
+| [T583](T583-location-section-in-the-inspector.md) | ADR 0028 L4: the Location section in the inspector |

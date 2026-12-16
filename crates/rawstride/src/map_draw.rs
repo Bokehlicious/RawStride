@@ -6,7 +6,10 @@ use std::path::Path;
 use egui::{
     Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2,
 };
-use rawstride_map::{ClusterItem, Layer, MapData, MapView, Scene, built_in, scene};
+use rawstride_map::{
+    ClusterItem, LatLon, Layer, MAX_LATITUDE, MapData, MapView, SOURCE_A_MAX_ZOOM, Scene,
+    WorldPoint, built_in, scene, to_world,
+};
 
 use crate::map_text::{
     has_position_text, no_position_text, show_all_places_hover, show_all_places_text,
@@ -353,6 +356,61 @@ pub fn paint_pins(
     }
 }
 
+/// The zoom of the inspector's small map (ADR 0028 L4-Q2).
+pub const LOCATION_ZOOM: f64 = 10.0;
+
+/// Where the inspector's small map puts a position; `None` for one the map cannot place, beyond
+/// about 85° latitude (T583).
+pub fn location_map_point(latitude: f64, longitude: f64) -> Option<WorldPoint> {
+    // `to_world` would place such a latitude on the map's edge; a value that is no number is
+    // refused there.
+    if latitude.abs() > MAX_LATITUDE {
+        return None;
+    }
+    to_world(LatLon {
+        lat: latitude,
+        lon: longitude,
+    })
+}
+
+/// The small map's height: two thirds of its width (T583).
+pub fn location_map_height(width: f32) -> f32 {
+    width * 2.0 / 3.0
+}
+
+/// Paints the inspector's small map in `rect` (ADR 0028 L4-Q2, T583): the Map view's background
+/// at zoom 10 centred on `point`, and one pin drawn as the Map view's current image. The pin is
+/// drawn where the view puts the point, so it stays right when the view is clamped at the
+/// world's edges. Without the background's data the map is the sea with the pin.
+pub fn paint_location_map(
+    painter: &Painter,
+    rect: Rect,
+    background: &mut MapBackground,
+    point: WorldPoint,
+    theme: Theme,
+) {
+    let colours = map_colours(theme);
+    let Some(mut view) = MapView::new(
+        f64::from(rect.width()),
+        f64::from(rect.height()),
+        SOURCE_A_MAX_ZOOM.max(LOCATION_ZOOM),
+    ) else {
+        painter.rect_filled(rect, 0.0, colours.sea);
+        return;
+    };
+    view.centre = point;
+    view.zoom_at(LOCATION_ZOOM, [view.width / 2.0, view.height / 2.0]);
+    background.paint(painter, rect, rect, view, theme);
+    let [x, y] = view.to_screen(point);
+    let style = MapPinStyle::Current;
+    painter.circle(
+        pos2(rect.min.x + x as f32, rect.min.y + y as f32),
+        style.radius(1),
+        style.colours().0,
+        Stroke::new(2.0, colours.ring),
+    );
+}
+
 /// Updates the view for a wheel or drag and returns the map surface's click response.
 pub fn map_pointer(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> Response {
     let id = ui.make_persistent_id("map");
@@ -490,6 +548,76 @@ mod tests {
                 assert!(outer_ring(style, marked, theme).is_none());
             }
         }
+    }
+
+    /// The circles of one painted small map, for a position in a 240 × 160 rectangle.
+    fn location_map_circles(
+        latitude: f64,
+        longitude: f64,
+        theme: Theme,
+    ) -> (Rect, Vec<egui::epaint::CircleShape>, Vec<Color32>) {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(30.0, 50.0), vec2(240.0, location_map_height(240.0)));
+        let point = location_map_point(latitude, longitude).unwrap();
+        let mut background = MapBackground {
+            data: None,
+            scene: None,
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_location_map(&ui.painter_at(rect), rect, &mut background, point, theme);
+        });
+        output.textures_delta.clear();
+        let mut circles = Vec::new();
+        let mut fills = Vec::new();
+        for clipped in output.shapes {
+            match clipped.shape {
+                Shape::Circle(circle) => circles.push(circle),
+                Shape::Rect(filled) if filled.rect == rect => fills.push(filled.fill),
+                _ => {}
+            }
+        }
+        (rect, circles, fills)
+    }
+
+    #[test]
+    fn the_small_maps_pin_is_in_its_middle_in_the_current_colours_with_the_ring() {
+        assert_eq!(location_map_height(240.0), 160.0);
+        for theme in THEMES {
+            let (rect, circles, fills) = location_map_circles(59.3293, 18.0686, theme);
+            // Without the background's data the map is the sea with the pin.
+            assert_eq!(fills, [map_colours(theme).sea]);
+            let [pin] = circles.as_slice() else {
+                panic!("expected one pin, got {circles:?}");
+            };
+            assert!(pin.center.distance(rect.center()) < 0.01, "{pin:?}");
+            assert_eq!(pin.radius, MapPinStyle::Current.radius(1));
+            assert_eq!(pin.fill, MapPinStyle::Current.colours().0);
+            assert_eq!(pin.stroke, Stroke::new(2.0, map_colours(theme).ring));
+        }
+    }
+
+    #[test]
+    fn the_small_maps_pin_follows_a_view_clamped_at_the_worlds_edge() {
+        for theme in THEMES {
+            let (rect, circles, _) = location_map_circles(0.0, 179.9999, theme);
+            let [pin] = circles.as_slice() else {
+                panic!("expected one pin, got {circles:?}");
+            };
+            assert!(pin.center.x > rect.center().x + 50.0, "{pin:?}");
+            assert!(rect.contains(pin.center), "{pin:?}");
+            assert!((pin.center.y - rect.center().y).abs() < 0.01, "{pin:?}");
+        }
+    }
+
+    #[test]
+    fn the_small_map_places_no_position_beyond_its_latitudes() {
+        assert!(location_map_point(85.0, 10.0).is_some());
+        assert!(location_map_point(-85.0, 10.0).is_some());
+        assert!(location_map_point(0.0, 0.0).is_some());
+        assert!(location_map_point(85.2, 10.0).is_none());
+        assert!(location_map_point(-89.0, 10.0).is_none());
+        assert!(location_map_point(f64::NAN, 10.0).is_none());
+        assert!(location_map_point(10.0, 181.0).is_none());
     }
 
     #[test]

@@ -44,6 +44,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   each with a mark for whether it has a position; clicks and the arrow keys work in it as in the
   contact sheet, and "Show only images without a position" leaves only those in the strip. The
   strip has the preview filmstrip's scroll bar.
+- The inspector has a Location section, collapsed by default: a small map with a pin where the
+  current image was taken, its coordinates and altitude, and whether the position is the camera's
+  or was added. An image on a disk that is not connected shows the catalog's coordinates.
 
 ### Changed
 
