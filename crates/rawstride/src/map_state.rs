@@ -27,6 +27,8 @@ pub struct TabMap {
     pub followed: Option<PathBuf>,
     /// An image with a known position chosen by navigation since the last map frame.
     pub follow_target: Option<PathBuf>,
+    /// A point to bring into the kept view once the map's dimensions are known.
+    pub show_point: Option<WorldPoint>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +78,28 @@ fn position(tab: &Tab, path: &Path) -> Position {
         ImagePosition::None => Position::Without,
         ImagePosition::Unreadable => Position::Unreadable,
         ImagePosition::Unknown => Position::Unknown,
+    }
+}
+
+impl Tab {
+    /// Bring the map's own pin into view, using the Location section's coordinates if the
+    /// map has not read this folder image's position yet.
+    pub fn show_current_map_point(&mut self, latitude: f64, longitude: f64) {
+        self.map.show_point = if self.map.view.is_some() {
+            match self
+                .files
+                .get(self.current)
+                .map(|path| position(self, path))
+            {
+                Some(Position::Pin(point)) => Some(point),
+                _ => to_world(LatLon {
+                    lat: latitude,
+                    lon: longitude,
+                }),
+            }
+        } else {
+            None
+        };
     }
 }
 

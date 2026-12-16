@@ -1,4 +1,4 @@
-//! Texts of the inspector's Location section (ADR 0028 L4, §2.2, L4-Q2, L4-Q3, T583).
+//! Texts of the Location section (ADR 0028 L4, §2.2, §4.8).
 
 use rawstride_metadata::PositionOrigin;
 
@@ -36,6 +36,22 @@ pub fn location_source_text(origin: PositionOrigin) -> &'static str {
 /// A position that was there but could not be read, or a read that failed.
 pub fn position_unreadable_text() -> &'static str {
     "Position could not be read"
+}
+
+pub fn copy_position_label() -> &'static str {
+    "Copy"
+}
+
+pub fn copy_position_hover() -> &'static str {
+    "Copy the position"
+}
+
+pub fn show_on_map_label() -> &'static str {
+    "Show on Map"
+}
+
+pub fn show_on_map_hover() -> &'static str {
+    "Show the image on the map"
 }
 
 #[cfg(test)]
@@ -103,5 +119,13 @@ mod tests {
         );
         assert_eq!(location_source_text(PositionOrigin::Added), "Source: Added");
         assert_eq!(position_unreadable_text(), "Position could not be read");
+    }
+
+    #[test]
+    fn location_button_texts_are_english() {
+        assert_eq!(copy_position_label(), "Copy");
+        assert_eq!(copy_position_hover(), "Copy the position");
+        assert_eq!(show_on_map_label(), "Show on Map");
+        assert_eq!(show_on_map_hover(), "Show the image on the map");
     }
 }

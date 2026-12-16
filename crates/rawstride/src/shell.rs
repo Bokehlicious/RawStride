@@ -979,6 +979,7 @@ pub enum Command {
     /// The preview open ↔ closed (Visa ▸ Förhandsvisning, G; ADR 0017 §2.2, T111).
     ToggleView,
     ToggleMap,
+    ShowOnMap,
     Fit,
     ToggleZoom,
     ZoomIn,

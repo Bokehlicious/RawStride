@@ -80,6 +80,7 @@ const INSPECTOR_CAMERA_DATA: &str = "inspector_camera_data";
 const PREVIEW_CAMERA_DATA: &str = "preview_camera_data";
 /// The key of the inspector's Location section, open or collapsed (ADR 0028 L4-Q1, T583).
 const INSPECTOR_LOCATION: &str = "inspector_location";
+const PREVIEW_LOCATION: &str = "preview_location";
 /// The key of the preview's focus marking, on or off (ADR 0017 §2.6, U9-Q1, T168).
 const FOCUS_MARKING: &str = "focus_marking";
 const FOCUS_POINT: &str = "focus_point";
@@ -298,6 +299,8 @@ pub struct ShellSettings {
     pub preview_camera_data: ColumnState,
     /// The Location section of the inspector (ADR 0028 L4-Q1, T583).
     pub inspector_location: ColumnState,
+    /// The Location section of the preview's right column.
+    pub preview_location: ColumnState,
     /// The compare's two images above and below each other (`V`) instead of side by side (T151,
     /// U6-Q7), and its zoom and position locked together (`L`, U6-Q8). The compare itself is not
     /// remembered (U6-Q11).
@@ -407,6 +410,7 @@ impl Default for ShellSettings {
             preview_camera_data: ColumnState::Collapsed,
             // Collapsed by default (ADR 0028 L4-Q1).
             inspector_location: ColumnState::Collapsed,
+            preview_location: ColumnState::Collapsed,
             // The compare side by side (U6-Q7) and locked (U6-Q8).
             compare_above_below: false,
             compare_locked: true,
@@ -678,6 +682,10 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             },
             INSPECTOR_LOCATION => match parse_column(value) {
                 Some(state) => shell.inspector_location = state,
+                None => problems.push(bad("open or collapsed")),
+            },
+            PREVIEW_LOCATION => match parse_column(value) {
+                Some(state) => shell.preview_location = state,
                 None => problems.push(bad("open or collapsed")),
             },
             // A line without a valid entry gives the default; it is not reported (T171).
@@ -1026,7 +1034,7 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.inspector_histogram)
     ));
     text.push_str(&format!(
-        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{SHOW_CROP} = {}\n{PREVIEW_CLIPPING} = {}\n{INSPECTOR_CAMERA_DATA} = {}\n{PREVIEW_CAMERA_DATA} = {}\n{INSPECTOR_LOCATION} = {}\n",
+        "{CLIP_HIGHLIGHTS} = {}\n{CLIP_SHADOWS} = {}\n{FOCUS_MARKING} = {}\n{FOCUS_POINT} = {}\n{SHOW_CROP} = {}\n{PREVIEW_CLIPPING} = {}\n{INSPECTOR_CAMERA_DATA} = {}\n{PREVIEW_CAMERA_DATA} = {}\n{INSPECTOR_LOCATION} = {}\n{PREVIEW_LOCATION} = {}\n",
         shell.clip_highlights,
         shell.clip_shadows,
         shell.focus_marking,
@@ -1035,7 +1043,8 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.preview_clipping),
         column_value(shell.inspector_camera_data),
         column_value(shell.preview_camera_data),
-        column_value(shell.inspector_location)
+        column_value(shell.inspector_location),
+        column_value(shell.preview_location)
     ));
     text.push_str(&format!(
         "{COMPARE_ABOVE_BELOW} = {}\n{COMPARE_LOCKED} = {}\n",
@@ -1727,7 +1736,7 @@ mod tests {
              clip_highlights = false\nclip_shadows = false\nfocus_marking = false\nfocus_point = false\nshow_crop = false\n\
              preview_clipping = open\n\
              inspector_camera_data = collapsed\npreview_camera_data = collapsed\n\
-             inspector_location = collapsed\n\
+             inspector_location = collapsed\npreview_location = collapsed\n\
              compare_above_below = false\ncompare_locked = true\n\
              import_folder = {year}/{date} {job}\nimport_name = {name}\n\
              import_incremental = true\n\
@@ -1939,6 +1948,7 @@ mod tests {
             inspector_camera_data: ColumnState::Open,
             preview_camera_data: ColumnState::Open,
             inspector_location: ColumnState::Open,
+            preview_location: ColumnState::Open,
             compare_above_below: true,
             compare_locked: false,
             import_folder: "{year}/Sports {job}".to_string(),
@@ -3001,6 +3011,39 @@ mod tests {
     }
 
     // ---------- the inspector's Location section (ADR 0028 L4-Q1, T583) ----------
+
+    #[test]
+    fn preview_location_defaults_to_collapsed_without_a_line() {
+        let (_dir, path) = TempDir::with_file("# RawStride\ninspector_location = open\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(settings.shell.preview_location, ColumnState::Collapsed);
+    }
+
+    #[test]
+    fn preview_and_inspector_location_round_trip_independently() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        for (preview, text) in [
+            (ColumnState::Open, "open"),
+            (ColumnState::Collapsed, "collapsed"),
+        ] {
+            let settings = Settings {
+                shell: ShellSettings {
+                    preview_location: preview,
+                    inspector_location: preview.toggled(),
+                    ..ShellSettings::default()
+                },
+                ..Settings::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains(&format!("\npreview_location = {text}\n")));
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded, settings);
+        }
+    }
 
     #[test]
     fn the_location_section_defaults_to_collapsed_when_missing_from_the_file() {

@@ -178,12 +178,18 @@ pub enum ShellText {
     SortMenu,
     /// The right-click menu's submenu Apply Template (ADR 0017 U13-Q8, T303).
     ApplyTemplate,
+    CopyPosition,
+    CopyPositionHover,
+    ShowOnMapHover,
 }
 
 /// The text of `text`.
 pub fn shell_text(text: ShellText) -> &'static str {
     match text {
         ShellText::Library => "Library",
+        ShellText::CopyPosition => crate::location_text::copy_position_label(),
+        ShellText::CopyPositionHover => crate::location_text::copy_position_hover(),
+        ShellText::ShowOnMapHover => crate::location_text::show_on_map_hover(),
         ShellText::Tasks => "Tasks",
         ShellText::Inspector => "Inspector",
         ShellText::NoTasks => "No tasks in progress.",
@@ -834,6 +840,7 @@ pub fn command_text(command: Command) -> String {
         Command::ToggleMap => {
             crate::map_text::map_switch_text(crate::map_text::MapSwitch::Map).to_owned()
         }
+        Command::ShowOnMap => crate::location_text::show_on_map_label().to_owned(),
         Command::Fit => "Fit".to_owned(),
         Command::ToggleZoom => "Fit ↔ 100%".to_owned(),
         Command::ZoomIn => "Zoom In".to_owned(),
@@ -990,6 +997,22 @@ pub fn key_text(chord: KeyChord) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn show_on_map_uses_the_location_buttons_text() {
+        use super::*;
+        assert_eq!(command_text(Command::ShowOnMap), "Show on Map");
+        assert_eq!(shell_text(ShellText::CopyPosition), "Copy");
+        assert_eq!(
+            shell_text(ShellText::CopyPositionHover),
+            "Copy the position"
+        );
+        assert_eq!(
+            shell_text(ShellText::ShowOnMapHover),
+            "Show the image on the map"
+        );
+        assert_eq!(KeyAction::of_command(Command::ShowOnMap), None);
+    }
+
     #[test]
     fn export_commands_have_english_menu_texts() {
         assert_eq!(command_text(Command::ShowExport), "Show Export");
