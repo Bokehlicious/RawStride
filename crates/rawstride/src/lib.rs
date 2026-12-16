@@ -240,7 +240,8 @@ pub use loupe_text::{
 pub use map_clusters::{BuiltClusters, MapClusters};
 pub use map_state::{
     FIT_MARGIN, FIT_MAX_ZOOM, KeptView, MapImages, MapPin, TabMap, cluster_files, fitted_view,
-    images_without_position, map_images, shown_view, splitting_zoom, view_showing,
+    images_without_position, map_images, position_mark, shown_view, splitting_zoom, strip_list,
+    view_showing,
 };
 pub use map_text::{
     MapSwitch, has_position_text, map_switch_text, no_position_text, no_positions_text,

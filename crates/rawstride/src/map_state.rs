@@ -1,7 +1,7 @@
 //! Per-tab state, positions and framing for the Map view (ADR 0028 L3).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rawstride_map::{
     CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, SOURCE_A_MAX_ZOOM, WorldPoint, to_world,
@@ -59,21 +59,33 @@ enum Position {
 fn visible_positions(tab: &Tab) -> impl Iterator<Item = (usize, &PathBuf, Position)> {
     tab.visible.iter().filter_map(|&index| {
         let path = tab.files.get(index)?;
-        let position = match tab.filter_values.position(path) {
-            ImagePosition::At {
-                latitude,
-                longitude,
-            } => to_world(LatLon {
-                lat: latitude,
-                lon: longitude,
-            })
-            .map_or(Position::Without, Position::Pin),
-            ImagePosition::None => Position::Without,
-            ImagePosition::Unreadable => Position::Unreadable,
-            ImagePosition::Unknown => Position::Unknown,
-        };
-        Some((index, path, position))
+        Some((index, path, position(tab, path)))
     })
+}
+
+fn position(tab: &Tab, path: &Path) -> Position {
+    match tab.filter_values.position(path) {
+        ImagePosition::At {
+            latitude,
+            longitude,
+        } => to_world(LatLon {
+            lat: latitude,
+            lon: longitude,
+        })
+        .map_or(Position::Without, Position::Pin),
+        ImagePosition::None => Position::Without,
+        ImagePosition::Unreadable => Position::Unreadable,
+        ImagePosition::Unknown => Position::Unknown,
+    }
+}
+
+/// Whether to draw the filled or empty position mark for the original file.
+pub fn position_mark(tab: &Tab, path: &Path) -> Option<bool> {
+    match position(tab, path) {
+        Position::Pin(_) => Some(true),
+        Position::Without => Some(false),
+        Position::Unreadable | Position::Unknown => None,
+    }
 }
 
 pub fn map_images(tab: &Tab) -> MapImages {
@@ -96,6 +108,14 @@ pub fn images_without_position(tab: &Tab) -> Vec<usize> {
     visible_positions(tab)
         .filter_map(|(index, _, position)| matches!(position, Position::Without).then_some(index))
         .collect()
+}
+
+pub fn strip_list(tab: &Tab) -> Vec<usize> {
+    if tab.map.only_without {
+        images_without_position(tab)
+    } else {
+        tab.visible.clone()
+    }
 }
 
 /// Resolves possibly older cluster members against the tab's current visible list.
@@ -370,6 +390,9 @@ mod tests {
         let indexes = images_without_position(tab);
         assert_eq!(indexes, [5, 1]);
         assert_eq!(indexes.len(), images.without);
+        assert_eq!(strip_list(tab), indexes);
+        tab.map.only_without = false;
+        assert_eq!(strip_list(tab), tab.visible);
     }
 
     #[test]

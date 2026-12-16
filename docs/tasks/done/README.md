@@ -585,3 +585,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T576](T576-map-state-and-cluster-worker.md) | ADR 0028 L3: the map's state, its clusters in the background and its texts |
 | [T577](T577-map-view-drawn.md) | ADR 0028 L3: the map in the contact sheet's place |
 | [T578](T578-choosing-images-on-the-map.md) | ADR 0028 L3: choosing images on the map |
+| [T579](T579-filmstrip-under-the-map.md) | ADR 0028 L3: the filmstrip under the map |

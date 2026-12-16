@@ -591,6 +591,19 @@ this file. Sorted by what the user does.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
 
+## The Map view (ADR 0028 L3)
+
+Each item starts with what a user notices, in plain words; the details and where it came from
+follow (`reviewing.md` §9). Sorted by what the user does.
+
+- **Ctrl+click in the map's filmstrip can mark an image it does not show.** *You notice:* with
+  "Show only images without a position" ticked and nothing marked, a Ctrl+click on an image in the
+  filmstrip also marks the current image, even when that image has a position and is not in the
+  strip; a rating or Delete then acts on it too. *Details:* the strip's Ctrl+click is the contact
+  sheet's (`Selection::ctrl_click` marks the current image first), as T579 point 3 asks; Ctrl+A
+  and Shift ranges keep to the strip's list. The current image's pin shows as marked on the map.
+  (T579 review, 2026-12-16.) To be sorted at L3's hand check.
+
 ## Exports on thumbnails (ADR 0030 K8c)
 
 Each item starts with what a user notices, in plain words; the details and where it came from

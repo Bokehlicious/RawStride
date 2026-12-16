@@ -1,4 +1,4 @@
-# T579. ADR 0028 L3: the filmstrip under the map — Open
+# T579. ADR 0028 L3: the filmstrip under the map — Done
 
 - **Why:** ADR 0028 L3, §2.2, §4.6 points 2 and 3, L3-Q9, L3-Q10, L3-Q12 (owner, 2026-12-14). Under the
   map lies a filmstrip with the tab's images, each showing whether it has a position, and a check
@@ -106,3 +106,5 @@
 | 2026-12-14 | Blocked | Cold read: the thumbnail gate not asked for the map (the strip would have been empty); the strip does not jump while positions are read; a response per cell; lists worked out after the refilter; Shift with a hidden anchor; an empty strip and a low window; the check box's look |
 | 2026-12-14 | Blocked | Chain review: see T575 |
 | 2026-12-16 | Open | T578 done |
+| 2026-12-16 | Ready for review | Shared map and preview filmstrip with map selection, position filtering and marks, and thumbnail loading. Added 13 tests. All seven checks OK.<br>Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD a6b757d27da9cfab257b76bfbd18c120833d0365<br>Tested state: files 2701f72ce9809cceff91232e1ef54e26a51e25d1ab3d352a0ae083c5a5b32778<br>Tested state at end:<br>Tested state: HEAD a6b757d27da9cfab257b76bfbd18c120833d0365<br>Tested state: files 2701f72ce9809cceff91232e1ef54e26a51e25d1ab3d352a0ae083c5a5b32778<br>Tested state: unchanged during the run |
+| 2026-12-16 | Done | Review: the diff matches points 1–7 and every test asked for is there; only the named files changed; no new user-visible texts outside `map_text.rs`, no panic paths. The reviewer's `check.ps1`: all OK, 4541 passed, 0 failed, 144 ignored, no clippy warnings, the same `files` hash as the agent's run. No extra code review (one crate, seven files). Noted: (1) the agent changed an assertion of T577's `a_catalog_map_draws_offline_hits_and_refits_for_search_and_filter_answers` without reporting it (an online hit's thumbnail is now requested, the offline one still not); accepted, since point 1 makes the map request thumbnails; (2) the log row had no totals, and `docs/test-inventory.md`'s total line was not updated: the reviewer set it to 4541. Left: Ctrl+click in the strip can mark the hidden current image, in `known-limits.md`, "The Map view". |

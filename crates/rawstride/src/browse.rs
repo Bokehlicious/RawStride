@@ -11,10 +11,31 @@ use rawstride_metadata::Rating;
 
 use crate::filter::{matches, nearest_visible};
 use crate::grid::{Navigation, navigate};
+use crate::map_state::strip_list;
 use crate::meta_filter::Outcome;
 use crate::selection::Selection;
 use crate::sort::{CaptureTimes, Keyed, SortKey, SortOrder, key_known, place};
 use crate::tabs::Tab;
+
+fn extend_range(
+    selection: &mut Selection,
+    list: &[usize],
+    current: usize,
+    index: usize,
+    strip: bool,
+) {
+    let anchor = if selection.count() == 0 {
+        Some(current)
+    } else {
+        selection.anchor()
+    };
+    if strip && !anchor.is_some_and(|anchor| list.contains(&anchor)) {
+        selection.click(index);
+        selection.all(&[index]);
+    } else {
+        selection.extend_to(list, current, index);
+    }
+}
 
 /// What `Tab::relist` found (ADR 0026 F1): how many files came and went, and the current file
 /// when it was among the gone ones (for F-Q5's text).
@@ -631,16 +652,66 @@ impl Tab {
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
     ) -> usize {
+        self.move_in(
+            nav,
+            extend,
+            (columns, visible_rows),
+            false,
+            ratings_ready,
+            rating_of,
+        )
+    }
+
+    /// A key move through the map's strip, which may omit the current image.
+    pub fn strip_move(
+        &mut self,
+        nav: Navigation,
+        extend: bool,
+        page: usize,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> usize {
+        self.move_in(nav, extend, (1, page), true, ratings_ready, rating_of)
+    }
+
+    fn move_in(
+        &mut self,
+        nav: Navigation,
+        extend: bool,
+        (columns, visible_rows): (usize, usize),
+        strip: bool,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> usize {
+        if strip && self.map.only_without && strip_list(self).is_empty() {
+            return self.current;
+        }
         if !self.refilter_before_move(ratings_ready, rating_of) {
             return self.current;
         }
-        let from = self.position().unwrap_or(0);
-        let to = navigate(self.visible.len(), columns, from, nav, visible_rows);
-        let Some(&index) = self.visible.get(to) else {
+        let files = strip.then(|| strip_list(self));
+        let list = files.as_deref().unwrap_or(&self.visible);
+        let from = list.iter().position(|&index| index == self.current);
+        let target = match (from, nav) {
+            (None, Navigation::Home) if strip => list.first(),
+            (None, Navigation::End) if strip => list.last(),
+            (None, Navigation::Left | Navigation::Up | Navigation::PageUp) if strip => {
+                list.iter().rev().find(|&&index| index < self.current)
+            }
+            (None, _) if strip => list.iter().find(|&&index| index > self.current),
+            (from, _) => list.get(navigate(
+                list.len(),
+                columns,
+                from.unwrap_or(0),
+                nav,
+                visible_rows,
+            )),
+        };
+        let Some(&index) = target else {
             return self.current;
         };
         if extend {
-            self.selection.extend_to(&self.visible, self.current, index);
+            extend_range(&mut self.selection, list, self.current, index, strip);
         } else {
             self.selection.click(index);
         }
@@ -663,11 +734,40 @@ impl Tab {
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
     ) -> usize {
-        if !self.visible.contains(&index) {
+        self.click_in(index, ctrl, shift, false, ratings_ready, rating_of)
+    }
+
+    pub fn strip_click(
+        &mut self,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> usize {
+        self.click_in(index, ctrl, shift, true, ratings_ready, rating_of)
+    }
+
+    fn click_in(
+        &mut self,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        strip: bool,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> usize {
+        if strip && !self.refilter_before_move(ratings_ready, rating_of) {
             return self.current;
         }
+        let files = strip.then(|| strip_list(self));
+        let list = files.as_deref().unwrap_or(&self.visible);
+        if !list.contains(&index) {
+            return self.current;
+        }
+        let previous = self.current;
         if shift {
-            self.selection.extend_to(&self.visible, self.current, index);
+            extend_range(&mut self.selection, list, previous, index, strip);
         } else if ctrl {
             self.selection.ctrl_click(self.current, index);
         } else {
@@ -675,7 +775,22 @@ impl Tab {
         }
         self.current = index;
         self.refilter(ratings_ready, rating_of, Some(self.current));
+        if strip {
+            self.queue_map_follow(previous);
+        }
         self.current
+    }
+
+    pub fn strip_select_all(&mut self) {
+        let list = strip_list(self);
+        if let Some(&first) = list.first() {
+            let previous = self.current;
+            if !list.contains(&self.current) {
+                self.current = first;
+            }
+            self.selection.all(&list);
+            self.queue_map_follow(previous);
+        }
     }
 
     /// A map group click over the visible file indexes in display order.
@@ -856,6 +971,83 @@ mod tests {
             (name(4), rating(None, Some("Red"))),
         ]);
         (tabs, ratings)
+    }
+
+    fn without_positions(tab: &mut Tab, indexes: &[usize]) {
+        tab.map.only_without = true;
+        for &index in indexes {
+            let path = &tab.files[index];
+            tab.filter_values.mark_in_flight(std::slice::from_ref(path));
+            tab.filter_values
+                .record_iptc(path, Ok(&rawstride_metadata::FilterValues::default()));
+        }
+    }
+
+    #[test]
+    fn map_strip_steps_ranges_and_select_all_use_only_its_list() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        without_positions(t, &[1, 3, 5, 7, 9]);
+        let rating = of(&ratings);
+        assert_eq!(t.strip_move(Navigation::Left, false, 2, true, &rating), 0);
+        assert_eq!(t.strip_move(Navigation::Down, true, 2, true, &rating), 1);
+        assert_eq!(t.selection.marked_in(&t.visible), [1]);
+        assert_eq!(
+            t.strip_move(Navigation::PageDown, true, 2, true, &rating),
+            5
+        );
+        assert_eq!(t.selection.marked_in(&t.visible), [1, 3, 5]);
+        assert_eq!(t.strip_move(Navigation::End, false, 2, true, &rating), 9);
+        assert_eq!(t.selection.count(), 0);
+        assert_eq!(t.strip_move(Navigation::Home, false, 2, true, &rating), 1);
+        t.current = 8;
+        assert_eq!(t.strip_move(Navigation::PageUp, false, 2, true, &rating), 7);
+        t.current = 8;
+        t.strip_select_all();
+        assert_eq!(t.current, 1);
+        assert_eq!(
+            t.selection.targets(&t.visible, t.current, ViewMode::Grid),
+            [1, 3, 5, 7, 9]
+        );
+    }
+
+    #[test]
+    fn a_shift_click_with_a_hidden_anchor_starts_a_new_range() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        without_positions(t, &[1, 3, 5]);
+        let rating = of(&ratings);
+        t.click(2, true, false, true, &rating);
+        assert_eq!(t.selection.anchor(), Some(2));
+        t.strip_click(1, false, true, true, &rating);
+        assert_eq!(t.selection.anchor(), Some(1));
+        assert_eq!(t.selection.marked_in(&t.visible), [1]);
+        t.strip_click(5, false, true, true, &rating);
+        assert_eq!(t.selection.marked_in(&t.visible), [1, 3, 5]);
+    }
+
+    #[test]
+    fn an_empty_map_strip_keeps_current_and_marking() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        t.click(2, true, false, true, &of(&ratings));
+        t.map.only_without = true;
+        let selection = t.selection.clone();
+        t.strip_select_all();
+        t.strip_move(Navigation::Right, false, 2, true, &of(&ratings));
+        assert_eq!(t.current, 2);
+        assert_eq!(t.selection, selection);
+    }
+
+    #[test]
+    fn map_strip_steps_build_the_list_after_refiltering() {
+        let (mut tabs, ratings) = batch_rated_under_unrated();
+        let t = tab(&mut tabs);
+        without_positions(t, &[5, 6, 7, 9]);
+        assert_eq!(strip_list(t), [5, 6, 7, 9]);
+        t.strip_move(Navigation::Right, false, 2, true, &of(&ratings));
+        assert_eq!(t.current, 9);
+        assert_eq!(strip_list(t), [9]);
     }
 
     fn of(ratings: &HashMap<PathBuf, Rating>) -> impl Fn(&Path) -> Option<Rating> + '_ {

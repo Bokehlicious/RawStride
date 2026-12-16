@@ -40,7 +40,7 @@ use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, Lib
 use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::map_draw::{
     MapBackground, PinSelection, hit_pin, map_colours, map_controls, map_pointer, paint_map_text,
-    paint_pins,
+    paint_pins, paint_position_mark,
 };
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
@@ -193,7 +193,8 @@ use rawstride::{
 };
 use rawstride::{
     KeptView, MapClusters, MapSwitch, cluster_files, map_images, map_switch_text,
-    no_positions_text, position_counts_text, reading_positions_text, shown_view,
+    no_positions_text, only_without_text, position_counts_text, position_mark,
+    reading_positions_text, shown_view, strip_list,
 };
 use rawstride::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
@@ -2832,7 +2833,10 @@ struct Loupe {
     /// How far the filmstrip is scrolled, in points, and the current image and list length it
     /// was last scrolled for (T111).
     filmstrip_offset: f32,
-    filmstrip_followed: Option<(usize, usize)>,
+    filmstrip_followed: Option<(StripUse, usize, usize, bool)>,
+    /// Whole cells in the last drawn map strip.
+    map_strip_cells: usize,
+    map_strip_shown: bool,
     /// The monitor profile, read once at start (ADR 0016 §4.1, Q4); not used for pixels yet.
     #[allow(dead_code)] // used by ADR 0016 C4
     monitor_profile: MonitorProfile,
@@ -3022,6 +3026,12 @@ fn import_catalog_files(import: &ImportCatalog, images: &[PathBuf]) -> CatalogRe
         }
     }
     groups
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripUse {
+    Preview,
+    Map,
 }
 
 impl Loupe {
@@ -5956,17 +5966,34 @@ impl Loupe {
         let cwd = std::env::current_dir().ok();
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         if let Some(tab) = self.tabs.active_mut() {
-            tab.grid_move(nav, extend, columns, visible_rows, ready, &rating_of);
+            if tab.map.shown && self.map_strip_shown {
+                tab.strip_move(nav, extend, self.map_strip_cells, ready, &rating_of);
+            } else {
+                let (columns, rows) = if tab.map.shown {
+                    (1, self.map_strip_cells)
+                } else {
+                    (columns, visible_rows)
+                };
+                tab.grid_move(nav, extend, columns, rows, ready, &rating_of);
+            }
         }
     }
 
     /// A click on the cell of file `index` (`Tab::click`).
     fn click(&mut self, index: usize, ctrl: bool, shift: bool) {
+        self.click_cell(index, ctrl, shift, false);
+    }
+
+    fn click_cell(&mut self, index: usize, ctrl: bool, shift: bool, strip: bool) {
         let ready = self.ratings_ready();
         let cwd = std::env::current_dir().ok();
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         if let Some(tab) = self.tabs.active_mut() {
-            tab.click(index, ctrl, shift, ready, &rating_of);
+            if strip {
+                tab.strip_click(index, ctrl, shift, ready, &rating_of);
+            } else {
+                tab.click(index, ctrl, shift, ready, &rating_of);
+            }
         }
     }
 
@@ -7641,6 +7668,7 @@ impl Loupe {
     /// no files, the load's "no images" text stays. When held, the note stays and
     /// `follow_disk_changes` lists the tab once the hold ends.
     fn load_activated_tab(&mut self) {
+        self.clear_map_strip_follow();
         self.clear_map_clusters();
         if let Some(tab) = self.tabs.active()
             && let Some(search) = tab.catalog.as_ref()
@@ -9586,6 +9614,38 @@ impl Loupe {
         }
     }
 
+    fn clear_map_strip_follow(&mut self) {
+        if self
+            .filmstrip_followed
+            .is_some_and(|(usage, ..)| usage == StripUse::Map)
+        {
+            self.filmstrip_followed = None;
+        }
+    }
+
+    fn draw_map_strip(&mut self, ui: &mut egui::Ui, rect: egui::Rect, commands: &mut Vec<Command>) {
+        let blocked = self.dialog_open();
+        let mut strip = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("map-strip")
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        strip.set_clip_rect(strip.clip_rect().intersect(rect));
+        self.draw_filmstrip(&mut strip, blocked, StripUse::Map, commands);
+        if let Some(tab) = self.tabs.active_mut() {
+            let response = strip
+                .add_enabled_ui(!blocked, |ui| {
+                    map_strip_checkbox(ui, &mut tab.map.only_without)
+                })
+                .inner;
+            if response.changed() {
+                response.surrender_focus();
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
     fn draw_map(
         &mut self,
         ui: &mut egui::Ui,
@@ -9646,6 +9706,9 @@ impl Loupe {
             && let Some(pin) = hit_pin(rect, changed, built, &PinSelection::from_tab(tab), pointer)
         {
             let files = cluster_files(tab, built, pin.key);
+            if !files.is_empty() {
+                self.clear_map_strip_follow();
+            }
             match files.as_slice() {
                 [] => {}
                 [_] if double => open_preview = true,
@@ -11756,7 +11819,7 @@ impl Loupe {
             }
             A::Search => done.scroll_to = self.focus_search(ctx),
             A::FilterWindow => done.scroll_to = self.open_filter_window(ctx),
-            A::SelectAll => select_all(self.tabs.active_mut()),
+            A::SelectAll => select_all(self.tabs.active_mut(), self.map_strip_shown),
             A::Preview => {
                 if in_preview {
                     done.scroll_to = Some(self.switch_mode(ViewMode::Grid));
@@ -12421,7 +12484,9 @@ impl Loupe {
         if parts.filmstrip {
             egui::Panel::bottom("filmstrip")
                 .resizable(false)
-                .show(ui, |ui| self.draw_filmstrip(ui, blocked));
+                .show(ui, |ui| {
+                    self.draw_filmstrip(ui, blocked, StripUse::Preview, commands)
+                });
         }
         match parts.column {
             Some(ColumnState::Open) => self.draw_preview_column(ui, blocked),
@@ -12719,14 +12784,31 @@ impl Loupe {
     /// image (a step: the marking is kept). Thumbnails come from the contact sheet's worker, grid
     /// and textures, for the cells in view plus a margin, and only while the thumbnail gate lets
     /// the worker run.
-    fn draw_filmstrip(&mut self, ui: &mut egui::Ui, blocked: bool) {
+    fn draw_filmstrip(
+        &mut self,
+        ui: &mut egui::Ui,
+        blocked: bool,
+        usage: StripUse,
+        commands: &mut Vec<Command>,
+    ) {
         let ctx = ui.ctx().clone();
+        let map = usage == StripUse::Map;
         let only_marked = self.settings.shell.filmstrip_marked;
         let Some(tab) = self.tabs.active() else {
             return;
         };
         let current = tab.current;
-        let list = tab.preview_list(only_marked);
+        let list = if map {
+            strip_list(tab)
+        } else {
+            tab.preview_list(only_marked)
+        };
+        let followed = (
+            usage,
+            current,
+            if map { tab.visible.len() } else { list.len() },
+            map && tab.map.only_without,
+        );
         let show_edit_marks = self.settings.shell.edit_marks;
         let count = list.len();
         let cwd = std::env::current_dir().ok();
@@ -12734,29 +12816,42 @@ impl Loupe {
         let held = self
             .compare
             .as_ref()
+            .filter(|_| !map)
             .map(|open| open.compare.held().to_path_buf());
-        let only_marked_text = preview_text_with_key(
-            PreviewText::OnlyMarked,
-            self.key_map.first_key(KeyAction::MarkedOnly),
-        );
         let mut toggle = false;
         let mut clicked = None;
+        let mut map_click = None;
+        let mut open_preview = false;
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!blocked, |ui| {
-                toggle = ui
-                    .selectable_label(only_marked, only_marked_text.as_str())
-                    .on_hover_text(preview_text(PreviewText::OnlyMarkedHover))
-                    .clicked();
-            });
-            let height = FILMSTRIP_IMAGE_HEIGHT + FILMSTRIP_LABEL_HEIGHT;
+            if !map {
+                let text = preview_text_with_key(
+                    PreviewText::OnlyMarked,
+                    self.key_map.first_key(KeyAction::MarkedOnly),
+                );
+                ui.add_enabled_ui(!blocked, |ui| {
+                    toggle = ui
+                        .selectable_label(only_marked, text.as_str())
+                        .on_hover_text(preview_text(PreviewText::OnlyMarkedHover))
+                        .clicked();
+                });
+            }
+            let height = FILMSTRIP_HEIGHT;
             let (rect, response) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width().max(0.0), height),
-                egui::Sense::click(),
+                if map {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click()
+                },
             );
             let width = rect.width();
+            let stride = FILMSTRIP_CELL_WIDTH + FILMSTRIP_SPACING;
+            if map {
+                self.map_strip_cells =
+                    (((width + FILMSTRIP_SPACING) / stride).floor() as usize).max(1);
+            }
             // Scrolled to the current image after every step, the list's change included; the
             // wheel scrolls sideways in between.
-            let followed = (current, count);
             if self.filmstrip_followed != Some(followed) {
                 self.filmstrip_followed = Some(followed);
                 if let Some(position) = list.iter().position(|&index| index == current) {
@@ -12764,15 +12859,20 @@ impl Loupe {
                         scroll_target(count, position, self.filmstrip_offset, width);
                 }
             }
-            if response.hovered() && !blocked {
+            if (if map {
+                response.contains_pointer()
+            } else {
+                response.hovered()
+            }) && !blocked
+            {
                 let delta = ctx.input(|input| input.smooth_scroll_delta);
                 self.filmstrip_offset -= delta.x + delta.y;
             }
             self.filmstrip_offset = clamp_offset(self.filmstrip_offset, count, width);
             let offset = self.filmstrip_offset;
 
-            // The thumbnails of the cells in view plus a margin (§5), only while the worker may
-            // run (the status of the last drawn frame; the gate is set again after this frame).
+            // Thumbnails for the cells in view plus a margin. The preview lets its image
+            // prepare first, using the status of the last drawn preview frame.
             let keep = filmstrip_range(count, offset, width, FILMSTRIP_MARGIN);
             let keep_files = list.get(keep).unwrap_or(&[]);
             // Only these cells are copied out of the tab (file index, path, marks), not its
@@ -12792,7 +12892,7 @@ impl Loupe {
                 })
                 .unwrap_or_default();
             let cell_of = |index: usize| cells.iter().find(|(file, ..)| *file == index);
-            if thumbnail_gate(&self.last_frame_status) == ThumbGate::Run {
+            if map || thumbnail_gate(&self.last_frame_status) == ThumbGate::Run {
                 self.request_stored_thumbnails(keep_files, &ctx);
                 self.request_stored_exports(keep_files, &ctx);
                 self.thumb_worker
@@ -12841,14 +12941,15 @@ impl Loupe {
                 }
             }
 
-            self.request_loupe_stored(&ctx);
+            if !map {
+                self.request_loupe_stored(&ctx);
+            }
             self.poll_stored_thumbnails(&ctx, keep_files);
             let painter = ui.painter_at(rect);
             let lab = style_lab_current();
             let image = image_area_from(lab.as_ref());
             let marked_width = lab.unwrap_or_default().marked_width;
             painter.rect_filled(rect, 0.0, image.background);
-            let stride = FILMSTRIP_CELL_WIDTH + FILMSTRIP_SPACING;
             let shown = filmstrip_range(count, offset, width, 0);
             for (position, &index) in shown.clone().zip(list.get(shown).unwrap_or(&[])) {
                 let Some((_, path, marked, mark)) = cell_of(index) else {
@@ -12894,16 +12995,48 @@ impl Loupe {
                     &image,
                     marked_width,
                 );
+                let cell_response = if map {
+                    ui.interact(
+                        cell_rect.intersect(rect),
+                        ui.scope_id().with(("map-strip-cell", index)),
+                        if blocked {
+                            egui::Sense::hover()
+                        } else {
+                            egui::Sense::click()
+                        },
+                    )
+                } else {
+                    response.clone()
+                };
                 if let Some(rect) = marks_rect
-                    && response
+                    && cell_response
                         .hover_pos()
                         .is_some_and(|point| rect.contains(point))
                 {
-                    response.clone().on_hover_text(self.cell_marks_hover_text(
-                        index,
-                        marks,
-                        export_shown,
-                    ));
+                    cell_response
+                        .clone()
+                        .on_hover_text(self.cell_marks_hover_text(index, marks, export_shown));
+                }
+                if map {
+                    if let Some(has_position) =
+                        self.tabs.active().and_then(|tab| position_mark(tab, path))
+                    {
+                        paint_position_mark(&painter, image_rect, &cell_response, has_position);
+                    }
+                    if !blocked {
+                        if cell_response.double_clicked() {
+                            open_preview = true;
+                        } else if cell_response.clicked() {
+                            let modifiers = ui.input(|input| input.modifiers);
+                            map_click =
+                                Some((index, modifiers.ctrl || modifiers.command, modifiers.shift));
+                        }
+                        if cell_response.secondary_clicked() {
+                            self.right_click(index);
+                            ctx.request_repaint();
+                        }
+                        cell_response.context_menu(|ui| self.image_context_menu(ui, commands));
+                    }
                 }
                 if held.as_deref() == Some(path.as_path()) {
                     let frame = cell_rect.shrink(HELD_FRAME_INSET);
@@ -12921,7 +13054,8 @@ impl Loupe {
                     ));
                 }
             }
-            if response.clicked()
+            if !map
+                && response.clicked()
                 && !blocked
                 && let Some(pointer) = response.interact_pointer_pos()
             {
@@ -12929,6 +13063,14 @@ impl Loupe {
                     .and_then(|position| list.get(position).copied());
             }
         });
+        if let Some((index, ctrl, shift)) = map_click {
+            self.click_cell(index, ctrl, shift, true);
+            ctx.request_repaint();
+        }
+        if open_preview {
+            self.switch_mode(ViewMode::Loupe);
+            ctx.request_repaint();
+        }
         if toggle {
             self.toggle_only_marked();
             if let Some(id) = ctx.memory(|memory| memory.focused()) {
@@ -14768,7 +14910,7 @@ impl Loupe {
             Command::CheckForUpdates => self.update_checks.open_window(start_check),
             Command::About => self.about_window = true,
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Command::SelectAll => select_all(self.tabs.active_mut()),
+            Command::SelectAll => select_all(self.tabs.active_mut(), self.map_strip_shown),
             Command::ClearSelection => self.clear_selection(),
             Command::Metadata => self.act(Action::OpenMetadata, None),
             Command::Search => {
@@ -14807,6 +14949,7 @@ impl Loupe {
                 None => {}
             },
             Command::ToggleMap => {
+                self.clear_map_strip_follow();
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.map.shown = !tab.map.shown;
                     tab.map.followed = None;
@@ -16280,6 +16423,12 @@ impl Loupe {
         let import_status = self.hidden_import_status();
         // The status line is its own panel now (T109): the image area is the whole central area.
         let rect = full;
+        let map_at_start = self
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.mode == ViewMode::Grid && tab.map.shown);
+        let mut strip_top = map_at_start.then(|| map_strip_top(ui, rect)).flatten();
+        self.map_strip_shown = strip_top.is_some();
         let ppp = ctx.pixels_per_point();
         // The zoom keys act on the current image (U6-Q8): while comparing, around the pointer
         // only when it is on the current side. While locked, the held side follows it below
@@ -16571,7 +16720,22 @@ impl Loupe {
             let max_side = ctx.input(|i| i.max_texture_side);
             self.second_textures.sync(&ctx, &self.second_core, max_side);
             if map_shown {
-                self.draw_map(ui, full, rect, commands);
+                if !map_at_start {
+                    strip_top = map_strip_top(ui, rect);
+                    self.map_strip_shown = strip_top.is_some();
+                }
+                if let Some(top) = strip_top {
+                    let mut map_rect = rect;
+                    map_rect.max.y = top;
+                    self.draw_map(ui, map_rect, map_rect, commands);
+                    if !self.in_preview() {
+                        let mut strip_rect = rect;
+                        strip_rect.min.y = top;
+                        self.draw_map_strip(ui, strip_rect, commands);
+                    }
+                } else {
+                    self.draw_map(ui, full, rect, commands);
+                }
             } else {
                 self.draw_grid(ui, full, rect, scroll_to, commands);
             }
@@ -19817,11 +19981,41 @@ fn search_waiting(
     search_counts(tab, ratings_ready, rating_of).is_some_and(|counts| counts.done < counts.total)
 }
 
-/// Ctrl+A in the contact sheet: marks every visible image (ADR 0014 §4.5).
+const FILMSTRIP_HEIGHT: f32 = FILMSTRIP_IMAGE_HEIGHT + FILMSTRIP_LABEL_HEIGHT;
+
+fn map_strip_checkbox(ui: &mut egui::Ui, only_without: &mut bool) -> egui::Response {
+    with_field_border(ui, |ui| ui.checkbox(only_without, only_without_text()))
+}
+
+fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
+    const MIN_MAP_HEIGHT: f32 = 200.0;
+    if rect.height() < MIN_MAP_HEIGHT + FILMSTRIP_HEIGHT {
+        return None;
+    }
+    // Measure the actual checkbox, including a label that needs to wrap in a narrow window.
+    let mut measure = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("map-strip-measure")
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .sizing_pass()
+            .invisible(),
+    );
+    let checkbox = measure.add_enabled_ui(true, |ui| map_strip_checkbox(ui, &mut false));
+    let height = FILMSTRIP_HEIGHT + ui.spacing().item_spacing.y + checkbox.response.rect.height();
+    let top = rect.bottom() - height;
+    (top - rect.top() >= MIN_MAP_HEIGHT).then_some(top)
+}
+
+/// Ctrl+A and Edit ▸ Select All mark the images shown by the contact sheet or map strip.
 /// With nothing visible, leaves the marks kept while ratings or metadata are unknown.
-fn select_all(tab: Option<&mut Tab>) {
+fn select_all(tab: Option<&mut Tab>, map_strip_shown: bool) {
     if let Some(tab) = tab.filter(|tab| !tab.visible.is_empty()) {
-        tab.selection.all(&tab.visible);
+        if map_strip_shown && tab.map.shown && tab.mode == ViewMode::Grid {
+            tab.strip_select_all();
+        } else {
+            tab.selection.all(&tab.visible);
+        }
     }
 }
 
@@ -23594,6 +23788,8 @@ fn prepare_loupe(
             viewport_commands: Vec::new(),
             filmstrip_offset: 0.0,
             filmstrip_followed: None,
+            map_strip_cells: 1,
+            map_strip_shown: false,
             monitor_profile,
             library,
             folder_watcher,
@@ -28758,7 +28954,12 @@ mod tests {
                     let loupe = &mut self.loupe;
                     let mut output = self.ctx.run_ui(input, |ui| {
                         if filmstrip {
-                            loupe.draw_filmstrip(ui, false);
+                            loupe.draw_filmstrip(
+                                ui,
+                                false,
+                                crate::StripUse::Preview,
+                                &mut Vec::new(),
+                            );
                         } else {
                             let rect = ui.max_rect();
                             loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
@@ -29475,6 +29676,7 @@ mod tests {
                 dir: PathBuf,
                 paths: [PathBuf; 2],
                 time: f64,
+                height: f32,
             }
 
             impl MapWindow {
@@ -29489,6 +29691,7 @@ mod tests {
                         dir,
                         paths,
                         time: 0.0,
+                        height: 700.0,
                     }
                 }
 
@@ -29506,7 +29709,11 @@ mod tests {
                     modifiers: egui::Modifiers,
                 ) -> Vec<egui::epaint::ClippedShape> {
                     let Self {
-                        loupe, ctx, time, ..
+                        loupe,
+                        ctx,
+                        time,
+                        height,
+                        ..
                     } = self;
                     *time += 1.0 / 60.0;
                     events.insert(0, egui::Event::ModifiersChanged(modifiers));
@@ -29515,7 +29722,7 @@ mod tests {
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
-                                egui::vec2(1000.0, 700.0),
+                                egui::vec2(1000.0, *height),
                             )),
                             time: Some(*time),
                             events,
@@ -29523,7 +29730,7 @@ mod tests {
                         },
                         |ui| {
                             if loupe.in_preview() {
-                                loupe.draw(ui, &mut commands, false);
+                                loupe.draw_preview(ui, loupe.dialog_open(), &mut commands);
                             } else {
                                 egui::Panel::top("menu-bar").show(ui, |ui| {
                                     loupe.draw_menu_bar(ui, &mut commands, &mut None, &mut None);
@@ -29548,12 +29755,21 @@ mod tests {
                 }
 
                 fn key(&mut self, key: egui::Key, held: bool) {
+                    self.key_with_modifiers(key, held, egui::Modifiers::NONE);
+                }
+
+                fn key_with_modifiers(
+                    &mut self,
+                    key: egui::Key,
+                    held: bool,
+                    modifiers: egui::Modifiers,
+                ) {
                     let presses: &[bool] = if held {
                         &[true, true, false]
                     } else {
                         &[true, false]
                     };
-                    self.frame(
+                    self.frame_with_modifiers(
                         presses
                             .iter()
                             .map(|&pressed| egui::Event::Key {
@@ -29561,9 +29777,10 @@ mod tests {
                                 pressed,
                                 repeat: false,
                                 physical_key: None,
-                                modifiers: egui::Modifiers::NONE,
+                                modifiers,
                             })
                             .collect(),
+                        modifiers,
                     );
                 }
 
@@ -29577,13 +29794,23 @@ mod tests {
                     modifiers: egui::Modifiers,
                     clicks: usize,
                 ) {
+                    self.click_button(pos, modifiers, clicks, egui::PointerButton::Primary);
+                }
+
+                fn click_button(
+                    &mut self,
+                    pos: egui::Pos2,
+                    modifiers: egui::Modifiers,
+                    clicks: usize,
+                    button: egui::PointerButton,
+                ) {
                     self.time += 1.0;
                     self.frame_with_modifiers(vec![egui::Event::PointerMoved(pos)], modifiers);
                     for _ in 0..clicks {
                         for pressed in [true, false] {
                             let event = egui::Event::PointerButton {
                                 pos,
-                                button: egui::PointerButton::Primary,
+                                button,
                                 pressed,
                                 modifiers,
                             };
@@ -29627,10 +29854,14 @@ mod tests {
                 }
 
                 fn wheel(&mut self, pos: egui::Pos2) {
+                    self.scroll_at(pos, 80.0);
+                }
+
+                fn scroll_at(&mut self, pos: egui::Pos2, delta: f32) {
                     self.frame(vec![egui::Event::PointerMoved(pos)]);
                     self.frame(vec![egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0.0, 80.0),
+                        delta: egui::vec2(0.0, delta),
                         modifiers: egui::Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
                         source: egui::MouseWheelSource::Unknown,
@@ -29707,6 +29938,399 @@ mod tests {
                         _ => None,
                     })
                     .unwrap()
+            }
+
+            fn strip_cell(shapes: &[egui::epaint::ClippedShape], position: usize) -> egui::Pos2 {
+                let stride = crate::FILMSTRIP_CELL_WIDTH + crate::FILMSTRIP_SPACING;
+                map_rect(shapes).left_bottom() + egui::vec2(position as f32 * stride + 60.0, 60.0)
+            }
+
+            fn strip_marks(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Pos2, bool)> {
+                shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        let egui::Shape::Circle(circle) = &shape.shape else {
+                            return None;
+                        };
+                        if circle.radius != 4.0 {
+                            return None;
+                        }
+                        if circle.fill == egui::Color32::from_rgb(0x4c, 0xb0, 0x70) {
+                            Some((circle.center, true))
+                        } else if circle.stroke == egui::Stroke::new(1.5, crate::image_area::TEXT) {
+                            Some((circle.center, false))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            }
+
+            fn marked(window: &MapWindow) -> Vec<usize> {
+                window.tab().selection.marked_in(&window.tab().visible)
+            }
+
+            #[test]
+            fn the_map_strip_uses_cell_clicks_and_the_context_menu_targets_the_marked() {
+                let mut window = MapWindow::new("map-strip-clicks");
+                let files = window.photos(4);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)), None, None, None]);
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                let cell = |index| strip_cell(&shapes, index);
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.click(cell(1));
+                assert_eq!(window.tab().current, 1);
+                assert!(marked(&window).is_empty());
+                window.click_pin(cell(2), egui::Modifiers::CTRL, 1);
+                assert_eq!(marked(&window), [1, 2]);
+                window.click_pin(cell(0), egui::Modifiers::SHIFT, 1);
+                assert_eq!(marked(&window), [0, 1, 2]);
+
+                window.click_button(
+                    map_rect(&shapes).right_bottom() + egui::vec2(-20.0, 60.0),
+                    egui::Modifiers::NONE,
+                    1,
+                    egui::PointerButton::Secondary,
+                );
+                assert!(!egui::Popup::is_any_open(&window.ctx));
+                window.click_button(
+                    cell(1),
+                    egui::Modifiers::NONE,
+                    1,
+                    egui::PointerButton::Secondary,
+                );
+                assert_eq!(window.tab().current, 1);
+                assert_eq!(marked(&window), [0, 1, 2]);
+                window.click_text("Reject");
+                for (i, path) in files.iter().enumerate() {
+                    assert_eq!(
+                        window.loupe.metadata.current_rating(path).stars,
+                        (i < 3).then_some(-1)
+                    );
+                }
+
+                window.loupe.open_metadata_window_on(files[1].clone());
+                assert!(window.loupe.dialog_open());
+                window.click(cell(3));
+                window.click_button(
+                    cell(3),
+                    egui::Modifiers::NONE,
+                    1,
+                    egui::PointerButton::Secondary,
+                );
+                assert!(!egui::Popup::is_any_open(&window.ctx));
+                assert_eq!(window.tab().current, 1);
+                assert_eq!(marked(&window), [0, 1, 2]);
+                window.loupe.metadata_window = None;
+                window.click_pin(cell(2), egui::Modifiers::NONE, 2);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                assert_eq!(window.tab().current, 2);
+                assert!(marked(&window).is_empty());
+            }
+
+            #[test]
+            fn the_position_checkbox_filters_only_the_strip_and_both_select_all_entry_points() {
+                let mut window = MapWindow::new("map-strip-checkbox");
+                let files = window.photos(4);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)), None, Some((20.0, 80.0)), None]);
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                let pins = pin_centres(&shapes);
+                let line = window.loupe.next_status.line.clone();
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.click_text(rawstride::only_without_text());
+                assert!(window.tab().map.only_without);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [0, 1, 2, 3]);
+                let shapes = window.frame(vec![]);
+                assert_eq!(pin_centres(&shapes), pins);
+                assert_eq!(
+                    strip_marks(&shapes)
+                        .iter()
+                        .map(|(_, filled)| *filled)
+                        .collect::<Vec<_>>(),
+                    [false, false]
+                );
+                assert!(
+                    window
+                        .loupe
+                        .next_status
+                        .line
+                        .contains("2 with a position · 2 without")
+                );
+                assert!(line.contains("2 with a position · 2 without"));
+                window.key(egui::Key::X, false);
+                for path in &files {
+                    assert_eq!(window.loupe.metadata.current_rating(path).stars, Some(-1));
+                }
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                assert_eq!(window.tab().current, 1);
+                assert_eq!(marked(&window), [1, 3]);
+                window.key(egui::Key::Escape, false);
+                assert!(marked(&window).is_empty());
+                window.click_text("Edit");
+                window.click_text(&crate::command_text(Command::SelectAll));
+                assert_eq!(marked(&window), [1, 3]);
+            }
+
+            #[test]
+            fn select_all_with_current_outside_the_strip_targets_its_images_for_rating_and_delete()
+            {
+                let mut window = MapWindow::new("map-strip-targets");
+                let files = window.photos(4);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)), None, Some((20.0, 80.0)), None]);
+                window.key(egui::Key::T, false);
+                window.until_kept();
+                window.click_text(rawstride::only_without_text());
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.key(egui::Key::Num3, false);
+                for (i, path) in files.iter().enumerate() {
+                    assert_eq!(
+                        window.loupe.metadata.current_rating(path).stars,
+                        (i % 2 == 1).then_some(3)
+                    );
+                }
+                window.loupe.tabs.active_mut().unwrap().current = 2;
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.key(egui::Key::Delete, false);
+                let crate::DeleteStep::Preparing { images, .. } = &window.loupe.delete else {
+                    panic!("expected Delete to prepare the selected images");
+                };
+                assert_eq!(images, &[files[1].clone(), files[3].clone()]);
+            }
+
+            #[test]
+            fn a_group_click_and_tab_switch_follow_the_same_current_image_again() {
+                let mut window = MapWindow::new("map-strip-follow");
+                for path in &window.paths {
+                    std::fs::remove_file(path).unwrap();
+                }
+                let files = window.photos(18);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)); 18]);
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                let group = pin_centres(&shapes)[0];
+                let wheel = strip_cell(&shapes, 2);
+                window.scroll_at(wheel, -1100.0);
+                assert!(window.loupe.filmstrip_offset > 0.0);
+                assert_eq!(window.tab().current, 0);
+                window.click(group);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(window.loupe.filmstrip_offset, 0.0);
+
+                let other = window.dir.join("other");
+                std::fs::create_dir(&other).unwrap();
+                let other_files = files
+                    .iter()
+                    .map(|path| {
+                        let target = other.join(path.file_name().unwrap());
+                        std::fs::copy(path, &target).unwrap();
+                        target
+                    })
+                    .collect();
+                window.loupe.tabs.open_new(other, other_files, 0);
+                window.loupe.load_activated_tab();
+                window.key(egui::Key::T, false);
+                let shapes = window.frame(vec![]);
+                window.scroll_at(strip_cell(&shapes, 2), -1100.0);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.filmstrip_offset > 0.0);
+                window.loupe.tab_action(crate::TabAction::Previous);
+                window.frame(vec![]);
+                assert_eq!((window.tab().current, window.tab().visible.len()), (0, 18));
+                assert_eq!(window.loupe.filmstrip_offset, 0.0);
+            }
+
+            #[test]
+            fn the_first_map_frame_requests_thumbnails_with_an_empty_or_preparing_preview() {
+                for (name, status) in [
+                    ("empty", crate::Status::Empty),
+                    (
+                        "preparing",
+                        crate::Status::Preparing {
+                            since: Instant::now(),
+                            indicator: false,
+                        },
+                    ),
+                ] {
+                    let mut window = MapWindow::new(&format!("map-strip-gate-{name}"));
+                    window.loupe.load_active_tab();
+                    window.loupe.last_frame_status = status.clone();
+                    window.key(egui::Key::T, false);
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        window.frame(vec![]);
+                        if window.loupe.thumb_textures.contains_key(&0) {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "the map never got its first thumbnail"
+                        );
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(window.loupe.last_frame_status, status);
+                }
+            }
+
+            #[test]
+            fn position_chunks_keep_the_wheel_offset_in_the_filtered_strip() {
+                let mut window = MapWindow::new("map-strip-wheel");
+                let files = window.photos(20);
+                window.fill_positions(&[None; 18]);
+                window
+                    .loupe
+                    .tabs
+                    .active_mut()
+                    .unwrap()
+                    .filter_values
+                    .mark_in_flight(&files[18..]);
+                window.key(egui::Key::T, false);
+                window.click_text(rawstride::only_without_text());
+                let shapes = window.frame(vec![]);
+                window.scroll_at(strip_cell(&shapes, 2), -850.0);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                let offset = window.loupe.filmstrip_offset;
+                assert!(offset > 0.0);
+                let mut positions = [None; 20];
+                positions[1] = Some((20.0, 40.0));
+                window.fill_positions(&positions);
+                let list = rawstride::strip_list(window.tab());
+                assert!(!list.contains(&1));
+                assert!(list.contains(&19));
+                window.frame(vec![]);
+                assert_eq!(window.loupe.filmstrip_offset, offset);
+            }
+
+            #[test]
+            fn position_marks_follow_the_original_even_on_an_export_thumbnail() {
+                let mut window = MapWindow::new("map-strip-marks");
+                let files = window.photos(5);
+                window.fill_positions(&[Some((20.0, 40.0)), None]);
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.filter_values.mark_unreadable(&files[2..3]);
+                tab.filter_values.mark_in_flight(&files[4..]);
+                tab.filter_values
+                    .record_iptc(&files[4], Ok(&FilterValues::default()));
+                // This export has no position. Its original, shown at index zero, does.
+                window.loupe.export_pictures.insert(
+                    0,
+                    crate::ExportPicture {
+                        path: files[4].clone(),
+                        modified: None,
+                        stored: None,
+                    },
+                );
+                let export = window.ctx.load_texture(
+                    "export",
+                    egui::ColorImage::filled([3, 2], egui::Color32::WHITE),
+                    egui::TextureOptions::LINEAR,
+                );
+                let export_id = export.id();
+                window.loupe.stored_export_textures.insert(0, export);
+                let mut frame = window.ctx.run_ui(egui::RawInput::default(), |ui| {
+                    window
+                        .loupe
+                        .draw_filmstrip(ui, false, crate::StripUse::Map, &mut Vec::new());
+                });
+                frame.textures_delta.clear();
+                let marks = strip_marks(&frame.shapes);
+                assert_eq!(
+                    marks.iter().map(|(_, filled)| *filled).collect::<Vec<_>>(),
+                    [true, false, false]
+                );
+                let stride = crate::FILMSTRIP_CELL_WIDTH + crate::FILMSTRIP_SPACING;
+                assert!((marks[1].0.x - marks[0].0.x - stride).abs() < 0.1);
+                assert!((marks[2].0.x - marks[0].0.x - 4.0 * stride).abs() < 0.1);
+                assert!(frame.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == export_id)
+                }));
+            }
+
+            #[test]
+            fn the_catalog_map_strip_uses_an_offline_thumbnail_and_its_position() {
+                let mut window = MapWindow::new("map-strip-offline");
+                let hits = catalog_hits(&window.paths, -130.0);
+                window.loupe.tabs.open_catalog(
+                    CatalogKind::Search,
+                    Filter::default(),
+                    MetaFilter::default(),
+                    window.loupe.settings.shell.sort,
+                    hits,
+                    (1, 0),
+                );
+                window.loupe.load_active_tab();
+                window.key(egui::Key::T, false);
+                let texture = window.ctx.load_texture(
+                    "offline",
+                    egui::ColorImage::filled([3, 2], egui::Color32::WHITE),
+                    egui::TextureOptions::LINEAR,
+                );
+                let id = texture.id();
+                let offline = window
+                    .tab()
+                    .files
+                    .iter()
+                    .position(|path| path == &window.paths[1])
+                    .unwrap();
+                assert!(window.loupe.is_catalog_offline(&window.paths[1]));
+                window.loupe.stored_textures.insert(offline, texture);
+                let shapes = window.frame(vec![]);
+                assert_eq!(
+                    strip_marks(&shapes)
+                        .iter()
+                        .filter(|(_, filled)| *filled)
+                        .count(),
+                    2
+                );
+                assert!(shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id)
+                }));
+                assert_eq!(window.loupe.thumb_grid.state(offline), CellState::Missing);
+            }
+
+            #[test]
+            fn a_short_map_uses_all_visible_images_and_the_preview_uses_its_own_strip() {
+                let mut window = MapWindow::new("map-strip-short-preview");
+                window.photos(4);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)), None, Some((20.0, 80.0)), None]);
+                window.key(egui::Key::T, false);
+                window.until_kept();
+                window.click_text(rawstride::only_without_text());
+                window.key(egui::Key::ArrowRight, false);
+                assert_eq!(window.tab().current, 1);
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                assert_eq!(marked(&window), [1, 3]);
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                window.key(egui::Key::ArrowRight, false);
+                assert_eq!(window.tab().current, 2);
+                window.click_text("frame-0.jpg");
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [1, 3]);
+                window.key(egui::Key::Escape, false);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+                window.height = 340.0;
+                let shapes = window.frame(vec![]);
+                assert!(map_rect(&shapes).height() >= 200.0);
+                assert!(visible_menu_label(&shapes, rawstride::only_without_text()).is_none());
+                assert!(strip_marks(&shapes).is_empty());
+                window.key(egui::Key::ArrowDown, false);
+                assert_eq!(window.tab().current, 1);
+                window.key(egui::Key::ArrowDown, false);
+                assert_eq!(window.tab().current, 2);
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                assert_eq!(marked(&window), [0, 1, 2, 3]);
             }
 
             #[test]
@@ -29961,6 +30585,10 @@ mod tests {
                 window.key(egui::Key::Num3, false);
                 assert_eq!(window.tab().visible, [1, 2]);
                 assert_eq!(window.tab().map.followed.as_ref(), Some(&files[1]));
+                assert_eq!(
+                    window.loupe.filmstrip_followed,
+                    Some((crate::StripUse::Map, 1, 2, false))
+                );
                 assert_eq!(window.tab().map.view, Some(origin));
 
                 let mut batch = crate::DeleteBatch::new(vec![files[1].clone()]);
@@ -30445,8 +31073,8 @@ mod tests {
                 );
                 assert!(window.loupe.filter_read_paths.is_empty());
                 assert!(!window.loupe.metadata.filter_read_in_flight());
-                assert_eq!(window.loupe.thumb_grid.state(0), CellState::Missing);
-                assert!(!window.loupe.thumbs_waiting);
+                assert_ne!(window.loupe.thumb_grid.state(0), CellState::Missing);
+                assert_eq!(window.loupe.thumb_grid.state(1), CellState::Missing);
                 let first = window.tab().map.view.unwrap();
 
                 window.loupe.set_search("elsewhere");
@@ -31019,7 +31647,7 @@ mod tests {
                 loupe.thumb_grid = ThumbGrid::new(loupe.thumb_generation, 1);
                 let draw_strip = |loupe: &mut Loupe| {
                     let mut frame = window.ctx.run_ui(egui::RawInput::default(), |ui| {
-                        loupe.draw_filmstrip(ui, false);
+                        loupe.draw_filmstrip(ui, false, crate::StripUse::Preview, &mut Vec::new());
                     });
                     frame.textures_delta.clear();
                 };
@@ -32921,7 +33549,12 @@ mod tests {
                                 },
                                 |ui| {
                                     if filmstrip {
-                                        loupe.draw_filmstrip(ui, false);
+                                        loupe.draw_filmstrip(
+                                            ui,
+                                            false,
+                                            crate::StripUse::Preview,
+                                            &mut Vec::new(),
+                                        );
                                     } else {
                                         let rect = ui.max_rect();
                                         loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
@@ -33318,7 +33951,8 @@ mod tests {
                         for only_marked in [true, false] {
                             let loupe = &mut search.window.loupe;
                             loupe.settings.shell.filmstrip_marked = only_marked;
-                            loupe.filmstrip_followed = Some((current, 33));
+                            loupe.filmstrip_followed =
+                                Some((crate::StripUse::Preview, current, 33, false));
                             loupe.filmstrip_offset = 0.0;
                             loupe.stored_textures.remove(&current);
                             loupe.stored_thumbnails_asked.remove(&current);
@@ -35019,7 +35653,12 @@ mod tests {
                                 },
                                 |ui| {
                                     if filmstrip {
-                                        loupe.draw_filmstrip(ui, false);
+                                        loupe.draw_filmstrip(
+                                            ui,
+                                            false,
+                                            crate::StripUse::Preview,
+                                            &mut Vec::new(),
+                                        );
                                     } else {
                                         let rect = ui.max_rect();
                                         loupe.draw_grid(ui, rect, rect, None, &mut Vec::new());
@@ -43054,10 +43693,10 @@ mod tests {
             };
             tab.selection.all(&[0, 1]);
             let kept = tab.selection.clone();
-            crate::select_all(Some(&mut tab));
+            crate::select_all(Some(&mut tab), false);
             assert_eq!(tab.selection, kept);
             tab.visible = vec![1];
-            crate::select_all(Some(&mut tab));
+            crate::select_all(Some(&mut tab), false);
             assert_eq!(tab.selection.count(), 1);
             assert!(tab.selection.is_marked(1));
         }

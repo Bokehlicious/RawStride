@@ -1,4 +1,4 @@
-# T580. ADR 0028 L3: the Map view measured over a full catalog tab — Blocked: waits for T579
+# T580. ADR 0028 L3: the Map view measured over a full catalog tab — Open
 
 - **Why:** ADR 0028 L-Q22 and L3-Q15 (owner, 2026-12-14). A catalog tab with its full 10,000 hits opens
   on the map in at most 1 s. The 500,000 positions of All Photos are measured in ADR 0030 K9, when
@@ -49,3 +49,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (ADR 0028 L3, L3-Q15); waits for T579 |
 | 2026-12-14 | Blocked | Cold read: the tab opened on the made-up volume alone, so the fixture's images are not counted; one click per window; what a drawn frame covers; the output sent to a file; how the images are written and the counts read |
+| 2026-12-16 | Open | T579 done |

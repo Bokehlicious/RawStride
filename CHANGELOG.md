@@ -40,7 +40,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   circle marks its images (Ctrl+click adds or removes them) so the usual keys act on them, and the
   marking carries over to the contact sheet; a double click zooms in on a group or opens the
   preview of a single image. The current and marked images are coloured on the map, and the map
-  follows when you step to an image outside it.
+  follows when you step to an image outside it. A filmstrip under the map shows the tab's images,
+  each with a mark for whether it has a position; clicks and the arrow keys work in it as in the
+  contact sheet, and "Show only images without a position" leaves only those in the strip.
 
 ### Changed
 

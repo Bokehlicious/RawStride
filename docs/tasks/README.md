@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T579](T579-filmstrip-under-the-map.md) | ADR 0028 L3: the filmstrip under the map | Open | Opus |
-| [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab | Blocked: waits for T579 | Opus |
+| [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

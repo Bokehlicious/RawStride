@@ -9,11 +9,38 @@ use egui::{
 use rawstride_map::{ClusterItem, Layer, MapData, MapView, Scene, built_in, scene};
 
 use crate::map_text::{
-    show_all_places_hover, show_all_places_text, zoom_in_hover, zoom_in_text, zoom_out_hover,
-    zoom_out_text,
+    has_position_text, no_position_text, show_all_places_hover, show_all_places_text,
+    zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
 };
 use crate::shell_text::map_cluster_count_text;
+use crate::thumb_buttons::{ThumbButton, button_rect};
 use crate::{BuiltClusters, Tab, Theme, image_area};
+
+/// Paint a position mark inset from the image square's lower right corner.
+pub fn paint_position_mark(
+    painter: &Painter,
+    image: Rect,
+    response: &Response,
+    has_position: bool,
+) {
+    let centre = button_rect(image, ThumbButton::Preview).right_bottom() - vec2(6.0, 6.0);
+    painter.circle_filled(centre, 6.0, image_area::THUMB_BUTTON_DISC);
+    if has_position {
+        painter.circle_filled(centre, 4.0, Color32::from_rgb(0x4c, 0xb0, 0x70));
+    } else {
+        painter.circle_stroke(centre, 4.0, Stroke::new(1.5, image_area::TEXT));
+    }
+    if response
+        .hover_pos()
+        .is_some_and(|point| point.distance(centre) <= 6.0)
+    {
+        response.clone().on_hover_text(if has_position {
+            has_position_text()
+        } else {
+            no_position_text()
+        });
+    }
+}
 
 #[derive(Debug)]
 pub struct MapColours {
