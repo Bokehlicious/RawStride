@@ -42328,6 +42328,300 @@ mod tests {
                         assert!(catalog.start_new("2026-12-08").unwrap().is_file());
                         assert_eq!(catalog.state(), &CatalogState::Open);
                     }
+
+                    /// 10,000 made-up records on a volume that is not connected, in 100 folders:
+                    /// 9,000 within 0.02 degrees of one of 50 places, 1,000 without a position.
+                    fn map_timing_records() -> (Vec<ImageRecord>, (f64, f64)) {
+                        // xorshift64 with a fixed seed, so every run measures the same images.
+                        let mut seed: u64 = 0x5eed_0580_0000_0001;
+                        let mut next = || {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            (seed >> 11) as f64 / (1_u64 << 53) as f64
+                        };
+                        let places: Vec<(f64, f64)> = (0..50)
+                            .map(|_| (35.0 + 35.0 * next(), -10.0 + 40.0 * next()))
+                            .collect();
+                        let mut positioned = 0;
+                        let records = (0..10_000_usize)
+                            .map(|index| {
+                                // Each offset is below 0.014 degrees, so the distance is below 0.02.
+                                let position = (index % 10 != 9).then(|| {
+                                    let (lat, lon) = places[positioned % places.len()];
+                                    positioned += 1;
+                                    (lat + (next() - 0.5) * 0.028, lon + (next() - 0.5) * 0.028)
+                                });
+                                ImageRecord {
+                                    volume_key: "t580-made-up-volume".into(),
+                                    folder: format!("Trip {:02}", index / 100),
+                                    file_name: format!("IMG_{index:05}.jpg"),
+                                    size: 1_000_000,
+                                    mtime_ns: 0,
+                                    sidecar_size: None,
+                                    sidecar_mtime_ns: None,
+                                    unreadable: false,
+                                    file_type: Some("JPEG".into()),
+                                    stars: None,
+                                    label: None,
+                                    capture_time: Some(1_700_000_000 + index as i64),
+                                    xmp_capture_time: None,
+                                    orientation: None,
+                                    camera: None,
+                                    lens: None,
+                                    focal_length: None,
+                                    aperture: None,
+                                    exposure_time: None,
+                                    iso: None,
+                                    title: None,
+                                    headline: None,
+                                    description: None,
+                                    copyright_notice: None,
+                                    city: None,
+                                    country: None,
+                                    location: None,
+                                    latitude: position.map(|(lat, _)| lat),
+                                    longitude: position.map(|(_, lon)| lon),
+                                    keywords: Vec::new(),
+                                    person_shown: Vec::new(),
+                                    creators: Vec::new(),
+                                    other_languages: Vec::new(),
+                                }
+                            })
+                            .collect();
+                        (records, places[0])
+                    }
+
+                    /// The map's rectangle, the sum of the cluster count texts inside it, and the
+                    /// largest cluster's count and centre.
+                    struct MapClusterCounts {
+                        rect: egui::Rect,
+                        sum: u32,
+                        largest: Option<(u32, egui::Pos2)>,
+                    }
+
+                    fn map_cluster_counts(
+                        shapes: &[egui::epaint::ClippedShape],
+                        sea: egui::Color32,
+                    ) -> Option<MapClusterCounts> {
+                        let rect = shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(rect) if rect.fill == sea => {
+                                Some(rect.rect.intersect(shape.clip_rect))
+                            }
+                            _ => None,
+                        })?;
+                        let mut sum = 0;
+                        let mut largest: Option<(u32, egui::Pos2)> = None;
+                        for shape in shapes {
+                            let egui::Shape::Text(text) = &shape.shape else {
+                                continue;
+                            };
+                            let Ok(count) = text.galley.text().parse::<u32>() else {
+                                continue;
+                            };
+                            let centre = text.visual_bounding_rect().center();
+                            if rect.contains(centre) && shape.clip_rect.contains(centre) {
+                                sum += count;
+                                if largest.is_none_or(|(most, _)| count > most) {
+                                    largest = Some((count, centre));
+                                }
+                            }
+                        }
+                        Some(MapClusterCounts { rect, sum, largest })
+                    }
+
+                    fn milliseconds(duration: Duration) -> String {
+                        format!("{:.1} ms", duration.as_secs_f64() * 1_000.0)
+                    }
+
+                    fn timing_line(name: &str, times: &[Duration]) -> String {
+                        let values: Vec<_> = times.iter().map(|&time| milliseconds(time)).collect();
+                        let slowest = times.iter().max().copied().unwrap_or_default();
+                        format!(
+                            "{name}: {}; slowest {}",
+                            values.join(", "),
+                            milliseconds(slowest)
+                        )
+                    }
+
+                    impl SearchWindow {
+                        /// A drawn frame: `draw_frame` and the tessellation of its shapes with the
+                        /// context's `pixels_per_point`; the GPU's time is not in it.
+                        fn drawn_frame(
+                            &mut self,
+                            events: Vec<egui::Event>,
+                        ) -> (Duration, Vec<egui::epaint::ClippedShape>) {
+                            let start = Instant::now();
+                            let shapes = self.draw_frame(events);
+                            let drawn = start.elapsed();
+                            let kept = shapes.clone();
+                            let ctx = self.window.ctx.clone();
+                            let start = Instant::now();
+                            std::hint::black_box(ctx.tessellate(shapes, ctx.pixels_per_point()));
+                            (drawn + start.elapsed(), kept)
+                        }
+
+                        /// Five frames of a pan with the left button, 50 points each; only the
+                        /// frames with a move are timed.
+                        fn timed_pan(&mut self, from: egui::Pos2) -> Vec<Duration> {
+                            let button = |pos, pressed| egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            };
+                            let before = self.tab().map.view;
+                            self.draw_frame(vec![egui::Event::PointerMoved(from)]);
+                            self.draw_frame(vec![button(from, true)]);
+                            let mut pos = from;
+                            let times = (0..5)
+                                .map(|_| {
+                                    pos += egui::vec2(50.0, 0.0);
+                                    self.drawn_frame(vec![egui::Event::PointerMoved(pos)]).0
+                                })
+                                .collect();
+                            self.draw_frame(vec![button(pos, false)]);
+                            assert_ne!(self.tab().map.view, before, "the pan did not move the map");
+                            times
+                        }
+                    }
+
+                    #[test]
+                    #[ignore = "release performance measurement"]
+                    fn timing_of_the_map_view_with_10000_hits() {
+                        let (records, first_place) = map_timing_records();
+                        let mut openings = Vec::new();
+                        let mut opening_frames = Vec::new();
+                        let mut clicks = Vec::new();
+                        let mut click_frames = Vec::new();
+                        for run in 0..5 {
+                            let mut search = SearchWindow::new(&format!("map-timing-{run}"))
+                                .expect(
+                                    "the temporary drive has no volume key: nothing was measured",
+                                );
+                            for batch in records.chunks(1_000) {
+                                search.write_changes(
+                                    batch.iter().cloned().map(Change::Upsert).collect(),
+                                );
+                            }
+                            search.open_kind(CatalogKind::Folder {
+                                volume_key: "t580-made-up-volume".into(),
+                                folder: String::new(),
+                                name: "Made-up volume".into(),
+                            });
+                            assert_eq!(search.tab().files.len(), 10_000);
+                            let images = rawstride::map_images(search.tab());
+                            assert_eq!(images.pins.len(), 9_000);
+                            assert_eq!(images.without, 1_000);
+                            let sea = rawstride::map_draw::map_colours(
+                                search.window.loupe.settings.shell.theme,
+                            )
+                            .sea;
+
+                            let deadline = Instant::now() + Duration::from_secs(60);
+                            let start = Instant::now();
+                            search.command(Command::ToggleMap);
+                            let mut frames = 0;
+                            let (rect, largest) = loop {
+                                let (_, shapes) = search.drawn_frame(Vec::new());
+                                frames += 1;
+                                if let Some(MapClusterCounts {
+                                    rect,
+                                    sum: 9_000,
+                                    largest: Some(largest),
+                                }) = map_cluster_counts(&shapes, sea)
+                                {
+                                    break (rect, largest);
+                                }
+                                assert!(
+                                    Instant::now() < deadline,
+                                    "the map never drew clusters summing to 9,000"
+                                );
+                            };
+                            openings.push(start.elapsed());
+                            opening_frames.push(frames);
+
+                            let (count, centre) = largest;
+                            search.draw_frame(vec![egui::Event::PointerMoved(centre)]);
+                            let click: Vec<_> = [Some(true), Some(false), None]
+                                .into_iter()
+                                .map(|pressed| {
+                                    let events = pressed
+                                        .map(|pressed| egui::Event::PointerButton {
+                                            pos: centre,
+                                            button: egui::PointerButton::Primary,
+                                            pressed,
+                                            modifiers: egui::Modifiers::NONE,
+                                        })
+                                        .into_iter()
+                                        .collect();
+                                    search.drawn_frame(events).0
+                                })
+                                .collect();
+                            clicks.push(click.iter().sum::<Duration>());
+                            click_frames.push(click);
+                            let tab = search.tab();
+                            assert_eq!(tab.selection.marked_in(&tab.visible).len(), count as usize);
+
+                            if run < 4 {
+                                continue;
+                            }
+                            let idle: Vec<_> =
+                                (0..5).map(|_| search.drawn_frame(Vec::new()).0).collect();
+                            let fitted = search.timed_pan(rect.center());
+                            let tab = search.window.loupe.tabs.active_mut().unwrap();
+                            tab.map.view = Some(rawstride::KeptView {
+                                centre: rawstride_map::to_world(rawstride_map::LatLon {
+                                    lat: first_place.0,
+                                    lon: first_place.1,
+                                })
+                                .unwrap(),
+                                zoom: 10.0,
+                            });
+                            search.draw_frame(Vec::new());
+                            let zoomed = search.timed_pan(rect.center());
+
+                            println!(
+                                "Map view, 10,000 hits (9,000 with a position in 50 places, 1,000 \
+                                 without), window 1000×700 points, pixels_per_point {}; a drawn \
+                                 frame is draw_frame and tessellation, without the GPU",
+                                search.window.ctx.pixels_per_point()
+                            );
+                            println!(
+                                "{} (frames: {opening_frames:?})",
+                                timing_line(
+                                    "Opening the map until 9,000 in clusters, 5 fresh windows",
+                                    &openings
+                                )
+                            );
+                            println!(
+                                "{} (largest cluster in the last window: {count})",
+                                timing_line(
+                                    "Click on the largest cluster: press, release and the frame \
+                                     after, 5 windows",
+                                    &clicks
+                                )
+                            );
+                            for (index, name) in
+                                ["the press frame", "the release frame", "the frame after"]
+                                    .into_iter()
+                                    .enumerate()
+                            {
+                                let frames: Vec<_> =
+                                    click_frames.iter().map(|click| click[index]).collect();
+                                println!("{}", timing_line(&format!("Click, {name}"), &frames));
+                            }
+                            println!("{}", timing_line("Frame with nothing changed", &idle));
+                            println!(
+                                "{}",
+                                timing_line("Pan frame of 50 points at the fitted zoom", &fitted)
+                            );
+                            println!(
+                                "{}",
+                                timing_line("Pan frame of 50 points at zoom 10", &zoomed)
+                            );
+                        }
+                    }
                 }
 
                 #[test]

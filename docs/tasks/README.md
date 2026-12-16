@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

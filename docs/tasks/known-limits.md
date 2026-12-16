@@ -603,6 +603,12 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   sheet's (`Selection::ctrl_click` marks the current image first), as T579 point 3 asks; Ctrl+A
   and Shift ranges keep to the strip's list. The current image's pin shows as marked on the map.
   (T579 review, 2026-12-16.) To be sorted at L3's hand check.
+- **A click on a very large cluster can take one frame too long.** *You notice:* clicking a
+  cluster of several thousand images may make the map stutter for a moment as they are marked.
+  *Details:* T580 measured, without the GPU's time, a release frame of 21–22 ms when a cluster of
+  3,780 is chosen in a tab of 10,000 hits, above a 60 Hz frame's 16 ms; every other measured frame
+  stayed below 16 ms and the map opened in 33 ms (limit 1 s). Not an L-Q22 limit; the owner
+  chooses how to go on (L-Q22). (T580 review, 2026-12-16.) To be sorted at L3's hand check.
 
 ## Exports on thumbnails (ADR 0030 K8c)
 
