@@ -21,6 +21,7 @@
   questions (§4.7); L3-Q15 changes where L-Q22 is measured.
 - **Decided by the owner, 2026-12-16:** L3's measurement accepted, a click frame of 21–22 ms on a
   cluster of 3,780 included (L-Q22).
+- **Decided by the owner, 2026-12-16:** L4's walkthrough, the step's goal (§4.8).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -420,6 +421,45 @@ there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
 | L3-Q16 | A new search or filter while the map is open (raised by the chain review of T575–T580) | In a catalog tab a changed search or filter shows all the new places. In a folder tab the map stays where it is when the filter changes |
 | L3-Q17 | An image that leaves the list (a rating under a filter, a delete), so that another becomes current (raised by the chain review) | The map stays where it is until the user steps or clicks |
 | L3-Q18 | The preview opened with "Show only images without a position" ticked (raised by the chain review) | The preview steps through all the tab's shown images, since the check box acts on the filmstrip only |
+
+### 4.8 L4's walkthrough (approved by the owner, 2026-12-16)
+
+The step's goal; the hand check follows it (`docs/tasks/reviewing.md` §12).
+
+The owner opens the folder of a trip and sees the contact sheet as usual. The inspector has a new
+section, Location, under the others. The owner opens it and clicks an image taken with a camera
+that has GPS. The section shows a small map with a pin where the image was taken, with the Map
+view's background: coast, lakes, borders and larger places, no streets, so it shows roughly where,
+not which house. Under the map stand the coordinates and the altitude ("59.32930, 18.06860 ·
+12 m") and where the position came from: "Camera" when it is the camera's own, "Added" when it was
+added afterwards, in the metadata window for example (L-Q17).
+
+Stepping quickly with the arrows, the section stays still; when the owner stops on an image, it
+shows that image's place after a moment. The preview and the contact sheet are as fast as before.
+An image without a position shows "No position". **Copy** copies the position; **Show on Map**
+switches to the map with the image chosen and its pin in view.
+
+The preview's right column has the same section, under Info, Zoom and Histogram. A collapsed
+section is remembered, in the inspector and in the preview, and then reads nothing at all. In a
+catalog tab the section works the same, images on a disk not connected included. An edited image
+with an export shows the original's position (L-Q20).
+
+**Proposed with it, decided in L4's questions:**
+1. Copy puts the position as text, "59.32930, 18.06860", which can be pasted into another
+   image's Position field in the metadata window or into another program.
+2. Show on Map in the preview closes the preview and shows the map with the image current; Escape
+   does not lead back to the preview then.
+3. The small map cannot be zoomed or dragged; a click on it does what Show on Map does.
+4. With several images marked, the section shows the current image, as the other sections do.
+5. A file that cannot be read shows "Position could not be read", not "No position".
+6. The position 0, 0 is shown as it is, as in the Map view (L2-Q10).
+
+**Differs from §2.2's sketches:** no street-level background until L9 (§4.3); "Source: Camera
+(Exif)" becomes "Camera" or "Added" (L-Q17); no Set on Map… button until L5. **Proposed, decided
+in L4's questions:** the sketch's line "City: – Country: –" is left out; the places are in the
+metadata section and the metadata window.
+
+**Measured:** `latency.ps1` in the preview with the section open and collapsed (§2.7).
 
 ## 5. Steps
 
