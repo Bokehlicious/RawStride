@@ -188,6 +188,53 @@ fn search(reader: &Reader, filter: &Filter, rating: &rating_filter::Filter) -> H
         .unwrap()
 }
 
+#[test]
+fn hits_report_positions_only_for_complete_pairs_and_keep_unreadable_flags() {
+    let directory = TestDir::new("hit-positions");
+    let cases = [
+        ("a-position.jpg", Some(-33.5), Some(151.25), false),
+        ("b-absent.jpg", None, None, false),
+        ("c-latitude.jpg", Some(-33.5), None, false),
+        ("d-longitude.jpg", None, Some(151.25), false),
+        ("e-unreadable.jpg", None, None, true),
+        ("f-unreadable-position.jpg", Some(0.0), Some(0.0), true),
+    ];
+    let reader = directory.write(
+        cases
+            .into_iter()
+            .map(|(name, latitude, longitude, unreadable)| {
+                Change::Upsert(ImageRecord {
+                    latitude,
+                    longitude,
+                    unreadable,
+                    ..image(name)
+                })
+            })
+            .collect(),
+    );
+    let hits = search(
+        &reader,
+        &Filter::default(),
+        &rating_filter::Filter::default(),
+    );
+    let actual: Vec<_> = hits
+        .hits
+        .iter()
+        .map(|hit| (hit.file_name.as_str(), hit.position, hit.unreadable))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("a-position.jpg", Some((-33.5, 151.25)), false),
+            ("b-absent.jpg", None, false),
+            ("c-latitude.jpg", None, false),
+            ("d-longitude.jpg", None, false),
+            ("e-unreadable.jpg", None, true),
+            ("f-unreadable-position.jpg", Some((0.0, 0.0)), true),
+        ]
+    );
+}
+
 fn condition_cases(field: Field, kind: ConditionKind) -> Vec<Condition> {
     use ConditionKind::*;
     let words = match field {

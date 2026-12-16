@@ -147,6 +147,9 @@ impl Tab {
         for (path, values) in files.values {
             self.filter_values.record_known(&path, values);
         }
+        for (path, position) in files.positions {
+            self.filter_values.set_known_position(&path, position);
+        }
         catalog.error = None;
         catalog.listed = files.listed;
         catalog.found = files.found;
@@ -997,6 +1000,43 @@ mod tests {
             );
         }
         files
+    }
+
+    #[test]
+    fn catalog_tab_installs_positions_for_connected_and_offline_hits() {
+        use crate::catalog_tab::offline_image_path;
+        use crate::filter_values::ImagePosition;
+
+        let paths = [
+            crate::folder_on_letter('E', "photos").join("a.arw"),
+            offline_image_path("disk", "photos", "b.arw"),
+            offline_image_path("disk", "photos", "c.arw"),
+        ];
+        let positions = [
+            ImagePosition::At {
+                latitude: -33.5,
+                longitude: 151.25,
+            },
+            ImagePosition::None,
+            ImagePosition::Unreadable,
+        ];
+        let mut hits = catalog_hits(&paths);
+        hits.offline.extend(paths[1..].iter().cloned());
+        hits.positions.extend(paths.iter().cloned().zip(positions));
+        let mut tabs = Tabs::default();
+        tabs.open_catalog(
+            CatalogKind::Search,
+            Filter::default(),
+            MetaFilter::default(),
+            SortOrder::default(),
+            hits,
+            (0, 0),
+        );
+
+        let tab = tabs.active().unwrap();
+        for (path, position) in paths.iter().zip(positions) {
+            assert_eq!(tab.filter_values.position(path), position);
+        }
     }
 
     #[test]

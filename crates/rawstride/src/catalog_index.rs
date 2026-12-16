@@ -3071,6 +3071,7 @@ mod filter_round_trip {
             city: vec!["Uppsala".into()],
             country: vec!["Sweden".into()],
             location: vec!["Lakeshore".into()],
+            position: None,
         };
         let xmp = "2024:02:03 04:05:06";
         let values = CatalogValues {

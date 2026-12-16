@@ -581,3 +581,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T572](T572-folder-tab-export-thumbnails.md) | The finished picture as the thumbnail in a folder tab |
 | [T573](T573-catalog-tab-export-thumbnails.md) | The finished picture as the thumbnail in a catalog tab, offline too |
 | [T574](T574-rotate-says-export-unchanged.md) | A turn on a cell showing its export says so |
+| [T575](T575-positions-with-the-filter-values.md) | ADR 0028 L3: a tab knows its images' positions |

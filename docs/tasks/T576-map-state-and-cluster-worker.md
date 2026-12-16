@@ -1,4 +1,4 @@
-# T576. ADR 0028 L3: the map's state, its clusters in the background and its texts — Blocked: waits for T575
+# T576. ADR 0028 L3: the map's state, its clusters in the background and its texts — Open
 
 - **Why:** ADR 0028 L3, L2-Q7 (the clusters are built outside the interface's thread), L3-Q2, L3-Q4,
   L3-Q5, L3-Q11, L3-Q12, L3-Q14 (§4.7; owner, 2026-12-14). This task makes the part of the Map view
@@ -129,3 +129,4 @@
 |---|---|---|
 | 2026-12-14 | Blocked | Added (ADR 0028 L3); waits for T575 |
 | 2026-12-14 | Blocked | Cold read: every `pub` item re-exported (dead-code warnings); what `clear` forgets; `view_showing` at the world's edge; `Debug` on both structs; `MapSwitch` defined; the fitted view clamped |
+| 2026-12-16 | Open | T575 done |

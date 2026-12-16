@@ -451,6 +451,47 @@ fn assert_camera_gps(entry: &StructValue) {
     assert_eq!(number_field(entry, "exif:GPSAltitudeRef"), "0");
 }
 
+#[test]
+fn filter_and_catalog_values_share_xmp_camera_and_absent_positions() {
+    let mut et = exiftool();
+    let (dir, xmp) = jpeg("filter-catalog-positions");
+    let camera = dir.join("camera.jpg");
+    let absent = dir.join("absent.jpg");
+    std::fs::copy(&xmp, &camera).unwrap();
+    std::fs::copy(&xmp, &absent).unwrap();
+    write(
+        &mut et,
+        &xmp,
+        &[
+            "-XMP-exif:GPSLatitude=-33.5",
+            "-XMP-exif:GPSLongitude=151.25",
+        ],
+    );
+    write(&mut et, &camera, CAMERA_GPS);
+
+    let images = [xmp, camera, absent];
+    let positions = images
+        .each_ref()
+        .map(|path| FilterValues::from_metadata(&read_file(&mut et, path)).position);
+    assert_eq!(positions[0], Some((-33.5, 151.25)));
+    let (latitude, longitude) = positions[1].unwrap();
+    assert!((latitude - -33.9).abs() < 1e-9, "{latitude}");
+    assert!((longitude - -151.2).abs() < 1e-9, "{longitude}");
+    assert_eq!(positions[2], None);
+
+    let catalog: Vec<_> = et
+        .read_catalog_values(&images)
+        .unwrap()
+        .into_iter()
+        .map(|(path, result)| (path, result.unwrap().position))
+        .collect();
+    assert_eq!(
+        catalog,
+        images.into_iter().zip(positions).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Exif GPS fills an absent Location Created with the camera's coordinates (ADR 0007 §6.7, T196).
 #[test]
 fn exif_gps_fills_location_created() {

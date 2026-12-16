@@ -58,6 +58,9 @@ pub struct Hit {
     pub label: Option<String>,
     pub orientation: Option<u16>,
     pub xmp_capture_time: Option<String>,
+    /// Latitude and longitude in signed decimal degrees.
+    pub position: Option<(f64, f64)>,
+    pub unreadable: bool,
     pub values: ImageValues,
     /// Editor links in position order.
     pub links: Vec<HitLink>,
@@ -539,6 +542,10 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
             label: row.get("label")?,
             orientation: row.get("orientation")?,
             xmp_capture_time: row.get("xmp_capture_time")?,
+            position: row
+                .get::<_, Option<f64>>("latitude")?
+                .zip(row.get("longitude")?),
+            unreadable,
             values,
             links: Vec::new(),
         });

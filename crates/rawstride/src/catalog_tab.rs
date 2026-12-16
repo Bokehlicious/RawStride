@@ -8,6 +8,7 @@ use rawstride_metadata::Rating;
 
 use crate::catalog_volumes::{folder_on_letter, moved_path};
 use crate::editor_files::{ExportLink, active_program_names, catalog_export_link};
+use crate::filter_values::ImagePosition;
 use crate::library::list_names;
 use crate::meta_filter::{Condition, Field, ImageValues, Row};
 use crate::settings::ExternalProgram;
@@ -234,6 +235,7 @@ impl CatalogFileMetadata {
 pub struct CatalogFiles {
     pub paths: Vec<PathBuf>,
     pub values: HashMap<PathBuf, ImageValues>,
+    pub positions: HashMap<PathBuf, ImagePosition>,
     pub known: HashMap<PathBuf, CatalogFileMetadata>,
     pub links: HashMap<PathBuf, Vec<HitLink>>,
     pub listed: u64,
@@ -273,6 +275,15 @@ pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> Catalog
             }
         };
         files.values.insert(path.clone(), hit.values);
+        let position = match hit.position {
+            Some((latitude, longitude)) => ImagePosition::At {
+                latitude,
+                longitude,
+            },
+            None if hit.unreadable => ImagePosition::Unreadable,
+            None => ImagePosition::None,
+        };
+        files.positions.insert(path.clone(), position);
         files.known.insert(
             path.clone(),
             CatalogFileMetadata {
@@ -547,6 +558,8 @@ mod tests {
                         label: None,
                         orientation: None,
                         xmp_capture_time: None,
+                        position: None,
+                        unreadable: false,
                         values: ImageValues::new(file_name),
                         links: Vec::new(),
                     })
@@ -743,6 +756,8 @@ mod tests {
                 label: Some(label.into()),
                 orientation: Some(turn),
                 xmp_capture_time: Some(time.into()),
+                position: None,
+                unreadable: false,
                 values,
                 links: Vec::new(),
             }
@@ -844,9 +859,55 @@ mod tests {
             label: None,
             orientation: None,
             xmp_capture_time: None,
+            position: None,
+            unreadable: false,
             values: ImageValues::new(file_name),
             links,
         }
+    }
+
+    #[test]
+    fn catalog_files_keep_positions_by_connected_and_offline_path() {
+        let mut connected = catalog_hit("photos", "a.arw", vec![]);
+        connected.connected = true;
+        connected.position = Some((-33.5, 151.25));
+        let mut offline = catalog_hit("photos", "b.arw", vec![]);
+        offline.position = Some((59.0, 18.0));
+        offline.unreadable = true;
+        let absent = catalog_hit("photos", "c.arw", vec![]);
+        let mut unreadable = catalog_hit("photos", "d.arw", vec![]);
+        unreadable.unreadable = true;
+        let files = catalog_files(
+            vec![connected, offline, absent, unreadable],
+            &HashMap::from([("disk".into(), 'E')]),
+        );
+        assert_eq!(
+            files.positions,
+            HashMap::from([
+                (
+                    folder_on_letter('E', "photos").join("a.arw"),
+                    ImagePosition::At {
+                        latitude: -33.5,
+                        longitude: 151.25,
+                    },
+                ),
+                (
+                    offline_image_path("disk", "photos", "b.arw"),
+                    ImagePosition::At {
+                        latitude: 59.0,
+                        longitude: 18.0,
+                    },
+                ),
+                (
+                    offline_image_path("disk", "photos", "c.arw"),
+                    ImagePosition::None,
+                ),
+                (
+                    offline_image_path("disk", "photos", "d.arw"),
+                    ImagePosition::Unreadable,
+                ),
+            ])
+        );
     }
 
     fn editor_program(name: &str) -> ExternalProgram {

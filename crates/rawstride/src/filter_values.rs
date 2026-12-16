@@ -177,9 +177,19 @@ enum ReadState {
     Unreadable,
 }
 
+/// What is known of an image's position (ADR 0028 L3-Q11, L3-Q12).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImagePosition {
+    Unknown,
+    None,
+    At { latitude: f64, longitude: f64 },
+    Unreadable,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
     image: ImageValues,
+    position: ImagePosition,
     known: bool,
     state: ReadState,
     reread: bool,
@@ -213,6 +223,7 @@ impl Entry {
             self.reread = false;
         }
         self.state = ReadState::Unreadable;
+        self.position = ImagePosition::Unreadable;
     }
 }
 
@@ -220,7 +231,7 @@ fn named_image(path: &Path) -> ImageValues {
     ImageValues::new(&path.file_name().unwrap_or_default().to_string_lossy())
 }
 
-/// The filter values of one tab's images and the state of their IPTC reads, by the tab's paths.
+/// A tab's filter values, positions and IPTC read states, by path.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TabValues {
     entries: HashMap<PathBuf, Entry>,
@@ -240,6 +251,7 @@ impl TabValues {
             .entry(path.to_owned())
             .or_insert_with(|| Entry {
                 image: named_image(path),
+                position: ImagePosition::Unknown,
                 known: false,
                 state: ReadState::NotAsked,
                 reread: false,
@@ -253,6 +265,7 @@ impl TabValues {
             path.to_owned(),
             Entry {
                 image: values,
+                position: ImagePosition::Unknown,
                 known: true,
                 state: ReadState::NotAsked,
                 reread: false,
@@ -276,6 +289,18 @@ impl TabValues {
     /// Returns the groups kept for a listed image.
     pub fn values(&self, path: &Path) -> Option<&ImageValues> {
         self.entries.get(path).map(|e| &e.image)
+    }
+    pub fn position(&self, path: &Path) -> ImagePosition {
+        self.entries
+            .get(path)
+            .map_or(ImagePosition::Unknown, |entry| entry.position)
+    }
+
+    /// Sets the position supplied by a catalog hit.
+    pub fn set_known_position(&mut self, path: &Path, position: ImagePosition) {
+        if let Some(entry) = self.entries.get_mut(path).filter(|entry| entry.known) {
+            entry.position = position;
+        }
     }
     /// The make, model and serial number from the embedded read; `None` without a summary. A
     /// failed read is a summary without values.
@@ -384,6 +409,18 @@ impl TabValues {
         match result {
             Ok(values) => {
                 e.image.set_iptc(iptc_values(values));
+                e.position = match values.position {
+                    Some((latitude, longitude))
+                        if (-90.0..=90.0).contains(&latitude)
+                            && (-180.0..=180.0).contains(&longitude) =>
+                    {
+                        ImagePosition::At {
+                            latitude,
+                            longitude,
+                        }
+                    }
+                    _ => ImagePosition::None,
+                };
                 e.reread = false;
                 e.state = ReadState::NotAsked;
             }
@@ -399,6 +436,9 @@ impl TabValues {
         };
         e.reread = e.image.is_read(Group::Iptc);
         e.state = ReadState::NotAsked;
+        if e.position == ImagePosition::Unreadable {
+            e.position = ImagePosition::Unknown;
+        }
     }
     /// Lists images awaiting inspection in the caller's order.
     pub fn exif_wanted(&self, order: &[PathBuf]) -> Vec<PathBuf> {
@@ -795,6 +835,100 @@ mod tests {
         let next = tab.iptc_chunk(&paths, &pending);
         assert_eq!(next.first(), paths.first());
         assert!(!next.contains(&paths[6]));
+    }
+
+    #[test]
+    fn positions_keep_the_last_success_until_the_next_read_answers() {
+        let paths = [PathBuf::from("a.jpg")];
+        let path = &paths[0];
+        let mut tab = TabValues::default();
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+        tab.mark_in_flight(&paths);
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+        tab.forget_iptc(path);
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+
+        let position = |latitude, longitude| FilterValues {
+            position: Some((latitude, longitude)),
+            ..Default::default()
+        };
+        let at = ImagePosition::At {
+            latitude: -90.0,
+            longitude: 180.0,
+        };
+        tab.mark_in_flight(&paths);
+        tab.record_iptc(path, Ok(&position(-90.0, 180.0)));
+        assert_eq!(tab.position(path), at);
+        tab.forget_iptc(path);
+        assert_eq!(tab.position(path), at);
+        tab.mark_in_flight(&paths);
+        tab.record_iptc(path, Ok(&FilterValues::default()));
+        assert_eq!(tab.position(path), ImagePosition::None);
+        tab.forget_iptc(path);
+        assert_eq!(tab.position(path), ImagePosition::None);
+        let new = position(-33.5, 151.25);
+        let new_at = ImagePosition::At {
+            latitude: -33.5,
+            longitude: 151.25,
+        };
+        tab.mark_in_flight(&paths);
+        tab.record_iptc(path, Ok(&new));
+        assert_eq!(tab.position(path), new_at);
+
+        for (latitude, longitude) in [
+            (90.1, 0.0),
+            (0.0, -180.1),
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+        ] {
+            tab.forget_iptc(path);
+            tab.mark_in_flight(&paths);
+            tab.record_iptc(path, Ok(&new));
+            assert_eq!(tab.position(path), new_at);
+            tab.forget_iptc(path);
+            tab.mark_in_flight(&paths);
+            tab.record_iptc(path, Ok(&position(latitude, longitude)));
+            assert_eq!(tab.position(path), ImagePosition::None);
+        }
+    }
+
+    #[test]
+    fn position_becomes_unreadable_on_the_second_failure_and_resets_after_forget() {
+        let paths = [PathBuf::from("a.jpg")];
+        let path = &paths[0];
+        let mut tab = TabValues::default();
+        tab.mark_in_flight(&paths);
+        tab.record_iptc(path, Err("failed"));
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+        tab.mark_in_flight(&paths);
+        tab.record_iptc(path, Err("failed again"));
+        assert_eq!(tab.position(path), ImagePosition::Unreadable);
+        tab.forget_iptc(path);
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+    }
+
+    #[test]
+    fn only_known_entries_accept_catalog_positions_and_unreadable_resets_after_forget() {
+        let path = Path::new("a.jpg");
+        let mut tab = TabValues::default();
+        let at = ImagePosition::At {
+            latitude: -33.5,
+            longitude: 151.25,
+        };
+        tab.set_known_position(path, at);
+        assert!(tab.values(path).is_none());
+        tab.record_exif(path, None);
+        tab.set_known_position(path, at);
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+
+        tab.record_known(path, named_image(path));
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
+        tab.set_known_position(path, at);
+        assert_eq!(tab.position(path), at);
+        tab.set_known_position(path, ImagePosition::Unreadable);
+        assert_eq!(tab.position(path), ImagePosition::Unreadable);
+        tab.forget_iptc(path);
+        assert_eq!(tab.position(path), ImagePosition::Unknown);
     }
 
     fn record_title(tab: &mut TabValues, path: &Path, title: &str) {

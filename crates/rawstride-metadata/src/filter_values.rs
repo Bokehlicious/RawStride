@@ -1,9 +1,9 @@
-//! The values ADR 0022's filter reads, taken from a `MetadataRead`.
+//! The filter values and position taken from a `MetadataRead`.
 
 use crate::read::MetadataRead;
 use crate::value::Value;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FilterValues {
     pub title: Vec<String>,
     pub headline: Vec<String>,
@@ -15,6 +15,8 @@ pub struct FilterValues {
     pub city: Vec<String>,
     pub country: Vec<String>,
     pub location: Vec<String>,
+    /// Latitude and longitude in signed decimal degrees.
+    pub position: Option<(f64, f64)>,
 }
 
 impl FilterValues {
@@ -50,6 +52,12 @@ impl FilterValues {
             city: texts("photoshop:City"),
             country: texts("photoshop:Country"),
             location: texts("Iptc4xmpCore:Location"),
+            position: read.reconciled.metadata.position().and_then(|position| {
+                Some((
+                    position.latitude.parse().ok()?,
+                    position.longitude.parse().ok()?,
+                ))
+            }),
         }
     }
 }

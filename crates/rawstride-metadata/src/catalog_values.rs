@@ -92,12 +92,7 @@ impl CatalogValues {
             keywords: filter.keywords,
             person_shown: filter.person_shown,
             creators: filter.creator,
-            position: read.reconciled.metadata.position().and_then(|position| {
-                Some((
-                    position.latitude.parse().ok()?,
-                    position.longitude.parse().ok()?,
-                ))
-            }),
+            position: filter.position,
         }
     }
 }
