@@ -587,3 +587,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T578](T578-choosing-images-on-the-map.md) | ADR 0028 L3: choosing images on the map |
 | [T579](T579-filmstrip-under-the-map.md) | ADR 0028 L3: the filmstrip under the map |
 | [T580](T580-map-view-measured.md) | ADR 0028 L3: the Map view measured over a full catalog tab |
+| [T581](T581-filmstrip-scroll-bar-and-strip-ctrl-click.md) | A scroll bar under the filmstrip; Ctrl+click in the map's strip |

@@ -769,7 +769,13 @@ impl Tab {
         if shift {
             extend_range(&mut self.selection, list, previous, index, strip);
         } else if ctrl {
-            self.selection.ctrl_click(self.current, index);
+            // In the map's strip, a current image the strip hides is never marked first (T581).
+            let first = if strip && !list.contains(&previous) {
+                index
+            } else {
+                previous
+            };
+            self.selection.ctrl_click(first, index);
         } else {
             self.selection.click(index);
         }
@@ -1024,6 +1030,33 @@ mod tests {
         assert_eq!(t.selection.marked_in(&t.visible), [1]);
         t.strip_click(5, false, true, true, &rating);
         assert_eq!(t.selection.marked_in(&t.visible), [1, 3, 5]);
+    }
+
+    #[test]
+    fn a_ctrl_click_in_the_map_strip_never_marks_a_hidden_current_image() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        without_positions(t, &[1, 3, 5]);
+        let rating = of(&ratings);
+        assert_eq!(t.current, 0);
+        assert!(!strip_list(t).contains(&0));
+        assert_eq!(t.selection.count(), 0);
+        t.strip_click(3, true, false, true, &rating);
+        assert_eq!(t.selection.marked_in(&t.visible), [3]);
+        assert!(!t.selection.is_marked(0));
+        t.strip_click(5, true, false, true, &rating);
+        assert_eq!(t.selection.marked_in(&t.visible), [3, 5]);
+        assert!(!t.selection.is_marked(0));
+
+        // With the current image in the strip, nothing marked: both are marked, as before.
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        without_positions(t, &[1, 3, 5]);
+        let rating = of(&ratings);
+        t.current = 1;
+        assert_eq!(t.selection.count(), 0);
+        t.strip_click(5, true, false, true, &rating);
+        assert_eq!(t.selection.marked_in(&t.visible), [1, 5]);
     }
 
     #[test]

@@ -42,7 +42,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   preview of a single image. The current and marked images are coloured on the map, and the map
   follows when you step to an image outside it. A filmstrip under the map shows the tab's images,
   each with a mark for whether it has a position; clicks and the arrow keys work in it as in the
-  contact sheet, and "Show only images without a position" leaves only those in the strip.
+  contact sheet, and "Show only images without a position" leaves only those in the strip. The
+  strip has the preview filmstrip's scroll bar.
 
 ### Changed
 
@@ -55,6 +56,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   External Programs describe them, and reads the exports it already holds again once for this.
   An older RawStride cannot open the catalog afterwards.
 - The progress bars in the Tasks area, for an import and for the catalog, are thinner.
+- The preview's filmstrip has a thin scroll bar along its lower edge, as the contact sheet has, which
+  can be dragged when the images do not fit; the wheel scrolls the strip as before.
 - The import window's Folder Template and File Name Template fields are wider, so a longer
   template fits.
 

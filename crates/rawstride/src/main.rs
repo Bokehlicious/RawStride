@@ -171,7 +171,7 @@ use rawstride::{
 use rawstride::{
     FILMSTRIP_CELL_WIDTH, FILMSTRIP_IMAGE_HEIGHT, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_MARGIN,
     FILMSTRIP_SPACING, PreviewText, Restore, ThumbGate, WindowBefore, clamp_offset,
-    crop_failed_text, crop_none_text, filmstrip_range, focus_point_failed_text,
+    crop_failed_text, crop_none_text, filmstrip_range, filmstrip_width, focus_point_failed_text,
     focus_point_none_text, hit_test, pick_line, preview_info_shown, preview_parts, preview_text,
     scroll_target, thumbnail_gate, toggle_preview_column, toggle_preview_hidden, zoom_value_text,
 };
@@ -12859,12 +12859,8 @@ impl Loupe {
                         scroll_target(count, position, self.filmstrip_offset, width);
                 }
             }
-            if (if map {
-                response.contains_pointer()
-            } else {
-                response.hovered()
-            }) && !blocked
-            {
+            // `contains_pointer`, not `hovered`: the wheel also works over the bar (T581).
+            if response.contains_pointer() && !blocked {
                 let delta = ctx.input(|input| input.smooth_scroll_delta);
                 self.filmstrip_offset -= delta.x + delta.y;
             }
@@ -13053,6 +13049,29 @@ impl Loupe {
                         HELD_FRAME_GAP,
                     ));
                 }
+            }
+            // The scroll bar (U3-Q3, T581): a scroll area with empty content over the cells, so
+            // egui draws the contact sheet's floating bar along the strip's lower edge when the
+            // cells do not fit. Added after the cells, its band takes their clicks and hovers.
+            // The wheel stays the strip's own; while blocked the bar does not move it.
+            let area = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("filmstrip")
+                    .auto_shrink([false, false])
+                    .horizontal_scroll_offset(offset)
+                    .scroll_source(egui::containers::scroll_area::ScrollSource {
+                        scroll_bar: !blocked,
+                        mouse_wheel: false,
+                        ..Default::default()
+                    })
+                    .show(ui, |ui| {
+                        ui.set_min_size(egui::vec2(filmstrip_width(count), height));
+                    })
+            });
+            // One offset: a drag on the bar moves the cells from the next frame, drawn at once.
+            self.filmstrip_offset = clamp_offset(area.inner.state.clamped_offset().x, count, width);
+            if self.filmstrip_offset != offset {
+                ctx.request_repaint();
             }
             if !map
                 && response.clicked()
@@ -29968,6 +29987,152 @@ mod tests {
 
             fn marked(window: &MapWindow) -> Vec<usize> {
                 window.tab().selection.marked_in(&window.tab().visible)
+            }
+
+            /// The filmstrip's background: the widest filled rect of the strip's height (T581).
+            fn strip_rect(shapes: &[egui::epaint::ClippedShape]) -> egui::Rect {
+                shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill.a() > 0
+                                && (rect.rect.height() - crate::FILMSTRIP_HEIGHT).abs() < 0.01 =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .max_by(|a, b| a.width().total_cmp(&b.width()))
+                    .unwrap()
+            }
+
+            /// The scroll bar's handle (T581): a visible rect along the strip's lower edge, no
+            /// higher than egui's bar and shorter than the strip (the bar's background is as
+            /// long as the strip).
+            fn bar_handle(
+                shapes: &[egui::epaint::ClippedShape],
+                strip: egui::Rect,
+            ) -> Option<egui::Rect> {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.fill.a() > 0
+                            && (rect.rect.max.y - strip.max.y).abs() < 0.5
+                            && rect.rect.height() <= 10.5
+                            && rect.rect.width() < strip.width() - 1.0 =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+            }
+
+            /// Hovers the strip, then drags the bar's handle `by` points sideways.
+            fn drag_bar(window: &mut MapWindow, strip: egui::Rect, by: f32) {
+                window.frame(vec![egui::Event::PointerMoved(strip.center())]);
+                let shapes = window.frame(vec![]);
+                let handle = bar_handle(&shapes, strip).expect("a scroll bar handle");
+                let start = egui::pos2(handle.center().x, strip.max.y - 4.0);
+                let end = start + egui::vec2(by, 0.0);
+                window.frame(vec![egui::Event::PointerMoved(start)]);
+                window.frame(vec![pointer_button(start, true)]);
+                window.frame(vec![egui::Event::PointerMoved(end)]);
+                window.frame(vec![pointer_button(end, false)]);
+                window.frame(vec![]);
+            }
+
+            #[test]
+            fn the_map_strip_has_a_scroll_bar_that_only_scrolls() {
+                let mut window = MapWindow::new("map-strip-bar");
+                for path in &window.paths {
+                    std::fs::remove_file(path).unwrap();
+                }
+                window.photos(12);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)); 12]);
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                // Before any drag the strip has its own height under the map, at offset 0.
+                let strip = strip_rect(&shapes);
+                assert_eq!(strip.min, map_rect(&shapes).left_bottom());
+                assert_eq!(strip.height(), crate::FILMSTRIP_HEIGHT);
+                assert!(crate::filmstrip_width(12) > strip.width());
+                assert_eq!(window.loupe.filmstrip_offset, 0.0);
+                window.click(strip_cell(&shapes, 1));
+                assert_eq!(window.tab().current, 1);
+                window.click_pin(strip_cell(&shapes, 2), egui::Modifiers::CTRL, 1);
+                assert_eq!(marked(&window), [1, 2]);
+                assert_eq!(window.tab().current, 2);
+
+                window.frame(vec![egui::Event::PointerMoved(strip_cell(&shapes, 3))]);
+                let hovered = window.frame(vec![]);
+                let handle = bar_handle(&hovered, strip).expect("a scroll bar handle");
+                assert!((handle.min.x - strip.min.x).abs() < 1.0);
+                let view = window.tab().map.view;
+                assert!(view.is_some());
+                drag_bar(&mut window, strip, 200.0);
+                let offset = window.loupe.filmstrip_offset;
+                assert!(offset > 0.0);
+                assert_eq!(window.tab().current, 2);
+                assert_eq!(marked(&window), [1, 2]);
+                assert_eq!(window.tab().map.view, view);
+
+                // A click in the bar's band, over a cell, is the bar's.
+                window.click(egui::pos2(strip.center().x, strip.max.y - 4.0));
+                assert_eq!(window.tab().current, 2);
+                assert_eq!(marked(&window), [1, 2]);
+
+                // All images fit: no bar.
+                let mut window = MapWindow::new("map-strip-no-bar");
+                window.photos(4);
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((20.0, 40.0)); 4]);
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                let strip = strip_rect(&shapes);
+                window.frame(vec![egui::Event::PointerMoved(strip_cell(&shapes, 1))]);
+                let hovered = window.frame(vec![]);
+                assert_eq!(bar_handle(&hovered, strip), None);
+            }
+
+            #[test]
+            fn the_preview_strip_bar_scrolls_without_a_step_and_a_cell_click_still_steps() {
+                let mut window = MapWindow::new("preview-strip-bar");
+                for path in &window.paths {
+                    std::fs::remove_file(path).unwrap();
+                }
+                window.photos(12);
+                window.loupe.load_active_tab();
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                let all = marked(&window);
+                assert_eq!(all.len(), 12);
+                window.key(egui::Key::Enter, false);
+                assert!(window.loupe.in_preview());
+                let current = window.tab().current;
+                // The preview's panels take their places in the first frames.
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                let shapes = window.frame(vec![]);
+                let strip = strip_rect(&shapes);
+                assert_eq!(strip_rect(&window.frame(vec![])), strip);
+                assert_eq!(window.loupe.filmstrip_offset, 0.0);
+                drag_bar(&mut window, strip, 200.0);
+                let offset = window.loupe.filmstrip_offset;
+                assert!(offset > 0.0);
+                assert_eq!(window.tab().current, current);
+                assert_eq!(marked(&window), all);
+
+                // A click on a cell's image, above the bar's band, steps to it.
+                let stride = crate::FILMSTRIP_CELL_WIDTH + crate::FILMSTRIP_SPACING;
+                let position = ((offset + 300.0) / stride).ceil() as usize;
+                let x = position as f32 * stride - offset + crate::FILMSTRIP_CELL_WIDTH / 2.0;
+                assert!(x < strip.width());
+                assert_eq!(crate::hit_test(12, offset, x), Some(position));
+                let index = window.tab().preview_list(false)[position];
+                assert_ne!(index, current);
+                window.click(egui::pos2(strip.min.x + x, strip.min.y + 40.0));
+                assert_eq!(window.tab().current, index);
+                assert_eq!(marked(&window), all);
             }
 
             #[test]

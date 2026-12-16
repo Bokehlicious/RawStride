@@ -1,4 +1,4 @@
-# T581. A scroll bar under the filmstrip; Ctrl+click in the map's strip — Open
+# T581. A scroll bar under the filmstrip; Ctrl+click in the map's strip — Done
 
 - **Why:** two findings of ADR 0028 L3's hand check (owner, 2026-12-16). (1) The filmstrip, in the
   preview and under the map, can only be scrolled with the wheel; the owner wants a scroll bar
@@ -81,3 +81,5 @@
 |---|---|---|
 | 2026-12-16 | Open | Added (ADR 0028 L3's hand check; ADR 0017 U3-Q3 amended 2026-12-16) |
 | 2026-12-16 | Open | Cold read: the cells drawn as now and the scroll area put over their rect afterwards with empty content (points 1–2), not the cells inside it; the offset read with `clamped_offset()` and a repaint after a drag (point 3); what the bar's band takes, and the blocked strip (point 4); the wheel on `contains_pointer()` in the preview too; point 5's check named; the tests' harnesses named (`MapWindow`, also in the preview), the bar found by its alpha after a hover, `strip_cell` used before the drag |
+| 2026-12-16 | Ready for review | Points 1–5 done. egui 0.37 has no `ScrollArea::enable_scrolling`; the owner chose (2026-12-16) `ScrollSource { scroll_bar: !blocked, mouse_wheel: false, ..Default::default() }` in its place, to be recorded by the reviewer. Three tests added (`browse.rs` 1, `main.rs` 2). `.\tools\check.ps1` all OK: 4544 passed, 0 failed, 145 ignored. Mode: ordinary; PW_TESTDATA: set; Tested state: HEAD 17418d9880c65409d63faf369ca4ddd313aad441, files 2b34376ba354cf755eceddd9b7f568b09bc84379b610ba86155d0c7ba659ecb9, unchanged during the run |
+| 2026-12-16 | Done | Reviewed: points 1–5 and the tests as written; the bar senses click and drag in its band (egui 0.37), so a click there is never a cell's, and with `scroll_bar: false` it only senses hover while blocked. The owner's `ScrollSource` choice in place of `enable_scrolling` changes no requirement (ADR 0017 U3-Q3 is met as written), so no ADR text changes. Noted: egui's default fade (as in the contact sheet) shades the strip's ends where more images lie. Reviewer's `.\tools\check.ps1`: all OK, 4544 passed, 0 failed, 145 ignored, no clippy warnings; same Tested state as the agent's run. CHANGELOG: Changed (the preview's strip) and the Map view's Added line. Plan row L3: T581 awaits the owner's hand check. No leftovers. |

@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T581](T581-filmstrip-scroll-bar-and-strip-ctrl-click.md) | A scroll bar under the filmstrip; Ctrl+click in the map's strip | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 
