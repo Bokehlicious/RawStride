@@ -21,7 +21,8 @@
   questions (§4.7); L3-Q15 changes where L-Q22 is measured.
 - **Decided by the owner, 2026-12-16:** L3's measurement accepted, a click frame of 21–22 ms on a
   cluster of 3,780 included (L-Q22).
-- **Decided by the owner, 2026-12-16:** L4's walkthrough, the step's goal (§4.8).
+- **Decided by the owner, 2026-12-16:** L4's walkthrough, the step's goal (§4.8), and L4's
+  questions (§4.9).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -460,6 +461,28 @@ in L4's questions:** the sketch's line "City: – Country: –" is left out; the
 metadata section and the metadata window.
 
 **Measured:** `latency.ps1` in the preview with the section open and collapsed (§2.7).
+
+### 4.9 L4's questions (decided by the owner, 2026-12-16: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L4-Q1 | Where the section sits and how it starts | Last in the inspector and last in the preview's right column. Collapsed at the first start, then remembered, separately in the inspector and the preview, as the other sections. Collapsed, it reads nothing |
+| L4-Q2 | The small map | The column's width, about 3:2. It follows the theme as the Map view (L3-Q3), zoomed to about town level, the nearest source A gives (zoom 10). The pin has the colour of the current image in the Map view. It cannot be zoomed or dragged; a click does what Show on Map does (§4.8 point 3) |
+| L4-Q3 | What stands under the map | The coordinates with five decimals and the altitude ("59.32930, 18.06860 · 12 m"); only the coordinates when the image holds no altitude. Then "Source: Camera" or "Source: Added" (L-Q17). The sketch's City and Country line is left out |
+| L4-Q4 | Copy | Puts the position as text, "59.32930, 18.06860", without the altitude, to be pasted into the metadata window's Position field or another program (§4.8 point 1). Greyed out without a position |
+| L4-Q5 | Show on Map | The tab switches to the map; the image becomes current and marked, and the map moves so its pin is seen, the zoom unchanged (as L3-Q5). From the preview, the preview closes, and Escape does not lead back (§4.8 point 2). Greyed out without a position. No key of its own: **T** already switches to the map, which follows the current image |
+| L4-Q6 | Several marked images | The section shows the current image, as the other sections (§4.8 point 4) |
+| L4-Q7 | Faults and odd cases | A file that cannot be read shows "Position could not be read" (§4.8 point 5). A file type without metadata support (L-Q10) shows "No position". The position 0, 0 is shown as it is (§4.8 point 6, L2-Q10) |
+| L4-Q8 | Something changes while the image is shown | A position changed in the metadata window shows at once, its source included (as L3-Q13). A file changed outside RawStride is read again; a file that disappears leaves the list, as in the contact sheet |
+| L4-Q9 | A catalog tab | The position comes from the catalog and no file is read for it. The catalog keeps only the coordinates, so the altitude and the source are shown only when the disk is connected and the file has been read; on a disk not connected the coordinates stand alone, without an explaining text |
+| L4-Q10 | The measurement | `latency.ps1` in the preview with the section open and collapsed. The limit: no noticeable slowdown against the section collapsed, judged as in L3 (5.0 against 5.2 ms there, L-Q22). A limit not met: the owner chooses how to go on (ADR 0030 K-Q59) |
+
+The edge cases of `docs/tasks/reviewing.md` §6: L4 writes nothing, so it has no batch and no write
+that fails halfway, and the import is not touched; an image without a value shows "No position"; a
+value read from the camera and one added are told apart as Camera and Added; a file that changes or
+disappears is L4-Q8, what the user sees when it goes wrong L4-Q7. New glossary terms (Location,
+Show on Map, No position, Camera and Added as a source, "Position could not be read") are added in
+the tasks, with GR14's final texts (L-Q13).
 
 ## 5. Steps
 
