@@ -541,6 +541,11 @@ fn reconcile_gps(
         .set_has_xmp_gps(xmp.iter().any(Option::is_some));
     let xmp = report_unreadable_gps(work, xmp_position(xmp), xmp_origin);
     let camera = report_unreadable_gps(work, camera_position(exif), Origin::Exif);
+    work.metadata.set_camera_position(
+        camera
+            .as_ref()
+            .and_then(|position| position.to_position(PositionSource::Camera)),
+    );
     let position = if let Some(xmp) = xmp {
         reconcile_location_gps(work, &xmp, xmp_origin);
         xmp.to_position(PositionSource::Xmp)
@@ -2224,6 +2229,135 @@ mod tests {
             assert_eq!(result.metadata.position(), expected.as_ref());
             assert!(!result.metadata.has_xmp_gps());
         }
+    }
+
+    #[test]
+    fn the_origin_of_xmp_gps_depends_on_the_cameras_position() {
+        use crate::value::{PositionOrigin, position_origin};
+
+        let camera = expected_position("-33.9", "-151.2", Some("12.5"), PositionSource::Camera);
+        for (latitude, exif, kept, origin) in [
+            (
+                "-33.90004",
+                position(true),
+                Some(&camera),
+                PositionOrigin::Camera,
+            ),
+            (
+                "-33.95",
+                position(true),
+                Some(&camera),
+                PositionOrigin::Added,
+            ),
+            ("-33.9", ExifFields::default(), None, PositionOrigin::Added),
+        ] {
+            let result = xmp_gps_against(
+                FileKind::Jpeg,
+                [Some("99"), Some("0"), Some("-151.2"), Some(latitude)],
+                None,
+                exif,
+            );
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    latitude,
+                    "-151.2",
+                    Some("99"),
+                    PositionSource::Xmp
+                ))
+            );
+            assert_eq!(result.metadata.camera_position(), kept, "{latitude}");
+            assert_eq!(
+                position_origin(&result.metadata),
+                Some(origin),
+                "{latitude}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_origin_of_location_created_coordinates_depends_on_the_cameras_position() {
+        use crate::value::{PositionOrigin, position_origin};
+
+        for (latitude, exif, origin) in [
+            ("-33.90004", position(true), PositionOrigin::Camera),
+            ("-33.95", position(true), PositionOrigin::Added),
+            ("-33.9", ExifFields::default(), PositionOrigin::Added),
+        ] {
+            let location = locations(vec![entry(&[
+                (GPS_LONGITUDE, number("-151.2")),
+                (GPS_LATITUDE, number(latitude)),
+            ])]);
+            let result = gps_against(FileKind::Jpeg, Some(location), exif);
+            assert_eq!(
+                result.metadata.position(),
+                Some(&expected_position(
+                    latitude,
+                    "-151.2",
+                    None,
+                    PositionSource::LocationCreated
+                ))
+            );
+            assert_eq!(
+                position_origin(&result.metadata),
+                Some(origin),
+                "{latitude}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_origin_with_unusable_gps() {
+        use crate::value::{PositionOrigin, position_origin};
+
+        let unusable_camera = gps(Some("91"), Some("N"), Some("151.2"), Some("W"));
+        for (tags, exif, notice_origin, origin) in [
+            (
+                [None, None, Some("-151.2"), Some("-33.9")],
+                unusable_camera.clone(),
+                Origin::Exif,
+                Some(PositionOrigin::Added),
+            ),
+            ([None; 4], unusable_camera, Origin::Exif, None),
+            (
+                [None, None, Some("-151.2"), Some("95")],
+                position(true),
+                Origin::XmpEmbedded,
+                Some(PositionOrigin::Camera),
+            ),
+        ] {
+            let result = xmp_gps_against(FileKind::Jpeg, tags, None, exif);
+            assert!(
+                matches!(
+                    result.notices.as_slice(),
+                    [Notice::Unreadable { origin, .. }] if *origin == notice_origin
+                ),
+                "{:?}",
+                result.notices
+            );
+            assert_eq!(position_origin(&result.metadata), origin, "{tags:?}");
+            assert_eq!(
+                result.metadata.camera_position().is_some(),
+                notice_origin != Origin::Exif
+            );
+        }
+    }
+
+    #[test]
+    fn the_origin_of_the_cameras_position_alone_or_of_no_position() {
+        use crate::value::{PositionOrigin, position_origin};
+
+        let result = gps_against(FileKind::Jpeg, None, position(true));
+        assert_eq!(
+            position_origin(&result.metadata),
+            Some(PositionOrigin::Camera)
+        );
+        assert!(format!("{:?}", result.metadata).contains("camera_position: "));
+
+        let result = gps_against(FileKind::Jpeg, None, ExifFields::default());
+        assert_eq!(result.metadata.camera_position(), None);
+        assert!(!format!("{:?}", result.metadata).contains("camera_position"));
+        assert_eq!(position_origin(&result.metadata), None);
     }
 
     #[test]

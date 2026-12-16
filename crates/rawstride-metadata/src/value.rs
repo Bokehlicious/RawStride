@@ -67,6 +67,28 @@ pub enum PositionSource {
     Camera,
 }
 
+/// Whether an image's position is the camera's or was added (ADR 0028 L-Q17, L4-Q3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionOrigin {
+    Camera,
+    Added,
+}
+
+/// The origin of the position read from the file, `None` without one. A position in XMP that is
+/// the same as the camera's is the camera's. A position change not yet saved is not looked at.
+pub fn position_origin(metadata: &Metadata) -> Option<PositionOrigin> {
+    let position = metadata.position()?;
+    let camera = position.source == PositionSource::Camera
+        || metadata
+            .camera_position()
+            .is_some_and(|camera| same_position(position, camera));
+    Some(if camera {
+        PositionOrigin::Camera
+    } else {
+        PositionOrigin::Added
+    })
+}
+
 /// The largest coordinate difference in degrees that counts as the same position (§6.7).
 const SAME_COORDINATES_DEGREES: f64 = 0.0001;
 
@@ -261,6 +283,8 @@ pub struct Metadata {
     /// The list properties whose items have qualifiers in the file (ADR 0007 §8), by XMP id.
     qualified: BTreeSet<String>,
     position: Option<Box<Position>>,
+    /// The usable position in the camera's Exif GPS, whichever position was selected.
+    camera_position: Option<Box<Position>>,
     has_xmp_gps: bool,
     /// Position fields before the reader fills or replaces them from GPS.
     stored_location_position: Option<Box<StructValue>>,
@@ -278,6 +302,9 @@ impl fmt::Debug for Metadata {
             .field("qualified", &self.qualified)
             .field("position", &self.position)
             .field("has_xmp_gps", &self.has_xmp_gps);
+        if let Some(position) = &self.camera_position {
+            debug.field("camera_position", position);
+        }
         if let Some(change) = &self.position_change {
             debug.field("position_change", change);
         }
@@ -300,6 +327,11 @@ impl Metadata {
     /// The position selected during the read.
     pub fn position(&self) -> Option<&Position> {
         self.position.as_deref()
+    }
+
+    /// The camera's own position, also when another position was selected during the read.
+    pub fn camera_position(&self) -> Option<&Position> {
+        self.camera_position.as_deref()
     }
 
     /// Whether primary XMP held any top-level GPS tag, usable or otherwise.
@@ -328,6 +360,15 @@ impl Metadata {
 
     pub(crate) fn set_position(&mut self, position: Option<Position>) {
         self.position = position.map(Box::new);
+    }
+
+    /// Supplies the camera's position for metadata built by hand.
+    pub fn insert_camera_position(&mut self, position: Position) {
+        self.set_camera_position(Some(position));
+    }
+
+    pub(crate) fn set_camera_position(&mut self, position: Option<Position>) {
+        self.camera_position = position.map(Box::new);
     }
 
     pub(crate) fn set_has_xmp_gps(&mut self, has_xmp_gps: bool) {
@@ -632,6 +673,53 @@ mod tests {
             Err(ValueError::Kind { property, .. }) => property,
             other => panic!("expected a Kind error, got {other:?}"),
         }
+    }
+
+    fn position_at(latitude: &str, source: PositionSource) -> Position {
+        Position {
+            latitude: latitude.into(),
+            longitude: "13.2".into(),
+            altitude: None,
+            source,
+        }
+    }
+
+    #[test]
+    fn position_origin_compares_the_position_with_the_cameras() {
+        assert_eq!(position_origin(&Metadata::new()), None);
+
+        let mut camera_only = Metadata::new();
+        camera_only.insert_position(position_at("55.7", PositionSource::Camera), false);
+        assert_eq!(position_origin(&camera_only), Some(PositionOrigin::Camera));
+
+        for source in [PositionSource::Xmp, PositionSource::LocationCreated] {
+            let mut metadata = Metadata::new();
+            metadata.insert_position(position_at("55.7", source), false);
+            assert_eq!(position_origin(&metadata), Some(PositionOrigin::Added));
+
+            let mut camera = position_at("55.70004", PositionSource::Camera);
+            camera.altitude = Some("40".into());
+            metadata.insert_camera_position(camera);
+            assert_eq!(position_origin(&metadata), Some(PositionOrigin::Camera));
+
+            metadata.insert_camera_position(position_at("55.8", PositionSource::Camera));
+            assert_eq!(position_origin(&metadata), Some(PositionOrigin::Added));
+        }
+    }
+
+    #[test]
+    fn position_origin_does_not_look_at_an_unsaved_change() {
+        let mut metadata = Metadata::new();
+        metadata.insert_position(position_at("55.7", PositionSource::Camera), false);
+        metadata.set_position_change(PositionChange::Remove);
+        assert_eq!(position_origin(&metadata), Some(PositionOrigin::Camera));
+
+        let mut metadata = Metadata::new();
+        metadata.set_position_change(PositionChange::Set(Box::new(position_at(
+            "55.7",
+            PositionSource::Xmp,
+        ))));
+        assert_eq!(position_origin(&metadata), None);
     }
 
     #[test]

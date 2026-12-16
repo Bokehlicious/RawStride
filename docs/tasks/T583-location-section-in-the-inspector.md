@@ -1,4 +1,4 @@
-# T583. ADR 0028 L4: the Location section in the inspector — Blocked
+# T583. ADR 0028 L4: the Location section in the inspector — Open
 
 - **Why:** ADR 0028 L4, §2.2, §4.8, L4-Q1–L4-Q3, L4-Q6–L4-Q9, L4-Q11 (owner, 2026-12-16). The inspector
   shows where the current image was taken: a small map with a pin, the coordinates and the
@@ -124,3 +124,4 @@
 | 2026-12-16 | Blocked | Cold read: `location_line`'s types and text that does not parse; the read after a save comes when the metadata window has closed; the pin as `MapPinStyle::Current` (not radius 7), placed where the view puts it, no map beyond ~85°; the second background's field in `struct Loupe`; a test for XMP equal to the camera's |
 | 2026-12-16 | Blocked | Chain review (for T582–T584): `location_state` and `LocationState`'s variants named, as T584 uses them; `location_coordinates` for the line and Copy; `draw_inspector` gets the background; the "XMP equals the camera's" case as a unit test of `location_state` and a window test with ExifTool (no faked backend exists); the offline test in `SearchWindow`; the whole-file settings tests; a test of the original under a hidden export; No position referred to in the glossary. **For the owner before Open:** while a new image is read the section shows only "Reading metadata …", so its height shrinks and grows at each step, against §4.8's "the section stays still"; proposed: the section keeps the map's space (an empty area of the map's size) while it reads |
 | 2026-12-16 | Blocked | Owner, 2026-12-16: the section keeps the map's place while it reads (ADR 0028 L4-Q11); point 4 and a test changed. Waits for T582 |
+| 2026-12-16 | Open | T582 Done |
