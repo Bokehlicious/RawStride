@@ -91,11 +91,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| — | No open task | | |
+| T582 | ADR 0028 L4: a position's origin, Camera or Added | Open | Sonnet |
+| T583 | ADR 0028 L4: the Location section in the inspector | Blocked | Opus |
+| T584 | ADR 0028 L4: Show on Map, Copy and the Location section in the preview | Blocked | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T582 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T585 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

@@ -1,0 +1,115 @@
+# T584. ADR 0028 L4: Show on Map, Copy and the Location section in the preview — Blocked
+
+- **Why:** ADR 0028 L4, §4.8, L4-Q1, L4-Q4, L4-Q5, L4-Q7, L4-Q9 (owner, 2026-12-16). The Location
+  section of T583 gets its two buttons and a place in the preview's right column, so the user goes
+  from an image to its place on the map and copies its position. After this task the reviewer runs
+  `latency.ps1` with the owner and the owner hand-checks L4 against §4.8. Chain: T582 → T583 →
+  T584 (this task).
+- **Crates:** `rawstride`. **Files:** `crates/rawstride/src/main.rs`,
+  `crates/rawstride/src/settings.rs`, `crates/rawstride/src/location_text.rs`,
+  `crates/rawstride/src/map_state.rs`, `crates/rawstride/src/shell.rs` (the `Command` variant;
+  `acts_in` falls to `Where::Both`, which is right for the inspector and the preview),
+  `crates/rawstride/src/shell_text.rs`, `docs/glossary.md`,
+  `docs/test-inventory.md`.
+- **Model:** Opus — state followed over frames in the shell's largest file, the preview left for
+  the map.
+- **Looks like:** the buttons: the Camera Data section's Copy button (`draw_camera_data`) and the
+  preview's Zoom section's buttons, side by side under the section's lines. The preview's section:
+  the inspector's Location section of T583, drawn by the same function.
+- **What:** (find functions by name; line numbers move)
+  1. **The preview's section** (L4-Q1): `BandSection::PreviewLocation`, last in
+     `draw_preview_column`'s list after `PreviewCameraData`, with `ShellSettings::preview_location`
+     (`preview_location` in the settings file, `Collapsed` by default, saved and read as
+     `preview_camera_data` is; the settings tests that list the whole file are extended). It is
+     drawn by T583's `draw_location_section`, with the same content as in the inspector. The
+     column's `toggled` array and its destructuring grow to six.
+  2. **The preview's read:** in `follow_inspector` the metadata read's `shown` gets a preview
+     branch, as `camera_data_shown` has: in the preview it is true while the preview's column is
+     open and `preview_location` is `Open`; outside the preview it stays T583's rule. The Exif,
+     histogram and camera data rules are unchanged. Offline catalog images are already left out of
+     `image` there, so no read is sent for them.
+  3. **An offline image in the preview** (L4-Q9): `draw_preview_column` returns after
+     `draw_image_column_heading` for an image whose catalog kind is offline (`NotConnected` and
+     `NotUnique` alike). The column is restructured so that it then still draws the Location band
+     and, open, the section as T583 point 6 says (the catalog's coordinates alone). Nothing else of
+     the column changes for such an image.
+  4. **Copy** (L4-Q4): a button `Copy` under the lines, in both places. It puts T583's
+     `location_coordinates` of the section's `LocationState::Position` (five decimals,
+     "59.32930, 18.06860", no altitude) on the clipboard with
+     `ui.ctx().copy_text`. It is disabled while the section has no position (No position, reading,
+     Position could not be read). An offline image's catalog coordinates are copied in the same way.
+  5. **Show on Map** (L4-Q5): a button `Show on Map` beside Copy, in both places, with the same
+     disabled rule. A click on the small map does the same while a position is shown (the pointer
+     shows a hand over it then); the small map's view never changes with the wheel or a drag (§4.8
+     point 3; the wheel may scroll the column as elsewhere in it). Both push a new
+     `Command::ShowOnMap`. Its text in `command_text` (`shell_text.rs`, which matches every command)
+     is `Show on Map`; `command_enabled` gets a real rule: the active tab has a current image and
+     the section shows a position for it. It is not in a menu and has no `KeyAction` (L4-Q5: **T**
+     switches to the map already). To get the command out of the drawing, `draw_inspector`,
+     `draw_columns` and `draw_preview_column` take a `commands: &mut Vec<Command>` (or return the
+     click), all in `main.rs`; their callers and the test that calls `draw_columns` follow.
+  6. **What Show on Map does** (a method in `main.rs`; the pending point in `map_state.rs`):
+     - in the preview, the preview is left as Escape leaves it (gray picking ended and an open
+       compare closed first), through `switch_mode(ViewMode::Grid)` with its returned scroll kept,
+       as `ToggleView` does;
+     - the active tab's `map.shown` is **set** (not toggled), and the rest is done as
+       `Command::ToggleMap` does when it turns the map on (the map strip's follow cleared,
+       `followed` and `follow_target` set to `None`); the clusters start at the next `draw_map` as
+       they do today;
+     - the image stays current and the marking is set as a plain click on an image in the map's
+       filmstrip sets it (`Selection::click` on its index: the marked set emptied, the anchor set).
+       It is not done through `strip_click`, which ignores an image the check box "Show only images
+       without a position" hides from the strip;
+     - the map shows the pin: when `tab.map.view` is `None` (the map follows all places, §4.6
+       point 1) it is left `None`, since the fitted view holds every pin. Otherwise a new
+       `TabMap::show_point: Option<WorldPoint>` is set to the image's point: the Map view's own pin
+       for it when it has one (`map_state`'s `position(tab, path)`, so the pin shown is the one
+       brought into view, also in a catalog tab whose file changed after indexing), otherwise the
+       section's position (`to_world`); and
+       the next `draw_map`, which knows the map's size, applies `view_showing` to its view, keeps
+       the result in `tab.map.view` (zoom unchanged, as L3-Q5) and clears `show_point`;
+       `view_showing` giving `None` (the pin already in view) leaves the view as it is. The
+       section's position is the fallback because `filter_values` may not hold one yet in a folder
+       tab whose map was never shown.
+  7. **The texts** (rule 13), in `location_text.rs`: `Copy`, `Show on Map` (also used by
+     `command_text`), and the hover texts `Copy the position` and `Show the image on the map`.
+     `docs/glossary.md`: Show on Map, Copy (as in the Camera Data row), Copy the position and Show
+     the image on the map added to the Location section's row of T583.
+- **Tests to add** (the interface's through the button, the click or the drawing, `reviewing.md` §6):
+  - `settings.rs`: `preview_location` saved and read, `Collapsed` without a line.
+  - `location_text.rs` and `shell_text.rs`: the texts and the command's text.
+  - `main.rs`, with a window fixture that draws the columns and calls `follow_inspector` (the
+    map's `MapWindow` fixture extended to do both, and to keep `platform_output.commands` so
+    `OutputCommand::CopyText` can be read):
+    - the preview's section collapsed reads nothing; open, it shows the image's position after the
+      delay, as in the inspector; its state is remembered apart from the inspector's;
+    - Copy puts "59.32930, 18.06860" on the clipboard and is disabled for an image without a
+      position, for an unreadable file and while reading; the copied text is read back by
+      `position_text::parse_coordinates` as the same position (§4.8 point 1);
+    - Show on Map from the inspector in a folder tab whose map was never shown: the map is shown,
+      the image is current and nothing else is marked, `tab.map.view` is `None`, and its pin is
+      drawn when the positions are read;
+    - Show on Map with the map already shown: it stays shown (not toggled off);
+    - Show on Map with a kept view elsewhere: after the next frame the pin is inside the map, the
+      zoom the same within 1e-9; with the pin already in view the kept view is unchanged;
+    - Show on Map with "Show only images without a position" ticked: the image becomes current;
+    - Show on Map from the preview: the preview is closed and the map is shown;
+    - a click on the small map does what the button does; the wheel and a drag over it leave its
+      view unchanged;
+    - an offline catalog image in the preview (`SearchWindow::open_catalog_with_offline`, with a
+      hit that has a position): the Location section shows the catalog's coordinates, Copy and
+      Show on Map work, and no metadata read is sent;
+    - the preview with an edited image's export shown: the section shows the original's position.
+- **Not in this task:** Set on Map… and Remove Position (L5); the measurement with `latency.ps1`,
+  which the reviewer runs with the owner before the hand check (§4.9 L4-Q10).
+- **Rules:** `docs/tasks/README.md` (rules 13 and 14). No new dependencies.
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above and
+  this task's own.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-16 | Blocked | Added (ADR 0028 L4); waits for T583 |
+| 2026-12-16 | Blocked | Cold read: `shell_text.rs` added (`command_text` matches every command) and a real enabled rule; the drawing functions take the commands; the map moved through a pending `show_point` applied in `draw_map`, since the map's size is known only there; the map set, not toggled; the marking as a plain click, not through `strip_click`; the preview left through `switch_mode` as Escape does (the test of Escape not opening the preview dropped: it never does); the preview's read branch; offline kinds `NotConnected` and `NotUnique`; the fixture extended for the columns and the clipboard |
+| 2026-12-16 | Blocked | Chain review: see T583. Here: `shell.rs` added; Copy from `location_coordinates`, and a test that `parse_coordinates` reads it back; `show_point` from the Map view's own pin when there is one; the offline test in `SearchWindow`; the glossary's Copy texts; a test of the original's position with the export shown |
