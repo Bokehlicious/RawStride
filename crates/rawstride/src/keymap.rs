@@ -92,6 +92,7 @@ pub enum KeyAction {
     OpenIn,
     Delete,
     Preview,
+    Map,
     Fit,
     ZoomToggle,
     ZoomIn,
@@ -180,7 +181,7 @@ const fn with_alt(key: Key) -> Option<KeyChord> {
 
 impl KeyAction {
     /// Every action, in the order the Settings page lists them (T281) and `keys.txt` writes them.
-    pub const ALL: [KeyAction; 63] = [
+    pub const ALL: [KeyAction; 64] = [
         Self::OpenFolder,
         Self::ReloadFolder,
         Self::Import,
@@ -211,6 +212,7 @@ impl KeyAction {
         Self::OpenIn,
         Self::Delete,
         Self::Preview,
+        Self::Map,
         Self::Fit,
         Self::ZoomToggle,
         Self::ZoomIn,
@@ -284,6 +286,7 @@ impl KeyAction {
             Self::OpenIn => "open_in",
             Self::Delete => "delete",
             Self::Preview => "preview",
+            Self::Map => "map",
             Self::Fit => "fit",
             Self::ZoomToggle => "zoom_toggle",
             Self::ZoomIn => "zoom_in",
@@ -358,6 +361,7 @@ impl KeyAction {
             | Self::OpenIn
             | Self::Delete => KeyGroup::Image,
             Self::Preview
+            | Self::Map
             | Self::Fit
             | Self::ZoomToggle
             | Self::ZoomIn
@@ -398,7 +402,7 @@ impl KeyAction {
     /// preview takes their keys and does nothing with them (U3-Q1).
     pub fn acts_in(self) -> KeyView {
         match self {
-            Self::SelectAll | Self::SearchCatalog => KeyView::Sheet,
+            Self::SelectAll | Self::SearchCatalog | Self::Map => KeyView::Sheet,
             Self::RawJpeg
             | Self::Fit
             | Self::ZoomToggle
@@ -468,6 +472,7 @@ impl KeyAction {
             Self::OpenIn => [with_ctrl(Key::E), None],
             Self::Delete => [plain(Key::Delete), None],
             Self::Preview => [plain(Key::G), None],
+            Self::Map => [plain(Key::T), None],
             Self::Fit => [plain(Key::F), None],
             Self::ZoomToggle => [plain(Key::Z), None],
             Self::ZoomIn => [plain(Key::Plus), None],
@@ -540,6 +545,7 @@ impl KeyAction {
             Command::OpenIn(0) | Command::OpenInAnother => Self::OpenIn,
             Command::DeleteToRecycleBin => Self::Delete,
             Command::ToggleView => Self::Preview,
+            Command::ToggleMap => Self::Map,
             Command::Fit => Self::Fit,
             Command::ToggleZoom => Self::ZoomToggle,
             Command::ZoomIn => Self::ZoomIn,
@@ -609,6 +615,7 @@ impl KeyAction {
             Self::OpenIn => Command::OpenIn(0),
             Self::Delete => Command::DeleteToRecycleBin,
             Self::Preview => Command::ToggleView,
+            Self::Map => Command::ToggleMap,
             Self::Fit => Command::Fit,
             Self::ZoomToggle => Command::ToggleZoom,
             Self::ZoomIn => Command::ZoomIn,
@@ -1116,11 +1123,13 @@ pub fn load_key_map(path: &Path) -> (KeyMap, Vec<String>) {
         });
     }
 
-    // Older files could assign Shift+C before Show Crop was added. Leave the new default
-    // available while loading them, without changing precedence among the earlier actions.
-    let crop_omitted = !lines.iter().any(|line| line.action == KeyAction::ShowCrop);
-    if crop_omitted {
-        map.clear_all(KeyAction::ShowCrop);
+    // Older files could assign these shortcuts before the actions were added.
+    let omitted = [KeyAction::ShowCrop, KeyAction::Map]
+        .into_iter()
+        .filter(|action| !lines.iter().any(|line| line.action == *action))
+        .collect::<Vec<_>>();
+    for &action in &omitted {
+        map.clear_all(action);
     }
     for line in &lines {
         map.clear_all(line.action);
@@ -1156,9 +1165,9 @@ pub fn load_key_map(path: &Path) -> (KeyMap, Vec<String>) {
             line.number
         ));
     }
-    if crop_omitted {
-        for chord in KeyAction::ShowCrop.default_keys().into_iter().flatten() {
-            let _ = map.set(KeyAction::ShowCrop, 1, chord);
+    for action in omitted {
+        for chord in action.default_keys().into_iter().flatten() {
+            let _ = map.set(action, 1, chord);
         }
     }
     (map, problems)
@@ -1401,6 +1410,7 @@ mod tests {
                 Action(A::FilterWindow)
             }
             KeyView::Sheet if Some(chord) == with_ctrl_shift(Key::K) => Action(A::SearchCatalog),
+            KeyView::Sheet if Some(chord) == plain(Key::T) => Action(A::Map),
             KeyView::Sheet => match grid_key_action(key, ctrl, shift, alt) {
                 Some(GridKeyAction::OpenLoupe) if key == Key::G => Action(A::Preview),
                 Some(GridKeyAction::OpenLoupe) => Fixed(FixedKey::OpenPreview),
@@ -1904,6 +1914,30 @@ mod tests {
         assert_eq!(
             map.action_of(shift_c, KeyView::Preview),
             Some(KeyAction::ShowCrop)
+        );
+    }
+
+    #[test]
+    fn an_existing_preview_shortcut_keeps_t_when_map_is_added() {
+        let (map, problems) = read("# RawStride keys\npreview = T\n");
+        assert!(problems.is_empty(), "{problems:?}");
+        for view in [KeyView::Sheet, KeyView::Preview] {
+            assert_eq!(map.action_of(key(Key::T), view), Some(KeyAction::Preview));
+        }
+        assert_eq!(map.keys(KeyAction::Map), [None, None]);
+        let (map, problems) = read("# RawStride keys\npreview = G\n");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            map.action_of(key(Key::T), KeyView::Sheet),
+            Some(KeyAction::Map)
+        );
+        assert_eq!(map.action_of(key(Key::T), KeyView::Preview), None);
+        assert_eq!(KeyAction::from_name("map"), Some(KeyAction::Map));
+        assert_eq!(KeyAction::Map.group(), KeyGroup::View);
+        assert!(
+            KeyAction::ALL
+                .windows(2)
+                .any(|pair| pair == [KeyAction::Preview, KeyAction::Map])
         );
     }
 

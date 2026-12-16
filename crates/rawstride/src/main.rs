@@ -38,6 +38,7 @@ use rawstride::library::{
 };
 use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog};
 use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
+use rawstride::map_draw::{MapBackground, map_colours, map_controls, paint_map_text, paint_pins};
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
 };
@@ -186,6 +187,10 @@ use rawstride::{
     no_preview_text, template_changed_for_import_text, template_empty_text,
     template_not_found_text, template_read_error_text, template_reader_stopped_text,
     template_variables_text,
+};
+use rawstride::{
+    KeptView, MapClusters, MapSwitch, map_images, map_switch_text, no_positions_text,
+    position_counts_text, reading_positions_text, shown_view,
 };
 use rawstride::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
@@ -743,6 +748,9 @@ fn set_tab_search(tabs: &mut Tabs, text: &str) -> bool {
         return false;
     };
     tab.meta_filter.set_search(text);
+    if tab.catalog.is_some() {
+        tab.map.view = None;
+    }
     true
 }
 
@@ -756,6 +764,9 @@ fn set_tab_rows(tabs: &mut Tabs, rows: Vec<Row>) -> bool {
         return false;
     };
     tab.meta_filter.set_rows(rows);
+    if tab.catalog.is_some() {
+        tab.map.view = None;
+    }
     true
 }
 
@@ -2676,6 +2687,8 @@ struct Loupe {
     /// What the contact sheet showed in its last frame (ADR 0026 §2 point 5, T242), made by
     /// `draw_grid` every frame it runs.
     grid_note: Option<GridNote>,
+    map_background: Option<MapBackground>,
+    map_clusters: Option<MapClusters>,
     /// The note taken at a relist or a placement of the active tab, waiting for the next
     /// `draw_grid` of that tab to keep its top image where it was (T242).
     grid_anchor: Option<GridNote>,
@@ -5267,10 +5280,10 @@ impl Loupe {
                 }
                 if let CatalogKind::Month { year, month } = &kind
                     && let Some(row) = month_capture_row(*year, *month)
-                    && let Some(tab) = self.tabs.active_mut()
+                    && let Some(tab) = self.tabs.active()
                 {
                     let rows = with_month_row(tab.meta_filter.rows(), row);
-                    tab.meta_filter.set_rows(rows);
+                    set_tab_rows(&mut self.tabs, rows);
                 }
                 if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut())
                     && search.kind != kind
@@ -6041,6 +6054,9 @@ impl Loupe {
             return;
         }
         self.tabs.set_filter(filter);
+        if let Some(tab) = self.tabs.active_mut().filter(|tab| tab.catalog.is_some()) {
+            tab.map.view = None;
+        }
         self.mark_catalog_query();
         self.refilter_active(None);
         self.loupe_follows_visible();
@@ -6425,11 +6441,15 @@ impl Loupe {
             .filter(|window| filter_window_tab_matches(window, &self.tabs))
             .map(|window| &window.draft);
         let (exif, mut iptc) = filter_read_scopes(&tab.meta_filter, draft);
+        let map_needs_folder =
+            tab.mode == ViewMode::Grid && tab.map.shown && iptc != ReadScope::Folder;
         if self.metadata.filter_read_in_flight()
             || self.metadata.batch_running()
             || self.metadata.template_batch_progress().is_some()
         {
             iptc = ReadScope::None;
+        } else if map_needs_folder {
+            iptc = ReadScope::Folder;
         }
         if exif == ReadScope::None && iptc == ReadScope::None {
             return;
@@ -6439,8 +6459,20 @@ impl Loupe {
             let rating_of = tab_rating(&self.metadata, cwd);
             let mut filter_order = (exif == ReadScope::Filter || iptc == ReadScope::Filter)
                 .then(|| filter_read_order(tab, ratings_ready, &rating_of));
-            let mut folder_order = (exif == ReadScope::Folder || iptc == ReadScope::Folder)
-                .then(|| folder_read_order(tab, ratings_ready, &rating_of));
+            let folder_needed = exif == ReadScope::Folder
+                || iptc == ReadScope::Folder
+                    && (!map_needs_folder || {
+                        let pending = tab_pending(&self.metadata, cwd);
+                        tab.files.iter().any(|path| {
+                            !offline_in(tab, path)
+                                && !tab
+                                    .filter_values
+                                    .iptc_chunk(std::slice::from_ref(path), &pending)
+                                    .is_empty()
+                        })
+                    });
+            let mut folder_order =
+                folder_needed.then(|| folder_read_order(tab, ratings_ready, &rating_of));
             if let Some(search) = &tab.catalog {
                 for paths in filter_order.iter_mut().chain(folder_order.iter_mut()) {
                     paths.retain(|path| !search.is_offline(path));
@@ -6624,7 +6656,7 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        if tab.mode != ViewMode::Grid {
+        if tab.mode != ViewMode::Grid || tab.map.shown {
             return;
         }
         if let Some(note) = &self.grid_note
@@ -7597,6 +7629,7 @@ impl Loupe {
     /// no files, the load's "no images" text stays. When held, the note stays and
     /// `follow_disk_changes` lists the tab once the hold ends.
     fn load_activated_tab(&mut self) {
+        self.clear_map_clusters();
         if let Some(tab) = self.tabs.active()
             && let Some(search) = tab.catalog.as_ref()
             && self.pending_catalog_sort(search).or(tab.sorted) != Some(self.settings.shell.sort)
@@ -8475,6 +8508,7 @@ impl Loupe {
     }
 
     fn load_active_tab(&mut self) {
+        self.clear_map_clusters();
         self.load_tab(false);
     }
 
@@ -9147,7 +9181,7 @@ impl Loupe {
         let image = image_area_from(lab.as_ref());
         let marked_width = lab.unwrap_or_default().marked_width;
         painter.rect_filled(full, 0.0, image.background);
-        let Some(mut tab) = self.tabs.active().cloned() else {
+        let Some(tab) = self.tabs.active().cloned() else {
             if let Some(status) = self.catalog_status() {
                 self.next_status.line = status;
             }
@@ -9520,11 +9554,132 @@ impl Loupe {
             self.switch_mode(ViewMode::Loupe);
         }
         // The status line shows the tab as it is after this frame's click.
-        if let Some(active) = self.tabs.active() {
-            tab = active.clone();
+        let tab = self.tabs.active().unwrap_or(&tab);
+        let (empty_text, status) = self.sheet_status(tab, self.tab_search_counts(tab), None);
+        if let Some(text) = empty_text {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(18.0),
+                image_area::TEXT,
+            );
         }
+        self.next_status = status;
+    }
 
-        let counts = self.tab_search_counts(&tab);
+    fn clear_map_clusters(&mut self) {
+        if let Some(worker) = &mut self.map_clusters {
+            worker.clear();
+        }
+    }
+
+    fn draw_map(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: egui::Rect,
+        rect: egui::Rect,
+        _commands: &mut Vec<Command>,
+    ) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let images = map_images(tab);
+        let theme = self.settings.shell.theme;
+        let colours = map_colours(theme);
+        let painter = ui.painter_at(rect);
+        let counts = self.tab_search_counts(tab);
+        let total = tab.visible.len();
+        let positions = if images.unknown > 0 {
+            reading_positions_text(total - images.unknown, total)
+        } else {
+            position_counts_text(images.pins.len(), images.without)
+        };
+        let (empty_text, status) = self.sheet_status(
+            tab,
+            counts,
+            Some((positions, unreadable_images_text(images.unreadable))),
+        );
+        self.next_status = status;
+        let width = f64::from(rect.width());
+        let height = f64::from(rect.height());
+        let no_positions = images.pins.is_empty() && images.unknown == 0 && images.without > 0;
+        let Some(view) = (if no_positions {
+            rawstride::fitted_view(&images.pins, width, height)
+        } else {
+            shown_view(&tab.map, &images.pins, width, height)
+        }) else {
+            return;
+        };
+        let can_keep = tab.map.view.is_none()
+            && !images.pins.is_empty()
+            && images.unknown == 0
+            && self.ratings_ready()
+            && counts.is_none_or(|counts| counts.done == counts.total)
+            && tab.unread.is_empty()
+            && self.import_tabs.is_none()
+            && tab
+                .catalog
+                .as_ref()
+                .is_none_or(|search| search.request == search.answered);
+        let enabled = !no_positions && !self.dialog_open();
+        if self.map_background.is_none() {
+            self.map_background = Some(MapBackground::load());
+            let ctx = ui.ctx().clone();
+            self.map_clusters = MapClusters::start(Box::new(move || ctx.request_repaint()))
+                .inspect_err(|error| eprintln!("Map clusters: {error}"))
+                .ok();
+        }
+        if let Some(background) = &mut self.map_background {
+            background.paint(&painter, full, rect, view, theme);
+        }
+        let mut current_clusters = false;
+        if let Some(worker) = &mut self.map_clusters {
+            if let Some(built) = worker.built()
+                && !images.pins.is_empty()
+            {
+                paint_pins(&painter, rect, view, &built.index, colours.ring);
+                current_clusters = built.pins == images.pins;
+            }
+            worker.request(images.pins);
+        }
+        let mut changed = view;
+        let show_all = map_controls(ui, rect, enabled, &mut changed);
+        if let Some(text) = empty_text
+            .as_deref()
+            .or_else(|| no_positions.then(no_positions_text))
+        {
+            paint_map_text(
+                &painter,
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                18.0,
+                &colours,
+            );
+        }
+        if !no_positions && let Some(tab) = self.tabs.active_mut() {
+            if show_all {
+                tab.map.view = None;
+                ui.ctx().request_repaint();
+            } else if changed != view || (can_keep && current_clusters) {
+                tab.map.view = Some(KeptView {
+                    centre: changed.centre,
+                    zoom: changed.zoom,
+                });
+                if changed != view {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    }
+
+    fn sheet_status(
+        &self,
+        tab: &Tab,
+        counts: Option<SearchCounts>,
+        positions: Option<(String, Option<String>)>,
+    ) -> (Option<String>, StatusBar) {
         let reading_metadata = counts
             .filter(|counts| counts.done < counts.total)
             .map(|counts| reading_metadata_text(counts.done, counts.total));
@@ -9546,34 +9701,23 @@ impl Loupe {
                 }))
             } else {
                 (!tab.files.is_empty())
-                    .then(|| self.nothing_shown_text(&tab, reading_metadata.as_deref()))
+                    .then(|| self.nothing_shown_text(tab, reading_metadata.as_deref()))
             }
         } else {
             None
         };
-        let painter = ui.painter().clone();
-        if tab.visible.is_empty() {
-            let text = nothing_shown.clone().unwrap_or_else(|| {
+        let empty_text = tab.visible.is_empty().then(|| {
+            nothing_shown.clone().unwrap_or_else(|| {
                 self.message
                     .clone()
                     .unwrap_or_else(|| shell_text(ShellText::DropHere).to_string())
-            });
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(18.0),
-                image_area::TEXT,
-            );
-        }
+            })
+        });
         let import_status = self.hidden_import_status();
         // The status line is always shown in full (T110: `I` toggles the inspector now).
         {
-            let current_path = tab
-                .position()
-                .and_then(|_| tab.files.get(tab.current))
-                .cloned();
-            let mut parts = if let (Some(position), Some(path)) = (tab.position(), &current_path) {
+            let current_path = tab.position().and_then(|_| tab.files.get(tab.current));
+            let mut parts = if let (Some(position), Some(path)) = (tab.position(), current_path) {
                 // "3 / 12 (av 31) · 12 markerade · TN100423.ARW": the marking before the name
                 // (owner decision 2026-11-10; ADR 0014 §5.3 lists the parts).
                 let name = path
@@ -9600,6 +9744,9 @@ impl Loupe {
                 if parts.first() != Some(&reading_metadata) {
                     parts.push(reading_metadata);
                 }
+            } else if let Some((positions, unreadable)) = positions {
+                parts.push(positions);
+                parts.extend(unreadable);
             } else if let Some(unreadable) =
                 counts.and_then(|counts| unreadable_images_text(counts.unreadable))
             {
@@ -9618,7 +9765,7 @@ impl Loupe {
                 parts.push(sorting);
             }
             self.add_catalog_search_status(&mut parts);
-            if let Some(notice) = self.metadata.notice(current_path.as_deref()) {
+            if let Some(notice) = self.metadata.notice(current_path.map(PathBuf::as_path)) {
                 parts.push(notice);
             }
             if let Some(status) = import_status {
@@ -9635,12 +9782,13 @@ impl Loupe {
             }
             let line = status_line_text(&parts);
             // The thumbnail size moved to the command bar (T109).
-            self.next_status = StatusBar {
-                line,
-                mode: None,
-                sharpen: None,
-                exposure: None,
-            };
+            (
+                empty_text,
+                StatusBar {
+                    line,
+                    ..StatusBar::default()
+                },
+            )
         }
     }
 
@@ -11493,6 +11641,11 @@ impl Loupe {
                 if !repeat && !self.dialog_open() && !self.library_took_f5 {
                     self.run_command(ctx, Command::ReloadFolder);
                     ctx.request_repaint();
+                }
+            }
+            A::Map => {
+                if !repeat {
+                    self.run_command(ctx, Command::ToggleMap);
                 }
             }
             // The first program of the list, or the Settings window while the list is empty
@@ -14411,6 +14564,9 @@ impl Loupe {
                 tab.is_some_and(|tab| tab.catalog.is_some() && tab.position().is_some())
             }
             Command::ToggleView => tab.is_some_and(|tab| !tab.visible.is_empty()),
+            Command::ToggleMap => {
+                tab.is_some_and(|tab| tab.folder.is_some() || tab.catalog.is_some())
+            }
             // Compare opens with two images in the stepped list, and closes an open compare; the
             // other four act only in the compare (T153, T154).
             Command::Compare => self.compare.is_some() || self.compare_open_indexes().is_some(),
@@ -14446,6 +14602,7 @@ impl Loupe {
     fn command_checked(&self, command: Command) -> Option<bool> {
         let shell = &self.settings.shell;
         match command {
+            Command::ToggleMap => Some(self.tabs.active().is_some_and(|tab| tab.map.shown)),
             Command::ToggleAnchor => Some(self.anchor_at_pointer),
             Command::FineDetails => Some(self.fine_details),
             Command::Sharpening => Some(self.sharpening),
@@ -14566,6 +14723,17 @@ impl Loupe {
                 Some(ViewMode::Loupe) => self.scroll_request = self.switch_mode(ViewMode::Grid),
                 None => {}
             },
+            Command::ToggleMap => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.map.shown = !tab.map.shown;
+                    if !tab.map.shown {
+                        self.scroll_request = tab.position();
+                        self.clear_map_clusters();
+                    }
+                    self.wheel_notches = 0.0;
+                    ctx.request_repaint();
+                }
+            }
             Command::Fit => self.act(Action::Fit, None),
             Command::ToggleZoom => self.act(Action::ToggleZoom, None),
             Command::ZoomIn => self.act(Action::ZoomStep(1), None),
@@ -15304,6 +15472,8 @@ impl Loupe {
     fn draw_command_bar(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         let accent = palette(self.settings.shell.theme).accent;
         let tab_filter = self.tabs.active().map(|tab| tab.filter);
+        let map_shown = self.tabs.active().is_some_and(|tab| tab.map.shown);
+        let map_enabled = self.command_enabled(Command::ToggleMap);
         let mut new_filter = None;
         ui.horizontal_wrapped(|ui| {
             for command in [Command::Import, Command::OpenFolder] {
@@ -15312,6 +15482,20 @@ impl Loupe {
                 }
             }
             ui.separator();
+            if map_enabled {
+                for (choice, selected) in
+                    [(MapSwitch::Sheet, !map_shown), (MapSwitch::Map, map_shown)]
+                {
+                    if ui
+                        .selectable_label(selected, map_switch_text(choice))
+                        .clicked()
+                        && !selected
+                    {
+                        commands.push(Command::ToggleMap);
+                    }
+                }
+                ui.separator();
+            }
             ui.add_enabled_ui(tab_filter.is_some(), |ui| {
                 let filter = tab_filter.unwrap_or_default();
                 // The condition applies only to a number of stars; it keeps its value while
@@ -15388,7 +15572,8 @@ impl Loupe {
                 commands.push(Command::SortDescending);
             }
             ui.separator();
-            let slider = ui.add(
+            let slider = ui.add_enabled(
+                !map_shown,
                 egui::Slider::new(
                     &mut self.thumb_size,
                     MIN_THUMBNAIL_SIZE..=MAX_THUMBNAIL_SIZE,
@@ -16246,31 +16431,35 @@ impl Loupe {
             .active()
             .is_some_and(|tab| tab.mode == ViewMode::Grid)
         {
+            let map_shown = self.tabs.active().is_some_and(|tab| tab.map.shown);
             // Ctrl + mouse wheel changes the size by one step per wheel notch. The raw wheel
             // events are used, not `zoom_delta()`, because egui spreads one notch over several
             // frames and each frame would otherwise be a step (owner feedback 2026-11-09).
-            let (wheel, pointer) = ctx.input(|input| {
-                let wheel: f32 = input
-                    .events
-                    .iter()
-                    .filter_map(|event| match event {
-                        egui::Event::MouseWheel {
-                            unit,
-                            delta,
-                            modifiers,
-                            ..
-                        } if modifiers.ctrl || modifiers.command => Some(match unit {
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Point => delta.y / 50.0,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        }),
-                        _ => None,
-                    })
-                    .sum();
-                (wheel, input.pointer.hover_pos())
+            let wheel = (!map_shown).then(|| {
+                ctx.input(|input| {
+                    let wheel: f32 = input
+                        .events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::MouseWheel {
+                                unit,
+                                delta,
+                                modifiers,
+                                ..
+                            } if modifiers.ctrl || modifiers.command => Some(match unit {
+                                egui::MouseWheelUnit::Line => delta.y,
+                                egui::MouseWheelUnit::Point => delta.y / 50.0,
+                                egui::MouseWheelUnit::Page => delta.y * 3.0,
+                            }),
+                            _ => None,
+                        })
+                        .sum();
+                    (wheel, input.pointer.hover_pos())
+                })
             });
             // These dialogs also block the raw wheel events, which bypass egui's modal layer.
-            if self.metadata_window.is_none()
+            if let Some((wheel, pointer)) = wheel
+                && self.metadata_window.is_none()
                 && self.capture_window.is_none()
                 && !self.delete_window_shown()
                 && !self.open_window_shown()
@@ -16296,7 +16485,11 @@ impl Loupe {
             // views drained. With an empty list and nothing dropped it does nothing.
             let max_side = ctx.input(|i| i.max_texture_side);
             self.second_textures.sync(&ctx, &self.second_core, max_side);
-            self.draw_grid(ui, full, rect, scroll_to, commands);
+            if map_shown {
+                self.draw_map(ui, full, rect, commands);
+            } else {
+                self.draw_grid(ui, full, rect, scroll_to, commands);
+            }
             return;
         }
         let [current_offline, held_offline] = self.offline_loupe_sides();
@@ -23262,6 +23455,8 @@ fn prepare_loupe(
             search_focus_wanted: false,
             search_took_key: false,
             grid_note: None,
+            map_background: None,
+            map_clusters: None,
             grid_anchor: None,
             library_took_f5: false,
             library_has_focus: false,
@@ -29178,6 +29373,801 @@ mod tests {
             })
         }
 
+        mod map_view {
+            use super::*;
+            use crate::{CatalogKind, FilterField, MetaFilter, QueryAnswer, Row, SettingsPage};
+            use rawstride::filter_values::ImagePosition;
+            use rawstride::map_draw::map_colours;
+            use rawstride::{
+                CatalogFileMetadata, CatalogFiles, CellState, Filter, StarFilter, Theme,
+            };
+            use rawstride_map::MapView;
+            use rawstride_metadata::FilterValues;
+
+            struct MapWindow {
+                loupe: Loupe,
+                ctx: egui::Context,
+                dir: PathBuf,
+                paths: [PathBuf; 2],
+            }
+
+            impl MapWindow {
+                fn new(name: &str) -> Self {
+                    let dir = folder(name, &[]);
+                    let ctx = egui::Context::default();
+                    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                    let (loupe, paths) = contact_sheet(&ctx, &dir);
+                    Self {
+                        loupe,
+                        ctx,
+                        dir,
+                        paths,
+                    }
+                }
+
+                fn tab(&self) -> &Tab {
+                    self.loupe.tabs.active().unwrap()
+                }
+
+                fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+                    let Self { loupe, ctx, .. } = self;
+                    let mut commands = Vec::new();
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1000.0, 700.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if loupe.in_preview() {
+                                loupe.draw(ui, &mut commands, false);
+                            } else {
+                                egui::Panel::top("menu-bar").show(ui, |ui| {
+                                    loupe.draw_menu_bar(ui, &mut commands, &mut None, &mut None);
+                                });
+                                egui::Panel::top("command-bar").show(ui, |ui| {
+                                    ui.add_enabled_ui(!loupe.dialog_open(), |ui| {
+                                        loupe.draw_command_bar(ui, &mut commands);
+                                    });
+                                });
+                                egui::CentralPanel::default()
+                                    .show(ui, |ui| loupe.draw(ui, &mut commands, false));
+                            }
+                            loupe.draw_metadata_window(ctx);
+                            loupe.draw_settings_window(ctx);
+                        },
+                    );
+                    for command in commands {
+                        loupe.run_command(ctx, command);
+                    }
+                    output.textures_delta.clear();
+                    output.shapes
+                }
+
+                fn key(&mut self, key: egui::Key, held: bool) {
+                    let presses: &[bool] = if held {
+                        &[true, true, false]
+                    } else {
+                        &[true, false]
+                    };
+                    self.frame(
+                        presses
+                            .iter()
+                            .map(|&pressed| egui::Event::Key {
+                                key,
+                                pressed,
+                                repeat: false,
+                                physical_key: None,
+                                modifiers: egui::Modifiers::NONE,
+                            })
+                            .collect(),
+                    );
+                }
+
+                fn click(&mut self, pos: egui::Pos2) {
+                    self.frame(vec![egui::Event::PointerMoved(pos)]);
+                    for pressed in [true, false] {
+                        self.frame(vec![pointer_button(pos, pressed)]);
+                    }
+                }
+
+                fn click_text(&mut self, text: &str) {
+                    let pos = (0..4)
+                        .find_map(|_| visible_menu_label(&self.frame(vec![]), text))
+                        .unwrap_or_else(|| panic!("expected painted text {text}"));
+                    self.click(pos);
+                }
+
+                fn wheel(&mut self, pos: egui::Pos2) {
+                    self.frame(vec![egui::Event::PointerMoved(pos)]);
+                    self.frame(vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 80.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    }]);
+                }
+
+                fn fill_positions(&mut self, coords: &[Option<(f64, f64)>]) {
+                    let tab = self.loupe.tabs.active_mut().unwrap();
+                    tab.filter_values.mark_in_flight(&tab.files[..coords.len()]);
+                    for (path, &position) in tab.files.iter().zip(coords) {
+                        tab.filter_values.record_iptc(
+                            path,
+                            Ok(&FilterValues {
+                                position,
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                }
+
+                fn until_kept(&mut self) -> Vec<egui::epaint::ClippedShape> {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        let shapes = self.frame(vec![]);
+                        if self.tab().map.view.is_some() {
+                            return shapes;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "the map never kept its fitted view"
+                        );
+                        std::thread::yield_now();
+                    }
+                }
+            }
+
+            impl Drop for MapWindow {
+                fn drop(&mut self) {
+                    remove_folder(&self.dir);
+                }
+            }
+
+            fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }
+            }
+
+            fn pin_centres(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Pos2> {
+                shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Circle(circle)
+                            if circle.fill == egui::Color32::from_gray(0xf4)
+                                && circle.stroke.width == 2.0 =>
+                        {
+                            Some(circle.center)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn map_rect(shapes: &[egui::epaint::ClippedShape]) -> egui::Rect {
+                shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.fill == map_colours(Theme::Dark).sea => {
+                            Some(rect.rect.intersect(shape.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            }
+
+            #[test]
+            fn map_switches_through_the_key_menu_and_command_bar_and_keeps_the_selection() {
+                let mut window = MapWindow::new("map-switch");
+                window.fill_positions(&[Some((20.0, 40.0)), None]);
+                window.loupe.click(1, false, false);
+                let kept = window.tab().selection.clone();
+                let current = window.tab().current;
+                let filter = window.tab().filter;
+                let key = egui::Key::T;
+                window.key(key, true);
+                assert!(window.tab().map.shown);
+                window.key(key, false);
+                assert!(!window.tab().map.shown);
+                window.click_text("View");
+                // The command bar has another Map label. The menu's item includes the shortcut.
+                let item = (0..4)
+                    .find_map(|_| visible_menu_label(&window.frame(vec![]), "T"))
+                    .expect("Map shortcut in View");
+                window.click(item);
+                assert!(window.tab().map.shown);
+                assert_eq!(window.loupe.command_checked(Command::ToggleMap), Some(true));
+                window.click_text("Contact Sheet");
+                assert!(!window.tab().map.shown);
+                assert_eq!(window.loupe.scroll_request, window.tab().position());
+                window.click_text("Map");
+                assert!(window.tab().map.shown);
+                assert_eq!(window.tab().selection, kept);
+                assert_eq!(window.tab().current, current);
+                assert_eq!(window.tab().filter, filter);
+
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                assert!(!window.loupe.command_enabled(Command::ToggleMap));
+                window.key(key, false);
+                assert!(window.tab().map.shown);
+                window.key(egui::Key::Escape, false);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+                assert!(window.tab().map.shown);
+                window.key(egui::Key::Enter, false);
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+                assert!(window.tab().map.shown);
+            }
+
+            #[test]
+            fn tabs_keep_their_own_map_without_drawing_another_tabs_pins() {
+                let mut window = MapWindow::new("map-tabs");
+                window.fill_positions(&[Some((10.0, 20.0)), Some((10.0, 20.0))]);
+                window.key(egui::Key::T, false);
+                let first = window.until_kept();
+                assert_eq!(pin_centres(&first).len(), 1);
+                assert!(visible_menu_label(&first, "2").is_some());
+                let first_kept = window.tab().map.view;
+
+                let folder = window.dir.join("Other");
+                window.loupe.tabs.open_new(folder, window.paths.to_vec(), 0);
+                window.loupe.load_active_tab();
+                assert!(!window.tab().map.shown);
+                window.fill_positions(&[Some((60.0, -100.0)), None]);
+                window.key(egui::Key::T, false);
+                let second = window.until_kept();
+                assert_eq!(pin_centres(&second).len(), 1);
+                assert!(visible_menu_label(&second, "2").is_none());
+                assert_ne!(window.tab().map.view, first_kept);
+
+                window.loupe.tab_action(crate::TabAction::Previous);
+                assert!(window.tab().map.shown);
+                assert_eq!(window.tab().map.view, first_kept);
+                assert!(
+                    window
+                        .loupe
+                        .map_clusters
+                        .as_mut()
+                        .unwrap()
+                        .built()
+                        .is_none()
+                );
+                let shapes = window.frame(vec![]);
+                assert!(pin_centres(&shapes).is_empty());
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while pin_centres(&window.frame(vec![])).is_empty() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the reopened map did not draw its pin"
+                    );
+                    std::thread::yield_now();
+                }
+                window.loupe.tab_action(crate::TabAction::Close);
+                assert!(window.tab().map.shown);
+                assert!(
+                    window
+                        .loupe
+                        .map_clusters
+                        .as_mut()
+                        .unwrap()
+                        .built()
+                        .is_none()
+                );
+            }
+
+            #[test]
+            fn the_empty_start_tab_has_no_map_switch_or_shortcut() {
+                let mut window = MapWindow::new("map-start");
+                window.loupe.tabs = Tabs::default();
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "Contact Sheet").is_none());
+                assert!(visible_menu_label(&shapes, "Map").is_none());
+                assert!(!window.loupe.command_enabled(Command::ToggleMap));
+                window.key(egui::Key::T, false);
+                assert!(window.loupe.map_background.is_none());
+                assert!(!window.tab().map.shown);
+            }
+
+            #[test]
+            fn imported_positions_move_the_fit_until_the_import_finishes() {
+                let mut window = MapWindow::new("map-import");
+                let folder = window.dir.clone();
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(folder.clone(), window.paths[..1].to_vec(), 0);
+                window.fill_positions(&[Some((10.0, 10.0))]);
+                window.loupe.import_tabs = Some(ImportTabs::new(window.paths.to_vec()));
+                window.key(egui::Key::T, false);
+                let start = window.frame(vec![]);
+                let rect = map_rect(&start);
+                let fit = |window: &MapWindow| {
+                    rawstride::fitted_view(
+                        &rawstride::map_images(window.tab()).pins,
+                        rect.width().into(),
+                        rect.height().into(),
+                    )
+                    .unwrap()
+                };
+                let initial = fit(&window);
+                assert!(window.tab().map.view.is_none());
+
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.files.push(window.paths[1].clone());
+                tab.visible.push(1);
+                window.fill_positions(&[Some((10.0, 10.0)), Some((45.0, 120.0))]);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let shapes = window.frame(vec![]);
+                    assert!(window.tab().map.view.is_none());
+                    if pin_centres(&shapes).len() == 2 {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert!(fit(&window).zoom < initial.zoom);
+                window.loupe.import_tabs = None;
+                window.until_kept();
+                let kept = window.tab().map.view.unwrap();
+                assert_eq!(kept.centre, fit(&window).centre);
+                assert_eq!(kept.zoom, fit(&window).zoom);
+            }
+
+            #[test]
+            fn map_status_distinguishes_pending_absent_and_unreadable_positions() {
+                let mut window = MapWindow::new("map-status");
+                window.fill_positions(&[Some((20.0, 40.0))]);
+                window.key(egui::Key::T, false);
+                assert!(
+                    window
+                        .loupe
+                        .next_status
+                        .line
+                        .contains("a.jpg  ·  Reading positions 1 of 2")
+                );
+                window.fill_positions(&[Some((20.0, 40.0)), None]);
+                let shapes = window.until_kept();
+                assert_eq!(pin_centres(&shapes).len(), 1);
+                assert!(
+                    window
+                        .loupe
+                        .next_status
+                        .line
+                        .contains("a.jpg  ·  1 with a position · 1 without")
+                );
+
+                window.fill_positions(&[None, None]);
+                let first = window.paths[0].clone();
+                window
+                    .loupe
+                    .tabs
+                    .active_mut()
+                    .unwrap()
+                    .filter_values
+                    .mark_unreadable(&[first]);
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "No images with a position").is_some());
+                let line = &window.loupe.next_status.line;
+                let unreadable = rawstride::unreadable_images_text(1).unwrap();
+                assert!(line.contains(&format!(
+                    "a.jpg  ·  0 with a position · 1 without  ·  {unreadable}"
+                )));
+
+                window
+                    .loupe
+                    .tabs
+                    .active_mut()
+                    .unwrap()
+                    .filter_values
+                    .mark_unreadable(&window.paths);
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "No images with a position").is_none());
+                assert!(
+                    window
+                        .loupe
+                        .next_status
+                        .line
+                        .contains(&rawstride::unreadable_images_text(2).unwrap())
+                );
+
+                window.loupe.tabs.active_mut().unwrap().files.clear();
+                window.loupe.tabs.active_mut().unwrap().visible.clear();
+                window.loupe.message = None;
+                let shapes = window.frame(vec![]);
+                let drop_here = rawstride::shell_text(rawstride::ShellText::DropHere);
+                assert!(visible_menu_label(&shapes, drop_here).is_some());
+                window.loupe.message = Some("The folder is empty".into());
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "The folder is empty").is_some());
+            }
+
+            #[test]
+            fn the_map_waits_for_the_filters_own_read_before_keeping_the_fit_or_saying_counts() {
+                use rawstride::meta_filter::Condition;
+                let mut window = MapWindow::new("map-filter-read");
+                let paths: Vec<_> = (0..12)
+                    .map(|i| window.dir.join(format!("frame-{i:02}.jpg")))
+                    .collect();
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(window.dir.clone(), paths.clone(), 0);
+                window.loupe.set_rows(vec![
+                    Row::new(FilterField::City, Condition::Contains("Paris".into())).unwrap(),
+                ]);
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.filter_values.mark_in_flight(&paths);
+                for path in &paths[..10] {
+                    tab.filter_values.record_iptc(
+                        path,
+                        Ok(&FilterValues {
+                            city: vec!["Paris".into()],
+                            position: Some((20.0, 30.0)),
+                            ..Default::default()
+                        }),
+                    );
+                }
+                window.loupe.refilter_active(None);
+                window.key(egui::Key::T, false);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let shapes = window.frame(vec![]);
+                    assert!(window.tab().map.view.is_none());
+                    assert!(
+                        window
+                            .loupe
+                            .next_status
+                            .line
+                            .contains(&rawstride::reading_metadata_text(10, 12))
+                    );
+                    assert!(!window.loupe.next_status.line.contains("with a position"));
+                    if !pin_centres(&shapes).is_empty() {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                // Finish the read with one other place and one failure.
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.filter_values.mark_in_flight(&paths[10..]);
+                tab.filter_values.record_iptc(
+                    &paths[10],
+                    Ok(&FilterValues {
+                        city: vec!["Paris".into()],
+                        position: Some((40.0, 60.0)),
+                        ..Default::default()
+                    }),
+                );
+                tab.filter_values.mark_unreadable(&paths[11..]);
+                window.loupe.refilter_active(None);
+                window.until_kept();
+                assert!(
+                    window
+                        .loupe
+                        .next_status
+                        .line
+                        .contains("11 with a position · 0 without")
+                );
+                assert!(!window.loupe.next_status.line.contains("Reading metadata"));
+            }
+
+            #[test]
+            fn map_reads_positions_in_chunks_and_lets_a_rating_go_ahead() {
+                let mut tool =
+                    rawstride_metadata::ExifTool::start().expect("ExifTool for the map read");
+                let mut window = MapWindow::new("map-read-chunks");
+                let paths: Vec<_> = (0..12)
+                    .map(|i| window.dir.join(format!("frame-{i:02}.jpg")))
+                    .collect();
+                for path in &paths {
+                    std::fs::copy(&window.paths[0], path).unwrap();
+                }
+                let tagged = tool
+                    .execute(&[
+                        "-overwrite_original".into(),
+                        "-XMP-exif:GPSLatitude=20".into(),
+                        "-XMP-exif:GPSLongitude=40".into(),
+                        paths[0].display().to_string(),
+                    ])
+                    .unwrap();
+                assert!(tagged.contains("1 image files updated"), "{tagged}");
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(window.dir.clone(), paths.clone(), 0);
+                window
+                    .loupe
+                    .metadata
+                    .begin_known(paths.clone(), Vec::new())
+                    .unwrap();
+                window.loupe.follow_filter_values(&window.ctx);
+                assert!(window.loupe.filter_read_paths.is_empty());
+                window.key(egui::Key::T, false);
+                window.loupe.follow_filter_values(&window.ctx);
+                assert_eq!(window.loupe.filter_read_paths, paths[..10]);
+                window
+                    .loupe
+                    .metadata
+                    .set_rating(&paths[11], rawstride::RatingKey::Stars(3))
+                    .unwrap();
+                assert_eq!(window.loupe.metadata.pending_rating_writes(), 1);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    window.frame(vec![]);
+                    if window.loupe.filter_read_paths.contains(&paths[10]) {
+                        // The rating write starts ahead of the second chunk. The path joins that
+                        // chunk only if the write has already answered.
+                        if window.loupe.metadata.pending_rating_writes() != 0 {
+                            assert_eq!(window.loupe.filter_read_paths, paths[10..11]);
+                        }
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                let shapes = window.until_kept();
+                assert_eq!(pin_centres(&shapes).len(), 1);
+                assert_eq!(
+                    window.tab().filter_values.position(&paths[0]),
+                    ImagePosition::At {
+                        latitude: 20.0,
+                        longitude: 40.0
+                    }
+                );
+            }
+
+            fn catalog_hits(paths: &[PathBuf; 2], lon: f64) -> CatalogFiles {
+                CatalogFiles {
+                    paths: paths.to_vec(),
+                    values: paths
+                        .iter()
+                        .map(|path| {
+                            use rawstride::meta_filter::{Field, ImageValues, Value};
+                            let mut values =
+                                ImageValues::new(path.file_name().unwrap().to_str().unwrap());
+                            values.set_iptc(vec![(Field::Title, Value::Text("elsewhere".into()))]);
+                            values.set_exif(Vec::new());
+                            (path.clone(), values)
+                        })
+                        .collect(),
+                    positions: paths
+                        .iter()
+                        .zip([lon, lon + 20.0])
+                        .map(|(path, longitude)| {
+                            (
+                                path.clone(),
+                                ImagePosition::At {
+                                    latitude: 20.0,
+                                    longitude,
+                                },
+                            )
+                        })
+                        .collect(),
+                    known: paths
+                        .iter()
+                        .map(|path| {
+                            (
+                                path.clone(),
+                                CatalogFileMetadata {
+                                    rating: rawstride_metadata::Rating {
+                                        stars: Some(3),
+                                        label: None,
+                                    },
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect(),
+                    offline: [paths[1].clone()].into(),
+                    listed: 2,
+                    found: 2,
+                    ..Default::default()
+                }
+            }
+
+            fn answer_catalog_query(window: &mut MapWindow, lon: f64) {
+                let search = window.tab().catalog.as_ref().unwrap();
+                let answer = QueryAnswer {
+                    tab: search.id,
+                    number: search.request,
+                    result: Ok((catalog_hits(&window.paths, lon), 1, 0)),
+                };
+                let sort = window.loupe.settings.shell.sort;
+                window.loupe.apply_catalog_answer(answer, sort);
+            }
+
+            #[test]
+            fn a_catalog_map_draws_offline_hits_and_refits_for_search_and_filter_answers() {
+                let mut window = MapWindow::new("map-catalog");
+                let initial = catalog_hits(&window.paths, -130.0);
+                let order = window.loupe.settings.shell.sort;
+                window.loupe.tabs.open_catalog(
+                    CatalogKind::Search,
+                    Filter::default(),
+                    MetaFilter::default(),
+                    order,
+                    initial,
+                    (1, 0),
+                );
+                window.loupe.load_active_tab();
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                assert_eq!(pin_centres(&shapes).len(), 2);
+                assert!(
+                    window
+                        .tab()
+                        .catalog
+                        .as_ref()
+                        .unwrap()
+                        .is_offline(&window.paths[1])
+                );
+                assert!(window.loupe.filter_read_paths.is_empty());
+                assert!(!window.loupe.metadata.filter_read_in_flight());
+                assert_eq!(window.loupe.thumb_grid.state(0), CellState::Missing);
+                assert!(!window.loupe.thumbs_waiting);
+                let first = window.tab().map.view.unwrap();
+
+                window.loupe.set_search("elsewhere");
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                    assert!(window.tab().map.view.is_none());
+                }
+                answer_catalog_query(&mut window, 110.0);
+                let shapes = window.until_kept();
+                assert_eq!(pin_centres(&shapes).len(), 2);
+                let east = window.tab().map.view.unwrap();
+                assert!(east.centre.x > first.centre.x);
+
+                window.loupe.set_filter(Filter {
+                    stars: StarFilter::Stars(3),
+                    ..Filter::default()
+                });
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                    assert!(window.tab().map.view.is_none());
+                }
+                answer_catalog_query(&mut window, -40.0);
+                assert_eq!(pin_centres(&window.until_kept()).len(), 2);
+                let filtered = window.tab().map.view.unwrap();
+                assert!(filtered.centre.x < east.centre.x);
+                window
+                    .loupe
+                    .run_command(&window.ctx, Command::SortDescending);
+                window.frame(vec![]);
+                assert_eq!(window.tab().map.view, Some(filtered));
+                answer_catalog_query(&mut window, -40.0);
+                window.frame(vec![]);
+                assert_eq!(window.tab().map.view, Some(filtered));
+            }
+
+            #[test]
+            fn a_folder_map_keeps_its_view_when_the_filter_leaves_only_images_without_positions() {
+                use rawstride::meta_filter::Condition;
+                let mut window = MapWindow::new("map-no-position-controls");
+                window.fill_positions(&[Some((20.0, 40.0)), None]);
+                window.key(egui::Key::T, false);
+                window.until_kept();
+                let kept = window.tab().map.view.unwrap();
+
+                window.loupe.set_rows(vec![
+                    Row::new(FilterField::FileName, Condition::Is("b.jpg".into())).unwrap(),
+                ]);
+                let shapes = window.frame(vec![]);
+                assert_eq!(window.tab().visible, [1]);
+                assert!(visible_menu_label(&shapes, "No images with a position").is_some());
+                let pointer = map_rect(&shapes).center() + egui::vec2(80.0, -60.0);
+                window.wheel(pointer);
+                assert_eq!(window.tab().map.view, Some(kept));
+
+                let dragged = pointer + egui::vec2(45.0, 25.0);
+                window.frame(vec![pointer_button(pointer, true)]);
+                window.frame(vec![egui::Event::PointerMoved(dragged)]);
+                window.frame(vec![pointer_button(dragged, false)]);
+                assert_eq!(window.tab().map.view, Some(kept));
+                for label in ["+", "−", "Show All"] {
+                    window.click_text(label);
+                    assert_eq!(window.tab().map.view, Some(kept));
+                }
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                window.loupe.set_rows(Vec::new());
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "No images with a position").is_none());
+                assert_eq!(window.tab().map.view, Some(kept));
+            }
+
+            #[test]
+            fn map_pointer_and_buttons_move_the_view_except_while_dialogs_are_open() {
+                let mut window = MapWindow::new("map-controls");
+                window.fill_positions(&[Some((20.0, 40.0)), Some((20.2, 40.2))]);
+                window.key(egui::Key::T, false);
+                let rect = map_rect(&window.until_kept());
+                let fitted = window.tab().map.view.unwrap();
+
+                window.click_text("+");
+                assert_eq!(window.tab().map.view.unwrap().zoom, fitted.zoom + 1.0);
+                window.click_text("−");
+                assert_eq!(window.tab().map.view.unwrap().zoom, fitted.zoom);
+                window.click_text("+");
+                let view = |window: &MapWindow| -> MapView {
+                    rawstride::shown_view(
+                        &window.tab().map,
+                        &[],
+                        rect.width().into(),
+                        rect.height().into(),
+                    )
+                    .unwrap()
+                };
+                let pointer = rect.center() + egui::vec2(80.0, -60.0);
+                let local = pointer - rect.min;
+                let before = view(&window);
+                let anchor = before.to_world_point([local.x.into(), local.y.into()]);
+                window.wheel(pointer);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                let zoomed = view(&window);
+                assert!(zoomed.zoom > before.zoom);
+                let [x, y] = zoomed.to_screen(anchor);
+                assert!((x - f64::from(local.x)).hypot(y - f64::from(local.y)) < 1.0);
+
+                let dragged = pointer + egui::vec2(45.0, 25.0);
+                window.frame(vec![pointer_button(pointer, true)]);
+                window.frame(vec![egui::Event::PointerMoved(dragged)]);
+                window.frame(vec![pointer_button(dragged, false)]);
+                assert!(view(&window).centre.x < zoomed.centre.x);
+                assert!(view(&window).centre.y < zoomed.centre.y);
+                let moved = window.tab().map.view;
+                window.key(egui::Key::T, false);
+                window.key(egui::Key::T, false);
+                assert_eq!(window.tab().map.view, moved);
+                window.loupe.set_filter(Filter {
+                    stars: StarFilter::Stars(3),
+                    ..Filter::default()
+                });
+                assert_eq!(window.tab().map.view, moved);
+                window.loupe.set_filter(Filter::default());
+
+                let plus = visible_menu_label(&window.frame(vec![]), "+").unwrap();
+                window
+                    .loupe
+                    .open_metadata_window_on(window.paths[0].clone());
+                assert!(window.loupe.metadata_window.is_some());
+                window.wheel(pointer);
+                window.click(plus);
+                assert_eq!(window.tab().map.view, moved);
+                window.loupe.metadata_window = None;
+                window.loupe.open_settings_window(SettingsPage::General);
+                let beside = rect.right_bottom() - egui::vec2(25.0, 25.0);
+                window.wheel(beside);
+                window.frame(vec![pointer_button(beside, true)]);
+                window.frame(vec![egui::Event::PointerMoved(
+                    beside - egui::vec2(18.0, 16.0),
+                )]);
+                window.frame(vec![pointer_button(beside, false)]);
+                assert_eq!(window.tab().map.view, moved);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                window.loupe.settings_window = None;
+                window.click_text("Show All");
+                assert!(window.tab().map.view.is_none());
+                window.until_kept();
+                assert_eq!(window.tab().map.view, Some(fitted));
+            }
+        }
+
         mod catalog_window {
             use super::{
                 Command, Loupe, Path, PathBuf, contact_sheet_with_journal, draw_frame, folder,
@@ -29787,6 +30777,33 @@ mod tests {
                         vec![camera_row(), crate::month_capture_row(2026, 12).unwrap()]
                     )
                 );
+            }
+
+            #[test]
+            fn a_month_clicked_again_only_resets_its_map_view_if_the_rows_change() {
+                let mut window = library_with_december_shown("catalog-month-map");
+                window.click_library_row("December");
+                let kept = rawstride::KeptView {
+                    centre: rawstride_map::WorldPoint { x: 0.4, y: 0.3 },
+                    zoom: 4.0,
+                };
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.map.shown = true;
+                tab.map.view = Some(kept);
+                window.click_library_row("December");
+                assert_eq!(window.loupe.tabs.active().unwrap().map.view, Some(kept));
+
+                let november = crate::month_capture_row(2026, 11).unwrap();
+                window.loupe.set_rows(vec![camera_row(), november]);
+                window.loupe.tabs.active_mut().unwrap().map.view = Some(kept);
+                window.click_library_row("December");
+                let tab = window.loupe.tabs.active().unwrap();
+                assert_eq!(
+                    tab.meta_filter.rows(),
+                    [camera_row(), crate::month_capture_row(2026, 12).unwrap()]
+                );
+                assert!(tab.map.shown);
+                assert_eq!(tab.map.view, None);
             }
 
             #[test]

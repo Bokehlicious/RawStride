@@ -636,6 +636,10 @@ pub fn key_action_text(action: KeyAction) -> String {
     }
 }
 
+pub(crate) fn map_cluster_count_text(count: u32) -> String {
+    count.to_string()
+}
+
 /// The heading of an action group on the page Keyboard Shortcuts: its menu's name.
 pub fn key_group_text(group: KeyGroup) -> &'static str {
     menu_text(match group {
@@ -827,6 +831,9 @@ pub fn command_text(command: Command) -> String {
         Command::OpenInAnother => open_in_another_text().to_owned(),
         Command::ShowInExplorer => "Show in File Explorer".to_owned(),
         Command::ToggleView => "Preview".to_owned(),
+        Command::ToggleMap => {
+            crate::map_text::map_switch_text(crate::map_text::MapSwitch::Map).to_owned()
+        }
         Command::Fit => "Fit".to_owned(),
         Command::ToggleZoom => "Fit ↔ 100%".to_owned(),
         Command::ZoomIn => "Zoom In".to_owned(),
@@ -1225,6 +1232,7 @@ mod tests {
                 "Delete to Recycle Bin",
                 "Delete Rejected Images",
                 "Preview",
+                "Map",
                 "Next Tab",
                 "Previous Tab",
                 "Side Columns",
@@ -1325,6 +1333,7 @@ mod tests {
             Some("Delete"),
             None,
             Some("G"),
+            Some("T"),
             Some("Ctrl+Tab"),
             Some("Ctrl+Shift+Tab"),
             Some("H"),
@@ -1655,6 +1664,13 @@ mod tests {
         assert_eq!(first.command, Command::ToggleView);
         assert_eq!(command_text(first.command), "Preview");
         assert_eq!(first.key.map(key_text).as_deref(), Some("G"));
+        let Some(MenuEntry::Item(map)) = view.entries.get(1) else {
+            panic!("Map follows Preview");
+        };
+        assert_eq!(map.command, Command::ToggleMap);
+        assert_eq!(command_text(map.command), "Map");
+        assert_eq!(map.key.map(key_text).as_deref(), Some("T"));
+        assert_eq!(key_action_text(KeyAction::Map), "Map");
         assert!(
             menu_items()
                 .iter()

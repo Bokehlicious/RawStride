@@ -1,4 +1,4 @@
-# T578. ADR 0028 L3: choosing images on the map — Blocked: waits for T577
+# T578. ADR 0028 L3: choosing images on the map — Open
 
 - **Why:** ADR 0028 L3, §2.2 (selection both ways), §4.6, L3-Q5–L3-Q8 (owner, 2026-12-14). A click on a
   group marks its images, so the usual keys act on them; the marking and the current image are seen on
@@ -96,3 +96,4 @@
 | 2026-12-14 | Blocked | Added (ADR 0028 L3); waits for T577 |
 | 2026-12-14 | Blocked | Cold read: where the followed image is kept and reset; double click with Ctrl; the anchor after Ctrl+click; the splitting zoom's signature and what it counts; the click handled before the painting; the outer ring's colour; tests for `map_draw.rs` |
 | 2026-12-14 | Blocked | Chain review: see T575 |
+| 2026-12-16 | Open | T577 done |

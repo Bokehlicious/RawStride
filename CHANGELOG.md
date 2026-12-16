@@ -31,6 +31,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   export's thumbnail stored in the catalog. The preview still shows the original until Shift+R.
   View ▸ Show Exports on Thumbnails, on by default, turns this off. Rotating an image whose
   thumbnail shows its export turns the original only, and the status line says so.
+- The Map view: View ▸ Map, the key T or the Contact Sheet | Map switch in the command bar shows
+  a folder or catalog tab's images as pins on a built-in world map in the contact sheet's place,
+  with nearby images gathered into numbered circles. The wheel zooms, dragging pans, and +, − and
+  Show All sit at the top left. A folder tab reads the positions while the map is shown; a catalog
+  tab has them already, also for images on a disk that is not connected. The status line says how
+  many images have a position, and each tab keeps its own map and place on it.
 
 ### Changed
 

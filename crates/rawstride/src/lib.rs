@@ -53,6 +53,7 @@ pub mod library_catalog;
 pub mod library_text;
 mod loupe_text;
 mod map_clusters;
+pub mod map_draw;
 mod map_state;
 mod map_text;
 pub mod meta_filter;
@@ -1320,9 +1321,9 @@ mod tests {
     /// clipping keys (J and Shift+J, T148) and the compare's keys (C, K, Shift+K and V, T153; L,
     /// T154) are asked before the loupe's keys, which take no Shift chord.
     fn command_of_key(chord: KeyChord, view: ViewMode) -> Option<Command> {
-        if KeyAction::SearchCatalog
-            .default_keys()
-            .contains(&Some(chord))
+        if [KeyAction::SearchCatalog, KeyAction::Map]
+            .iter()
+            .any(|action| action.default_keys().contains(&Some(chord)))
         {
             let view = match view {
                 ViewMode::Grid => KeyView::Sheet,

@@ -583,3 +583,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T574](T574-rotate-says-export-unchanged.md) | A turn on a cell showing its export says so |
 | [T575](T575-positions-with-the-filter-values.md) | ADR 0028 L3: a tab knows its images' positions |
 | [T576](T576-map-state-and-cluster-worker.md) | ADR 0028 L3: the map's state, its clusters in the background and its texts |
+| [T577](T577-map-view-drawn.md) | ADR 0028 L3: the map in the contact sheet's place |

@@ -978,6 +978,7 @@ pub enum Command {
     ShowInExplorer,
     /// The preview open ↔ closed (Visa ▸ Förhandsvisning, G; ADR 0017 §2.2, T111).
     ToggleView,
+    ToggleMap,
     Fit,
     ToggleZoom,
     ZoomIn,
@@ -1105,7 +1106,9 @@ impl Command {
     /// Where the command does something; elsewhere its menu item is disabled (not hidden).
     pub fn acts_in(self) -> Where {
         match self {
-            Self::SelectAll | Self::ClearSelection | Self::SearchCatalog => Where::Grid,
+            Self::SelectAll | Self::ClearSelection | Self::SearchCatalog | Self::ToggleMap => {
+                Where::Grid
+            }
             Self::ToggleMode
             | Self::Fit
             | Self::ToggleZoom
@@ -1413,6 +1416,7 @@ pub const MENUS: &[Menu] = &[
         kind: MenuKind::View,
         entries: &[
             item(Command::ToggleView, plain(Key::G)),
+            item(Command::ToggleMap, plain(Key::T)),
             MenuEntry::Separator,
             MenuEntry::Filter,
             MenuEntry::Sort,
@@ -2312,6 +2316,7 @@ mod tests {
     fn commands_act_in_the_right_view() {
         assert_eq!(Command::SelectAll.acts_in(), Where::Grid);
         assert_eq!(Command::ClearSelection.acts_in(), Where::Grid);
+        assert_eq!(Command::ToggleMap.acts_in(), Where::Grid);
         assert_eq!(Command::Fit.acts_in(), Where::Loupe);
         assert_eq!(Command::ZoomIn.acts_in(), Where::Loupe);
         assert_eq!(Command::ToggleMode.acts_in(), Where::Loupe);
