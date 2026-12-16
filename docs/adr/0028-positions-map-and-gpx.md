@@ -476,6 +476,7 @@ metadata section and the metadata window.
 | L4-Q8 | Something changes while the image is shown | A position changed in the metadata window shows at once, its source included (as L3-Q13). A file changed outside RawStride is read again; a file that disappears leaves the list, as in the contact sheet |
 | L4-Q9 | A catalog tab | The position comes from the catalog and no file is read for it. The catalog keeps only the coordinates, so the altitude and the source are shown only when the disk is connected and the file has been read; on a disk not connected the coordinates stand alone, without an explaining text |
 | L4-Q10 | The measurement | `latency.ps1` in the preview with the section open and collapsed. The limit: no noticeable slowdown against the section collapsed, judged as in L3 (5.0 against 5.2 ms there, L-Q22). A limit not met: the owner chooses how to go on (ADR 0030 K-Q59) |
+| L4-Q11 | The section while a new image is read (raised by the chain review of T582–T584; decided 2026-12-16) | The section keeps the small map's place, an empty area of the map's size with the reading text, so it does not shrink and grow at each step (§4.8: "the section stays still") |
 
 The edge cases of `docs/tasks/reviewing.md` §6: L4 writes nothing, so it has no batch and no write
 that fails halfway, and the import is not touched; an image without a value shows "No position"; a

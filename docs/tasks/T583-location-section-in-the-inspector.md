@@ -1,6 +1,6 @@
 # T583. ADR 0028 L4: the Location section in the inspector — Blocked
 
-- **Why:** ADR 0028 L4, §2.2, §4.8, L4-Q1–L4-Q3, L4-Q6–L4-Q9 (owner, 2026-12-16). The inspector
+- **Why:** ADR 0028 L4, §2.2, §4.8, L4-Q1–L4-Q3, L4-Q6–L4-Q9, L4-Q11 (owner, 2026-12-16). The inspector
   shows where the current image was taken: a small map with a pin, the coordinates and the
   altitude, and whether the position is the camera's or added. The buttons and the preview's
   section come in T584. Chain: T582 → T583 (this task) → T584.
@@ -45,8 +45,8 @@
      - **no position**, or a file type without metadata support (`InspectorState::Unsupported`,
        L4-Q7): `No position` (the existing `no_position_text`), no map;
      - **reading** (`InspectorState::Loading`): the text the Metadata section shows while it reads
-       (`panel_text(&PanelText::Loading)`), no map; **its height is the owner's decision (see the
-       log) before this task is Open;**
+       (`panel_text(&PanelText::Loading)`) in an empty area of the small map's size, so the
+       section keeps its height while stepping (L4-Q11); no background or pin is drawn there;
      - **a read that failed** (`InspectorState::Error`): `Position could not be read`, no map.
   5. **The small map** (`paint_location_map` in `map_draw.rs`, a painter and plain data): the
      column's width, its height two thirds of it; the background with `MapBackground::paint` of a
@@ -87,6 +87,8 @@
   - `main.rs`, a unit test of `location_state` on a hand-built `MetadataRead`: `exif:GPS*` in XMP
     equal to the camera's (T582's `insert_camera_position`) gives `Camera`; differing, `Added`;
     each `InspectorState` and each `ImagePosition` gives the state point 4 and point 6 say.
+  - `main.rs`: while reading, the section's height is that of a shown position's map area (the
+    band's rectangle within 1 point, L4-Q11).
   - `location_text.rs`: `location_line` with and without an altitude, negative and rounded
     altitudes, negative coordinates, 0, 0, and five decimals from a longer value; the other texts.
   - `map_draw.rs`: the small map's pin is in the middle of its rectangle, in the current-image
@@ -121,3 +123,4 @@
 | 2026-12-16 | Blocked | Added (ADR 0028 L4); waits for T582 |
 | 2026-12-16 | Blocked | Cold read: `location_line`'s types and text that does not parse; the read after a save comes when the metadata window has closed; the pin as `MapPinStyle::Current` (not radius 7), placed where the view puts it, no map beyond ~85°; the second background's field in `struct Loupe`; a test for XMP equal to the camera's |
 | 2026-12-16 | Blocked | Chain review (for T582–T584): `location_state` and `LocationState`'s variants named, as T584 uses them; `location_coordinates` for the line and Copy; `draw_inspector` gets the background; the "XMP equals the camera's" case as a unit test of `location_state` and a window test with ExifTool (no faked backend exists); the offline test in `SearchWindow`; the whole-file settings tests; a test of the original under a hidden export; No position referred to in the glossary. **For the owner before Open:** while a new image is read the section shows only "Reading metadata …", so its height shrinks and grows at each step, against §4.8's "the section stays still"; proposed: the section keeps the map's space (an empty area of the map's size) while it reads |
+| 2026-12-16 | Blocked | Owner, 2026-12-16: the section keeps the map's place while it reads (ADR 0028 L4-Q11); point 4 and a test changed. Waits for T582 |
