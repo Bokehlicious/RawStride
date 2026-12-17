@@ -597,3 +597,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T591](T591-index-test-moves-its-folder-back-reliably.md) | The index test that hides its folder moves it back reliably |
 | [T588](T588-map-tile-worker.md) | ADR 0028 L9: the map tile worker, fetching over WinHTTP and decoding PNG |
 | [T589](T589-settings-page-map.md) | ADR 0028 L9: the settings page Map |
+| [T590](T590-street-map-drawn-on-the-map.md) | ADR 0028 L9: the street map drawn in the Map view and the Location section |

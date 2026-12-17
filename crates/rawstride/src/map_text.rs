@@ -61,6 +61,20 @@ pub fn no_position_text() -> &'static str {
     "No position"
 }
 
+/// OpenStreetMap's copyright page, opened by a click on the street map's attribution while the
+/// tile address is OpenStreetMap's (ADR 0028 L9-Q9).
+pub const COPYRIGHT_PAGE_ADDRESS: &str = "https://www.openstreetmap.org/copyright";
+
+/// The hover of the street map's attribution while it opens the copyright page (L9-Q9).
+pub fn copyright_page_hover() -> &'static str {
+    "Open OpenStreetMap's copyright page"
+}
+
+/// The Map view's line while map tiles cannot be fetched and a tile is missing (L9-Q8).
+pub fn map_tiles_failed_text() -> &'static str {
+    "Map tiles could not be fetched"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +105,18 @@ mod tests {
         );
         assert_eq!(has_position_text(), "Has a position");
         assert_eq!(no_position_text(), "No position");
+    }
+
+    #[test]
+    fn the_street_maps_texts_and_copyright_page() {
+        assert_eq!(map_tiles_failed_text(), "Map tiles could not be fetched");
+        assert_eq!(
+            copyright_page_hover(),
+            "Open OpenStreetMap's copyright page"
+        );
+        assert_eq!(
+            COPYRIGHT_PAGE_ADDRESS,
+            "https://www.openstreetmap.org/copyright"
+        );
     }
 }

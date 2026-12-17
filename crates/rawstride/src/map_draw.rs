@@ -1,20 +1,26 @@
-//! Painting and pointer controls for the Map view (ADR 0028 L3).
+//! Painting and pointer controls for the Map view (ADR 0028 L3), and the street map's tiles
+//! drawn over the built-in map (L9, §2.7).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2,
 };
 use rawstride_map::{
-    ClusterItem, LatLon, Layer, MAX_LATITUDE, MapData, MapView, SOURCE_A_MAX_ZOOM, Scene,
-    WorldPoint, built_in, scene, to_world,
+    ClusterItem, LatLon, Layer, MAX_LATITUDE, MapData, MapView, SOURCE_A_MAX_ZOOM, Scene, TileId,
+    TileSource, TileTheme, WorldPoint, built_in, scene, tile_zoom, tiles_in_view, to_world,
 };
 
 use crate::map_text::{
-    has_position_text, no_position_text, show_all_places_hover, show_all_places_text,
-    zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
+    COPYRIGHT_PAGE_ADDRESS, copyright_page_hover, has_position_text, map_tiles_failed_text,
+    no_position_text, show_all_places_hover, show_all_places_text, zoom_in_hover, zoom_in_text,
+    zoom_out_hover, zoom_out_text,
 };
+use crate::map_tiles::{MapTiles, TileAnswer, TileImage, TileUse};
+use crate::shell::SMALL_TEXT_SIZE;
 use crate::shell_text::map_cluster_count_text;
 use crate::thumb_buttons::{ThumbButton, button_rect};
 use crate::{BuiltClusters, Tab, Theme, image_area};
@@ -272,6 +278,7 @@ impl MapBackground {
     }
 }
 
+/// Paints `text` with its halo and returns the text's rectangle.
 pub fn paint_map_text(
     painter: &Painter,
     anchor: Pos2,
@@ -279,9 +286,10 @@ pub fn paint_map_text(
     text: &str,
     size: f32,
     colours: &MapColours,
-) {
+) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), colours.label);
-    let pos = align.anchor_size(anchor, galley.size()).min;
+    let rect = align.anchor_size(anchor, galley.size());
+    let pos = rect.min;
     for offset in [
         vec2(-1.0, 0.0),
         vec2(1.0, 0.0),
@@ -291,6 +299,381 @@ pub fn paint_map_text(
         painter.galley_with_override_text_color(pos + offset, galley.clone(), colours.halo);
     }
     painter.galley(pos, galley, colours.label);
+    rect
+}
+
+/// The window theme's tile colouring (§2.7).
+pub const fn tile_theme(theme: Theme) -> TileTheme {
+    match theme {
+        Theme::Dark => TileTheme::Dark,
+        Theme::Light => TileTheme::Light,
+    }
+}
+
+/// The new tile textures made in one frame, so the window's thread stays light when many tiles
+/// come at once (§2.7).
+pub const NEW_TILE_TEXTURES_PER_FRAME: usize = 8;
+/// How far inside the map's corners the attribution and the fault line are drawn.
+const CORNER_INSET: f32 = 4.0;
+/// The width and height of a tile image in pixels.
+const TILE_SIDE: usize = 256;
+/// The maps that ask for tiles, in the order of [`TileTextures`]' lists.
+const TILE_USES: [TileUse; 2] = [TileUse::Location, TileUse::MapView];
+
+fn use_slot(use_: TileUse) -> usize {
+    match use_ {
+        TileUse::Location => 0,
+        TileUse::MapView => 1,
+    }
+}
+
+/// The street map's tile textures and what the maps asked the tile worker for (ADR 0028 L9,
+/// L9-Q6, §2.7). Textures are made from the worker's already coloured images, at most
+/// [`NEW_TILE_TEXTURES_PER_FRAME`] a frame, and only for tiles of the lists sent; a texture of a
+/// tile in neither list is released at the end of the frame. A new theme's image replaces a
+/// tile's texture when it arrives, so the old one is drawn until then.
+pub struct TileTextures {
+    textures: HashMap<TileId, egui::TextureHandle>,
+    /// Images answered and not yet made into textures, oldest first.
+    arrived: VecDeque<(TileId, TileImage)>,
+    /// The last list sent for each use (Location, then the Map view).
+    sent: [Vec<TileId>; 2],
+    /// Whether each use's map was drawn in this frame.
+    drawn: [bool; 2],
+    /// The Location's list not yet sent and since when it has stayed the same.
+    location_wait: Option<(Vec<TileId>, Instant)>,
+    /// The theme the worker colours in; `None` before a worker started.
+    theme: Option<TileTheme>,
+    /// How long the Location's list must stay the same before it is sent.
+    location_delay: Duration,
+}
+
+impl fmt::Debug for TileTextures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TileTextures")
+            .field("textures", &self.textures.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TileTextures {
+    /// No textures and nothing asked for; the Location's list is sent after it has stayed the
+    /// same for `location_delay` (the inspector's delay).
+    pub fn new(location_delay: Duration) -> Self {
+        Self {
+            textures: HashMap::new(),
+            arrived: VecDeque::new(),
+            sent: [Vec::new(), Vec::new()],
+            drawn: [false; 2],
+            location_wait: None,
+            theme: None,
+            location_delay,
+        }
+    }
+
+    /// The number of textures.
+    pub fn len(&self) -> usize {
+        self.textures.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.textures.is_empty()
+    }
+
+    /// The texture of `tile`, if it has one.
+    pub fn texture_id(&self, tile: TileId) -> Option<egui::TextureId> {
+        self.textures.get(&tile).map(egui::TextureHandle::id)
+    }
+
+    /// Releases every texture and forgets the lists sent and the theme, for a worker that is
+    /// dropped.
+    pub fn clear(&mut self) {
+        *self = Self::new(self.location_delay);
+    }
+
+    /// Notes the worker's theme; returns whether it changed, so the worker is told.
+    pub fn follow_theme(&mut self, theme: TileTheme) -> bool {
+        let changed = self.theme.is_some_and(|old| old != theme);
+        self.theme = Some(theme);
+        changed
+    }
+
+    /// Takes the worker's answers: an image waits to be made into a texture; a tile answered
+    /// `Missing` or `Failed` has no texture and is drawn with the built-in map.
+    pub fn receive(&mut self, answers: Vec<(TileId, TileAnswer)>) {
+        for (tile, answer) in answers {
+            match answer {
+                TileAnswer::Image(image) => self.arrived.push_back((tile, image)),
+                TileAnswer::Missing | TileAnswer::Failed => {
+                    self.textures.remove(&tile);
+                    self.arrived.retain(|(waiting, _)| *waiting != tile);
+                }
+            }
+        }
+    }
+
+    fn listed(&self, tile: TileId) -> bool {
+        self.sent.iter().any(|list| list.contains(&tile))
+    }
+
+    /// Makes at most [`NEW_TILE_TEXTURES_PER_FRAME`] textures, with linear filtering; returns
+    /// whether more images wait for the next frame.
+    pub fn make(&mut self, ctx: &egui::Context) -> bool {
+        let mut made = 0;
+        while made < NEW_TILE_TEXTURES_PER_FRAME {
+            let Some((tile, image)) = self.arrived.pop_front() else {
+                break;
+            };
+            if !self.listed(tile) || image.rgba.len() != TILE_SIDE * TILE_SIDE * 4 {
+                continue;
+            }
+            let pixels =
+                egui::ColorImage::from_rgba_unmultiplied([TILE_SIDE, TILE_SIDE], &image.rgba);
+            let texture = ctx.load_texture(
+                format!("map-tile-{}-{}-{}", tile.z, tile.x, tile.y),
+                pixels,
+                egui::TextureOptions::LINEAR,
+            );
+            self.textures.insert(tile, texture);
+            made += 1;
+        }
+        !self.arrived.is_empty()
+    }
+
+    /// A map drawn in this frame asks for `tiles` (L9-Q6). The list is sent only when it differs
+    /// from the last one sent for `use_`; the Location's only after it has stayed the same for
+    /// the inspector's delay, so stepping through images asks for nothing until the user stops.
+    /// Returns how long the Location's list still waits, so a repaint can be asked for.
+    pub fn ask(
+        &mut self,
+        worker: Option<&mut MapTiles>,
+        use_: TileUse,
+        tiles: &[TileId],
+        now: Instant,
+    ) -> Option<Duration> {
+        let slot = use_slot(use_);
+        if let Some(drawn) = self.drawn.get_mut(slot) {
+            *drawn = true;
+        }
+        let worker = worker?;
+        let sent = self.sent.get(slot)?;
+        if sent.as_slice() == tiles {
+            if use_ == TileUse::Location {
+                self.location_wait = None;
+            }
+            return None;
+        }
+        if use_ == TileUse::Location {
+            match &self.location_wait {
+                Some((waiting, since)) if waiting.as_slice() == tiles => {
+                    let waited = now.saturating_duration_since(*since);
+                    if waited < self.location_delay {
+                        return Some(self.location_delay - waited);
+                    }
+                }
+                _ => {
+                    self.location_wait = Some((tiles.to_vec(), now));
+                    return Some(self.location_delay);
+                }
+            }
+            self.location_wait = None;
+        }
+        worker.want(use_, tiles);
+        if let Some(sent) = self.sent.get_mut(slot) {
+            *sent = tiles.to_vec();
+        }
+        None
+    }
+
+    /// Whether `tiles` is the list last sent for `use_`; until then the map draws the built-in
+    /// map alone.
+    pub fn is_sent(&self, use_: TileUse, tiles: &[TileId]) -> bool {
+        self.sent
+            .get(use_slot(use_))
+            .is_some_and(|sent| sent.as_slice() == tiles)
+    }
+
+    /// Whether a tile of `tiles` has no texture.
+    pub fn lacks_any(&self, tiles: &[(TileId, [f64; 4])]) -> bool {
+        tiles
+            .iter()
+            .any(|(tile, _)| !self.textures.contains_key(tile))
+    }
+
+    /// The end of a frame: a use whose map was not drawn gets an empty list (once), and every
+    /// texture of a tile in neither list is released.
+    pub fn end_frame(&mut self, mut worker: Option<&mut MapTiles>) {
+        for use_ in TILE_USES {
+            let slot = use_slot(use_);
+            if self.drawn.get(slot).copied().unwrap_or(false) {
+                continue;
+            }
+            if use_ == TileUse::Location {
+                self.location_wait = None;
+            }
+            if let Some(sent) = self.sent.get_mut(slot)
+                && !sent.is_empty()
+            {
+                sent.clear();
+                if let Some(worker) = worker.as_deref_mut() {
+                    worker.want(use_, &[]);
+                }
+            }
+        }
+        self.drawn = [false; 2];
+        let sent = &self.sent;
+        let listed = |tile: &TileId| sent.iter().any(|list| list.contains(tile));
+        self.textures.retain(|tile, _| listed(tile));
+        self.arrived.retain(|(tile, _)| listed(tile));
+    }
+}
+
+/// Paints every tile of `tiles` that has a texture, each in the screen rectangle
+/// `tiles_in_view` gives it, relative to `rect`.
+pub fn paint_tiles(
+    painter: &Painter,
+    rect: Rect,
+    tiles: &[(TileId, [f64; 4])],
+    textures: &TileTextures,
+) {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    for &(tile, [left, top, right, bottom]) in tiles {
+        let Some(texture) = textures.texture_id(tile) else {
+            continue;
+        };
+        let place = Rect::from_min_max(
+            rect.min + vec2(left as f32, top as f32),
+            rect.min + vec2(right as f32, bottom as f32),
+        );
+        let mut mesh = Mesh::with_texture(texture);
+        mesh.add_rect_with_uv(place, uv, Color32::WHITE);
+        painter.add(Shape::mesh(mesh));
+    }
+}
+
+/// The tiles a view lists, nearest the centre first (L9-Q6).
+pub fn view_tiles(view: &MapView) -> Vec<(TileId, [f64; 4])> {
+    tiles_in_view(view, tile_zoom(view))
+}
+
+/// The ids of `tiles`.
+pub fn tile_ids(tiles: &[(TileId, [f64; 4])]) -> Vec<TileId> {
+    tiles.iter().map(|&(tile, _)| tile).collect()
+}
+
+/// Paints the street map's attribution in `rect`'s bottom right corner (L9-Q9). While the tile
+/// address is OpenStreetMap's and `enabled`, it is a link with a hand pointer, registered after
+/// the map's own response so a click on it is not the map's. Returns whether it was clicked.
+pub fn map_attribution(
+    ui: &mut Ui,
+    rect: Rect,
+    source: &TileSource,
+    theme: Theme,
+    enabled: bool,
+    id_salt: &str,
+) -> bool {
+    let text = paint_map_text(
+        &ui.painter_at(rect),
+        rect.right_bottom() - vec2(CORNER_INSET, CORNER_INSET),
+        Align2::RIGHT_BOTTOM,
+        source.attribution(),
+        SMALL_TEXT_SIZE,
+        &map_colours(theme),
+    );
+    if !enabled || source.template() != TileSource::openstreetmap().template() {
+        return false;
+    }
+    ui.interact(text, ui.make_persistent_id(id_salt), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(copyright_page_hover())
+        .clicked()
+}
+
+/// Opens OpenStreetMap's copyright page through `open_web_page`; a failure is written to the log.
+pub fn open_copyright_page(open_web_page: fn(&str) -> Result<(), String>) {
+    if let Err(error) = open_web_page(COPYRIGHT_PAGE_ADDRESS) {
+        eprintln!("Map: the copyright page could not be opened: {error}");
+    }
+}
+
+/// The Map view's line in its bottom left corner while map tiles cannot be fetched (L9-Q8).
+pub fn paint_tiles_failed(painter: &Painter, rect: Rect, theme: Theme) {
+    paint_map_text(
+        painter,
+        rect.left_bottom() + vec2(CORNER_INSET, -CORNER_INSET),
+        Align2::LEFT_BOTTOM,
+        map_tiles_failed_text(),
+        SMALL_TEXT_SIZE,
+        &map_colours(theme),
+    );
+}
+
+/// What the small map needs to draw the street map (ADR 0028 L9, L9-Q5): the background, the
+/// tile worker, the textures, the tile source, whether the street map is on, and how a web page
+/// is opened.
+#[derive(Debug)]
+pub struct StreetMap<'a> {
+    pub background: &'a mut Option<MapBackground>,
+    pub tiles: Option<&'a mut MapTiles>,
+    pub textures: &'a mut TileTextures,
+    pub source: TileSource,
+    pub on: bool,
+    pub open_web_page: fn(&str) -> Result<(), String>,
+}
+
+impl StreetMap<'_> {
+    /// Paints the small map in `rect`: the built-in map, with the street map on its tiles once
+    /// their list is sent (after the inspector's delay) and the attribution, then the pin.
+    pub fn paint_location(&mut self, ui: &mut Ui, rect: Rect, point: WorldPoint, theme: Theme) {
+        let zoom = if self.on {
+            LOCATION_STREET_ZOOM
+        } else {
+            LOCATION_ZOOM
+        };
+        let mut tiles = Vec::new();
+        if self.on
+            && let Some(view) = location_view(rect, point, zoom)
+        {
+            tiles = view_tiles(&view);
+            let ids = tile_ids(&tiles);
+            let wait = self.textures.ask(
+                self.tiles.as_deref_mut(),
+                TileUse::Location,
+                &ids,
+                Instant::now(),
+            );
+            if let Some(wait) = wait {
+                ui.ctx().request_repaint_after(wait);
+            }
+            if !self.textures.is_sent(TileUse::Location, &ids) {
+                tiles.clear();
+            }
+        }
+        let background = self.background.get_or_insert_with(MapBackground::load);
+        paint_location_map(
+            &ui.painter_at(rect),
+            rect,
+            background,
+            point,
+            theme,
+            zoom,
+            &tiles,
+            self.textures,
+        );
+        if self.on {
+            let enabled = ui.is_enabled();
+            if map_attribution(
+                ui,
+                rect,
+                &self.source,
+                theme,
+                enabled,
+                "location-attribution",
+            ) {
+                open_copyright_page(self.open_web_page);
+            }
+        }
+    }
 }
 
 fn drawn_pins(
@@ -378,29 +761,45 @@ pub fn location_map_height(width: f32) -> f32 {
     width * 2.0 / 3.0
 }
 
-/// Paints the inspector's small map in `rect` (ADR 0028 L4-Q2, T583): the Map view's background
-/// at zoom 10 centred on `point`, and one pin drawn as the Map view's current image. The pin is
-/// drawn where the view puts the point, so it stays right when the view is clamped at the
-/// world's edges. Without the background's data the map is the sea with the pin.
+/// The zoom of the inspector's small map with the street map (ADR 0028 L9-Q5).
+pub const LOCATION_STREET_ZOOM: f64 = 15.0;
+
+/// The small map's view in `rect`: centred on `point` at `zoom`, its max zoom raised to `zoom`
+/// when the built-in map's is lower; clamped at the world's edges.
+pub fn location_view(rect: Rect, point: WorldPoint, zoom: f64) -> Option<MapView> {
+    let mut view = MapView::new(
+        f64::from(rect.width()),
+        f64::from(rect.height()),
+        SOURCE_A_MAX_ZOOM.max(zoom),
+    )?;
+    view.centre = point;
+    view.zoom_at(zoom, [view.width / 2.0, view.height / 2.0]);
+    Some(view)
+}
+
+/// Paints the inspector's small map in `rect` (ADR 0028 L4-Q2, T583, L9-Q5): the Map view's
+/// background at `zoom` centred on `point`, then the street map's `tiles` that have a texture,
+/// then one pin drawn as the Map view's current image. The pin is drawn where the view puts the
+/// point, so it stays right when the view is clamped at the world's edges. Without the
+/// background's data the map is the sea with the pin.
+#[allow(clippy::too_many_arguments)] // the map's place, look and zoom, and the street map's tiles
 pub fn paint_location_map(
     painter: &Painter,
     rect: Rect,
     background: &mut MapBackground,
     point: WorldPoint,
     theme: Theme,
+    zoom: f64,
+    tiles: &[(TileId, [f64; 4])],
+    textures: &TileTextures,
 ) {
     let colours = map_colours(theme);
-    let Some(mut view) = MapView::new(
-        f64::from(rect.width()),
-        f64::from(rect.height()),
-        SOURCE_A_MAX_ZOOM.max(LOCATION_ZOOM),
-    ) else {
+    let Some(view) = location_view(rect, point, zoom) else {
         painter.rect_filled(rect, 0.0, colours.sea);
         return;
     };
-    view.centre = point;
-    view.zoom_at(LOCATION_ZOOM, [view.width / 2.0, view.height / 2.0]);
     background.paint(painter, rect, rect, view, theme);
+    paint_tiles(painter, rect, tiles, textures);
     let [x, y] = view.to_screen(point);
     let style = MapPinStyle::Current;
     painter.circle(
@@ -564,7 +963,16 @@ mod tests {
             scene: None,
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            paint_location_map(&ui.painter_at(rect), rect, &mut background, point, theme);
+            paint_location_map(
+                &ui.painter_at(rect),
+                rect,
+                &mut background,
+                point,
+                theme,
+                LOCATION_ZOOM,
+                &[],
+                &TileTextures::new(Duration::ZERO),
+            );
         });
         output.textures_delta.clear();
         let mut circles = Vec::new();

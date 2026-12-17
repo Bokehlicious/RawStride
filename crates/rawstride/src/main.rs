@@ -40,8 +40,10 @@ use rawstride::library::{
 use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog};
 use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::map_draw::{
-    MapBackground, PinSelection, hit_pin, location_map_height, location_map_point, map_colours,
-    map_controls, map_pointer, paint_location_map, paint_map_text, paint_pins, paint_position_mark,
+    MapBackground, PinSelection, StreetMap, TileTextures, hit_pin, location_map_height,
+    location_map_point, map_attribution, map_colours, map_controls, map_pointer,
+    open_copyright_page, paint_map_text, paint_pins, paint_position_mark, paint_tiles,
+    paint_tiles_failed, tile_ids, tile_theme, view_tiles,
 };
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
@@ -204,7 +206,7 @@ use rawstride::{
     settings_card, settings_menu_width, settings_window_size, take_key_press,
 };
 use rawstride::{LabValues, apply_shapes};
-use rawstride::{MapSource, map_empty_error_text, map_tile_folder};
+use rawstride::{MapSource, MapTiles, TileStatus, TileUse, map_empty_error_text, map_tile_folder};
 use rawstride::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
@@ -236,7 +238,12 @@ use rawstride::{reading_metadata_text, unreadable_images_text};
 use rawstride::{set as set_style_lab, values_text};
 use rawstride_catalog::{CatalogError, Change as CatalogChange, RootCounts, RootRow};
 use rawstride_imagecheck::RawImageCheck;
-use rawstride_map::TileCache;
+use rawstride_map::{CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme};
+
+/// Starts the street map's tile worker (ADR 0028 L9, T590): [`MapTiles::start`] in the program,
+/// a fake network in the tests.
+type StartMapTiles =
+    fn(TileSource, PathBuf, u64, TileTheme, Box<dyn Fn() + Send>) -> std::io::Result<MapTiles>;
 use rawstride_metadata::edit::{Edit, EditOptions};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
@@ -2711,6 +2718,19 @@ struct Loupe {
     /// first shows a map.
     location_background: Option<MapBackground>,
     map_clusters: Option<MapClusters>,
+    /// The street map's tile worker (ADR 0028 L9, T588, T590): started by `follow_map_tiles` when
+    /// a frame draws a map with the street map on, dropped by a Save that changes the map's source,
+    /// address or disk space, and stopped by Empty on its own thread (T589).
+    map_tiles: Option<MapTiles>,
+    /// The street map's tile textures and the lists the maps asked for (§2.7, T590).
+    tile_textures: TileTextures,
+    /// The worker could not start; it is not tried again until a Save changes the map settings.
+    map_tiles_failed: bool,
+    /// Starts the tile worker: `MapTiles::start`, a fake network in the tests (T590).
+    start_map_tiles: StartMapTiles,
+    /// Opens a web page (the attribution's copyright page): `open_release_page`, recorded in the
+    /// tests (T590).
+    open_web_page: fn(&str) -> Result<(), String>,
     /// The note taken at a relist or a placement of the active tab, waiting for the next
     /// `draw_grid` of that tab to keep its top image where it was (T242).
     grid_anchor: Option<GridNote>,
@@ -3247,10 +3267,17 @@ impl Loupe {
         let Some(folder) = self.map_tile_folder.clone() else {
             return;
         };
+        // The tile worker holds the cache: it is stopped on Empty's thread before the tiles are
+        // removed, so the window never waits for it (T590). No worker starts while Empty runs.
+        let worker = self.map_tiles.take();
+        self.tile_textures.clear();
         let (sender, receiver) = std::sync::mpsc::channel();
         let started = std::thread::Builder::new()
             .name("map-tiles-empty".to_owned())
             .spawn(move || {
+                if let Some(worker) = worker {
+                    worker.stop();
+                }
                 // The window may be gone when the job ends; nothing waits for the answer then.
                 let _ = sender.send(TileCache::empty_all(&folder));
             });
@@ -3275,6 +3302,84 @@ impl Loupe {
         };
         self.map_empty = MapEmpty::Done(result);
         false
+    }
+
+    /// The street map's tiles at the start of each frame (ADR 0028 L9, §2.7, T590): the worker's
+    /// answers become textures (at most 8 a frame), Empty is polled, the worker is started when
+    /// the street map is on, there is a tile folder, Empty does not run, and the frame draws a
+    /// map, and it is told a new theme.
+    fn follow_map_tiles(&mut self, ctx: &egui::Context) {
+        if let Some(tiles) = &mut self.map_tiles {
+            self.tile_textures.receive(tiles.take_ready());
+        }
+        if self.tile_textures.make(ctx) {
+            ctx.request_repaint();
+        }
+        if self.poll_map_empty() {
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
+        let theme = tile_theme(self.settings.shell.theme);
+        if self.map_tiles.is_none()
+            && !self.map_tiles_failed
+            && self.settings.map_source == MapSource::Street
+            && !matches!(self.map_empty, MapEmpty::Running(_))
+            && self.frame_draws_map()
+            && let Some(folder) = self.map_tile_folder.clone()
+        {
+            let repaint = ctx.clone();
+            let started = (self.start_map_tiles)(
+                self.settings.tile_source(),
+                folder,
+                u64::from(self.settings.map_cache_mb) * 1_048_576,
+                theme,
+                Box::new(move || repaint.request_repaint()),
+            );
+            match started {
+                Ok(tiles) => {
+                    self.map_tiles = Some(tiles);
+                    self.tile_textures.follow_theme(theme);
+                }
+                Err(error) => {
+                    eprintln!("Map tiles: the street map could not start: {error}");
+                    self.map_tiles_failed = true;
+                }
+            }
+        }
+        if let Some(tiles) = &mut self.map_tiles
+            && self.tile_textures.follow_theme(theme)
+        {
+            tiles.set_theme(theme);
+        }
+    }
+
+    /// Whether this frame draws a map: the active tab shows the Map view, or the inspector's or
+    /// the preview's Location section is open (T590).
+    fn frame_draws_map(&self) -> bool {
+        let shell = &self.settings.shell;
+        if self.in_preview() {
+            return preview_parts(shell).column == Some(ColumnState::Open)
+                && shell.preview_location == ColumnState::Open;
+        }
+        self.tabs
+            .active()
+            .is_some_and(|tab| tab.mode == ViewMode::Grid && tab.map.shown)
+            || (!shell.columns_hidden
+                && shell.right_column == ColumnState::Open
+                && shell.inspector_location == ColumnState::Open)
+    }
+
+    /// The end of each frame for the street map (T590): a map not drawn gets an empty list, and
+    /// the textures of tiles in neither list are released.
+    fn end_map_frame(&mut self) {
+        self.tile_textures.end_frame(self.map_tiles.as_mut());
+    }
+
+    /// The map's own max zoom: the street map's with it on, the built-in map's otherwise (L9-Q5).
+    fn map_max_zoom(&self) -> f64 {
+        match self.settings.map_source {
+            MapSource::Street => f64::from(self.settings.tile_source().max_zoom()),
+            MapSource::BuiltIn => SOURCE_A_MAX_ZOOM,
+        }
     }
 
     /// Takes the next key press for a waiting Change of the page Keyboard Shortcuts (ADR 0017
@@ -3386,6 +3491,17 @@ impl Loupe {
             self.core.set_focus_threshold(chosen.shell.focus_threshold);
             self.second_core
                 .set_focus_threshold(chosen.shell.focus_threshold);
+        }
+        // The street map's worker is dropped with its textures when its source, address or disk
+        // space changes; a changed address or space starts a new one at the next frame that draws
+        // a map (T590).
+        if chosen.map_source != self.settings.map_source
+            || chosen.map_tile_address != self.settings.map_tile_address
+            || chosen.map_cache_mb != self.settings.map_cache_mb
+        {
+            self.map_tiles = None;
+            self.tile_textures.clear();
+            self.map_tiles_failed = false;
         }
         self.settings = chosen.clone();
         self.pending_options = Some(chosen.edit_options());
@@ -9786,10 +9902,11 @@ impl Loupe {
         let width = f64::from(rect.width());
         let height = f64::from(rect.height());
         let no_positions = images.pins.is_empty() && images.unknown == 0 && images.without > 0;
+        let max_zoom = self.map_max_zoom();
         let Some(view) = (if no_positions && tab.map.show_point.is_none() {
-            rawstride::fitted_view(&images.pins, width, height)
+            rawstride::fitted_view(&images.pins, width, height, max_zoom)
         } else {
-            shown_view(&tab.map, &images.pins, width, height)
+            shown_view(&tab.map, &images.pins, width, height, max_zoom)
         }) else {
             return;
         };
@@ -9853,8 +9970,10 @@ impl Loupe {
                     {
                         changed.zoom_at(zoom, changed.to_screen(pin.position));
                     } else {
+                        // At most to the clusters' last level, also with the street map (T590).
+                        let zoom = changed.max_zoom.min(f64::from(CLUSTER_MAX_ZOOM) + 1.0);
                         changed.centre = pin.position;
-                        changed.zoom_at(changed.max_zoom, [width / 2.0, height / 2.0]);
+                        changed.zoom_at(zoom, [width / 2.0, height / 2.0]);
                     }
                 }
                 _ => {
@@ -9875,6 +9994,23 @@ impl Loupe {
         let painter = ui.painter_at(rect);
         if let Some(background) = &mut self.map_background {
             background.paint(&painter, full, rect, changed, theme);
+        }
+        // The street map's tiles over the built-in map, which shows through where a tile has no
+        // texture yet (ADR 0028 L9, §4.10, T590).
+        let street = self.settings.map_source == MapSource::Street;
+        let tiles = if street {
+            view_tiles(&changed)
+        } else {
+            Vec::new()
+        };
+        if street {
+            self.tile_textures.ask(
+                self.map_tiles.as_mut(),
+                TileUse::MapView,
+                &tile_ids(&tiles),
+                Instant::now(),
+            );
+            paint_tiles(&painter, rect, &tiles, &self.tile_textures);
         }
         let current_clusters = if let Some(built) = built.filter(|_| !images.pins.is_empty()) {
             paint_pins(
@@ -9930,6 +10066,19 @@ impl Loupe {
                 18.0,
                 &colours,
             );
+        }
+        if street {
+            // While tiles cannot be fetched and one is missing (L9-Q8); no dialog.
+            let failing = self.map_tiles.as_ref().is_some_and(|worker| {
+                matches!(worker.status(), TileStatus::Failing | TileStatus::Blocked)
+            });
+            if failing && self.tile_textures.lacks_any(&tiles) {
+                paint_tiles_failed(&painter, rect, theme);
+            }
+            let source = self.settings.tile_source();
+            if map_attribution(ui, rect, &source, theme, enabled, "map-attribution") {
+                open_copyright_page(self.open_web_page);
+            }
         }
         if let Some(tab) = self.tabs.active_mut() {
             tab.map.followed = tab
@@ -12738,6 +12887,8 @@ impl Loupe {
         let mut camera_data_clicked = false;
         let mut location_clicked = false;
         let colours = palette(shell.theme);
+        let street_source = self.settings.tile_source();
+        let street_on = self.settings.map_source == MapSource::Street;
         let shown = egui::Panel::right("preview-column")
             .resizable(true)
             .default_size(clamp_column_width(
@@ -12876,11 +13027,19 @@ impl Loupe {
                                         );
                                     }
                                     BandSection::PreviewLocation => {
+                                        let mut street = StreetMap {
+                                            background: &mut self.location_background,
+                                            tiles: self.map_tiles.as_mut(),
+                                            textures: &mut self.tile_textures,
+                                            source: street_source.clone(),
+                                            on: street_on,
+                                            open_web_page: self.open_web_page,
+                                        };
                                         location_clicked = draw_location_section(
                                             ui,
                                             image_location(&self.metadata, tab, path),
                                             shell.theme,
-                                            &mut self.location_background,
+                                            &mut street,
                                             commands,
                                         );
                                     }
@@ -16334,7 +16493,14 @@ impl Loupe {
                 let (exif, metadata) = (&self.exif, &self.metadata);
                 let tab = self.tabs.active();
                 let mut toggled = [false; 6];
-                let location_background = &mut self.location_background;
+                let mut street = StreetMap {
+                    background: &mut self.location_background,
+                    tiles: self.map_tiles.as_mut(),
+                    textures: &mut self.tile_textures,
+                    source: self.settings.tile_source(),
+                    on: self.settings.map_source == MapSource::Street,
+                    open_web_page: self.open_web_page,
+                };
                 let shown = egui::Panel::right("right-column")
                     .resizable(true)
                     .default_size(clamp_column_width(
@@ -16360,7 +16526,7 @@ impl Loupe {
                                     edits.as_deref(),
                                     &histogram,
                                     &mut self.inspector_camera_view,
-                                    location_background,
+                                    &mut street,
                                     &mut self.search_took_key,
                                     &mut self.library_has_focus,
                                     commands,
@@ -22558,7 +22724,7 @@ fn draw_inspector(
     edits: Option<&[ProfileMatch]>,
     histogram: &HistogramPanel,
     camera_view: &mut CameraDataView,
-    location_background: &mut Option<MapBackground>,
+    street: &mut StreetMap<'_>,
     search_took_key: &mut bool,
     has_focus: &mut bool,
     commands: &mut Vec<Command>,
@@ -22639,7 +22805,7 @@ fn draw_inspector(
                         ui,
                         image_location(metadata, tab, path),
                         shell.theme,
-                        location_background,
+                        street,
                         commands,
                     );
                 }
@@ -22743,7 +22909,7 @@ fn draw_location_details(
     ui: &mut egui::Ui,
     state: LocationState,
     theme: Theme,
-    background: &mut Option<MapBackground>,
+    street: &mut StreetMap<'_>,
 ) -> bool {
     let mut map_clicked = false;
     match state {
@@ -22762,8 +22928,7 @@ fn draw_location_details(
                 map_clicked = response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked();
-                let background = background.get_or_insert_with(MapBackground::load);
-                paint_location_map(&ui.painter_at(rect), rect, background, point, theme);
+                street.paint_location(ui, rect, point, theme);
             }
             ui.add(egui::Label::new(location_line(latitude, longitude, altitude)).wrap());
             if let Some(origin) = origin {
@@ -22799,10 +22964,10 @@ fn draw_location_section(
     ui: &mut egui::Ui,
     state: LocationState,
     theme: Theme,
-    background: &mut Option<MapBackground>,
+    street: &mut StreetMap<'_>,
     commands: &mut Vec<Command>,
 ) -> bool {
-    let map_clicked = draw_location_details(ui, state, theme, background);
+    let map_clicked = draw_location_details(ui, state, theme, street);
     let coordinates = match state {
         LocationState::Position {
             latitude,
@@ -23389,9 +23554,8 @@ impl eframe::App for Loupe {
         self.poll_locate_folder();
         self.poll_move_volume();
         self.poll_catalog_queries();
-        if self.poll_map_empty() {
-            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
-        }
+        // Polls Empty too (T589).
+        self.follow_map_tiles(&ctx);
         let working = input_work
             || thumbs_waiting
             || (self.in_preview() && matches!(self.last_frame_status, Status::Preparing { .. }));
@@ -23543,6 +23707,7 @@ impl eframe::App for Loupe {
             self.status_bar = self.next_status.clone();
             ctx.request_repaint();
         }
+        self.end_map_frame();
     }
 
     /// Waits up to 5 s for rating writes and the editor's write still on their way to disk, then
@@ -24241,6 +24406,11 @@ fn prepare_loupe(
             map_background: None,
             location_background: None,
             map_clusters: None,
+            map_tiles: None,
+            tile_textures: TileTextures::new(inspector::INSPECTOR_READ_DELAY),
+            map_tiles_failed: false,
+            start_map_tiles: MapTiles::start,
+            open_web_page: open_release_page,
             grid_anchor: None,
             library_took_f5: false,
             library_has_focus: false,
@@ -29240,6 +29410,15 @@ mod tests {
         fn draw(state: LocationState) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
             let ctx = egui::Context::default();
             let mut background = None;
+            let mut textures = rawstride::map_draw::TileTextures::new(std::time::Duration::ZERO);
+            let mut street = rawstride::map_draw::StreetMap {
+                background: &mut background,
+                tiles: None,
+                textures: &mut textures,
+                source: rawstride_map::TileSource::openstreetmap(),
+                on: false,
+                open_web_page: |_| Ok(()),
+            };
             let mut rect = egui::Rect::NOTHING;
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -29253,7 +29432,7 @@ mod tests {
                     rect = ui
                         .scope(|ui| {
                             ui.set_width(240.0);
-                            draw_location_details(ui, state, Theme::Dark, &mut background);
+                            draw_location_details(ui, state, Theme::Dark, &mut street);
                         })
                         .response
                         .rect;
@@ -30627,12 +30806,16 @@ mod tests {
             };
             use rawstride::ColumnState::{Collapsed, Open};
             use rawstride::filter_values::ImagePosition;
-            use rawstride::map_draw::map_colours;
+            use rawstride::map_draw::{LOCATION_STREET_ZOOM, map_colours, view_tiles};
             use rawstride::{
                 CatalogFileMetadata, CatalogFiles, CellState, Filter, StarFilter, Theme,
             };
-            use rawstride_map::MapView;
+            use rawstride::{MapTiles, TileStatus, TileUse};
+            use rawstride_map::{MapView, SOURCE_A_MAX_ZOOM, TileId, TileSource, TileTheme};
             use rawstride_metadata::FilterValues;
+            use std::cell::RefCell;
+            use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+            use std::sync::{Arc, Condvar, Mutex};
 
             struct MapWindow {
                 loupe: Loupe,
@@ -30643,6 +30826,137 @@ mod tests {
                 height: f32,
                 draw_location: bool,
                 output_commands: Vec<egui::OutputCommand>,
+                /// The street map's fake network (T590).
+                net: Arc<FakeNet>,
+            }
+
+            /// The fake network of the street map's tile worker (T590): it counts the worker's
+            /// starts and fetches, records the paths asked for in order, and answers a tile, a
+            /// failure, or nothing while it is held. Its clock is the worker's.
+            struct FakeNet {
+                starts: AtomicUsize,
+                calls: AtomicUsize,
+                paths: Mutex<Vec<String>>,
+                failing: AtomicBool,
+                held: Mutex<bool>,
+                release: Condvar,
+                fetchers_ended: AtomicUsize,
+                now: AtomicU64,
+                tile: Vec<u8>,
+            }
+
+            impl FakeNet {
+                fn new() -> Arc<Self> {
+                    let mut tile = Vec::new();
+                    let mut encoder = png::Encoder::new(&mut tile, 256, 256);
+                    encoder.set_color(png::ColorType::Rgb);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    let mut writer = encoder.write_header().unwrap();
+                    writer
+                        .write_image_data(&[0xa0, 0xc0, 0x80].repeat(256 * 256))
+                        .unwrap();
+                    writer.finish().unwrap();
+                    Arc::new(Self {
+                        starts: AtomicUsize::new(0),
+                        calls: AtomicUsize::new(0),
+                        paths: Mutex::new(Vec::new()),
+                        failing: AtomicBool::new(false),
+                        held: Mutex::new(false),
+                        release: Condvar::new(),
+                        fetchers_ended: AtomicUsize::new(0),
+                        now: AtomicU64::new(1_800_000_000),
+                        tile,
+                    })
+                }
+
+                fn fetch(
+                    &self,
+                    request: &rawstride::HttpRequest,
+                ) -> Result<rawstride::TileHttpAnswer, rawstride::HttpError> {
+                    self.calls.fetch_add(1, SeqCst);
+                    self.paths.lock().unwrap().push(request.path.clone());
+                    let mut held = self.held.lock().unwrap();
+                    while *held {
+                        held = self.release.wait(held).unwrap();
+                    }
+                    drop(held);
+                    if self.failing.load(SeqCst) {
+                        return Err(rawstride::HttpError::Network { code: 12029 });
+                    }
+                    Ok(rawstride::TileHttpAnswer {
+                        status: 200,
+                        body: self.tile.clone(),
+                        cache_control: None,
+                        expires: None,
+                        etag: None,
+                        last_modified: None,
+                    })
+                }
+
+                fn calls(&self) -> usize {
+                    self.calls.load(SeqCst)
+                }
+
+                fn hold(&self, held: bool) {
+                    *self.held.lock().unwrap() = held;
+                    self.release.notify_all();
+                }
+
+                fn advance(&self, seconds: u64) {
+                    self.now.fetch_add(seconds, SeqCst);
+                }
+            }
+
+            /// Counts a fetch thread's end: its fetch is dropped when the thread ends.
+            struct FetcherEnd(Arc<FakeNet>);
+
+            impl Drop for FetcherEnd {
+                fn drop(&mut self) {
+                    self.0.fetchers_ended.fetch_add(1, SeqCst);
+                }
+            }
+
+            thread_local! {
+                /// The fake network of the test running on this thread.
+                static FAKE_NET: RefCell<Option<Arc<FakeNet>>> = const { RefCell::new(None) };
+                /// The web pages the test running on this thread opened.
+                static OPENED_PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            }
+
+            /// `Loupe::start_map_tiles` in the tests: the worker with one fetch thread, the
+            /// fake network and its clock (T590). No test reaches the network.
+            fn fake_start_map_tiles(
+                source: TileSource,
+                folder: PathBuf,
+                limit_bytes: u64,
+                theme: TileTheme,
+                repaint: Box<dyn Fn() + Send>,
+            ) -> std::io::Result<MapTiles> {
+                let net = FAKE_NET
+                    .with(|net| net.borrow().clone())
+                    .ok_or_else(|| std::io::Error::other("no fake network"))?;
+                net.starts.fetch_add(1, SeqCst);
+                let fetch_net = net.clone();
+                let make: rawstride::MakeFetch = Arc::new(move || -> rawstride::Fetch {
+                    let net = fetch_net.clone();
+                    let end = FetcherEnd(net.clone());
+                    Box::new(move |request: &rawstride::HttpRequest| {
+                        let _ = &end;
+                        net.fetch(request)
+                    })
+                });
+                let clock: rawstride::Clock = Arc::new(move || net.now.load(SeqCst));
+                MapTiles::start_with(source, folder, limit_bytes, theme, repaint, 1, make, clock)
+            }
+
+            /// `Loupe::open_web_page` in the tests: records the address.
+            fn record_web_page(address: &str) -> Result<(), String> {
+                OPENED_PAGES.with(|pages| pages.borrow_mut().push(address.to_owned()));
+                Ok(())
+            }
+
+            fn opened_pages() -> Vec<String> {
+                OPENED_PAGES.with(|pages| pages.borrow().clone())
             }
 
             impl MapWindow {
@@ -30650,7 +30964,11 @@ mod tests {
                     let dir = folder(name, &[]);
                     let ctx = egui::Context::default();
                     ctx.all_styles_mut(|style| style.animation_time = 0.0);
-                    let (loupe, paths) = contact_sheet(&ctx, &dir);
+                    let (mut loupe, paths) = contact_sheet(&ctx, &dir);
+                    let net = FakeNet::new();
+                    FAKE_NET.with(|fake| *fake.borrow_mut() = Some(net.clone()));
+                    loupe.start_map_tiles = fake_start_map_tiles;
+                    loupe.open_web_page = record_web_page;
                     Self {
                         loupe,
                         ctx,
@@ -30660,6 +30978,7 @@ mod tests {
                         height: 700.0,
                         draw_location: false,
                         output_commands: Vec::new(),
+                        net,
                     }
                 }
 
@@ -30699,6 +31018,7 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
+                            loupe.follow_map_tiles(ui.ctx());
                             if loupe.in_preview() {
                                 loupe.draw_preview(ui, loupe.dialog_open(), &mut commands);
                             } else {
@@ -30726,6 +31046,7 @@ mod tests {
                     if *draw_location {
                         loupe.follow_inspector(ctx);
                     }
+                    loupe.end_map_frame();
                     *output_commands = output.platform_output.commands;
                     output.textures_delta.clear();
                     output.shapes
@@ -30909,6 +31230,11 @@ mod tests {
 
             impl Drop for MapWindow {
                 fn drop(&mut self) {
+                    // The tile worker ends before its folder is removed.
+                    if let Some(tiles) = self.loupe.map_tiles.take() {
+                        self.net.hold(false);
+                        tiles.stop();
+                    }
                     remove_folder(&self.dir);
                 }
             }
@@ -31285,6 +31611,7 @@ mod tests {
                     &[],
                     f64::from(map.width()),
                     f64::from(map.height()),
+                    SOURCE_A_MAX_ZOOM,
                 )
                 .unwrap();
                 let [x, y] = view.to_screen(point);
@@ -32211,6 +32538,7 @@ mod tests {
                         &rawstride::map_images(window.tab()).pins,
                         rect.width().into(),
                         rect.height().into(),
+                        SOURCE_A_MAX_ZOOM,
                     )
                     .unwrap()
                 };
@@ -32691,6 +33019,7 @@ mod tests {
                         &[],
                         rect.width().into(),
                         rect.height().into(),
+                        SOURCE_A_MAX_ZOOM,
                     )
                     .unwrap()
                 };
@@ -33019,6 +33348,620 @@ mod tests {
                 assert!(shows_text_starting(&shapes, &map_empty_error_text("")));
                 drop(file);
                 assert!(held.exists());
+            }
+
+            // The street map drawn in the Map view and the Location section (ADR 0028 L9, T590).
+
+            const ATTRIBUTION: &str = "© OpenStreetMap contributors";
+            const FAILED_LINE: &str = "Map tiles could not be fetched";
+
+            /// Turns the street map on with a tile folder and a settings file beside the test's
+            /// image folder, removed with it, so a Save shows no warning.
+            fn use_street(window: &mut MapWindow) {
+                let root = window.dir.parent().unwrap().to_owned();
+                window.loupe.settings_path = Some(root.join("settings").join("settings.txt"));
+                let tiles = root.join("map-tiles");
+                std::fs::create_dir_all(&tiles).unwrap();
+                window.loupe.map_tile_folder = Some(tiles);
+                window.loupe.settings.map_source = MapSource::Street;
+            }
+
+            fn street_window(name: &str) -> MapWindow {
+                let mut window = MapWindow::new(name);
+                use_street(&mut window);
+                window
+            }
+
+            /// Saves the settings with `change` made to a copy, as the Settings window's Save.
+            fn save_settings(window: &mut MapWindow, change: impl FnOnce(&mut Settings)) {
+                let mut chosen = window.loupe.settings.clone();
+                change(&mut chosen);
+                window.loupe.save_settings_window(chosen);
+            }
+
+            /// A catalog tab of the two images with positions at latitude 20 and longitudes
+            /// `lon` and `lon + 20`; the second image, or both, on a disk not connected. The
+            /// second image is the current one.
+            fn open_offline_catalog(window: &mut MapWindow, lon: f64, both_offline: bool) {
+                let mut hits = catalog_hits(&window.paths, lon);
+                if both_offline {
+                    hits.offline.insert(window.paths[0].clone());
+                }
+                let order = window.loupe.settings.shell.sort;
+                window.loupe.tabs.open_catalog(
+                    CatalogKind::Search,
+                    Filter::default(),
+                    MetaFilter::default(),
+                    order,
+                    hits,
+                    (1, 0),
+                );
+                window.loupe.load_active_tab();
+                let second = image_index(window, 1);
+                window.loupe.tabs.active_mut().unwrap().current = second;
+            }
+
+            /// The index in the active tab of `window.paths[path]`.
+            fn image_index(window: &MapWindow, path: usize) -> usize {
+                let wanted = &window.paths[path];
+                window
+                    .tab()
+                    .files
+                    .iter()
+                    .position(|file| file == wanted)
+                    .unwrap()
+            }
+
+            /// Draws frames until `done` holds (at most 10 s) and returns the last frame's shapes.
+            fn frames_until(
+                window: &mut MapWindow,
+                what: &str,
+                mut done: impl FnMut(&MapWindow, &[egui::epaint::ClippedShape]) -> bool,
+            ) -> Vec<egui::epaint::ClippedShape> {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let shapes = window.frame(vec![]);
+                    if done(window, &shapes) {
+                        return shapes;
+                    }
+                    assert!(Instant::now() < deadline, "never: {what}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+
+            /// Waits without drawing until the fake network has been called `calls` times.
+            fn wait_for_calls(window: &MapWindow, calls: usize) {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while window.net.calls() < calls {
+                    assert!(
+                        Instant::now() < deadline,
+                        "{} of {calls} fetches",
+                        window.net.calls()
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+
+            /// The rectangles filled with the sea's colour: the Map view's is wider than 400
+            /// points, the small map's narrower.
+            fn sea_rect(shapes: &[egui::epaint::ClippedShape], large: bool) -> Option<egui::Rect> {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.fill == map_colours(Theme::Dark).sea
+                            && (rect.rect.width() > 400.0) == large =>
+                    {
+                        Some(rect.rect.intersect(shape.clip_rect))
+                    }
+                    _ => None,
+                })
+            }
+
+            /// The tiles the Map view lists for its kept view in `rect`.
+            fn listed_map_tiles(
+                window: &MapWindow,
+                rect: egui::Rect,
+                max_zoom: f64,
+            ) -> Vec<(TileId, [f64; 4])> {
+                let view = rawstride::shown_view(
+                    &window.tab().map,
+                    &[],
+                    rect.width().into(),
+                    rect.height().into(),
+                    max_zoom,
+                )
+                .unwrap();
+                view_tiles(&view)
+            }
+
+            fn has_texture(window: &MapWindow, tile: TileId) -> bool {
+                window.loupe.tile_textures.texture_id(tile).is_some()
+            }
+
+            fn all_drawn(window: &MapWindow, tiles: &[(TileId, [f64; 4])]) -> bool {
+                tiles.iter().all(|&(tile, _)| has_texture(window, tile))
+            }
+
+            /// The painted meshes of `tiles`' textures: their index among the shapes, the tile,
+            /// the mesh's bounds and its texture.
+            fn tile_meshes(
+                shapes: &[egui::epaint::ClippedShape],
+                textures: &[(TileId, egui::TextureId)],
+            ) -> Vec<(usize, TileId, egui::Rect, egui::TextureId)> {
+                shapes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, shape)| match &shape.shape {
+                        egui::Shape::Mesh(mesh) => textures
+                            .iter()
+                            .find(|&&(_, texture)| texture == mesh.texture_id)
+                            .map(|&(tile, texture)| (index, tile, mesh.calc_bounds(), texture)),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn texture_ids(
+                window: &MapWindow,
+                tiles: &[(TileId, [f64; 4])],
+            ) -> Vec<(TileId, egui::TextureId)> {
+                tiles
+                    .iter()
+                    .filter_map(|&(tile, _)| {
+                        window
+                            .loupe
+                            .tile_textures
+                            .texture_id(tile)
+                            .map(|texture| (tile, texture))
+                    })
+                    .collect()
+            }
+
+            /// Shows the Map view of two pins near longitude 40 on the equator at zoom 6, the
+            /// tiles 256 points wide, and returns the map's rectangle and its listed tiles.
+            fn show_street_map(window: &mut MapWindow) -> (egui::Rect, Vec<(TileId, [f64; 4])>) {
+                window.fill_positions(&[Some((0.0, 40.0)), Some((0.2, 40.2))]);
+                window.set_view(40.0, 6.0);
+                window.key(egui::Key::T, false);
+                let shapes = window.frame(vec![]);
+                let rect = sea_rect(&shapes, true).unwrap();
+                let tiles = listed_map_tiles(window, rect, 19.0);
+                assert!(!tiles.is_empty());
+                (rect, tiles)
+            }
+
+            fn status(window: &MapWindow) -> TileStatus {
+                window.loupe.map_tiles.as_ref().unwrap().status()
+            }
+
+            #[test]
+            fn no_tile_worker_starts_with_the_built_in_map_or_without_a_tile_folder() {
+                let mut window = MapWindow::with_location("street-off", Collapsed);
+                use_street(&mut window);
+                window.loupe.settings.map_source = MapSource::BuiltIn;
+                open_offline_catalog(&mut window, 10.0, false);
+                window.key(egui::Key::T, false);
+                for _ in 0..30 {
+                    let shapes = window.frame(vec![]);
+                    // Both maps are drawn: the Map view and the small map.
+                    assert!(sea_rect(&shapes, true).is_some());
+                    assert!(sea_rect(&shapes, false).is_some());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(window.loupe.map_tiles.is_none());
+                assert_eq!(window.net.starts.load(SeqCst), 0);
+                assert_eq!(window.net.calls(), 0);
+
+                window.loupe.settings.map_source = MapSource::Street;
+                window.loupe.map_tile_folder = None;
+                for _ in 0..30 {
+                    window.frame(vec![]);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(window.loupe.map_tiles.is_none());
+                assert_eq!(window.net.starts.load(SeqCst), 0);
+                assert_eq!(window.net.calls(), 0);
+            }
+
+            #[test]
+            fn the_map_view_asks_for_its_tiles_nearest_the_centre_first_and_draws_them() {
+                let mut window = street_window("street-map-view");
+                let (rect, tiles) = show_street_map(&mut window);
+                assert_eq!(window.net.starts.load(SeqCst), 1);
+                let shapes = frames_until(&mut window, "every listed tile drawn", |window, _| {
+                    all_drawn(window, &tiles)
+                });
+                let source = TileSource::openstreetmap();
+                let expected: Vec<String> =
+                    tiles.iter().map(|&(tile, _)| source.path(tile)).collect();
+                assert_eq!(*window.net.paths.lock().unwrap(), expected);
+                // Nearest the centre first.
+                let centre = rect.center();
+                let distance = |&(_, [l, t, r, b]): &(TileId, [f64; 4])| {
+                    let middle =
+                        rect.min + egui::vec2(((l + r) / 2.0) as f32, ((t + b) / 2.0) as f32);
+                    middle.distance(centre)
+                };
+                assert!(
+                    tiles
+                        .windows(2)
+                        .all(|pair| distance(&pair[0]) <= distance(&pair[1]) + 0.5)
+                );
+
+                let meshes = tile_meshes(&shapes, &texture_ids(&window, &tiles));
+                assert_eq!(meshes.len(), tiles.len());
+                for &(_, tile, bounds, texture) in &meshes {
+                    assert_ne!(texture, egui::TextureId::default());
+                    let [l, t, r, b] = tiles.iter().find(|(id, _)| *id == tile).unwrap().1;
+                    let place = egui::Rect::from_min_max(
+                        rect.min + egui::vec2(l as f32, t as f32),
+                        rect.min + egui::vec2(r as f32, b as f32),
+                    );
+                    assert!(
+                        (bounds.min - place.min).length() <= 0.5
+                            && (bounds.max - place.max).length() <= 0.5,
+                        "{tile:?}: {bounds:?}, not {place:?}"
+                    );
+                }
+                // After the built-in map's shapes and before the pins'.
+                let first = meshes.iter().map(|mesh| mesh.0).min().unwrap();
+                let last = meshes.iter().map(|mesh| mesh.0).max().unwrap();
+                let clip = shapes[first].clip_rect;
+                let mut pins = 0;
+                for (index, shape) in shapes.iter().enumerate() {
+                    if shape.clip_rect != clip {
+                        continue;
+                    }
+                    match &shape.shape {
+                        egui::Shape::Rect(filled)
+                            if filled.fill == map_colours(Theme::Dark).sea =>
+                        {
+                            assert!(index < first);
+                        }
+                        egui::Shape::Mesh(mesh)
+                            if mesh.texture_id == egui::TextureId::default() =>
+                        {
+                            assert!(index < first);
+                        }
+                        egui::Shape::Circle(_) => {
+                            assert!(index > last);
+                            pins += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(pins > 0);
+            }
+
+            #[test]
+            fn twenty_tiles_answered_at_once_make_eight_textures_a_frame() {
+                let mut window = street_window("street-twenty");
+                window.height = 1400.0;
+                window.net.hold(true);
+                let (_, tiles) = show_street_map(&mut window);
+                assert!(tiles.len() >= 20, "{} tiles", tiles.len());
+                assert!(window.loupe.tile_textures.is_empty());
+                window.net.hold(false);
+                wait_for_calls(&window, tiles.len());
+                // The last answers reach the window's channel.
+                std::thread::sleep(Duration::from_millis(300));
+                let mut made = 0;
+                while made < tiles.len() {
+                    window.frame(vec![]);
+                    let now = window.loupe.tile_textures.len();
+                    assert_eq!(now, (made + 8).min(tiles.len()));
+                    made = now;
+                }
+                assert!(all_drawn(&window, &tiles));
+            }
+
+            #[test]
+            fn the_plus_reaches_the_maps_max_zoom_and_a_kept_19_comes_back_with_the_street_map() {
+                for (source, max) in [(MapSource::BuiltIn, 12.0), (MapSource::Street, 19.0)] {
+                    let mut window = street_window(&format!("street-zoom-{max}"));
+                    window.loupe.settings.map_source = source;
+                    // 0.002° apart: one group at zoom 12, two pins at 19.
+                    window.fill_positions(&[Some((20.0, 40.0)), Some((20.0, 40.002))]);
+                    window.key(egui::Key::T, false);
+                    window.until_kept();
+                    for _ in 0..20 {
+                        window.click_text("+");
+                    }
+                    assert_eq!(window.tab().map.view.unwrap().zoom, max);
+                    if source == MapSource::BuiltIn {
+                        continue;
+                    }
+                    assert_eq!(pin_centres(&window.frame(vec![])).len(), 2);
+                    save_settings(&mut window, |chosen| chosen.map_source = MapSource::BuiltIn);
+                    let shapes = window.frame(vec![]);
+                    assert_eq!(pin_centres(&shapes).len(), 1, "drawn at zoom 12");
+                    assert_eq!(window.tab().map.view.unwrap().zoom, 19.0);
+                    save_settings(&mut window, |chosen| chosen.map_source = MapSource::Street);
+                    let shapes = window.frame(vec![]);
+                    assert_eq!(pin_centres(&shapes).len(), 2, "drawn at zoom 19");
+                    assert_eq!(window.tab().map.view.unwrap().zoom, 19.0);
+                }
+            }
+
+            #[test]
+            fn leaving_the_map_view_releases_its_textures_and_the_small_maps_stay() {
+                let mut window = MapWindow::with_location("street-leave", Collapsed);
+                use_street(&mut window);
+                open_offline_catalog(&mut window, 10.0, false);
+                window.key(egui::Key::T, false);
+                let shapes = window.until_kept();
+                let rect = sea_rect(&shapes, true).unwrap();
+                let map_tiles = listed_map_tiles(&window, rect, 19.0);
+                let point = rawstride_map::to_world(rawstride_map::LatLon {
+                    lat: 20.0,
+                    lon: 30.0,
+                })
+                .unwrap();
+                let location = TileId::containing(point, 15).unwrap();
+                frames_until(&mut window, "both maps' tiles drawn", |window, _| {
+                    all_drawn(window, &map_tiles) && has_texture(window, location)
+                });
+                assert!(map_tiles.iter().all(|(tile, _)| tile.z != 15));
+
+                window.key(egui::Key::T, false);
+                assert!(!window.tab().map.shown);
+                for _ in 0..5 {
+                    window.frame(vec![]);
+                    assert!(
+                        map_tiles
+                            .iter()
+                            .all(|&(tile, _)| !has_texture(&window, tile))
+                    );
+                    assert!(window.loupe.tile_textures.is_sent(TileUse::MapView, &[]));
+                    assert!(has_texture(&window, location));
+                }
+            }
+
+            #[test]
+            fn the_small_map_asks_for_zoom_15_tiles_only_after_the_inspectors_delay() {
+                let mut window = MapWindow::with_location("street-location-offline", Collapsed);
+                use_street(&mut window);
+                open_offline_catalog(&mut window, 10.0, true);
+                let first = image_index(&window, 0);
+                let second = image_index(&window, 1);
+                // Stepping through images of a disk not connected, faster than the delay: each
+                // shows its catalog position at once, and nothing is asked for.
+                let mut stopped = Instant::now();
+                for step in 0..30 {
+                    window.loupe.tabs.active_mut().unwrap().current =
+                        if step % 2 == 0 { first } else { second };
+                    stopped = Instant::now();
+                    let shapes = window.frame(vec![]);
+                    assert!(sea_rect(&shapes, false).is_some(), "the small map is drawn");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(window.net.starts.load(SeqCst), 1);
+                assert_eq!(window.net.calls(), 0);
+                frames_until(&mut window, "a fetch", |window, _| window.net.calls() > 0);
+                assert!(stopped.elapsed() >= crate::inspector::INSPECTOR_READ_DELAY);
+                let paths = window.net.paths.lock().unwrap().clone();
+                assert!(
+                    paths.iter().all(|path| path.starts_with("/15/")),
+                    "{paths:?}"
+                );
+                assert_eq!(LOCATION_STREET_ZOOM, 15.0);
+            }
+
+            #[test]
+            fn stepping_through_read_images_asks_the_small_map_for_no_tiles() {
+                let mut window = MapWindow::with_location("street-location-read", Collapsed);
+                use_street(&mut window);
+                for path in &window.paths {
+                    write_location(path);
+                }
+                let mut stopped = Instant::now();
+                for step in 0..30 {
+                    window.loupe.tabs.active_mut().unwrap().current = step % 2;
+                    stopped = Instant::now();
+                    window.frame(vec![]);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(window.net.calls(), 0);
+                // The read waits for the delay, then the small map's list waits for it again.
+                window.wait_for_text(LOCATION_LINE);
+                assert_eq!(window.net.calls(), 0);
+                frames_until(&mut window, "a fetch", |window, _| window.net.calls() > 0);
+                assert!(stopped.elapsed() >= 2 * crate::inspector::INSPECTOR_READ_DELAY);
+                let paths = window.net.paths.lock().unwrap().clone();
+                assert!(
+                    paths.iter().all(|path| path.starts_with("/15/")),
+                    "{paths:?}"
+                );
+            }
+
+            #[test]
+            fn the_attribution_is_drawn_in_both_maps_and_opens_the_copyright_page() {
+                let mut window = MapWindow::with_location("street-attribution", Collapsed);
+                use_street(&mut window);
+                open_offline_catalog(&mut window, 10.0, false);
+                let in_map = |shapes: &[egui::epaint::ClippedShape], large: bool| {
+                    let map = sea_rect(shapes, large)?;
+                    text_rects(shapes, ATTRIBUTION)
+                        .into_iter()
+                        .rfind(|text| map.contains(text.center()))
+                };
+                let shapes =
+                    frames_until(&mut window, "the small map's attribution", |_, shapes| {
+                        in_map(shapes, false).is_some()
+                    });
+                let small = sea_rect(&shapes, false).unwrap();
+                let text = in_map(&shapes, false).unwrap();
+                assert!(
+                    (small.right() - text.right() - 4.0).abs() < 1.5,
+                    "{small:?} {text:?}"
+                );
+                assert!(
+                    (small.bottom() - text.bottom() - 4.0).abs() < 1.5,
+                    "{small:?} {text:?}"
+                );
+                window.click(text.center());
+                assert_eq!(opened_pages(), [rawstride::COPYRIGHT_PAGE_ADDRESS]);
+                assert!(!window.tab().map.shown, "the click is not the small map's");
+
+                window.key(egui::Key::T, false);
+                let marked_before = marked(&window);
+                let current = window.tab().current;
+                let shapes =
+                    frames_until(&mut window, "the Map view's attribution", |_, shapes| {
+                        in_map(shapes, true).is_some()
+                    });
+                let text = in_map(&shapes, true).unwrap();
+                window.click(text.center());
+                assert_eq!(
+                    opened_pages(),
+                    [
+                        rawstride::COPYRIGHT_PAGE_ADDRESS,
+                        rawstride::COPYRIGHT_PAGE_ADDRESS
+                    ]
+                );
+                assert!(window.tab().map.shown);
+                assert_eq!(marked(&window), marked_before);
+                assert_eq!(window.tab().current, current);
+
+                // Another tile address: the text has no link.
+                window.loupe.settings.map_tile_address =
+                    "https://tiles.example.com/{z}/{x}/{y}.png".into();
+                let shapes = window.frame(vec![]);
+                window.click(in_map(&shapes, true).unwrap().center());
+                assert_eq!(opened_pages().len(), 2);
+            }
+
+            #[test]
+            fn the_map_view_shows_when_tiles_cannot_be_fetched_and_a_tile_is_missing() {
+                let mut window = street_window("street-failing");
+                window.net.failing.store(true, SeqCst);
+                let (_, tiles) = show_street_map(&mut window);
+                let shapes = frames_until(&mut window, "the fault line", |_, shapes| {
+                    visible_menu_label(shapes, FAILED_LINE).is_some()
+                });
+                assert_eq!(status(&window), TileStatus::Failing);
+                assert!(sea_rect(&shapes, true).is_some(), "the built-in map");
+                assert!(!all_drawn(&window, &tiles));
+
+                // A success ends it: the failed tiles are asked for again a minute later.
+                window.net.failing.store(false, SeqCst);
+                window.net.advance(61);
+                frames_until(&mut window, "every tile drawn", |window, shapes| {
+                    all_drawn(window, &tiles) && visible_menu_label(shapes, FAILED_LINE).is_none()
+                });
+                assert_eq!(status(&window), TileStatus::Working);
+
+                // Failing again with every listed tile kept and drawn: no line.
+                window.key(egui::Key::T, false);
+                window.frame(vec![]);
+                assert!(window.loupe.tile_textures.is_empty());
+                window.net.advance(8 * 24 * 3600);
+                window.net.failing.store(true, SeqCst);
+                let calls = window.net.calls();
+                window.key(egui::Key::T, false);
+                let shapes = frames_until(
+                    &mut window,
+                    "kept tiles drawn while failing",
+                    |window, _| {
+                        window.net.calls() > calls
+                            && status(window) == TileStatus::Failing
+                            && all_drawn(window, &tiles)
+                    },
+                );
+                assert!(visible_menu_label(&shapes, FAILED_LINE).is_none());
+                for _ in 0..5 {
+                    let shapes = window.frame(vec![]);
+                    assert!(visible_menu_label(&shapes, FAILED_LINE).is_none());
+                }
+            }
+
+            #[test]
+            fn a_theme_change_keeps_the_old_textures_until_the_new_ones_come_from_the_kept_tiles() {
+                let mut window = street_window("street-theme");
+                let (_, tiles) = show_street_map(&mut window);
+                frames_until(&mut window, "every tile drawn", |window, _| {
+                    all_drawn(window, &tiles)
+                });
+                let calls = window.net.calls();
+                let old = texture_ids(&window, &tiles);
+                window.loupe.settings.shell.theme = Theme::Light;
+                let shapes = window.frame(vec![]);
+                assert_eq!(tile_meshes(&shapes, &old).len(), tiles.len());
+                frames_until(&mut window, "every tile drawn anew", |window, shapes| {
+                    let new = texture_ids(window, &tiles);
+                    new.len() == tiles.len()
+                        && new.iter().all(|texture| !old.contains(texture))
+                        && tile_meshes(shapes, &new).len() == tiles.len()
+                });
+                assert_eq!(window.net.calls(), calls);
+            }
+
+            #[test]
+            fn a_save_of_the_built_in_map_drops_the_worker_and_its_textures() {
+                let mut window = street_window("street-save");
+                let (_, tiles) = show_street_map(&mut window);
+                frames_until(&mut window, "every tile drawn", |window, _| {
+                    all_drawn(window, &tiles)
+                });
+                // A new disk space: a new worker at the next frame.
+                save_settings(&mut window, |chosen| chosen.map_cache_mb = 600);
+                assert!(window.loupe.map_tiles.is_none());
+                assert!(window.loupe.tile_textures.is_empty());
+                window.frame(vec![]);
+                assert!(window.loupe.map_tiles.is_some());
+                assert_eq!(window.net.starts.load(SeqCst), 2);
+
+                save_settings(&mut window, |chosen| chosen.map_source = MapSource::BuiltIn);
+                assert!(window.loupe.map_tiles.is_none());
+                assert!(window.loupe.tile_textures.is_empty());
+                for _ in 0..5 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.map_tiles.is_none());
+                assert!(window.loupe.tile_textures.is_empty());
+                assert_eq!(window.net.starts.load(SeqCst), 2);
+            }
+
+            #[test]
+            fn empty_stops_the_worker_on_its_own_thread_and_no_worker_starts_while_it_runs() {
+                let mut window = street_window("street-empty");
+                let tiles = window.loupe.map_tile_folder.clone().unwrap();
+                std::fs::write(tiles.join("marker.txt"), b"x").unwrap();
+                // A job held running: the Map view starts no worker.
+                let (sender, receiver) = std::sync::mpsc::channel();
+                window.loupe.map_empty = MapEmpty::Running(receiver);
+                window.net.hold(true);
+                show_street_map(&mut window);
+                for _ in 0..5 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.map_tiles.is_none());
+                assert_eq!(window.net.starts.load(SeqCst), 0);
+                drop(sender);
+                window.frame(vec![]);
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Done(Err(_))));
+                window.frame(vec![]);
+                assert!(window.loupe.map_tiles.is_some());
+                assert_eq!(window.net.starts.load(SeqCst), 1);
+                wait_for_calls(&window, 1);
+
+                // Empty takes the worker; its thread waits for the held fetch before removing.
+                window.loupe.start_map_empty();
+                assert!(window.loupe.map_tiles.is_none());
+                assert!(window.loupe.tile_textures.is_empty());
+                std::thread::sleep(Duration::from_millis(300));
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Running(_)));
+                assert!(window.loupe.map_tiles.is_none());
+                assert_eq!(window.net.starts.load(SeqCst), 1);
+                assert!(tiles.join("marker.txt").exists());
+                assert_eq!(window.net.fetchers_ended.load(SeqCst), 0);
+                window.net.hold(false);
+                wait_for_empty(&mut window);
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Done(Ok(()))));
+                assert_eq!(window.net.fetchers_ended.load(SeqCst), 1);
+                assert!(!tiles.join("marker.txt").exists());
             }
         }
 

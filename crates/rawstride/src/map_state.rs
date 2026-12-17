@@ -3,9 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use rawstride_map::{
-    CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, SOURCE_A_MAX_ZOOM, WorldPoint, to_world,
-};
+use rawstride_map::{CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, WorldPoint, to_world};
 
 use crate::filter_values::ImagePosition;
 use crate::map_clusters::BuiltClusters;
@@ -228,8 +226,10 @@ impl Tab {
     }
 }
 
-pub fn fitted_view(pins: &[MapPin], width: f64, height: f64) -> Option<MapView> {
-    let mut view = MapView::new(width, height, SOURCE_A_MAX_ZOOM)?;
+/// The view that shows every pin, at most at [`FIT_MAX_ZOOM`]; `max_zoom` is the map's own
+/// (the street map's or the built-in map's, ADR 0028 L9-Q5).
+pub fn fitted_view(pins: &[MapPin], width: f64, height: f64, max_zoom: f64) -> Option<MapView> {
+    let mut view = MapView::new(width, height, max_zoom)?;
     if let Some((first, rest)) = pins.split_first() {
         let mut min = first.point;
         let mut max = first.point;
@@ -248,13 +248,22 @@ pub fn fitted_view(pins: &[MapPin], width: f64, height: f64) -> Option<MapView> 
     Some(view)
 }
 
-pub fn shown_view(map: &TabMap, pins: &[MapPin], width: f64, height: f64) -> Option<MapView> {
+/// The kept view, or the fitted one. A kept zoom above `max_zoom` is drawn at `max_zoom`, and
+/// the kept view itself is left as it is, so its zoom comes back with a map that reaches it
+/// (L9-Q5).
+pub fn shown_view(
+    map: &TabMap,
+    pins: &[MapPin],
+    width: f64,
+    height: f64,
+    max_zoom: f64,
+) -> Option<MapView> {
     let Some(kept) = map.view else {
-        return fitted_view(pins, width, height);
+        return fitted_view(pins, width, height, max_zoom);
     };
-    let mut view = MapView::new(width, height, SOURCE_A_MAX_ZOOM)?;
+    let mut view = MapView::new(width, height, max_zoom)?;
     view.centre = kept.centre;
-    view.zoom = kept.zoom;
+    view.zoom = kept.zoom.min(max_zoom);
     view.set_size(width, height);
     Some(view)
 }
@@ -273,6 +282,7 @@ pub fn view_showing(view: MapView, point: WorldPoint) -> Option<MapView> {
 
 #[cfg(test)]
 mod tests {
+    use rawstride_map::SOURCE_A_MAX_ZOOM;
     use rawstride_metadata::Rating;
 
     use crate::catalog_tab::{CatalogFiles, CatalogKind};
@@ -468,19 +478,22 @@ mod tests {
     #[test]
     fn fitting_no_pins_shows_the_whole_world() {
         let view = MapView::new(700.0, 500.0, SOURCE_A_MAX_ZOOM).unwrap();
-        assert_eq!(fitted_view(&[], 700.0, 500.0), Some(view));
-        assert!(fitted_view(&[], 0.0, 500.0).is_none());
+        assert_eq!(
+            fitted_view(&[], 700.0, 500.0, SOURCE_A_MAX_ZOOM),
+            Some(view)
+        );
+        assert!(fitted_view(&[], 0.0, 500.0, SOURCE_A_MAX_ZOOM).is_none());
     }
 
     #[test]
     fn fitting_one_pin_caps_the_zoom_and_keeps_its_centre() {
         let pins = [pin("a.jpg", 0.25, 0.75)];
-        let view = fitted_view(&pins, 700.0, 500.0).unwrap();
+        let view = fitted_view(&pins, 700.0, 500.0, SOURCE_A_MAX_ZOOM).unwrap();
         assert_eq!(view.zoom, 10.0);
         assert_eq!(view.max_zoom, SOURCE_A_MAX_ZOOM);
         assert_eq!(view.centre, pins[0].point);
         assert_eq!(
-            shown_view(&TabMap::default(), &pins, 700.0, 500.0),
+            shown_view(&TabMap::default(), &pins, 700.0, 500.0, SOURCE_A_MAX_ZOOM),
             Some(view)
         );
     }
@@ -488,7 +501,7 @@ mod tests {
     #[test]
     fn fitting_far_apart_pins_leaves_the_margin_on_all_edges() {
         let pins = [pin("a.jpg", 0.1, 0.9), pin("b.jpg", 0.9, 0.1)];
-        let view = fitted_view(&pins, 900.0, 600.0).unwrap();
+        let view = fitted_view(&pins, 900.0, 600.0, SOURCE_A_MAX_ZOOM).unwrap();
         let margin = FIT_MARGIN - 1.0;
         for pin in pins {
             let [x, y] = view.to_screen(pin.point);
@@ -501,13 +514,31 @@ mod tests {
     fn a_kept_view_uses_its_zoom_and_clamps_its_centre_at_the_new_size() {
         let map = kept();
         let pins = [pin("a.jpg", 0.75, 0.25)];
-        let small = shown_view(&map, &pins, 256.0, 256.0).unwrap();
-        let large = shown_view(&map, &pins, 1024.0, 1536.0).unwrap();
+        let small = shown_view(&map, &pins, 256.0, 256.0, SOURCE_A_MAX_ZOOM).unwrap();
+        let large = shown_view(&map, &pins, 1024.0, 1536.0, SOURCE_A_MAX_ZOOM).unwrap();
         assert_eq!(small.centre, point(0.125, 0.75));
         assert_eq!(large.centre, point(0.25, 0.625));
         assert_eq!(small.zoom, 3.0);
         assert_eq!(large.zoom, 3.0);
-        assert!(shown_view(&map, &pins, 256.0, f64::NAN).is_none());
+        assert!(shown_view(&map, &pins, 256.0, f64::NAN, SOURCE_A_MAX_ZOOM).is_none());
+    }
+
+    #[test]
+    fn a_kept_zoom_above_the_maps_max_is_drawn_at_the_max_and_kept() {
+        let mut map = kept();
+        if let Some(view) = &mut map.view {
+            view.zoom = 19.0;
+        }
+        let pins = [pin("a.jpg", 0.75, 0.25)];
+        let built_in = shown_view(&map, &pins, 700.0, 500.0, SOURCE_A_MAX_ZOOM).unwrap();
+        assert_eq!(built_in.zoom, SOURCE_A_MAX_ZOOM);
+        assert_eq!(built_in.max_zoom, SOURCE_A_MAX_ZOOM);
+        let street = shown_view(&map, &pins, 700.0, 500.0, 19.0).unwrap();
+        assert_eq!(street.zoom, 19.0);
+        assert_eq!(street.max_zoom, 19.0);
+        assert_eq!(map.view.map(|view| view.zoom), Some(19.0));
+        let fitted = fitted_view(&[], 700.0, 500.0, 19.0).unwrap();
+        assert_eq!(fitted.max_zoom, 19.0);
     }
 
     #[test]

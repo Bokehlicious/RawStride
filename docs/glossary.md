@@ -135,6 +135,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Contact Sheet; Map | the command bar's view switch. Map also names the View menu's check item and the shortcut in Settings (T577, ADR 0028 L3) |
 | – | Show All; Show all places on the map; +; −; Zoom in; Zoom out | the Map view's framing and zoom buttons and their hover texts (ADR 0028 L3, T576) |
 | – | No images with a position; Show only images without a position; {with} with a position · {without} without; Reading positions {done} of {total} …; Has a position; No position | the Map view's empty state, filmstrip filter, position counts, progress and position labels (ADR 0028 L3, T576) |
+| – | Map tiles could not be fetched; Open OpenStreetMap's copyright page | the street map in the Map view (ADR 0028 L9): the line in the map's bottom left corner while map tiles cannot be fetched and a tile is missing (L9-Q8; no dialog, the built-in map shows where a tile is missing), and the hover of the attribution in the bottom right corner of the Map view and the small map, a link to OpenStreetMap's copyright page while the tile address is OpenStreetMap's (L9-Q9); added by T590 |
 | Bibliotek, Uppgifter, Inspektör | Library, Tasks, Inspector | column titles |
 | Sidokolumner, Vänster kolumn | Side Columns, Left Column | |
 | Fäll ihop kolumnen / Visa kolumnen | Collapse Column / Show Column | |

@@ -252,9 +252,10 @@ pub use map_state::{
     view_showing,
 };
 pub use map_text::{
-    MapSwitch, has_position_text, map_switch_text, no_position_text, no_positions_text,
-    only_without_text, position_counts_text, reading_positions_text, show_all_places_hover,
-    show_all_places_text, zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
+    COPYRIGHT_PAGE_ADDRESS, MapSwitch, copyright_page_hover, has_position_text, map_switch_text,
+    map_tiles_failed_text, no_position_text, no_positions_text, only_without_text,
+    position_counts_text, reading_positions_text, show_all_places_hover, show_all_places_text,
+    zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
 };
 pub use map_tiles::{
     Clock, Fetch, MakeFetch, MapTiles, TileAnswer, TileImage, TileStatus, TileUse, map_tile_folder,
