@@ -40,6 +40,7 @@ pub mod filter_window;
 pub mod focus;
 mod grid;
 mod histogram;
+mod http;
 pub mod icons;
 mod import;
 mod import_dialog;
@@ -57,6 +58,7 @@ mod map_clusters;
 pub mod map_draw;
 mod map_state;
 mod map_text;
+mod map_tiles;
 pub mod meta_filter;
 mod monitor_profile;
 mod moves;
@@ -210,6 +212,7 @@ pub use histogram::{
     HistogramView, KEPT_HISTOGRAMS, file_stamp, histogram_bars, histogram_bars_ev, histogram_panel,
     histogram_source, histogram_source_text, histogram_view, read_statistics,
 };
+pub use http::{HttpAnswer as TileHttpAnswer, HttpError, HttpRequest};
 pub use import::{Field, FieldError, ImportForm, ItemAction, Preview, PreviewLine, Validated};
 pub use import_dialog::{
     CARD_REFRESH_INTERVAL, CardRefresh, DialogRequest, ImportDialog, ImportDialogState,
@@ -252,6 +255,9 @@ pub use map_text::{
     MapSwitch, has_position_text, map_switch_text, no_position_text, no_positions_text,
     only_without_text, position_counts_text, reading_positions_text, show_all_places_hover,
     show_all_places_text, zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
+};
+pub use map_tiles::{
+    Clock, Fetch, MakeFetch, MapTiles, TileAnswer, TileImage, TileStatus, TileUse, map_tile_folder,
 };
 pub use monitor_profile::{
     MonitorProfile, ProfileSource, load_monitor_profile, primary_monitor_profile_path,

@@ -1,4 +1,4 @@
-# T589. ADR 0028 L9: the settings page Map — Blocked
+# T589. ADR 0028 L9: the settings page Map — Open
 
 - **Why:** ADR 0028 L9, §4.10, L9-Q1, L9-Q2, L9-Q3, L9-Q7 (owner, 2026-12-17). The user turns the
   street map on in Settings ▸ Map, where a plain text says what the provider sees, and sets how much
@@ -112,3 +112,4 @@
 | 2026-12-17 | Blocked | Added (ADR 0028 L9); waits for T588 |
 | 2026-12-17 | Blocked | Cold read: `lib.rs` added (`MapSource` and the failure text exported); the two tests that list the pages extended; Restore Defaults as the page Preview's, the page drawn as General's; `parse`'s arguments; a clamped size reports nothing, a bad value its key; the fields `map_tile_folder` and `map_empty` named, the result cleared in `close_key_page`; Empty on a thread of its own, with the worker dropped first (in T590), so T588 has no `empty`; the fixture `MapWindow` with `settings_path` set, so Save shows no message box; the clamp tested through Save; `share_mode(0)` for the failure test; the suffix ` MB`; `with_field_border`. Model changed to Opus |
 | 2026-12-17 | Blocked | Chain review: `MapSource`'s derives; the job polled every frame; `close_key_page` clears only a finished result, so two Empty jobs never run at once; the worker stopped on the Empty thread before the folder is emptied (in T590). The real worker never starts in these tests after T590: its start goes through T590's `start_map_tiles` field, set to a fake by `MapWindow` |
+| 2026-12-17 | Open | T588 Done; cold read and chain review noted |

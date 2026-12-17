@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::http::{HttpClient, HttpError, HttpRequest};
+
 /// The host of the GitHub release API.
 pub const API_HOST: &str = "api.github.com";
 /// Maximum number of bytes accepted in a response body.
@@ -285,168 +287,27 @@ where
     Ok(receiver)
 }
 
-#[cfg(not(windows))]
-fn fetch_https(_host: &str, _path: &str) -> Result<HttpAnswer, CheckError> {
-    Err(CheckError::Unsupported)
-}
-
-#[cfg(windows)]
-use winhttp::fetch_https;
-
-#[cfg(windows)]
-mod winhttp {
-    use std::ffi::{OsStr, c_void};
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr::{NonNull, null, null_mut};
-
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::Networking::WinHttp::{
-        INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
-        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+/// Fetches over `HttpClient` with the update check's user agent, `Accept` header and size
+/// limit; its errors map one to one onto `CheckError`.
+fn fetch_https(host: &str, path: &str) -> Result<HttpAnswer, CheckError> {
+    let request = HttpRequest {
+        host: host.into(),
+        path: path.into(),
+        headers: vec![("Accept".into(), "application/vnd.github+json".into())],
+        max_bytes: MAX_ANSWER_BYTES,
     };
-
-    use super::{CheckError, HttpAnswer, MAX_ANSWER_BYTES};
-
-    struct Handle(NonNull<c_void>);
-
-    impl Handle {
-        fn new(raw: *mut c_void) -> Result<Self, CheckError> {
-            NonNull::new(raw).map(Self).ok_or_else(network_error)
-        }
-
-        fn raw(&self) -> *mut c_void {
-            self.0.as_ptr()
-        }
-    }
-
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            // SAFETY: this guard owns a live WinHTTP handle and closes it exactly once.
-            unsafe { WinHttpCloseHandle(self.raw()) };
-        }
-    }
-
-    fn network_error() -> CheckError {
-        // SAFETY: GetLastError takes no arguments and reads this thread's last error.
-        CheckError::Network {
-            code: unsafe { GetLastError() },
-        }
-    }
-
-    fn check(result: i32) -> Result<(), CheckError> {
-        if result == 0 {
-            Err(network_error())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        OsStr::new(text)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    pub(super) fn fetch_https(host: &str, path: &str) -> Result<HttpAnswer, CheckError> {
-        const TIMEOUT_MS: i32 = 10_000;
-        let agent = wide("RawStride");
-        // SAFETY: agent is NUL-terminated; automatic proxy mode accepts null proxy arguments.
-        let session = Handle::new(unsafe {
-            WinHttpOpen(
-                agent.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                null(),
-                null(),
-                0,
-            )
+    let answer = HttpClient::new("RawStride")
+        .and_then(|client| client.fetch(&request))
+        .map_err(|error| match error {
+            HttpError::Unsupported => CheckError::Unsupported,
+            HttpError::Network { code } => CheckError::Network { code },
+            HttpError::TooLarge => CheckError::TooLarge,
+            HttpError::BadAnswer => CheckError::BadAnswer,
         })?;
-        // SAFETY: session is live and all four timeouts are in milliseconds.
-        check(unsafe {
-            WinHttpSetTimeouts(
-                session.raw(),
-                TIMEOUT_MS,
-                TIMEOUT_MS,
-                TIMEOUT_MS,
-                TIMEOUT_MS,
-            )
-        })?;
-        let host = wide(host);
-        // SAFETY: session is live, host is NUL-terminated and the reserved argument is zero.
-        let connection = Handle::new(unsafe {
-            WinHttpConnect(session.raw(), host.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0)
-        })?;
-        let verb = wide("GET");
-        let path = wide(path);
-        // SAFETY: connection is live, verb and path are NUL-terminated and null selects the
-        // defaults for HTTP version, referrer and accepted types.
-        let request = Handle::new(unsafe {
-            WinHttpOpenRequest(
-                connection.raw(),
-                verb.as_ptr(),
-                path.as_ptr(),
-                null(),
-                null(),
-                null(),
-                WINHTTP_FLAG_SECURE,
-            )
-        })?;
-        let header = wide("Accept: application/vnd.github+json");
-        // The helper always appends one terminator, which is not part of the header length.
-        let header_len = u32::try_from(header.len() - 1).map_err(|_| CheckError::BadAnswer)?;
-        // SAFETY: request is live, header_len describes the UTF-16 header, and the body is empty.
-        check(unsafe {
-            WinHttpSendRequest(request.raw(), header.as_ptr(), header_len, null(), 0, 0, 0)
-        })?;
-        // SAFETY: request is live and the reserved pointer is null.
-        check(unsafe { WinHttpReceiveResponse(request.raw(), null_mut()) })?;
-
-        let mut status = 0u32;
-        let mut status_len = 4;
-        // SAFETY: numeric status mode writes a u32 to status; status_len specifies its size.
-        // The standard status query needs neither a header name nor an index.
-        check(unsafe {
-            WinHttpQueryHeaders(
-                request.raw(),
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                null(),
-                (&mut status as *mut u32).cast(),
-                &mut status_len,
-                null_mut(),
-            )
-        })?;
-        let status = u16::try_from(status).map_err(|_| CheckError::BadAnswer)?;
-
-        let mut body = Vec::new();
-        let mut buffer = [0u8; 16 * 1024];
-        let capacity = u32::try_from(buffer.len()).map_err(|_| CheckError::BadAnswer)?;
-        loop {
-            let mut read = 0;
-            // SAFETY: request is live, buffer has capacity writable bytes, and read is writable.
-            check(unsafe {
-                WinHttpReadData(
-                    request.raw(),
-                    buffer.as_mut_ptr().cast(),
-                    capacity,
-                    &mut read,
-                )
-            })?;
-            if read == 0 {
-                return Ok(HttpAnswer { status, body });
-            }
-            let bytes = buffer.get(..read as usize).ok_or(CheckError::BadAnswer)?;
-            let len = body
-                .len()
-                .checked_add(bytes.len())
-                .ok_or(CheckError::TooLarge)?;
-            if len > MAX_ANSWER_BYTES {
-                return Err(CheckError::TooLarge);
-            }
-            body.extend_from_slice(bytes);
-        }
-    }
+    Ok(HttpAnswer {
+        status: answer.status,
+        body: answer.body,
+    })
 }
 
 /// Determines whether a startup check is due. UC2 saves `now` with [`save_last_check`] before
