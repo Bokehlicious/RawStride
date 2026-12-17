@@ -25,6 +25,7 @@
   questions (§4.9).
 - **Decided by the owner, 2026-12-17:** L9's walkthrough, the step's goal (§4.10), and L9's
   questions (§4.11), L-Q7 among them; `png` approved as a direct dependency (L9-Q11).
+- **Decided by the owner, 2026-12-17:** L5's walkthrough, the step's goal (§4.13).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -553,6 +554,73 @@ colours.
 | # | Question | Answer |
 |---|---|---|
 | L9-Q13 | The map's colours in the dark theme (changes L3-Q3 and L9-Q4) | The map is light in both themes, the built-in map and the street map alike, in the Map view and in the Location section's small map (L4-Q2). In the dark theme it is a little darker than in the light theme, so that it does not glare in a dark window; street map tiles are never inverted. The filmstrip stays dark grey (L3-Q3). Pins, groups and place names are clearly seen on the light map in both themes, checked at the step's hand check. No setting to choose a dark map; one can be added later if it is missed |
+
+### 4.13 L5's walkthrough (approved by the owner, 2026-12-17)
+
+The step's goal; the hand check follows it (`docs/tasks/reviewing.md` §12).
+
+The owner opens the folder of a trip and switches to the map, with the street map turned on. The
+filmstrip under the map shows which images have no position. The owner ticks "Show only images
+without a position", and the twelve images of an evening walk, taken when the camera had no GPS,
+are left.
+
+The owner marks three images from the square and drags them from the filmstrip onto the map. While
+dragging, a small pile with the number 3 follows the pointer, and a pin shows where they will land.
+The owner zooms in until the square is seen and drops them. A question says that three images get
+this position; the owner answers yes. The pins appear where they were dropped, the images leave the
+filmstrip because they no longer lack a position, the status line counts again "with a position ·
+without", and the Location section in the inspector shows the place with "Source: Added".
+
+Four other images were taken at the same church. The owner marks them, right-clicks on the church
+on the map and chooses **Set Position for Marked**. The same question comes, and they get that
+point.
+
+One image already has the wrong place. The owner drags it to the right spot. Now the question says
+that the image already has another position, with a box ticked from the start: keep the images'
+positions as they are. This is what protects a position from being overwritten silently. The owner
+unticks it and answers yes, and the image moves.
+
+In the preview the owner steps to an image without a position. The Location section shows "No
+position" and the button **Set on Map…**. A click closes the preview and shows the map with the
+image chosen, and a line at the top says to click where the image was taken, or press Escape to
+cancel. The owner clicks, and the image gets its place.
+
+An image has a position the owner wants to remove. **Remove Position** in the Location section, or
+in the right-click menu, removes it. If the camera recorded a position, the camera's is shown
+again; it stays in the file and cannot be removed.
+
+Images in a catalog tab on a disk not connected cannot be changed: "Volume not connected", and
+nothing is written. A file that cannot be written does not stop the others, and its error is shown
+as when metadata is changed on several images. Everything is written while the map keeps
+responding; the preview and the contact sheet are as fast as before.
+
+**Proposed with it, decided in L5's questions:**
+1. One image without a position gets its place at once, without a question; only several images,
+   or an image that already has a position, give the question.
+2. Images dropped on a pin or a cluster land exactly where they were dropped, not at the cluster's
+   centre.
+3. A position from the map has no altitude; an altitude the image had belongs to the old place and
+   is removed.
+4. Remove Position is greyed out when the image has only the camera's position, with a hover text
+   saying the camera's position is never changed.
+5. A pin already on the map cannot be dragged; an image is moved by dragging it from the filmstrip
+   again, so a pin is never moved by mistake.
+6. No undo: the program has undo only for moved files today. A wrong position is corrected by
+   dragging the image again or with Remove Position.
+7. Set on Map… leaves the map where it last was.
+8. An edited image with an export: the position is written to the original only (already decided,
+   L-Q20).
+
+**Differs from §2.2's sketches:** the sketch's "Selection" box in the inspector ("3 images marked,
+2 without a position") is left out; the status line already gives the counts. The sketch's text
+says the position goes into Location Created only; it goes into both places (L-Q1 (b), L1-Q2).
+The sketch has Remove Position beside Copy but no Show on Map; L5 has all three.
+
+**Found in the code before the questions (2026-12-17):** dragging images from the filmstrip does
+not exist yet and is new; the filmstrip under the map already has a right-click menu that acts on
+the marked images, where Remove Position can be added.
+
+**Measured:** `latency.ps1` in the preview with the Location section open, once; unchanged.
 
 ## 5. Steps
 
