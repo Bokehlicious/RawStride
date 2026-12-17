@@ -32,7 +32,7 @@
      `Added` (a single target that is not the current image counts as several); or two or more
      targets of which at least one has a position on the map (`ImagePosition::At`, which has no
      source: several images with only camera positions give an enabled button, the read, and the
-     status line of point 4, pending the owner's answer, see the log). Otherwise greyed, with
+     status line of point 4, as the owner amended L5-Q6 on 2026-12-17). Otherwise greyed, with
      `on_disabled_hover_text`
      `remove_position_camera_hover()` "The camera's position is never changed." when the only
      target shows Source: Camera. `draw_location_section` and `draw_inspector` are free functions:
@@ -114,3 +114,4 @@
 | 2026-12-17 | Blocked | Added (ADR 0028 L5); waits for T593 |
 | 2026-12-17 | Blocked | Cold read: `lib.rs` added; the third value is the camera position itself, and the tuple's users and tests change only by it; the removal rule follows `position_origin`, so an `exif:GPS*` equal to the camera's is neither enabled nor counted; the enabled flag and hover passed in by the callers (`on_disabled_hover_text`), Missing checked without `&mut`; the question opens at once while reading, as a dialog, with Cancel cancelling the read and `QueueFull` handled; the menu choice kept from the click, clusters not built counted as off a pin; the strip-only menu through a flag; `command_text` and `run_command` arms; three tests added |
 | 2026-12-17 | Blocked | Chain review: the targets (`key_targets_split`, unlike T593's menu) and the read's absolute paths stated; a refused read counts every image as failed, as `ApplyQuestion::ask`; a running batch checked before asking and in `command_enabled`; `PinAfterWrite` from T593; a vanished file tested. **Asked of the owner (L5-Q6):** with several targets the map has no source, so several images with only camera positions give an enabled button and the status line "None of these images has an added position." instead of a greyed button |
+| 2026-12-17 | Blocked | The owner approved the several-image rule of point 2 as an amendment of L5-Q6 (ADR 0028 §4.14) |
