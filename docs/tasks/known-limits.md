@@ -828,4 +828,7 @@ Items a user cannot notice. Read when a task in the area is written.
   `feature/gui-workspace`. The test renames the root's folder away to make it unreachable and
   then back; the rename back (line 5534) gave `Os { code: 87, kind: InvalidInput, message: "The
   parameter is incorrect." }`. Not reproduced locally (30 runs). The cause is not known; perhaps
-  the runner's virus scan still held the folder, or its path ending in `\`. T591.
+  the runner's virus scan still held the folder, or its path ending in `\`. T591 (done
+  2026-12-17) builds the path without the `\` and retries both renames for up to 10 s; if it still
+  fails, its message names the paths, the tries and the last error. Removed when CI on `main`
+  passes after the next push.

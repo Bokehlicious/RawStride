@@ -1,4 +1,4 @@
-# T591. The index test that hides its folder moves it back reliably — Open
+# T591. The index test that hides its folder moves it back reliably — Done
 
 - **Why:** `a_skipped_links_batch_prevents_the_later_profile_signature` (`catalog_index.rs`, T564)
   failed twice in CI on `main` on 2026-12-17 (run 49994227389 and its rerun), each time at line
@@ -42,3 +42,5 @@
 |---|---|---|
 | 2026-12-17 | Open | Added after the test failed twice in CI on `main`; not reproduced locally (30 runs) |
 | 2026-12-17 | Open | Cold read: doable with the named file; no new imports (`Path`, `Instant`, `folder_on_letter` and `WAIT` are in scope through `use super::*`); `directory` and `moved` are not used after the renames. Nothing changed |
+| 2026-12-17 | Ready for review | The test uses a path without a trailing separator and retries both renames. The ordinary check passed all steps. `Mode: ordinary`<br>`PW_TESTDATA: set`<br>`Tested state at start:`<br>`Tested state: HEAD 57a362f122184af006013507655209f6344405d4`<br>`Tested state: files cf17b782fbd59843358eda0c693f8ebffbce115c4f7c282a0eeb9e0249d68988`<br>`Tested state at end:`<br>`Tested state: HEAD 57a362f122184af006013507655209f6344405d4`<br>`Tested state: files cf17b782fbd59843358eda0c693f8ebffbce115c4f7c282a0eeb9e0249d68988`<br>`Tested state: unchanged during the run` |
+| 2026-12-17 | Done | Review: the diff holds only the named files; `rename_retrying` next to `until` retries every `WAIT` until `LIMIT` and panics with both paths, the tries and the last error; the test builds its folder with `folder_on_letter` and uses the helper for both renames; its assertions are unchanged. The reviewer's `check.ps1`: all OK, 4,606 passed, 0 failed, 145 ignored, no clippy warnings. Whether it ends the CI failure shows only after a push; the entry in `known-limits.md` ("Tests that fail now and then") stays until then and says so. No change log line (tests only) |

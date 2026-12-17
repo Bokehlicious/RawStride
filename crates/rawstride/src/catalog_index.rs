@@ -3191,6 +3191,21 @@ mod tests {
         }
     }
 
+    fn rename_retrying(from: &Path, to: &Path) {
+        let start = Instant::now();
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match fs::rename(from, to) {
+                Ok(()) => return,
+                Err(error) if start.elapsed() >= LIMIT => {
+                    panic!("could not rename {from:?} to {to:?} after {tries} tries: {error:?}");
+                }
+                Err(_) => thread::sleep(WAIT),
+            }
+        }
+    }
+
     fn values() -> CatalogValues {
         CatalogValues {
             rating: Rating {
@@ -5524,14 +5539,14 @@ mod tests {
             if matches!(marks.as_slice(), [Mark::Links { .. }, Mark::Profiles { .. }])));
         run.ready_batches.push_back(first);
 
-        let directory = Fixture::path(&root, "");
+        let directory = folder_on_letter(root.letter, &root.path);
         let moved = fixture.dir.join("moved");
-        fs::rename(&directory, &moved).unwrap();
+        rename_retrying(&directory, &moved);
         assert_eq!(
             fixture.poll(),
             [IndexNotice::RootNotFound { root: root.clone() }]
         );
-        fs::rename(moved, directory).unwrap();
+        rename_retrying(&moved, &directory);
 
         fixture
             .index

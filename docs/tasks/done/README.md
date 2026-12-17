@@ -594,3 +594,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T585](T585-location-section-keeps-its-height-while-reading.md) | ADR 0028 L4-Q11: the Location section keeps its whole height while reading |
 | [T586](T586-camera-data-keeps-its-height-while-reading.md) | ADR 0023 A2-Q4: All Camera Data keeps its height while reading |
 | [T587](T587-map-tile-source-and-disk-cache.md) | ADR 0028 L9: the tile source and the disk cache of map tiles |
+| [T591](T591-index-test-moves-its-folder-back-reliably.md) | The index test that hides its folder moves it back reliably |
