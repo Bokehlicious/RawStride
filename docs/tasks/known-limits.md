@@ -824,8 +824,8 @@ Items a user cannot notice. Read when a task in the area is written.
   it fails again.
 - *A test folder that could not be moved back:*
   `a_skipped_links_batch_prevents_the_later_profile_signature` (`catalog_index.rs`, T564) failed
-  once in CI on `main` (run 49994227389, 2026-12-17) while the same commit passed on
+  twice in CI on `main` (run 49994227389 and its rerun, 2026-12-17) while the same commit passed on
   `feature/gui-workspace`. The test renames the root's folder away to make it unreachable and
   then back; the rename back (line 5534) gave `Os { code: 87, kind: InvalidInput, message: "The
-  parameter is incorrect." }`. The cause is not known; perhaps something still held the folder
-  (the index's own read, or the runner's virus scan). A task if it fails again.
+  parameter is incorrect." }`. Not reproduced locally (30 runs). The cause is not known; perhaps
+  the runner's virus scan still held the folder, or its path ending in `\`. T591.
