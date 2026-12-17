@@ -1,6 +1,488 @@
 use super::*;
 use std::cell::Cell as Counter;
-use std::time::{Duration, Instant};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rawstride-map-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn cache_tile(y: u32) -> TileId {
+    TileId { z: 3, x: 2, y }
+}
+
+fn cache_tile_folder(folder: &Path) -> PathBuf {
+    folder
+        .join(TileSource::openstreetmap().cache_key())
+        .join("3")
+        .join("2")
+}
+
+fn cache_file_time(path: &Path) -> u64 {
+    fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn control(value: &str) -> CacheHeaders {
+    CacheHeaders {
+        cache_control: Some(value.into()),
+        ..CacheHeaders::default()
+    }
+}
+
+#[test]
+fn tile_source_default_and_custom_addresses() {
+    let tile = TileId {
+        z: 15,
+        x: 17_600,
+        y: 9_500,
+    };
+    let source = TileSource::openstreetmap();
+    assert_eq!(
+        source.template(),
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    );
+    assert_eq!(source.attribution(), "© OpenStreetMap contributors");
+    assert_eq!(source.max_zoom(), 19);
+    assert_eq!(source.host(), "tile.openstreetmap.org");
+    assert_eq!(source.path(tile), "/15/17600/9500.png");
+    let custom = TileSource::parse("https://a:443/path/{y}?x={x}&zoom={z}", "å\n", 22).unwrap();
+    assert_eq!(custom.host(), "a:443");
+    assert_eq!(custom.path(tile), "/path/9500?x=17600&zoom=15");
+    assert_eq!(custom.attribution(), "å\n");
+    assert_eq!(custom.max_zoom(), 22);
+}
+
+#[test]
+fn tile_source_rejects_bad_templates_and_zoom() {
+    for template in [
+        "http://a/{z}/{x}/{y}",
+        "https:///{z}/{x}/{y}",
+        "https://{z}.a/{x}/{y}",
+        "https://a/{z}/{x}/{y}/{z}",
+        "https://a/{z}/{x}",
+        "https://a/{z}/{x}/{y}/{s}",
+        "https://a/{z}/{x}/{y}/ ",
+        "https://a/{z}/{x}/{y}/å",
+        "https://a/{z}/{x}/{y}/\x7f",
+        "https://a/{z}/{x}/{y}}",
+        "https://a/{z}/{x}/{y}{",
+        "a",
+    ] {
+        assert_eq!(TileSource::parse(template, "", 19), None, "{template:?}");
+    }
+    assert_eq!(TileSource::parse("https://a/{z}/{x}/{y}", "", 23), None);
+}
+
+#[test]
+fn tile_source_keys_use_fnv1a_of_the_template() {
+    let default = TileSource::openstreetmap();
+    let custom = TileSource::parse("https://a/{z}/{x}/{y}", "", 0).unwrap();
+    assert_eq!(default.cache_key(), "5eadd9700772b9dc");
+    assert_ne!(default.cache_key(), custom.cache_key());
+    assert_eq!(
+        custom.cache_key(),
+        TileSource::parse(custom.template(), "New credit", 22)
+            .unwrap()
+            .cache_key()
+    );
+    assert_eq!(tile_source::fnv1a(b"a"), 0xaf63dc4c8601ec8c);
+}
+
+#[test]
+fn tile_freshness_prefers_cache_control_and_saturates() {
+    let now = 100;
+    for (value, age) in [
+        ("max-age=86400", 86_400),
+        (" Max-Age=86400, public ", 86_400),
+        ("max-age=\"5\"", 7 * 86_400),
+        ("max-age=+5", 7 * 86_400),
+        ("max-age=18446744073709551616", 7 * 86_400),
+        ("no-cache", 0),
+        ("no-store", 0),
+        ("max-age=0", 0),
+        ("max-age=600, NO-CACHE", 0),
+        ("no-store, max-age=600", 0),
+    ] {
+        assert_eq!(fresh_until(&control(value), now), now + age, "{value}");
+    }
+    assert_eq!(
+        fresh_until(&control("max-age=18446744073709551615"), now),
+        u64::MAX
+    );
+    assert_eq!(fresh_until(&CacheHeaders::default(), now), now + 7 * 86_400);
+    assert_eq!(fresh_until(&CacheHeaders::default(), u64::MAX), u64::MAX);
+}
+
+#[test]
+fn tile_freshness_parses_only_imf_fixdates() {
+    let example = "Sun, 06 Nov 1994 08:49:37 GMT";
+    let expiry = 784_111_777;
+    let now = expiry - 1000;
+    let mut headers = CacheHeaders {
+        expires: Some(example.into()),
+        ..CacheHeaders::default()
+    };
+    assert_eq!(fresh_until(&headers, now), expiry);
+    assert_eq!(fresh_until(&headers, expiry + 1), expiry + 1);
+    headers.cache_control = Some("max-age=5".into());
+    assert_eq!(fresh_until(&headers, now), now + 5);
+    headers.cache_control = Some("max-age=\"5\"".into());
+    assert_eq!(fresh_until(&headers, now), expiry);
+    headers.cache_control = None;
+    headers.expires = Some("Fri, 29 Feb 2000 00:00:00 GMT".into());
+    assert_eq!(fresh_until(&headers, now), 951_782_400);
+    for value in [
+        "Sun, 30 Feb 2000 08:49:37 GMT",
+        "Sun, 29 Feb 2100 08:49:37 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Fry, 06 Nov 1994 08:49:37 GMT",
+        "Sun, 6 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 24:49:37 GMT",
+        "Sun, 06 Nov 1994 08:60:37 GMT",
+        "Sun, 06 Nov 1994 08:49:60 GMT",
+    ] {
+        headers.expires = Some(value.into());
+        assert_eq!(fresh_until(&headers, now), now + 7 * 86_400, "{value}");
+    }
+}
+
+#[test]
+fn tile_cache_reopens_shows_stale_tiles_and_refreshes_validators() {
+    let folder = temp_dir("cache-reopen");
+    let source = TileSource::openstreetmap();
+    let tile = cache_tile(0);
+    let mut cache = TileCache::open(&folder, &source, 100).unwrap();
+    let mut headers = control("max-age=10");
+    headers.etag = Some("W/\"original\"".into());
+    headers.last_modified = Some("Sun, 06 Nov 1994 08:49:37 GMT".into());
+    cache.store(tile, b"tile", &headers, 100).unwrap();
+    drop(cache);
+
+    let mut cache = TileCache::open(&folder, &source, 100).unwrap();
+    let fresh = cache.get(tile, 109).unwrap();
+    assert_eq!(fresh.bytes, b"tile");
+    assert!(fresh.fresh);
+    assert_eq!(fresh.etag, headers.etag);
+    assert_eq!(fresh.last_modified, headers.last_modified);
+    assert!(!cache.get(tile, 110).unwrap().fresh);
+
+    let mut revalidated = control("max-age=20");
+    revalidated.etag = Some("\"changed = tag\"".into());
+    cache.refresh(tile, &revalidated, 111).unwrap();
+    let refreshed = cache.get(tile, 112).unwrap();
+    assert!(refreshed.fresh);
+    assert_eq!(refreshed.bytes, b"tile");
+    assert_eq!(refreshed.etag, revalidated.etag);
+    assert_eq!(refreshed.last_modified, headers.last_modified);
+    assert_eq!(
+        cache_file_time(&cache_tile_folder(&folder).join("0.txt")),
+        111
+    );
+    cache.refresh(cache_tile(1), &revalidated, 113).unwrap();
+    assert!(cache.get(cache_tile(1), 114).is_none());
+    cache
+        .store(cache_tile(2), b"stale", &control("no-store"), 115)
+        .unwrap();
+    assert!(!cache.get(cache_tile(2), 116).unwrap().fresh);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_evicts_oldest_with_tile_id_as_tiebreaker() {
+    let folder = temp_dir("cache-lru");
+    let mut cache = TileCache::open(&folder, &TileSource::openstreetmap(), 3).unwrap();
+    let headers = CacheHeaders::default();
+    cache.store(cache_tile(1), b"b", &headers, 101).unwrap();
+    cache.store(cache_tile(2), b"c", &headers, 102).unwrap();
+    cache.store(cache_tile(3), b"d", &headers, 103).unwrap();
+    cache.get(cache_tile(1), 102).unwrap();
+    cache.store(cache_tile(0), b"a", &headers, 100).unwrap();
+    assert!(cache.get(cache_tile(1), 104).is_none());
+    for y in [0, 2, 3] {
+        assert!(cache.get(cache_tile(y), 105).is_some());
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_preserves_an_oversized_tile_alone() {
+    let folder = temp_dir("cache-oversized");
+    let mut cache = TileCache::open(&folder, &TileSource::openstreetmap(), 2).unwrap();
+    let headers = CacheHeaders::default();
+    cache.store(cache_tile(1), b"a", &headers, 100).unwrap();
+    cache.store(cache_tile(2), b"large", &headers, 101).unwrap();
+    assert!(cache.get(cache_tile(1), 102).is_none());
+    assert_eq!(cache.get(cache_tile(2), 103).unwrap().bytes, b"large");
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_replaces_the_accounted_size_on_store() {
+    let folder = temp_dir("cache-replace");
+    let mut cache = TileCache::open(&folder, &TileSource::openstreetmap(), 3).unwrap();
+    let headers = CacheHeaders::default();
+    cache.store(cache_tile(1), b"ab", &headers, 100).unwrap();
+    cache.store(cache_tile(2), b"c", &headers, 101).unwrap();
+    cache.store(cache_tile(1), b"a", &headers, 102).unwrap();
+    cache.store(cache_tile(3), b"d", &headers, 103).unwrap();
+    assert_eq!(cache.get(cache_tile(1), 104).unwrap().bytes, b"a");
+    assert!(cache.get(cache_tile(2), 105).is_some());
+    assert!(cache.get(cache_tile(3), 106).is_some());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_uses_the_sidecar_mtime_after_reopening() {
+    let folder = temp_dir("cache-mtime");
+    let source = TileSource::openstreetmap();
+    let headers = CacheHeaders::default();
+    let mut cache = TileCache::open(&folder, &source, 2).unwrap();
+    cache.store(cache_tile(1), b"a", &headers, 100).unwrap();
+    cache.store(cache_tile(2), b"b", &headers, 101).unwrap();
+    let sidecar = cache_tile_folder(&folder).join("1.txt");
+    assert_eq!(cache_file_time(&sidecar), 100);
+    drop(cache);
+
+    let mut cache = TileCache::open(&folder, &source, 2).unwrap();
+    cache.get(cache_tile(1), 102).unwrap();
+    assert_eq!(cache_file_time(&sidecar), 102);
+    cache.get(cache_tile(1), 103).unwrap();
+    assert_eq!(cache_file_time(&sidecar), 102);
+    drop(cache);
+
+    let mut cache = TileCache::open(&folder, &source, 2).unwrap();
+    cache.store(cache_tile(3), b"c", &headers, 104).unwrap();
+    assert!(cache.get(cache_tile(2), 105).is_none());
+    assert!(cache.get(cache_tile(1), 106).is_some());
+    assert_eq!(cache_file_time(&sidecar), 106);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_removes_orphans_and_sidecars_without_freshness() {
+    let folder = temp_dir("cache-orphans");
+    let tiles = cache_tile_folder(&folder);
+    fs::create_dir_all(&tiles).unwrap();
+    fs::write(tiles.join("1.png"), b"a").unwrap();
+    fs::write(tiles.join("2.png"), b"b").unwrap();
+    fs::write(
+        tiles.join("2.txt"),
+        "fresh_until = invalid\netag = \"abc\"\n",
+    )
+    .unwrap();
+    fs::write(tiles.join("3.txt"), "fresh_until = 1000\n").unwrap();
+    fs::write(tiles.join("4.png"), b"d").unwrap();
+    fs::write(
+        tiles.join("4.txt"),
+        "fresh_until = 1000\nunknown = ignore\netag =  \"abc\" = x \n",
+    )
+    .unwrap();
+    let mut cache = TileCache::open(&folder, &TileSource::openstreetmap(), 100).unwrap();
+    assert!(!tiles.join("1.png").exists());
+    assert!(!tiles.join("3.txt").exists());
+    assert!(tiles.join("2.txt").exists());
+    assert!(cache.get(cache_tile(2), 100).is_none());
+    assert!(!tiles.join("2.png").exists());
+    assert!(!tiles.join("2.txt").exists());
+    let tile = cache.get(cache_tile(4), 101).unwrap();
+    assert_eq!(tile.etag.as_deref(), Some(" \"abc\" = x "));
+    assert_eq!(tile.last_modified, None);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_removes_only_old_temporary_files() {
+    let folder = temp_dir("cache-tmp");
+    let tiles = cache_tile_folder(&folder);
+    fs::create_dir_all(&tiles).unwrap();
+    let old = tiles.join("0.png.10.tmp");
+    let young = tiles.join("1.txt.10.tmp");
+    File::create(&old)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(7200))
+        .unwrap();
+    fs::write(&young, b"working").unwrap();
+    TileCache::open(&folder, &TileSource::openstreetmap(), 0).unwrap();
+    assert!(!old.exists());
+    assert!(young.exists());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_finds_tiles_from_another_instance_and_removes_them() {
+    let folder = temp_dir("cache-shared");
+    let source = TileSource::openstreetmap();
+    let mut first = TileCache::open(&folder, &source, 100).unwrap();
+    let mut second = TileCache::open(&folder, &source, 100).unwrap();
+    let tile = cache_tile(1);
+    second
+        .store(tile, b"shared", &CacheHeaders::default(), 100)
+        .unwrap();
+    assert_eq!(first.get(tile, 101).unwrap().bytes, b"shared");
+    first.remove(tile).unwrap();
+    first.remove(tile).unwrap();
+    assert!(second.get(tile, 102).is_none());
+    assert!(cache_tile_folder(&folder).is_dir());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_readers_see_consistent_pairs_during_replacement() {
+    let folder = temp_dir("cache-concurrent");
+    let source = TileSource::openstreetmap();
+    let tile = cache_tile(1);
+    let mut writer = TileCache::open(&folder, &source, 100).unwrap();
+    let mut reader = TileCache::open(&folder, &source, 100).unwrap();
+    let store = |writer: &mut TileCache, version: u64| {
+        let version_text = version.to_string();
+        let headers = CacheHeaders {
+            etag: Some(version_text.clone()),
+            ..CacheHeaders::default()
+        };
+        writer
+            .store(tile, version_text.as_bytes(), &headers, 100 + version)
+            .unwrap();
+    };
+    store(&mut writer, 0);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            for version in 1..32 {
+                store(&mut writer, version);
+            }
+        });
+        start.wait();
+        for now in 200..232 {
+            let kept = reader.get(tile, now).unwrap();
+            assert_eq!(kept.bytes, kept.etag.unwrap().as_bytes());
+        }
+    });
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_limits_addresses_separately_and_empties_all() {
+    let folder = temp_dir("cache-all");
+    let mut first = TileCache::open(&folder, &TileSource::openstreetmap(), 1).unwrap();
+    let custom = TileSource::parse("https://a/{z}/{x}/{y}", "", 20).unwrap();
+    let mut second = TileCache::open(&folder, &custom, 1).unwrap();
+    let headers = CacheHeaders::default();
+    first.store(cache_tile(1), b"a", &headers, 100).unwrap();
+    second.store(cache_tile(1), b"b", &headers, 101).unwrap();
+    second.store(cache_tile(2), b"c", &headers, 102).unwrap();
+    assert_eq!(first.get(cache_tile(1), 103).unwrap().bytes, b"a");
+    assert_eq!(second.get(cache_tile(2), 104).unwrap().bytes, b"c");
+    assert!(second.get(cache_tile(1), 105).is_none());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    TileCache::empty_all(&folder).unwrap();
+    assert!(folder.is_dir());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    TileCache::empty_all(&folder.join("missing")).unwrap();
+    assert!(!folder.join("missing").exists());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_store_returns_an_error_for_a_blocked_zoom_folder() {
+    let folder = temp_dir("cache-blocked-zoom");
+    let source = TileSource::openstreetmap();
+    let mut cache = TileCache::open(&folder, &source, 100).unwrap();
+    fs::write(folder.join(source.cache_key()).join("3"), b"obstacle").unwrap();
+    assert!(
+        cache
+            .store(cache_tile(1), b"a", &CacheHeaders::default(), 100)
+            .is_err()
+    );
+    assert!(cache.get(cache_tile(1), 101).is_none());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_failed_replacement_removes_files_and_temporaries() {
+    let folder = temp_dir("cache-failed-write");
+    let mut cache = TileCache::open(&folder, &TileSource::openstreetmap(), 1).unwrap();
+    let headers = CacheHeaders::default();
+    let tile = cache_tile(1);
+    cache.store(tile, b"a", &headers, 100).unwrap();
+    let tiles = cache_tile_folder(&folder);
+    let txt = tiles.join("1.txt");
+    fs::remove_file(&txt).unwrap();
+    fs::create_dir(&txt).unwrap();
+    assert!(cache.store(tile, b"b", &headers, 101).is_err());
+    assert!(!tiles.join("1.png").exists());
+    assert!(!txt.is_file());
+    assert!(
+        fs::read_dir(&tiles)
+            .unwrap()
+            .all(|entry| entry.unwrap().path().extension().unwrap() != "tmp")
+    );
+    fs::remove_dir(&txt).unwrap();
+    cache.store(cache_tile(2), b"c", &headers, 102).unwrap();
+    assert_eq!(cache.get(cache_tile(2), 103).unwrap().bytes, b"c");
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_cache_failed_refresh_preserves_the_previous_pair() {
+    let folder = temp_dir("cache-failed-refresh");
+    let mut cache = TileCache::open(&folder, &TileSource::openstreetmap(), 10).unwrap();
+    let tile = cache_tile(1);
+    cache.store(tile, b"a", &control("max-age=5"), 100).unwrap();
+    assert!(
+        cache
+            .refresh(tile, &control("max-age=50"), u64::MAX)
+            .is_err()
+    );
+    let kept = cache.get(tile, 106).unwrap();
+    assert_eq!(kept.bytes, b"a");
+    assert!(!kept.fresh);
+    assert_eq!(fs::read_dir(cache_tile_folder(&folder)).unwrap().count(), 2);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn tile_colours_keep_hue_and_alpha_in_both_themes() {
+    let pixels = [
+        0, 0, 0, 17, 255, 255, 255, 32, 0, 0, 255, 128, 0, 128, 0, 255,
+    ];
+    for (theme, expected) in [
+        (
+            TileTheme::Dark,
+            [
+                209, 209, 209, 17, 31, 31, 31, 32, 66, 66, 174, 128, 123, 205, 123, 255,
+            ],
+        ),
+        (
+            TileTheme::Light,
+            [
+                0, 0, 0, 17, 255, 255, 255, 32, 32, 32, 223, 128, 16, 112, 16, 255,
+            ],
+        ),
+    ] {
+        let mut actual = pixels;
+        tile_colours(&mut actual, theme);
+        for (index, (got, want)) in actual.into_iter().zip(expected).enumerate() {
+            assert!(
+                got.abs_diff(want) <= u8::from(index % 4 != 3),
+                "{theme:?}, channel {index}: {got} != {want}"
+            );
+        }
+        let mut partial = [0, 128, 255, 100, 8];
+        tile_colours(&mut partial, theme);
+        assert_eq!(partial, [0, 128, 255, 100, 8]);
+    }
+}
 
 fn point(x: f64, y: f64) -> WorldPoint {
     WorldPoint { x, y }

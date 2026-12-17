@@ -1,4 +1,4 @@
-# T588. ADR 0028 L9: the map tile worker, fetching over WinHTTP and decoding PNG — Blocked
+# T588. ADR 0028 L9: the map tile worker, fetching over WinHTTP and decoding PNG — Open
 
 - **Why:** ADR 0028 L9, §2.5 C, §2.7, L9-Q6, L9-Q7, L9-Q8, L9-Q10, L9-Q11 (owner, 2026-12-17). A
   worker of its own fetches the tiles the maps ask for, keeps them with T587's cache, decodes them
@@ -148,3 +148,4 @@
 | 2026-12-17 | Blocked | Added (ADR 0028 L9); waits for T587 |
 | 2026-12-17 | Blocked | Cold read: the update check keeps its own `HttpAnswer` and signatures, only its private fetch adapted; `HttpError`'s variants; `HttpClient` keeping one session per fetch thread, so connections are reused; `header_block` and how text headers are read; `lib.rs`'s exports and `Debug`; `png`'s `normalize_to_color8` and own RGBA conversion, 16-bit included; one coordinating thread owning the cache and the repaint, no `Mutex`; a tile answered once while listed, `forget`; retries woken by a one-second wait; `status()` after a block and at the start; `404` not a failure; a failed conditional request gives no second answer; no `empty` (T589 empties with the worker dropped); a cache that does not open; 1 MiB exactly; `stop` joins and `Drop` does not wait; one fetch thread and held fetches in the tests |
 | 2026-12-17 | Blocked | Chain review: the HTTP types exported (as `TileHttpAnswer`) with the aliases `Fetch`, `MakeFetch` and `Clock`, so the shell's tests can fake the fetch and clippy's `type_complexity` is avoided; the inner fetch without `Send`; a failing `HttpClient`; the worker colours tiles (`set_theme` in place of `forget`, T587's `tile_colours`); without a working cache nothing is fetched (the policy's caching); a `200` that does not decode; `Blocked` until a success; no store after a stop; `stop` used by T589's Empty |
+| 2026-12-17 | Open | T587 Done; cold read and chain review noted |

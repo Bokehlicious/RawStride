@@ -7,6 +7,9 @@ mod cluster;
 mod data;
 mod geometry;
 mod projection;
+mod tile_cache;
+mod tile_colours;
+mod tile_source;
 
 pub use background::{Scene, SceneLabel, SceneLine, SceneMesh, built_in, scene};
 pub use cluster::{CLUSTER_MAX_ZOOM, CLUSTER_RADIUS, ClusterIndex, ClusterItem, ClusterKey};
@@ -19,6 +22,9 @@ pub use projection::{
     LatLon, MAX_LATITUDE, MapView, SOURCE_A_MAX_ZOOM, TILE_SIZE, TileId, WorldPoint, tile_zoom,
     tiles_in_view, to_lat_lon, to_world,
 };
+pub use tile_cache::{CacheHeaders, KeptTile, TileCache, fresh_until};
+pub use tile_colours::{TileTheme, tile_colours};
+pub use tile_source::TileSource;
 
 #[cfg(test)]
 mod tests;

@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T587](T587-map-tile-source-and-disk-cache.md) | ADR 0028 L9: the tile source and the disk cache of map tiles | Open | Sonnet |
-| [T588](T588-map-tile-worker.md) | ADR 0028 L9: the map tile worker, fetching over WinHTTP and decoding PNG | Blocked | Opus |
+| [T588](T588-map-tile-worker.md) | ADR 0028 L9: the map tile worker, fetching over WinHTTP and decoding PNG | Open | Opus |
 | [T589](T589-settings-page-map.md) | ADR 0028 L9: the settings page Map | Blocked | Opus |
 | [T590](T590-street-map-drawn-on-the-map.md) | ADR 0028 L9: the street map drawn in the Map view and the Location section | Blocked | Opus |
 
