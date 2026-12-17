@@ -195,9 +195,11 @@ use rawstride::{
     template_variables_text,
 };
 use rawstride::{
-    KeptView, MapClusters, MapSwitch, cluster_files, map_images, map_switch_text,
-    no_positions_text, only_without_text, position_counts_text, position_mark,
-    reading_positions_text, shown_view, strip_list,
+    KeptView, MapClusters, MapSwitch, PinAfterWrite, cluster_files, has_other_position, map_images,
+    map_switch_text, no_positions_text, only_without_text, others_have_position_text,
+    position_counts_text, position_mark, reading_positions_text, replace_button_text,
+    replace_position_question, set_position_button_text, set_position_for_marked_text,
+    set_position_question, shown_view, strip_list, write_running_text,
 };
 use rawstride::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
@@ -238,13 +240,15 @@ use rawstride::{reading_metadata_text, unreadable_images_text};
 use rawstride::{set as set_style_lab, values_text};
 use rawstride_catalog::{CatalogError, Change as CatalogChange, RootCounts, RootRow};
 use rawstride_imagecheck::RawImageCheck;
-use rawstride_map::{CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme};
+use rawstride_map::{
+    CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme, WorldPoint, to_lat_lon,
+};
 
 /// Starts the street map's tile worker (ADR 0028 L9, T590): [`MapTiles::start`] in the program,
 /// a fake network in the tests.
 type StartMapTiles =
     fn(TileSource, PathBuf, u64, TileTheme, Box<dyn Fn() + Send>) -> std::io::Result<MapTiles>;
-use rawstride_metadata::edit::{Edit, EditOptions};
+use rawstride_metadata::edit::{Edit, EditOptions, PositionEdit};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
 use rawstride_metadata::read::MetadataRead;
@@ -2441,6 +2445,113 @@ struct MoveVolumeQuestion {
     focus_cancel: bool,
 }
 
+/// One image of Set Position for Marked (ADR 0028 L5-Q3, T593): its absolute path, as the
+/// metadata cache keys it, and whether the map knows it at another position than the new one
+/// (`has_other_position`).
+#[derive(Clone, Debug, PartialEq)]
+struct PositionTarget {
+    path: PathBuf,
+    has_other: bool,
+}
+
+/// The question of Set Position for Marked (ADR 0028 L5-Q3, T593), kept while it is asked. It is
+/// dropped when another tab becomes active (`tab_catalog_id` and `tab_folder` name the tab it was
+/// asked in, as the delete's confirmation names its own).
+struct PositionQuestion {
+    tab_catalog_id: Option<u64>,
+    tab_folder: Option<PathBuf>,
+    latitude: f64,
+    longitude: f64,
+    targets: Vec<PositionTarget>,
+    /// The lines above the buttons: the question, then the line of the images with another
+    /// position and the lines of the images left out.
+    lines: Vec<String>,
+    /// Replace for one image with another position, with no check box; otherwise Set Position.
+    replace: bool,
+    /// The check box "Leave their positions as they are" (L1-Q9), shown when an image has another
+    /// position; ticked when the question opens.
+    keep: Option<bool>,
+    /// Cancel gets the focus on the first frame (as the delete's confirmation, B-Q4).
+    focus_cancel: bool,
+}
+
+/// The position as Set Position for Marked writes it (ADR 0028 L5-Q7): plain signed decimals with
+/// six decimals, without altitude.
+fn map_position_edit(latitude: f64, longitude: f64) -> PositionEdit {
+    PositionEdit {
+        latitude: format!("{latitude:.6}"),
+        longitude: format!("{longitude:.6}"),
+        altitude: None,
+    }
+}
+
+/// The images of the position batch, each with its edits.
+type PositionWrites = Vec<(PathBuf, Vec<Edit>)>;
+
+/// Starts the position batch of `targets` on `worker` (ADR 0028 L5-Q9, T593) and keeps in `pins`
+/// what each pin becomes when its write succeeds. Returns false when it cannot start (the
+/// editor's write or a batch runs); `pins` then stays as it is while a position batch runs, so
+/// that batch's remaining pins still move, and is cleared otherwise.
+fn start_position_batch_on(
+    metadata: &mut MetadataCache,
+    pins: &mut HashMap<PathBuf, PinAfterWrite>,
+    worker: &mut impl MetadataSubmit,
+    targets: &[PositionTarget],
+    (latitude, longitude): (f64, f64),
+    keep_other: bool,
+) -> bool {
+    let (images, written) = position_batch(targets, latitude, longitude, keep_other);
+    if metadata.start_position_batch(images, worker) {
+        *pins = written;
+        true
+    } else {
+        if !metadata.position_batch_running() {
+            pins.clear();
+        }
+        false
+    }
+}
+
+/// Set Position for Marked's batch (ADR 0028 L5-Q9, T593): each target's `Edit::Position` with
+/// `keep_other`, and what its pin becomes when the write succeeds: the written point for an image
+/// written with `keep_other: false` or known without another position; `Keep` for one written
+/// with `keep_other: true` that has another position, whose file then shows at the read after
+/// the batch whether it was kept.
+fn position_batch(
+    targets: &[PositionTarget],
+    latitude: f64,
+    longitude: f64,
+    keep_other: bool,
+) -> (PositionWrites, HashMap<PathBuf, PinAfterWrite>) {
+    let edit = map_position_edit(latitude, longitude);
+    let at = PinAfterWrite::At {
+        latitude: edit.latitude.parse().unwrap_or(latitude),
+        longitude: edit.longitude.parse().unwrap_or(longitude),
+    };
+    let images = targets
+        .iter()
+        .map(|target| {
+            let write = Edit::Position {
+                position: Some(edit.clone()),
+                keep_other,
+            };
+            (target.path.clone(), vec![write])
+        })
+        .collect();
+    let pins = targets
+        .iter()
+        .map(|target| {
+            let pin = if keep_other && target.has_other {
+                PinAfterWrite::Keep
+            } else {
+                at
+            };
+            (target.path.clone(), pin)
+        })
+        .collect();
+    (images, pins)
+}
+
 struct MoveVolumeWrite {
     number: u64,
     volume_key: String,
@@ -2805,6 +2916,14 @@ struct Loupe {
     /// The id of the confirmation's Delete button as last drawn, so Enter deletes only while it
     /// has the focus.
     delete_button: Option<egui::Id>,
+    /// The point of the map right-clicked off a pin, in the view drawn at that frame, while the
+    /// map's right-click menu is open (ADR 0028 L5-Q4, T593); `None` otherwise.
+    map_menu_point: Option<WorldPoint>,
+    /// The question of Set Position for Marked while it is asked (L5-Q3, T593).
+    position_question: Option<PositionQuestion>,
+    /// What each image of the running position batch shows when its write succeeds, by absolute
+    /// path (L5-Q9, T593); cleared when the batch is refused or ends.
+    pins_after_write: HashMap<PathBuf, PinAfterWrite>,
     /// Where "Open in {name}" is (ADR 0019 §2.3–§2.6, T202): nothing, the question above 100
     /// images, or a request waiting for the images' writes; one request at a time.
     open: OpenStep,
@@ -9903,14 +10022,12 @@ impl Loupe {
         let height = f64::from(rect.height());
         let no_positions = images.pins.is_empty() && images.unknown == 0 && images.without > 0;
         let max_zoom = self.map_max_zoom();
-        let Some(view) = (if no_positions && tab.map.show_point.is_none() {
-            rawstride::fitted_view(&images.pins, width, height, max_zoom)
-        } else {
-            shown_view(&tab.map, &images.pins, width, height, max_zoom)
-        }) else {
+        // Also with no position the map takes the wheel, the drag and the buttons and keeps its
+        // view; only an open dialog disables it (ADR 0028 L5-Q15).
+        let Some(view) = shown_view(&tab.map, &images.pins, width, height, max_zoom) else {
             return;
         };
-        let enabled = !no_positions && !self.dialog_open();
+        let enabled = !self.dialog_open();
         if self.map_background.is_none() {
             self.map_background = Some(MapBackground::load());
             let ctx = ui.ctx().clone();
@@ -9983,6 +10100,11 @@ impl Loupe {
                     }
                 }
             }
+        }
+        if let Some((latitude, longitude, targets)) =
+            self.map_menu(&response, rect, changed, built, &images)
+        {
+            self.ask_set_position(targets, latitude, longitude);
         }
 
         let Some(tab) = self.tabs.active() else {
@@ -10088,7 +10210,7 @@ impl Loupe {
             if show_all {
                 tab.map.view = None;
                 ui.ctx().request_repaint();
-            } else if !no_positions && (changed != view || (can_keep && current_clusters)) {
+            } else if changed != view || (can_keep && current_clusters) {
                 tab.map.view = Some(KeptView {
                     centre: changed.centre,
                     zoom: changed.zoom,
@@ -10102,6 +10224,89 @@ impl Loupe {
             self.switch_mode(ViewMode::Loupe);
             ui.ctx().request_repaint();
         }
+    }
+
+    /// The map's right-click menu (ADR 0028 L5-Q4, T593). A secondary click off a pin (or before a
+    /// cluster build exists) opens it and keeps the point under the pointer in `view`, the view
+    /// drawn this frame, while it is open; a right-click on a pin opens nothing here (T594 gives it
+    /// its own menu), and nothing opens while a dialog is open. Its one item, Set Position for
+    /// Marked, is a plain button (a `Command` cannot carry the point), greyed with no image marked
+    /// or a point outside the world. Returns the point's latitude and longitude and the marked
+    /// images, in the tab's own form, when the item is chosen.
+    fn map_menu(
+        &mut self,
+        response: &egui::Response,
+        rect: egui::Rect,
+        view: rawstride_map::MapView,
+        built: Option<&rawstride::BuiltClusters>,
+        images: &rawstride::MapImages,
+    ) -> Option<(f64, f64, Vec<PathBuf>)> {
+        let enabled = !self.dialog_open();
+        let off_pin = response
+            .secondary_clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .filter(|&pointer| {
+                let on_pin = match (self.tabs.active(), built) {
+                    (Some(tab), Some(built)) if !images.pins.is_empty() => {
+                        let selection = PinSelection::from_tab(tab);
+                        hit_pin(rect, view, built, &selection, pointer).is_some()
+                    }
+                    _ => false,
+                };
+                !on_pin
+            });
+        let open = if !enabled {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else if let Some(pointer) = off_pin {
+            let at = pointer - rect.min;
+            self.map_menu_point = Some(view.to_world_point([f64::from(at.x), f64::from(at.y)]));
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if response.secondary_clicked() || response.clicked() {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        };
+        let inside = self
+            .map_menu_point
+            .is_some_and(|point| (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y));
+        let tabs = &self.tabs;
+        let mut chosen = false;
+        let shown = egui::Popup::context_menu(response)
+            .open_memory(open)
+            .show(|ui| {
+                // Looked at only while the menu is shown, not every frame the map is drawn.
+                let any_marked = tabs
+                    .active()
+                    .is_some_and(|tab| !tab.selection.marked_in(&tab.visible).is_empty());
+                let item = ui.add_enabled(
+                    any_marked && inside,
+                    egui::Button::new(set_position_for_marked_text()),
+                );
+                if item.clicked() {
+                    chosen = true;
+                    ui.close();
+                }
+            });
+        if shown.is_none() || chosen {
+            let point = self.map_menu_point.take();
+            if chosen && let Some(point) = point {
+                let marked = self
+                    .tabs
+                    .active()
+                    .map(|tab| {
+                        tab.selection
+                            .marked_in(&tab.visible)
+                            .into_iter()
+                            .filter_map(|index| tab.files.get(index).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let place = to_lat_lon(point);
+                return Some((place.lat, place.lon, marked));
+            }
+        }
+        None
     }
 
     fn sheet_status(
@@ -11820,9 +12025,16 @@ impl Loupe {
     /// Whether a dialog other than the confirmation of a delete is open: the metadata window, the
     /// template window (T293), the filter and capture-time windows, the settings window, a shown import
     /// dialog, the question of "Open in {name}" (its step `Confirming`, T202), or the summary of
-    /// a capture-time batch (T389) unless it waits for a confirmation already drawn. The
-    /// confirmation waits while one is (T189); the two never wait for each other.
+    /// a capture-time batch (T389) unless it waits for a confirmation already drawn, or the
+    /// question of Set Position for Marked (T593). The confirmation waits while one is (T189); the
+    /// two never wait for each other.
     fn other_dialog_open(&self) -> bool {
+        self.dialog_beside_position_open() || self.position_question.is_some()
+    }
+
+    /// `other_dialog_open` without the question of Set Position for Marked (ADR 0028 L5-Q3,
+    /// T593), which counts in both and is shown only while none of these is open.
+    fn dialog_beside_position_open(&self) -> bool {
         (self.capture_summary.is_some() && !self.capture_summary_waits())
             || self.metadata_window.is_some()
             || self.template_window.is_some()
@@ -11831,6 +12043,29 @@ impl Loupe {
             || self.settings_window.is_some()
             || (self.import_dialog.is_some() && !self.import_hidden)
             || matches!(self.open, OpenStep::Confirming(_))
+    }
+
+    /// Whether the question of Set Position for Marked is shown this frame (T593): it is asked,
+    /// no other dialog is open, and the active tab is still the one it was asked in.
+    fn position_question_shown(&self) -> bool {
+        self.position_question
+            .as_ref()
+            .is_some_and(|question| self.question_tab_active(question))
+            && !self.dialog_beside_position_open()
+    }
+
+    /// Whether the active tab is the one `question` was asked in, compared as the delete's
+    /// confirmation compares its own (`delete_tab_active`).
+    fn question_tab_active(&self, question: &PositionQuestion) -> bool {
+        self.tabs.active().is_some_and(|tab| {
+            let id = tab.catalog.as_ref().map(|search| search.id);
+            id == question.tab_catalog_id
+                && match (tab.folder.as_deref(), question.tab_folder.as_deref()) {
+                    (Some(open), Some(folder)) => same_folder(open, folder),
+                    (None, None) => id.is_some(),
+                    _ => false,
+                }
+        })
     }
 
     /// Whether the question of "Open in {name}" is shown this frame (ADR 0019 §2.5, T202): the
@@ -14511,6 +14746,293 @@ impl Loupe {
         }
     }
 
+    /// Set Position for Marked (ADR 0028 L5, L5-Q3, L5-Q7, L5-Q9, L5-Q11, T593); T595 and T596
+    /// call it too. `images` are paths in the active tab's own form, not indexes, which a relisting
+    /// can move. Nothing is asked while the editor's write or any batch runs: the status line says
+    /// so. The offline images, the Missing ones (`filter_missing_targets`), the files without
+    /// metadata support and the exports the tab knows (L5-Q11) are left out and counted; with
+    /// none left the status line says why. One image given, without another position, is written
+    /// at once; with another position the question asks to replace it; otherwise the question
+    /// asks to set the position of all, with a check box when some have another position.
+    fn ask_set_position(&mut self, images: Vec<PathBuf>, latitude: f64, longitude: f64) {
+        if self.metadata.batch_running() || self.metadata.editor_saving() {
+            self.message = Some(write_running_text().to_owned());
+            return;
+        }
+        if images.is_empty() {
+            return;
+        }
+        let given = images.len();
+        let exports = self.export_images();
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let (offline, connected): (Vec<_>, Vec<_>) =
+            images.into_iter().partition(|path| offline_in(tab, path));
+        let offline = offline.len();
+        let connected_count = connected.len();
+        let kept = self.filter_missing_targets(connected);
+        let missing = connected_count - kept.len();
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let cwd = std::env::current_dir().ok();
+        let mut skipped = 0;
+        let mut targets = Vec::new();
+        for path in kept {
+            if !supports_rating(&path) || exports.contains(&path) {
+                skipped += 1;
+                continue;
+            }
+            let has_other =
+                has_other_position(tab.filter_values.position(&path), latitude, longitude);
+            let path = match &cwd {
+                Some(cwd) => resolve_path(cwd, &path),
+                None => path,
+            };
+            targets.push(PositionTarget { path, has_other });
+        }
+        if targets.is_empty() {
+            // The Missing text is already on the status line (`filter_missing_targets`).
+            if missing == 0 {
+                self.message = offline_message(offline, 0).or_else(|| {
+                    (skipped > 0).then(|| editor_text(&EditorText::SkippedFiles { files: skipped }))
+                });
+            }
+            return;
+        }
+        let tab_catalog_id = tab.catalog.as_ref().map(|search| search.id);
+        let tab_folder = tab.folder.clone();
+        let (lines, replace, keep) = match targets.as_slice() {
+            [target] if given == 1 && !target.has_other => {
+                self.start_position_write(&targets, latitude, longitude, true);
+                return;
+            }
+            [target] if given == 1 => (
+                vec![replace_position_question(&image_name(&target.path))],
+                true,
+                None,
+            ),
+            _ => {
+                let n = targets.len();
+                let k = targets.iter().filter(|target| target.has_other).count();
+                let mut lines = vec![set_position_question(n)];
+                if k > 0 {
+                    lines.push(others_have_position_text(k, n));
+                }
+                if offline > 0 {
+                    lines.push(offline_skipped_text(offline));
+                }
+                if missing > 0 {
+                    lines.push(missing_skipped_text(missing));
+                }
+                if skipped > 0 {
+                    lines.push(editor_text(&EditorText::SkippedFiles { files: skipped }));
+                }
+                (lines, false, (k > 0).then_some(true))
+            }
+        };
+        if missing > 0 {
+            // The question's own line says it.
+            self.message = None;
+        }
+        self.position_question = Some(PositionQuestion {
+            tab_catalog_id,
+            tab_folder,
+            latitude,
+            longitude,
+            targets,
+            lines,
+            replace,
+            keep,
+            focus_cancel: true,
+        });
+    }
+
+    /// The active tab's images it knows as the export of another image (ADR 0030 K8), whether
+    /// they are shown as their own images (View ▸ Show Exports as Own Images) or hidden under
+    /// their originals, found as `update_hidden_exports` finds them. A position is written to
+    /// originals only (ADR 0028 L5-Q11, T593).
+    fn export_images(&mut self) -> HashSet<PathBuf> {
+        if !self.profiles_active() {
+            return HashSet::new();
+        }
+        if let Some(tab) = self.tabs.active()
+            && let Some(search) = &tab.catalog
+        {
+            return catalog_hidden_exports(
+                &tab.files,
+                &search.known,
+                &search.links,
+                &search.missing,
+                &self.settings.external_programs,
+            )
+            .into_keys()
+            .collect();
+        }
+        let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) else {
+            return HashSet::new();
+        };
+        let (index, _) = self.editor_files_index(&folder);
+        let (Some(tab), Some((_, files))) = (self.tabs.active(), self.editor_files.get(index))
+        else {
+            return HashSet::new();
+        };
+        let cwd = std::env::current_dir().ok();
+        let cwd = cwd.as_deref();
+        let named: Vec<(&str, &PathBuf)> = tab
+            .files
+            .iter()
+            .filter_map(|path| Some((path.file_name()?.to_str()?, path)))
+            .collect();
+        let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+        let resolved: HashMap<String, PathBuf> = named
+            .iter()
+            .map(|(name, path)| (name.to_lowercase(), metadata_key(path, cwd)))
+            .collect();
+        let hidden = hidden_exports(&names, &self.settings.external_programs, files, |name| {
+            let key = resolved
+                .get(&name.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| metadata_key(&folder.join(name), cwd));
+            self.metadata.preserved(&key)
+        });
+        hidden_tab_files(&tab.files, &hidden)
+    }
+
+    /// Starts the position batch of `targets` (ADR 0028 L5-Q9, T593) and keeps what each pin
+    /// becomes when its write succeeds; while the editor's write or a batch runs nothing is
+    /// written and the status line says so (`start_position_batch_on`).
+    fn start_position_write(
+        &mut self,
+        targets: &[PositionTarget],
+        latitude: f64,
+        longitude: f64,
+        keep_other: bool,
+    ) {
+        if !start_position_batch_on(
+            &mut self.metadata,
+            &mut self.pins_after_write,
+            &mut self.metadata_worker,
+            targets,
+            (latitude, longitude),
+            keep_other,
+        ) {
+            self.message = Some(write_running_text().to_owned());
+        }
+    }
+
+    /// The question of Set Position for Marked (ADR 0028 L5-Q3, T593), an `egui::Modal` drawn as
+    /// the delete's confirmation is: its lines, the check box "Leave their positions as they are"
+    /// (ticked when it opens, L1-Q9) when an image has another position, and Set Position (or
+    /// Replace for one image) and Cancel. Cancel has the focus on the first frame; Escape or a
+    /// click outside is Cancel. It waits while another dialog is open and is dropped when another
+    /// tab becomes active. Replace writes with `keep_other: false`; Set Position with
+    /// `keep_other: true` while the box is ticked or not shown, `false` when unticked.
+    fn draw_position_question(&mut self, ctx: &egui::Context) {
+        let Some(question) = &self.position_question else {
+            return;
+        };
+        if !self.question_tab_active(question) {
+            self.position_question = None;
+            return;
+        }
+        if self.dialog_beside_position_open() {
+            return;
+        }
+        let Some(question) = &mut self.position_question else {
+            return;
+        };
+        let focus_cancel = std::mem::take(&mut question.focus_cancel);
+        let modal = egui::Modal::new(egui::Id::unique("set-position-question")).show(ctx, |ui| {
+            ui.set_max_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+            for line in &question.lines {
+                ui.label(line);
+            }
+            if let Some(keep) = &mut question.keep {
+                ui.add_space(PANEL_ROW_SPACING);
+                with_field_border(ui, |ui| {
+                    ui.checkbox(keep, editor_text(&EditorText::LeavePositions))
+                });
+            }
+            ui.add_space(PANEL_ROW_SPACING);
+            let confirm_text = if question.replace {
+                replace_button_text()
+            } else {
+                set_position_button_text()
+            };
+            ui.horizontal(|ui| {
+                let confirm = ui
+                    .push_id("set-position-confirm", |ui| ui.button(confirm_text))
+                    .inner;
+                let cancel = ui
+                    .push_id("set-position-cancel", |ui| {
+                        ui.button(editor_text(&EditorText::Cancel))
+                    })
+                    .inner;
+                if focus_cancel {
+                    cancel.request_focus();
+                }
+                (confirm.clicked(), cancel.clicked())
+            })
+            .inner
+        });
+        let (confirm, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            self.position_question = None;
+            ctx.request_repaint();
+        } else if confirm {
+            if let Some(question) = self.position_question.take() {
+                let keep_other = !question.replace && question.keep.unwrap_or(true);
+                self.start_position_write(
+                    &question.targets,
+                    question.latitude,
+                    question.longitude,
+                    keep_other,
+                );
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// The pin of an image of the position batch moves when its own write succeeds (ADR 0028
+    /// L5-Q9, L3-Q13, T593), called for each answer after `forget_iptc`: the filter reads wait
+    /// while the batch runs, and `forget_iptc` keeps the old position until the new read. Only
+    /// this batch's own answers count, not a rating's or a turn's answer for the same file; a
+    /// failed write keeps its old pin.
+    fn pin_after_written(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
+        if !written.succeeded || written.value != Some(WrittenValue::Position) {
+            return;
+        }
+        let Some(position) = self
+            .pins_after_write
+            .get(&written.path)
+            .and_then(|pin| pin.position())
+        else {
+            return;
+        };
+        self.tabs.set_written_position(cwd, &written.path, position);
+    }
+
+    /// The position batch's progress is polled, so it never stalls until the mouse moves, and its
+    /// end is taken (ADR 0028 L5-Q9, T593): every line of the summary's failed files and notices
+    /// goes into Tasks' error list; nothing else is said when all succeeded. The pins kept for the
+    /// batch are cleared.
+    fn finish_position_batch(&mut self, ctx: &egui::Context) {
+        if self.metadata.position_batch_running() {
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
+        let Some(summary) = self.metadata.take_position_batch_done() else {
+            return;
+        };
+        self.pins_after_write.clear();
+        let now = ClockTime::now();
+        for line in summary.failed.iter().chain(&summary.kept) {
+            self.tasks.add_error(line, now);
+        }
+        ctx.request_repaint();
+    }
+
     /// The confirmation of a delete (T189 point 4), an `egui::Modal` drawn while the step is
     /// `Confirming` and no other dialog is open, and dropped when the active tab is no longer of
     /// the delete's folder: the question, the refused images and the image files that go along,
@@ -16576,7 +17098,7 @@ impl Loupe {
             return;
         }
         let mut matches = Tabs::matching_file(cwd, &written.path);
-        let shown = if written.value.is_none() {
+        let shown = if matches!(written.value, None | Some(WrittenValue::Position)) {
             let Some(active_file) = self.tabs.active().and_then(|tab| {
                 tab.files.iter().find(|file| {
                     !tab.catalog
@@ -16602,7 +17124,7 @@ impl Loupe {
                             catalog.note_rating(file, rating.clone())
                         }
                         Some(WrittenValue::Turn(turn)) => catalog.note_turn(file, *turn),
-                        None => {
+                        None | Some(WrittenValue::Position) => {
                             if let Some((rating, turn)) = shown {
                                 catalog.note_written(file, rating.clone(), turn);
                             }
@@ -16633,6 +17155,7 @@ impl Loupe {
         let mut volumes = VolumeCache::new();
         for written in written {
             self.tabs.forget_iptc(cwd.as_deref(), &written.path);
+            self.pin_after_written(cwd.as_deref(), &written);
             self.histograms.written(
                 &written.path,
                 written.succeeded,
@@ -16660,6 +17183,8 @@ impl Loupe {
                 ctx.request_repaint();
             }
         }
+        // Set Position for Marked's batch: its progress and its end (ADR 0028 L5-Q9, T593).
+        self.finish_position_batch(&ctx);
         // Every failure also goes to the Tasks area's error list (U5-Q5).
         if !failures.is_empty() {
             let now = ClockTime::now();
@@ -16714,6 +17239,7 @@ impl Loupe {
             && self.capture_summary.is_none()
             && self.remove_missing_question.is_none()
             && self.move_volume_question.is_none()
+            && self.position_question.is_none()
         {
             if self.in_preview() {
                 self.switch_mode(ViewMode::Grid);
@@ -16842,6 +17368,11 @@ impl Loupe {
                 && !self.other_dialog_open()
             {
                 // The modal handles Escape and focused buttons.
+                continue;
+            }
+            // The question of Set Position for Marked takes every key while it is shown (T593);
+            // its modal handles Escape and focused buttons.
+            if self.position_question_shown() {
                 continue;
             }
             // The question of "Open in {name}" above 100 images takes every key while it is shown
@@ -23651,6 +24182,7 @@ impl eframe::App for Loupe {
         self.draw_filter_window(&ctx);
         self.draw_capture_window(&ctx);
         self.draw_delete_window(&ctx);
+        self.draw_position_question(&ctx);
         self.draw_remove_missing_question(&ctx);
         self.draw_move_volume_question(&ctx);
         self.draw_open_window(&ctx);
@@ -24436,6 +24968,9 @@ fn prepare_loupe(
             delete_ids: HashSet::new(),
             delete_focus_cancel: false,
             delete_button: None,
+            map_menu_point: None,
+            position_question: None,
+            pins_after_write: HashMap::new(),
             open: OpenStep::Idle,
             open_skipped: 0,
             open_focus_cancel: false,
@@ -30961,10 +31496,22 @@ mod tests {
 
             impl MapWindow {
                 fn new(name: &str) -> Self {
+                    Self::build(name, false)
+                }
+
+                /// The window with a journal, so the metadata worker's real writes succeed
+                /// (T593); what was written is read back from the files.
+                fn with_journal(name: &str) -> Self {
+                    Self::build(name, true)
+                }
+
+                fn build(name: &str, writes: bool) -> Self {
                     let dir = folder(name, &[]);
                     let ctx = egui::Context::default();
                     ctx.all_styles_mut(|style| style.animation_time = 0.0);
-                    let (mut loupe, paths) = contact_sheet(&ctx, &dir);
+                    let journal =
+                        writes.then(|| crate::Journal::open(&dir.join("journal")).unwrap());
+                    let (mut loupe, paths) = contact_sheet_with_journal(&ctx, &dir, journal);
                     let net = FakeNet::new();
                     FAKE_NET.with(|fake| *fake.borrow_mut() = Some(net.clone()));
                     loupe.start_map_tiles = fake_start_map_tiles;
@@ -31038,6 +31585,7 @@ mod tests {
                             }
                             loupe.draw_metadata_window(ctx);
                             loupe.draw_settings_window(ctx);
+                            loupe.draw_position_question(ctx);
                         },
                     );
                     for command in commands {
@@ -32978,26 +33526,939 @@ mod tests {
                 let shapes = window.frame(vec![]);
                 assert_eq!(window.tab().visible, [1]);
                 assert!(visible_menu_label(&shapes, "No images with a position").is_some());
+                assert_eq!(window.tab().map.view, Some(kept));
+                // ADR 0028 L5-Q15 (T593): with no position the map still takes the wheel, the
+                // drag and the buttons and keeps its view; the text stays until the first pin.
                 let pointer = map_rect(&shapes).center() + egui::vec2(80.0, -60.0);
                 window.wheel(pointer);
-                assert_eq!(window.tab().map.view, Some(kept));
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                let wheeled = window.tab().map.view.unwrap();
+                assert!(wheeled.zoom > kept.zoom, "{wheeled:?} {kept:?}");
 
                 let dragged = pointer + egui::vec2(45.0, 25.0);
                 window.frame(vec![pointer_button(pointer, true)]);
                 window.frame(vec![egui::Event::PointerMoved(dragged)]);
                 window.frame(vec![pointer_button(dragged, false)]);
-                assert_eq!(window.tab().map.view, Some(kept));
-                for label in ["+", "−", "Show All"] {
-                    window.click_text(label);
-                    assert_eq!(window.tab().map.view, Some(kept));
-                }
+                let moved = window.tab().map.view.unwrap();
+                assert!(moved.centre.x < wheeled.centre.x, "{moved:?} {wheeled:?}");
+                window.click_text("+");
+                assert_eq!(window.tab().map.view.unwrap().zoom, moved.zoom + 1.0);
+                window.click_text("−");
+                assert_eq!(window.tab().map.view.unwrap().zoom, moved.zoom);
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "No images with a position").is_some());
+                // Show All returns to the whole world, which is not kept without a pin.
+                window.click_text("Show All");
                 for _ in 0..40 {
                     window.frame(vec![]);
                 }
+                assert_eq!(window.tab().map.view, None);
                 window.loupe.set_rows(Vec::new());
                 let shapes = window.frame(vec![]);
                 assert!(visible_menu_label(&shapes, "No images with a position").is_none());
+                window.until_kept();
                 assert_eq!(window.tab().map.view, Some(kept));
+            }
+
+            /// ADR 0028 L5-Q15 (T593): in a tab where no image has a position the wheel changes
+            /// the zoom and the view is kept.
+            #[test]
+            fn a_map_without_any_position_zooms_with_the_wheel_and_keeps_its_view() {
+                let mut window = MapWindow::new("map-no-position-wheel");
+                window.fill_positions(&[None, None]);
+                window.key(egui::Key::T, false);
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "No images with a position").is_some());
+                assert_eq!(window.tab().map.view, None);
+                let rect = map_rect(&shapes);
+                window.wheel(rect.center() + egui::vec2(40.0, 30.0));
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                let kept = window.tab().map.view.expect("the wheel's view is kept");
+                assert!(kept.zoom > 0.0, "{kept:?}");
+                for _ in 0..5 {
+                    window.frame(vec![]);
+                }
+                assert_eq!(window.tab().map.view, Some(kept));
+            }
+
+            // --- Set Position for Marked (ADR 0028 L5, T593) ---
+
+            const SET_POSITION: &str = "Set Position for Marked";
+
+            /// Marks `indexes` of the active tab (and nothing else), shows the map at a kept view
+            /// centred at 0° N 10° E, zoom 4, and returns the map's rectangle.
+            fn map_with_marked(window: &mut MapWindow, indexes: &[usize]) -> egui::Rect {
+                mark_only(window, indexes);
+                if !window.tab().map.shown {
+                    window.key(egui::Key::T, false);
+                }
+                assert!(window.tab().map.shown);
+                window.set_view(10.0, 4.0);
+                map_rect(&window.frame(vec![]))
+            }
+
+            fn mark_only(window: &mut MapWindow, indexes: &[usize]) {
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.selection = Default::default();
+                tab.selection.all(indexes);
+            }
+
+            /// The place under `pos` in the map's kept view: latitude and longitude.
+            fn place_at(window: &MapWindow, rect: egui::Rect, pos: egui::Pos2) -> (f64, f64) {
+                let view = rawstride::shown_view(
+                    &window.tab().map,
+                    &[],
+                    rect.width().into(),
+                    rect.height().into(),
+                    SOURCE_A_MAX_ZOOM,
+                )
+                .unwrap();
+                let at = pos - rect.min;
+                let place =
+                    rawstride_map::to_lat_lon(view.to_world_point([at.x.into(), at.y.into()]));
+                (place.lat, place.lon)
+            }
+
+            /// Where the map's kept view draws `latitude`, `longitude`.
+            fn screen_at(
+                window: &MapWindow,
+                rect: egui::Rect,
+                latitude: f64,
+                longitude: f64,
+            ) -> egui::Pos2 {
+                let view = rawstride::shown_view(
+                    &window.tab().map,
+                    &[],
+                    rect.width().into(),
+                    rect.height().into(),
+                    SOURCE_A_MAX_ZOOM,
+                )
+                .unwrap();
+                let point = rawstride_map::to_world(rawstride_map::LatLon {
+                    lat: latitude,
+                    lon: longitude,
+                })
+                .unwrap();
+                let [x, y] = view.to_screen(point);
+                rect.min + egui::vec2(x as f32, y as f32)
+            }
+
+            fn right_click(window: &mut MapWindow, pos: egui::Pos2) {
+                window.click_button(
+                    pos,
+                    egui::Modifiers::NONE,
+                    1,
+                    egui::PointerButton::Secondary,
+                );
+            }
+
+            /// Right-clicks `pos` on the map and chooses Set Position for Marked.
+            fn set_position_at(window: &mut MapWindow, pos: egui::Pos2) {
+                right_click(window, pos);
+                window.click_text(SET_POSITION);
+            }
+
+            /// Draws frames until no batch runs (at most 20 s) and returns the last shapes.
+            fn until_written(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let shapes = window.frame(vec![]);
+                    if !window.loupe.metadata.batch_running() {
+                        return shapes;
+                    }
+                    assert!(Instant::now() < deadline, "the position batch never ended");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            /// Draws frames until a pin is drawn within 1.5 points of `pos`.
+            fn until_pin_at(window: &mut MapWindow, pos: egui::Pos2, what: &str) {
+                frames_until(window, what, |_, shapes| {
+                    pin_centres(shapes)
+                        .iter()
+                        .any(|centre| centre.distance(pos) < 1.5)
+                });
+            }
+
+            /// The file's XMP position as ExifTool reads it: latitude, longitude, and whether any
+            /// XMP altitude is in the file.
+            fn xmp_gps(path: &Path) -> (Option<f64>, Option<f64>, bool) {
+                let read = rawstride_metadata::ExifTool::start()
+                    .expect("ExifTool to read the file back")
+                    .execute(&[
+                        "-a".into(),
+                        "-s".into(),
+                        "-n".into(),
+                        "-XMP:all".into(),
+                        path.display().to_string(),
+                    ])
+                    .unwrap();
+                let value = |tag: &str| {
+                    read.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        (name.trim() == tag)
+                            .then(|| value.trim().parse::<f64>().ok())
+                            .flatten()
+                    })
+                };
+                (
+                    value("GPSLatitude"),
+                    value("GPSLongitude"),
+                    read.contains("GPSAltitude"),
+                )
+            }
+
+            /// The file holds `place` within 1e-6 degrees and no altitude (L5-Q7).
+            fn assert_written_at(path: &Path, (latitude, longitude): (f64, f64)) {
+                let (read_latitude, read_longitude, altitude) = xmp_gps(path);
+                let near = |read: Option<f64>, wanted: f64| {
+                    read.is_some_and(|read| (read - wanted).abs() <= 1e-6)
+                };
+                assert!(
+                    near(read_latitude, latitude) && near(read_longitude, longitude),
+                    "{path:?}: {read_latitude:?}, {read_longitude:?} for {latitude}, {longitude}"
+                );
+                assert!(!altitude, "{path:?} has an altitude");
+            }
+
+            /// Adds an XMP position, with an altitude when `altitude`, as another program would.
+            fn add_position(path: &Path, latitude: f64, longitude: f64, altitude: bool) {
+                let mut args = vec![
+                    "-overwrite_original".to_owned(),
+                    format!("-XMP-exif:GPSLatitude={latitude}"),
+                    format!("-XMP-exif:GPSLongitude={longitude}"),
+                ];
+                if altitude {
+                    args.push("-XMP-exif:GPSAltitude=12".to_owned());
+                    args.push("-XMP-exif:GPSAltitudeRef#=0".to_owned());
+                }
+                args.push(path.display().to_string());
+                let result = rawstride_metadata::ExifTool::start()
+                    .unwrap()
+                    .execute(&args)
+                    .unwrap();
+                assert!(result.contains("1 image files updated"), "{result}");
+            }
+
+            fn no_question_or_write(window: &mut MapWindow) {
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.position_question.is_none());
+                assert!(!window.loupe.metadata.batch_running());
+            }
+
+            #[test]
+            fn set_position_for_marked_asks_for_the_marked_and_writes_the_right_clicked_place() {
+                let mut window = MapWindow::with_journal("set-position-two");
+                let files = window.photos(3);
+                window.fill_positions(&[None, None, None]);
+                let rect = map_with_marked(&mut window, &[]);
+                let pos = rect.center() + egui::vec2(60.0, -40.0);
+
+                // Greyed with none marked: choosing it does nothing.
+                right_click(&mut window, pos);
+                let shapes = window.wait_for_text(SET_POSITION);
+                let item = visible_menu_label(&shapes, SET_POSITION).unwrap();
+                window.click(item);
+                no_question_or_write(&mut window);
+                egui::Popup::close_all(&window.ctx);
+
+                mark_only(&mut window, &[0, 1]);
+                let place = place_at(&window, rect, pos);
+                set_position_at(&mut window, pos);
+                window.wait_for_text("Set the position of 2 images?");
+                let question = window.loupe.position_question.as_ref().unwrap();
+                assert!(!question.replace);
+                assert_eq!(question.keep, None);
+                assert!(!window.loupe.metadata.batch_running());
+                window.click_text("Set Position");
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_written_at(&files[1], place);
+                assert_eq!(xmp_gps(&files[2]), (None, None, false));
+            }
+
+            #[test]
+            fn set_positions_writes_six_decimals_without_altitude_and_keeps_each_pin() {
+                let targets = [
+                    crate::PositionTarget {
+                        path: "a.jpg".into(),
+                        has_other: false,
+                    },
+                    crate::PositionTarget {
+                        path: "b.jpg".into(),
+                        has_other: true,
+                    },
+                ];
+                let at = rawstride::PinAfterWrite::At {
+                    latitude: 59.329_3,
+                    longitude: -18.068_6,
+                };
+                for keep_other in [true, false] {
+                    let (images, pins) =
+                        crate::position_batch(&targets, 59.329_300_4, -18.068_599_6, keep_other);
+                    let edit = rawstride_metadata::edit::Edit::Position {
+                        position: Some(rawstride_metadata::edit::PositionEdit {
+                            latitude: "59.329300".into(),
+                            longitude: "-18.068600".into(),
+                            altitude: None,
+                        }),
+                        keep_other,
+                    };
+                    assert_eq!(
+                        images,
+                        [
+                            (PathBuf::from("a.jpg"), vec![edit.clone()]),
+                            (PathBuf::from("b.jpg"), vec![edit]),
+                        ]
+                    );
+                    assert_eq!(pins[Path::new("a.jpg")], at);
+                    let other = if keep_other {
+                        rawstride::PinAfterWrite::Keep
+                    } else {
+                        at
+                    };
+                    assert_eq!(pins[Path::new("b.jpg")], other);
+                }
+            }
+
+            #[test]
+            fn one_marked_image_without_a_position_is_written_at_once_and_its_pin_moves() {
+                let mut window = MapWindow::with_journal("set-position-one");
+                let files = window.photos(2);
+                window.fill_positions(&[None, None]);
+                let rect = map_with_marked(&mut window, &[0]);
+                let pos = rect.center() + egui::vec2(-50.0, 30.0);
+                let place = place_at(&window, rect, pos);
+                set_position_at(&mut window, pos);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+                until_pin_at(&mut window, pos, "the written image's pin");
+            }
+
+            #[test]
+            fn one_marked_image_with_another_position_asks_to_replace_it() {
+                let mut window = MapWindow::with_journal("set-position-replace");
+                let files = window.photos(2);
+                add_position(&files[0], 20.0, 40.0, false);
+                // A camera position (Exif) on the second.
+                write_location(&files[1]);
+                window.fill_positions(&[Some((20.0, 40.0)), Some((59.3293, 18.0686))]);
+                let rect = map_with_marked(&mut window, &[0]);
+                let pos = rect.center() + egui::vec2(70.0, 50.0);
+                let place = place_at(&window, rect, pos);
+                let question = "frame-0.jpg already has a position. Replace it?";
+
+                set_position_at(&mut window, pos);
+                window.wait_for_text(question);
+                let asked = window.loupe.position_question.as_ref().unwrap();
+                assert!(asked.replace);
+                assert_eq!(asked.keep, None);
+                window.click_text("Cancel");
+                no_question_or_write(&mut window);
+
+                set_position_at(&mut window, pos);
+                window.wait_for_text(question);
+                window.key(egui::Key::Escape, false);
+                no_question_or_write(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), false));
+
+                set_position_at(&mut window, pos);
+                window.wait_for_text(question);
+                window.click_text("Replace");
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+
+                // The camera position is replaced too; frame-0's pin is now at `pos`.
+                let other = rect.center() + egui::vec2(-90.0, 40.0);
+                let other_place = place_at(&window, rect, other);
+                mark_only(&mut window, &[1]);
+                set_position_at(&mut window, other);
+                window.wait_for_text("frame-1.jpg already has a position. Replace it?");
+                window.click_text("Replace");
+                until_written(&mut window);
+                assert_written_at(&files[1], other_place);
+            }
+
+            #[test]
+            fn three_marked_with_another_position_ask_with_the_box_ticked_and_unticked_replace_all()
+            {
+                let mut window = MapWindow::with_journal("set-position-three");
+                let files = window.photos(3);
+                add_position(&files[0], 20.0, 40.0, false);
+                window.fill_positions(&[Some((20.0, 40.0)), None, None]);
+                let rect = map_with_marked(&mut window, &[0, 1, 2]);
+                let first = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, first);
+
+                set_position_at(&mut window, first);
+                window.wait_for_text("Set the position of 3 images?");
+                window.wait_for_text("1 of the 3 images already has another position.");
+                window.wait_for_text("Leave their positions as they are");
+                assert_eq!(
+                    window.loupe.position_question.as_ref().unwrap().keep,
+                    Some(true)
+                );
+                window.click_text("Set Position");
+                until_written(&mut window);
+                // Ticked: the other position is kept.
+                assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), false));
+                assert_written_at(&files[1], place);
+                assert_written_at(&files[2], place);
+
+                // Each of the three now has another position than a second place; unticked,
+                // all are replaced.
+                let second = rect.center() + egui::vec2(-80.0, 50.0);
+                let other = place_at(&window, rect, second);
+                set_position_at(&mut window, second);
+                window.wait_for_text("3 of the 3 images already have another position.");
+                window.click_text("Leave their positions as they are");
+                assert_eq!(
+                    window.loupe.position_question.as_ref().unwrap().keep,
+                    Some(false)
+                );
+                window.click_text("Set Position");
+                until_written(&mut window);
+                for file in &files {
+                    assert_written_at(file, other);
+                }
+            }
+
+            #[test]
+            fn a_catalog_tab_writes_its_connected_image_moves_its_pin_and_refuses_offline_alone() {
+                let mut window = MapWindow::with_journal("set-position-catalog");
+                open_offline_catalog(&mut window, 100.0, false);
+                let connected = image_index(&window, 0);
+                let offline = image_index(&window, 1);
+                let rect = map_with_marked(&mut window, &[connected, offline]);
+                let pos = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, pos);
+
+                set_position_at(&mut window, pos);
+                window.wait_for_text("Set the position of 1 image?");
+                window.wait_for_text("1 of the 1 image already has another position.");
+                window.wait_for_text("1 image skipped: its disk is not connected.");
+                // Unticked, the connected image's catalog position is replaced at once.
+                window.click_text("Leave their positions as they are");
+                window.click_text("Set Position");
+                until_written(&mut window);
+                assert_written_at(&window.paths[0], place);
+                assert_eq!(xmp_gps(&window.paths[1]), (None, None, false));
+                until_pin_at(&mut window, pos, "the catalog image's pin");
+
+                // Off the moved pin.
+                mark_only(&mut window, &[offline]);
+                set_position_at(&mut window, pos + egui::vec2(-120.0, 60.0));
+                no_question_or_write(&mut window);
+                assert_eq!(
+                    window.loupe.message.as_deref(),
+                    Some("Volume not connected.")
+                );
+                assert_eq!(xmp_gps(&window.paths[1]), (None, None, false));
+            }
+
+            #[test]
+            fn a_file_without_metadata_support_is_counted_and_not_written() {
+                let mut window = MapWindow::with_journal("set-position-unsupported");
+                let files = window.photos(1);
+                let png = window.dir.join("frame-9.png");
+                std::fs::write(&png, b"not metadata").unwrap();
+                window.loupe.tabs.open_in_active(
+                    window.dir.clone(),
+                    vec![files[0].clone(), png.clone()],
+                    0,
+                );
+                window.fill_positions(&[None, None]);
+                let rect = map_with_marked(&mut window, &[0, 1]);
+                let pos = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, pos);
+                set_position_at(&mut window, pos);
+                window.wait_for_text("Set the position of 1 image?");
+                window.wait_for_text("Skipped: 1 file");
+                window.click_text("Set Position");
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_eq!(std::fs::read(&png).unwrap(), b"not metadata");
+                assert!(!window.dir.join("frame-9.xmp").exists());
+
+                // Only the file without support: the status line says it.
+                mark_only(&mut window, &[1]);
+                set_position_at(&mut window, pos + egui::vec2(-120.0, 60.0));
+                no_question_or_write(&mut window);
+                assert_eq!(window.loupe.message.as_deref(), Some("Skipped: 1 file"));
+            }
+
+            #[test]
+            fn a_running_batch_is_refused_before_any_question_and_nothing_is_written() {
+                let mut window = MapWindow::with_journal("set-position-running");
+                let files = window.photos(2);
+                window.fill_positions(&[None, None]);
+                let rect = map_with_marked(&mut window, &[0, 1]);
+                // A batch that never answers holds the batch slot.
+                let mut held = crate::metadata::tests::FakeSubmit::new([]);
+                assert!(
+                    window
+                        .loupe
+                        .metadata
+                        .start_position_batch(vec![(files[0].clone(), Vec::new())], &mut held)
+                );
+                set_position_at(&mut window, rect.center() + egui::vec2(60.0, -40.0));
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.position_question.is_none());
+                assert_eq!(
+                    window.loupe.message.as_deref(),
+                    Some("Metadata is being written. Try again when it is done.")
+                );
+                assert!(held.edits_writes.len() == 1);
+                for file in &files {
+                    assert_eq!(xmp_gps(file), (None, None, false));
+                }
+            }
+
+            #[test]
+            fn each_pin_moves_at_its_own_position_answer_and_not_at_a_rating_answer() {
+                use crate::metadata::{WriteAnswer, WrittenValue};
+                let mut window = MapWindow::new("set-position-pins");
+                let files = window.photos(3);
+                window.fill_positions(&[
+                    Some((20.0, 40.0)),
+                    Some((20.0, 50.0)),
+                    Some((20.0, 60.0)),
+                ]);
+                mark_only(&mut window, &[]);
+                window.key(egui::Key::T, false);
+                window.set_view(50.0, 3.0);
+                let rect = map_rect(&window.frame(vec![]));
+                let at = |latitude, longitude| ImagePosition::At {
+                    latitude,
+                    longitude,
+                };
+                let cwd = std::env::current_dir().ok();
+                // A batch of three, none answered yet.
+                window.loupe.pins_after_write = files
+                    .iter()
+                    .map(|file| {
+                        let pin = rawstride::PinAfterWrite::At {
+                            latitude: -20.0,
+                            longitude: 50.0,
+                        };
+                        (file.clone(), pin)
+                    })
+                    .collect();
+
+                // A rating answer for the second image before its position write answers.
+                let rating = WriteAnswer {
+                    path: files[1].clone(),
+                    succeeded: true,
+                    value: Some(WrittenValue::Rating(rawstride_metadata::Rating {
+                        stars: Some(2),
+                        label: None,
+                    })),
+                };
+                window.loupe.pin_after_written(cwd.as_deref(), &rating);
+                // The first image's own answer.
+                let written = WriteAnswer {
+                    path: files[0].clone(),
+                    succeeded: true,
+                    value: Some(WrittenValue::Position),
+                };
+                window.loupe.pin_after_written(cwd.as_deref(), &written);
+                // A failed answer of the third, also one that carries the position value.
+                for value in [None, Some(WrittenValue::Position)] {
+                    let failed = WriteAnswer {
+                        path: files[2].clone(),
+                        succeeded: false,
+                        value,
+                    };
+                    window.loupe.pin_after_written(cwd.as_deref(), &failed);
+                }
+
+                let values = &window.tab().filter_values;
+                assert_eq!(values.position(&files[0]), at(-20.0, 50.0));
+                assert_eq!(values.position(&files[1]), at(20.0, 50.0));
+                assert_eq!(values.position(&files[2]), at(20.0, 60.0));
+                let moved = screen_at(&window, rect, -20.0, 50.0);
+                let old = screen_at(&window, rect, 20.0, 40.0);
+                let kept = [
+                    screen_at(&window, rect, 20.0, 50.0),
+                    screen_at(&window, rect, 20.0, 60.0),
+                ];
+                let shapes = frames_until(&mut window, "the moved pin", |_, shapes| {
+                    let pins = pin_centres(shapes);
+                    let drawn = |pos: egui::Pos2| pins.iter().any(|pin| pin.distance(pos) < 1.5);
+                    drawn(moved) && kept.into_iter().all(drawn) && !drawn(old)
+                });
+                assert_eq!(pin_centres(&shapes).len(), 3);
+            }
+
+            #[test]
+            fn a_batch_of_three_moves_each_pin_at_its_own_answer_in_the_frame_and_a_refused_write_keeps_the_rest()
+             {
+                use crate::metadata::tests::FakeSubmit;
+                use rawstride_metadata::WorkerEvent;
+                let mut window = MapWindow::new("set-position-frame-pins");
+                let files = window.photos(3);
+                window.fill_positions(&[
+                    Some((20.0, 40.0)),
+                    Some((20.0, 50.0)),
+                    Some((20.0, 60.0)),
+                ]);
+                mark_only(&mut window, &[]);
+                window.key(egui::Key::T, false);
+                window.set_view(50.0, 3.0);
+                let rect = map_rect(&window.frame(vec![]));
+                let at = |latitude, longitude| ImagePosition::At {
+                    latitude,
+                    longitude,
+                };
+                let targets: Vec<_> = files
+                    .iter()
+                    .map(|path| crate::PositionTarget {
+                        path: path.clone(),
+                        has_other: true,
+                    })
+                    .collect();
+                // The batch of three on a worker that answers only when told (ids 900–902).
+                let mut fake = FakeSubmit::new([]);
+                let loupe = &mut window.loupe;
+                assert!(crate::start_position_batch_on(
+                    &mut loupe.metadata,
+                    &mut loupe.pins_after_write,
+                    &mut fake,
+                    &targets,
+                    (-20.0, 50.0),
+                    false,
+                ));
+                assert_eq!(fake.edits_writes.len(), 3);
+                let answer = |id, path: &Path, result| WorkerEvent::EditsWritten {
+                    id,
+                    path: path.to_path_buf(),
+                    result,
+                };
+                let unchanged = || rawstride_metadata::edit::EditReport {
+                    report: rawstride_metadata::safe_write::WriteReport::Unchanged,
+                    notices: Vec::new(),
+                };
+
+                // The first succeeds and the second fails; the third has not answered.
+                fake.events
+                    .push_back(answer(900, &files[0], Ok(unchanged())));
+                fake.events.push_back(answer(
+                    901,
+                    &files[1],
+                    Err(rawstride_metadata::WriteError::ReadOnly),
+                ));
+                window.loupe.metadata.poll(&mut fake);
+                let moved = screen_at(&window, rect, -20.0, 50.0);
+                let old =
+                    [40.0, 50.0, 60.0].map(|longitude| screen_at(&window, rect, 20.0, longitude));
+                frames_until(&mut window, "the first image's pin moved", |_, shapes| {
+                    let pins = pin_centres(shapes);
+                    let drawn = |pos: egui::Pos2| pins.iter().any(|pin| pin.distance(pos) < 1.5);
+                    drawn(moved) && !drawn(old[0]) && drawn(old[1]) && drawn(old[2])
+                });
+                assert!(window.loupe.metadata.position_batch_running());
+                let values = &window.tab().filter_values;
+                assert_eq!(values.position(&files[0]), at(-20.0, 50.0));
+                assert_eq!(values.position(&files[1]), at(20.0, 50.0));
+                assert_eq!(values.position(&files[2]), at(20.0, 60.0));
+
+                // A new Set Position while the batch runs is refused and keeps its pins.
+                window
+                    .loupe
+                    .start_position_write(&targets[..1], 10.0, 10.0, false);
+                assert_eq!(
+                    window.loupe.message.as_deref(),
+                    Some("Metadata is being written. Try again when it is done.")
+                );
+                assert!(window.loupe.pins_after_write.contains_key(&files[2]));
+
+                // The third's answer still moves its pin; the batch ends and its pins are dropped.
+                fake.events
+                    .push_back(answer(902, &files[2], Ok(unchanged())));
+                window.loupe.metadata.poll(&mut fake);
+                frames_until(&mut window, "the third image's pin moved", |_, shapes| {
+                    let pins = pin_centres(shapes);
+                    let drawn = |pos: egui::Pos2| pins.iter().any(|pin| pin.distance(pos) < 1.5);
+                    drawn(moved) && !drawn(old[0]) && drawn(old[1]) && !drawn(old[2])
+                });
+                assert!(!window.loupe.metadata.batch_running());
+                assert!(window.loupe.pins_after_write.is_empty());
+                assert_eq!(
+                    window.tab().filter_values.position(&files[2]),
+                    at(-20.0, 50.0)
+                );
+                assert_eq!(
+                    window.tab().filter_values.position(&files[1]),
+                    at(20.0, 50.0)
+                );
+                let errors: Vec<String> = window
+                    .loupe
+                    .tasks
+                    .errors()
+                    .map(|error| error.text.clone())
+                    .collect();
+                assert!(
+                    errors.iter().any(|error| error.contains("frame-1.jpg")),
+                    "{errors:?}"
+                );
+            }
+
+            #[test]
+            fn a_write_refused_by_the_editors_write_drops_pins_no_position_batch_needs() {
+                use crate::metadata::tests::FakeSubmit;
+                let mut window = MapWindow::new("set-position-refused");
+                let files = window.photos(2);
+                let target = crate::PositionTarget {
+                    path: files[0].clone(),
+                    has_other: false,
+                };
+                let edits = vec![rawstride_metadata::edit::Edit::Position {
+                    position: Some(crate::map_position_edit(1.0, 2.0)),
+                    keep_other: false,
+                }];
+                // The editor's own write runs; no position batch does.
+                let mut fake = FakeSubmit::new([]);
+                let loupe = &mut window.loupe;
+                assert_eq!(
+                    loupe.metadata.save_edits(&files[1], edits, &mut fake),
+                    Ok(())
+                );
+                assert!(!loupe.metadata.position_batch_running());
+                // A pin left over, which no running batch answers any more.
+                loupe
+                    .pins_after_write
+                    .insert(files[1].clone(), rawstride::PinAfterWrite::Keep);
+                assert!(!crate::start_position_batch_on(
+                    &mut loupe.metadata,
+                    &mut loupe.pins_after_write,
+                    &mut fake,
+                    std::slice::from_ref(&target),
+                    (1.0, 2.0),
+                    false,
+                ));
+                assert!(loupe.pins_after_write.is_empty());
+                assert_eq!(fake.edits_writes.len(), 1);
+            }
+
+            #[test]
+            fn an_added_altitude_is_gone_after_a_position_from_the_map() {
+                let mut window = MapWindow::with_journal("set-position-altitude");
+                let files = window.photos(1);
+                add_position(&files[0], 20.0, 40.0, true);
+                assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), true));
+                window.fill_positions(&[Some((20.0, 40.0))]);
+                let rect = map_with_marked(&mut window, &[0]);
+                let pos = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, pos);
+                set_position_at(&mut window, pos);
+                window.wait_for_text("frame-0.jpg already has a position. Replace it?");
+                window.click_text("Replace");
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+            }
+
+            #[test]
+            fn an_export_shown_as_its_own_image_is_left_out_and_counted() {
+                use crate::metadata::tests::FakeSubmit;
+                use rawstride::{ExternalProgram, dxo_photolab_profile};
+                use rawstride_metadata::WorkerEvent;
+                let mut window = MapWindow::new("set-position-export");
+                let original = window.dir.join("IMG_1.ARW");
+                let export = window.dir.join("IMG_1_DxO.jpg");
+                for path in [&original, &export] {
+                    std::fs::copy(&window.paths[0], path).unwrap();
+                }
+                window.loupe.settings.external_programs = vec![ExternalProgram {
+                    name: "DxO PhotoLab".into(),
+                    path: PathBuf::from("editor.exe"),
+                    profile: dxo_photolab_profile(),
+                }];
+                window.loupe.tabs.open_in_active(
+                    window.dir.clone(),
+                    vec![original.clone(), export.clone()],
+                    0,
+                );
+                window.loupe.active_changed(false);
+                // The export's preserved name links it to its original.
+                let mut worker = FakeSubmit::new([Ok(41)]);
+                window
+                    .loupe
+                    .metadata
+                    .request_export_values(vec![export.clone()], &mut worker);
+                worker.events.push_back(WorkerEvent::RatingsRead {
+                    id: 41,
+                    result: Ok(HashMap::new()),
+                    orientations: HashMap::new(),
+                    capture_times: HashMap::new(),
+                    preserved_names: HashMap::from([(export.clone(), "IMG_1.ARW".into())]),
+                });
+                assert!(window.loupe.metadata.poll(&mut worker).is_empty());
+                window
+                    .loupe
+                    .run_command(&window.ctx.clone(), Command::ExportsAsImages);
+                window.loupe.follow_hidden_exports();
+                assert!(window.tab().exports_hidden.is_empty());
+                assert!(window.loupe.export_images().contains(&export));
+                window.fill_positions(&[None, None]);
+                let rect = map_with_marked(&mut window, &[0, 1]);
+                set_position_at(&mut window, rect.center() + egui::vec2(60.0, -40.0));
+                window.wait_for_text("Set the position of 1 image?");
+                window.wait_for_text("Skipped: 1 file");
+                let question = window.loupe.position_question.as_ref().unwrap();
+                assert_eq!(question.targets.len(), 1);
+                assert!(question.targets[0].path.ends_with("IMG_1.ARW"));
+                window.click_text("Cancel");
+                no_question_or_write(&mut window);
+            }
+
+            #[test]
+            #[allow(clippy::permissions_set_readonly_false)] // the locked file is unlocked again
+            fn a_failed_write_is_listed_in_tasks_and_keeps_its_pin_while_the_others_are_written() {
+                let mut window = MapWindow::with_journal("set-position-failed");
+                let files = window.photos(3);
+                add_position(&files[1], 20.0, 40.0, false);
+                window.fill_positions(&[None, Some((20.0, 40.0)), None]);
+                let rect = map_with_marked(&mut window, &[0, 1, 2]);
+                let pos = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, pos);
+                set_position_at(&mut window, pos);
+                window.wait_for_text("1 of the 3 images already has another position.");
+                // Unticked, so the second image's pin would move if its write succeeded.
+                window.click_text("Leave their positions as they are");
+                let lock = |locked: bool| {
+                    let mut permissions = std::fs::metadata(&files[1]).unwrap().permissions();
+                    permissions.set_readonly(locked);
+                    std::fs::set_permissions(&files[1], permissions).unwrap();
+                };
+                lock(true);
+                window.click_text("Set Position");
+                until_written(&mut window);
+                lock(false);
+                assert_written_at(&files[0], place);
+                assert_written_at(&files[2], place);
+                assert_eq!(xmp_gps(&files[1]), (Some(20.0), Some(40.0), false));
+                let errors: Vec<String> = window
+                    .loupe
+                    .tasks
+                    .errors()
+                    .map(|error| error.text.clone())
+                    .collect();
+                assert!(
+                    errors.iter().any(|error| error.contains("frame-1.jpg")),
+                    "{errors:?}"
+                );
+                assert_eq!(
+                    window.tab().filter_values.position(&files[1]),
+                    ImagePosition::At {
+                        latitude: 20.0,
+                        longitude: 40.0
+                    }
+                );
+                let pins = rawstride::map_images(window.tab()).pins;
+                assert!(
+                    pins.iter().any(|pin| pin.path == files[1]
+                        && Some(pin.point)
+                            == rawstride_map::to_world(rawstride_map::LatLon {
+                                lat: 20.0,
+                                lon: 40.0
+                            })),
+                    "{pins:?}"
+                );
+            }
+
+            #[test]
+            fn while_the_question_is_open_a_map_click_and_a_key_do_nothing() {
+                let mut window = MapWindow::new("set-position-blocked");
+                window.fill_positions(&[Some((-15.0, -12.0)), None]);
+                let rect = map_with_marked(&mut window, &[1]);
+                let shapes = frames_until(&mut window, "the pin", |_, shapes| {
+                    !pin_centres(shapes).is_empty()
+                });
+                let pin = pin_centres(&shapes)[0];
+                let ask = |window: &mut MapWindow| {
+                    set_position_at(window, rect.center() + egui::vec2(80.0, 60.0));
+                    window.wait_for_text("Set the position of 2 images?");
+                };
+                mark_only(&mut window, &[0, 1]);
+                ask(&mut window);
+                let before = (window.tab().current, marked(&window), window.tab().map.view);
+
+                // A key: the question stays and nothing moves or switches.
+                for key in [egui::Key::ArrowRight, egui::Key::T, egui::Key::Delete] {
+                    window.key(key, false);
+                    assert!(window.loupe.position_question.is_some(), "{key:?}");
+                    assert!(!window.loupe.dialog_beside_position_open(), "{key:?}");
+                    assert!(window.tab().map.shown, "{key:?}");
+                    assert_eq!(
+                        (window.tab().current, marked(&window), window.tab().map.view),
+                        before,
+                        "{key:?}"
+                    );
+                }
+                // A click on the map's pin is a click outside the question: Cancel, and the map
+                // takes nothing.
+                let question = window
+                    .ctx
+                    .memory(|memory| memory.area_rect(egui::Id::unique("set-position-question")))
+                    .expect("the question's area");
+                assert!(!question.contains(pin), "{pin:?} in {question:?}");
+                window.click(pin);
+                no_question_or_write(&mut window);
+                assert_eq!(
+                    (window.tab().current, marked(&window), window.tab().map.view),
+                    before
+                );
+            }
+
+            #[test]
+            fn a_right_click_on_a_pin_opens_no_set_position_menu() {
+                let mut window = MapWindow::new("set-position-pin-click");
+                window.fill_positions(&[Some((0.0, 10.0)), None]);
+                map_with_marked(&mut window, &[0]);
+                let shapes = frames_until(&mut window, "the pin", |_, shapes| {
+                    !pin_centres(shapes).is_empty()
+                });
+                let pin = pin_centres(&shapes)[0];
+                right_click(&mut window, pin);
+                for _ in 0..4 {
+                    let shapes = window.frame(vec![]);
+                    assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                }
+                assert!(window.loupe.map_menu_point.is_none());
+                // Off the pin it opens, and keeps its point while open.
+                right_click(&mut window, pin + egui::vec2(120.0, 80.0));
+                window.wait_for_text(SET_POSITION);
+                assert!(window.loupe.map_menu_point.is_some());
+                egui::Popup::close_all(&window.ctx);
+                window.frame(vec![]);
+                assert!(window.loupe.map_menu_point.is_none());
+            }
+
+            #[test]
+            fn with_only_images_without_a_position_the_written_current_image_leaves_the_strip() {
+                let mut window = MapWindow::with_journal("set-position-strip");
+                window.photos(3);
+                window.fill_positions(&[None, None, None]);
+                let rect = map_with_marked(&mut window, &[0]);
+                window.click_text(rawstride::only_without_text());
+                assert!(window.tab().map.only_without);
+                mark_only(&mut window, &[0]);
+                window.loupe.tabs.active_mut().unwrap().current = 0;
+                set_position_at(&mut window, rect.center() + egui::vec2(60.0, -40.0));
+                until_written(&mut window);
+                assert!(!rawstride::strip_list(window.tab()).contains(&0));
+                assert_eq!(window.tab().current, 1);
+                assert_eq!(marked(&window), [0]);
             }
 
             #[test]

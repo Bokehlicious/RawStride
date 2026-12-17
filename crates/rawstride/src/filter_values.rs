@@ -302,6 +302,13 @@ impl TabValues {
             entry.position = position;
         }
     }
+
+    /// Sets the position of a listed image, from a folder or a catalog, that RawStride's own
+    /// write gave it (ADR 0028 L5-Q9, T593), until the next read shows what the file holds. An
+    /// image not read yet gets an entry whose reads are still to be asked for.
+    pub fn set_written_position(&mut self, path: &Path, position: ImagePosition) {
+        self.entry(path).position = position;
+    }
     /// The make, model and serial number from the embedded read; `None` without a summary. A
     /// failed read is a summary without values.
     pub fn camera(&self, path: &Path) -> Option<(Option<&str>, Option<&str>, Option<&str>)> {

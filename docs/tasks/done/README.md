@@ -599,3 +599,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T589](T589-settings-page-map.md) | ADR 0028 L9: the settings page Map |
 | [T590](T590-street-map-drawn-on-the-map.md) | ADR 0028 L9: the street map drawn in the Map view and the Location section |
 | [T592](T592-the-map-light-in-both-themes.md) | ADR 0028 L9-Q13: the map light in both themes |
+| [T593](T593-set-position-for-marked.md) | ADR 0028 L5: Set Position for Marked, its question and its write |

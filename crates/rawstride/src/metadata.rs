@@ -354,12 +354,25 @@ enum BatchWrite {
     Template(Arc<TemplateFile>),
 }
 
-/// A batch of "Apply to All Marked" (ADR 0007 §9.5, U12c-Q5, T126) or of a template file (ADR 0017
-/// U13-Q8, U13-Q27, T302): each image its own `write_edits` or `apply_template`, sent as the
-/// worker's queue takes them; one failure stops nothing else.
+/// What started a batch (T302, T593): "Apply to All Marked" in the metadata window, a template
+/// file, or Set Position for Marked on the map (ADR 0028 L5-Q9). A template batch and a position
+/// batch have no window image and each gives its own summary to the main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchKind {
+    Apply,
+    Template,
+    Position,
+}
+
+/// A batch of "Apply to All Marked" (ADR 0007 §9.5, U12c-Q5, T126), of a template file (ADR 0017
+/// U13-Q8, U13-Q27, T302) or of a position set on the map (ADR 0028 L5-Q9, T593): each image its
+/// own `write_edits` or `apply_template`, sent as the worker's queue takes them; one failure stops
+/// nothing else.
 struct EditorBatch {
-    /// The window's image, read again when every write has answered; `None` for a template
-    /// batch, which belongs to no metadata window and gives its summary to the main window.
+    kind: BatchKind,
+    /// The window's image, read again when every write has answered; `None` for a template or a
+    /// position batch, which belongs to no metadata window and gives its summary to the main
+    /// window.
     window_image: Option<PathBuf>,
     /// How many images the batch has.
     total: usize,
@@ -455,6 +468,8 @@ struct EditorSave {
     events: Vec<EditorEvent>,
     /// The summary of the last template batch, until the main window takes it (T302).
     template_done: Option<BatchSummary>,
+    /// The summary of the last position batch, until the main window takes it (T593).
+    position_done: Option<BatchSummary>,
 }
 
 /// The kind of write whose failure came last (T237).
@@ -578,6 +593,9 @@ pub(crate) enum MoveAnswer {
 pub(crate) enum WrittenValue {
     Rating(Rating),
     Turn(u16),
+    /// A successful write of the position batch's own edits (ADR 0028 L5-Q9, T593), not a
+    /// rating's or a turn's write of the same file.
+    Position,
 }
 
 /// One answer of RawStride's metadata write: its file, whether it succeeded (U7c-Q7, T145),
@@ -1688,7 +1706,34 @@ impl MetadataCache {
                 .chain(others)
                 .map(|(path, edits)| (path, BatchWrite::Edits(edits)))
                 .collect();
-        self.begin_batch(Some(window_image.to_path_buf()), queue, worker);
+        self.begin_batch(
+            BatchKind::Apply,
+            Some(window_image.to_path_buf()),
+            queue,
+            worker,
+        );
+        true
+    }
+
+    /// Starts Set Position for Marked's batch (ADR 0028 L5-Q9, T593): each of `images` (absolute
+    /// path, edits) its own `write_edits`, sent as `start_batch` sends them, with no window image.
+    /// A successful answer of its own writes is given by `take_written` with
+    /// `WrittenValue::Position`; its `BatchSummary`, with every image's notices in `kept`, is taken
+    /// with `take_position_batch_done`. False, and nothing sent, for no images or while the
+    /// editor's write or any batch runs.
+    pub fn start_position_batch(
+        &mut self,
+        images: Vec<(PathBuf, Vec<Edit>)>,
+        worker: &mut impl MetadataSubmit,
+    ) -> bool {
+        if images.is_empty() || self.editor.writing.is_some() || self.batch_running() {
+            return false;
+        }
+        let queue: VecDeque<(PathBuf, BatchWrite)> = images
+            .into_iter()
+            .map(|(path, edits)| (path, BatchWrite::Edits(edits)))
+            .collect();
+        self.begin_batch(BatchKind::Position, None, queue, worker);
         true
     }
 
@@ -1712,18 +1757,20 @@ impl MetadataCache {
             .into_iter()
             .map(|path| (path, BatchWrite::Template(Arc::clone(&template))))
             .collect();
-        self.begin_batch(None, queue, worker);
+        self.begin_batch(BatchKind::Template, None, queue, worker);
         true
     }
 
     /// Puts a new batch in the one batch slot and sends what the queue takes.
     fn begin_batch(
         &mut self,
+        kind: BatchKind,
         window_image: Option<PathBuf>,
         queue: VecDeque<(PathBuf, BatchWrite)>,
         worker: &mut impl MetadataSubmit,
     ) {
         self.editor.batch = Some(EditorBatch {
+            kind,
             window_image,
             total: queue.len(),
             queue,
@@ -1909,19 +1956,33 @@ impl MetadataCache {
     }
 
     /// The progress of a running template batch only, counted as `batch_progress` (T302), for the
-    /// main window's status bar; `None` while no batch or "Apply to All Marked" runs.
+    /// main window's status bar; `None` while no batch, "Apply to All Marked" or a position batch
+    /// (T593) runs.
     pub fn template_batch_progress(&self) -> Option<(usize, usize)> {
         self.editor
             .batch
             .as_ref()
-            .filter(|batch| batch.window_image.is_none())
+            .filter(|batch| batch.kind == BatchKind::Template)
             .map(|batch| ((batch.answered() + 1).min(batch.total), batch.total))
     }
 
+    /// Whether Set Position for Marked's batch runs (T593).
+    pub fn position_batch_running(&self) -> bool {
+        self.editor
+            .batch
+            .as_ref()
+            .is_some_and(|batch| batch.kind == BatchKind::Position)
+    }
+
     /// The summary of the last template batch once every write has answered (T302), taken once.
-    /// The metadata window's `take_editor_events` never gives it.
+    /// The metadata window's `take_editor_events` never gives it, nor a position batch's.
     pub fn take_template_batch_done(&mut self) -> Option<BatchSummary> {
         self.editor.template_done.take()
+    }
+
+    /// The summary of the last position batch once every write has answered (T593), taken once.
+    pub fn take_position_batch_done(&mut self) -> Option<BatchSummary> {
+        self.editor.position_done.take()
     }
 
     /// Sends the batch's writes not yet sent until the queue is full; a write the worker refuses
@@ -1975,12 +2036,15 @@ impl MetadataCache {
             kept: batch.kept,
             notices: batch.notices,
         };
-        match batch.window_image {
-            Some(window_image) => {
+        match (batch.window_image, batch.kind) {
+            (Some(window_image), _) => {
                 self.editor.reload = Some(window_image);
                 self.editor.events.push(EditorEvent::BatchDone(summary));
             }
-            None => self.editor.template_done = Some(summary),
+            (None, BatchKind::Position) => self.editor.position_done = Some(summary),
+            (None, BatchKind::Apply | BatchKind::Template) => {
+                self.editor.template_done = Some(summary);
+            }
         }
     }
 
@@ -2416,10 +2480,16 @@ impl MetadataCache {
                 self.window_written(&path);
                 self.inspector_written(&path);
                 self.camera_data.written(&path);
+                // A position batch's own write is told apart from another write of the file
+                // (ADR 0028 L5-Q9, T593).
+                let position_batch = self.editor.batch.as_ref().is_some_and(|batch| {
+                    batch.kind == BatchKind::Position
+                        && batch.in_flight.iter().any(|(sent, _)| *sent == id)
+                });
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
-                    value: None,
+                    value: (position_batch && result.is_ok()).then_some(WrittenValue::Position),
                 });
                 if self
                     .editor
@@ -2526,6 +2596,9 @@ pub(crate) fn finish_pending_writes(
                 }
             }
             if let Some(summary) = cache.take_template_batch_done() {
+                unsaved.failed.extend(summary.failed);
+            }
+            if let Some(summary) = cache.take_position_batch_done() {
                 unsaved.failed.extend(summary.failed);
             }
             if !waiting(cache) || now().saturating_duration_since(start) >= EXIT_WAIT_LIMIT {
@@ -6504,6 +6577,167 @@ pub(crate) mod tests {
         assert!(!cache.editor_reloading());
         assert!(cache.poll(&mut worker).is_empty());
         assert!(worker.metadata_reads.is_empty());
+    }
+
+    // --- Set Position for Marked's batch (ADR 0028 L5-Q9, T593) ---
+
+    fn position_edits(longitude: &str) -> Vec<Edit> {
+        vec![Edit::Position {
+            position: Some(rawstride_metadata::edit::PositionEdit {
+                latitude: "20.000000".to_owned(),
+                longitude: longitude.to_owned(),
+                altitude: None,
+            }),
+            keep_other: true,
+        }]
+    }
+
+    #[test]
+    fn a_position_batch_is_kept_apart_from_a_template_batch_and_marks_its_own_answers() {
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        let (a, b, c) = batch_images();
+        assert!(!cache.start_position_batch(Vec::new(), &mut worker));
+        assert!(!cache.batch_running());
+
+        let images = vec![
+            (a.clone(), position_edits("1.000000")),
+            (b.clone(), position_edits("2.000000")),
+            (c.clone(), position_edits("3.000000")),
+        ];
+        assert!(cache.start_position_batch(images, &mut worker));
+        assert_eq!(
+            worker.edits_writes,
+            [
+                (900, a.clone(), position_edits("1.000000")),
+                (901, b.clone(), position_edits("2.000000")),
+                (902, c.clone(), position_edits("3.000000")),
+            ]
+        );
+        assert!(cache.batch_running());
+        assert!(cache.position_batch_running());
+        // Tasks counts it as every editor batch; the status line's template progress does not.
+        assert_eq!(cache.batch_progress(), Some((1, 3)));
+        assert_eq!(cache.template_batch_progress(), None);
+        // No other batch or template batch starts meanwhile.
+        assert!(!cache.start_template_batch(vec![c.clone()], headline_template(), &mut worker));
+        assert!(
+            !cache.start_position_batch(vec![(c.clone(), position_edits("4.000000"))], &mut worker)
+        );
+
+        // A rating answer for an image of the batch is not the batch's own answer.
+        worker.events.push_back(WorkerEvent::RatingWritten {
+            id: 77,
+            path: a.clone(),
+            rating: Rating {
+                stars: Some(2),
+                label: None,
+            },
+            result: Ok(()),
+        });
+        worker
+            .events
+            .push_back(edits_written(900, &a, Ok(report(Vec::new()))));
+        worker
+            .events
+            .push_back(edits_written(901, &b, Err(WriteError::ReadOnly)));
+        cache.poll(&mut worker);
+        let written = cache.take_written();
+        let values: Vec<_> = written
+            .iter()
+            .map(|answer| (answer.path.clone(), answer.succeeded, answer.value.clone()))
+            .collect();
+        // Only the batch's own successful write is marked; a failed one is not.
+        assert_eq!(
+            values,
+            [
+                (a.clone(), true, None),
+                (a.clone(), true, Some(WrittenValue::Position)),
+                (b.clone(), false, None),
+            ]
+        );
+        assert_eq!(cache.take_position_batch_done(), None);
+
+        worker.events.push_back(edits_written(
+            902,
+            &c,
+            Ok(report(vec![WriteNotice::DigestNotWritten])),
+        ));
+        cache.poll(&mut worker);
+        let written = cache.take_written();
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].path, c);
+        assert_eq!(written[0].value, Some(WrittenValue::Position));
+        assert!(!cache.batch_running());
+        assert!(!cache.position_batch_running());
+        assert_eq!(cache.take_template_batch_done(), None);
+        assert_eq!(
+            cache.take_position_batch_done(),
+            Some(BatchSummary {
+                written: 2,
+                total: 3,
+                failed: vec![
+                    "Could not save metadata for rawstride-batch-b.ARW: the file is read-only"
+                        .to_owned(),
+                ],
+                kept: vec!["No new IIM checksum written: rawstride-batch-c.DNG".to_owned()],
+                notices: Vec::new(),
+            })
+        );
+        assert_eq!(cache.take_position_batch_done(), None);
+        assert!(cache.take_editor_events().is_empty());
+
+        // The editor's own write afterwards is no position batch's answer.
+        assert_eq!(cache.save_edits(&a, title_edits(), &mut worker), Ok(()));
+        let id = worker.edits_writes.last().map(|(id, _, _)| *id).unwrap();
+        worker
+            .events
+            .push_back(edits_written(id, &a, Ok(report(Vec::new()))));
+        cache.poll(&mut worker);
+        let written = cache.take_written();
+        assert!(
+            written.iter().all(|answer| answer.value.is_none()),
+            "{written:?}"
+        );
+    }
+
+    #[test]
+    fn a_position_batch_waits_for_a_running_batch_and_the_exit_wait_lists_its_failure() {
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        let (a, b, c) = start_template_three(&mut cache, &mut worker);
+        assert!(
+            !cache.start_position_batch(vec![(c.clone(), position_edits("1.000000"))], &mut worker)
+        );
+        assert!(!cache.position_batch_running());
+        assert_eq!(worker.edits_writes.len(), 0);
+        for (id, path) in [(900, &a), (901, &b), (902, &c)] {
+            worker
+                .events
+                .push_back(edits_written(id, path, Ok(report(Vec::new()))));
+        }
+        cache.poll(&mut worker);
+        assert_eq!(cache.take_position_batch_done(), None);
+
+        assert!(
+            cache.start_position_batch(vec![(a.clone(), position_edits("1.000000"))], &mut worker)
+        );
+        let id = worker.edits_writes.last().map(|(id, _, _)| *id).unwrap();
+        worker
+            .events
+            .push_back(edits_written(id, &a, Err(WriteError::ReadOnly)));
+        let clock = std::cell::Cell::new(Instant::now());
+        let unsaved = finish_pending_writes(
+            &mut cache,
+            &mut worker,
+            || clock.get(),
+            |pause| clock.set(clock.get() + pause),
+        );
+        assert!(unsaved.pending.is_empty());
+        assert_eq!(
+            unsaved.failed,
+            ["Could not save metadata for rawstride-batch-a.jpg: the file is read-only"]
+        );
     }
 
     #[test]

@@ -35,6 +35,57 @@ pub struct KeptView {
     pub zoom: f64,
 }
 
+/// What an image's pin becomes when RawStride's own position write of its file succeeds (ADR
+/// 0028 L5-Q9, L3-Q13, T593), kept by the main window per image of a position batch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PinAfterWrite {
+    /// The pin moves to the written point.
+    At { latitude: f64, longitude: f64 },
+    /// The pin is removed (T594).
+    None,
+    /// The pin stays until the read after the batch shows what the file holds: the write kept
+    /// another position the image had (`keep_other: true`).
+    Keep,
+}
+
+impl PinAfterWrite {
+    /// The position the tab knows after the write; `None` for `Keep`.
+    pub fn position(self) -> Option<ImagePosition> {
+        match self {
+            Self::At {
+                latitude,
+                longitude,
+            } => Some(ImagePosition::At {
+                latitude,
+                longitude,
+            }),
+            Self::None => Some(ImagePosition::None),
+            Self::Keep => None,
+        }
+    }
+}
+
+/// The tolerance of `rawstride_metadata::same_position`, in degrees, applied to the map's floats.
+const SAME_POSITION_DEGREES: f64 = 0.0001;
+
+/// Whether an image whose position the map knows as `known` has another position than
+/// `latitude`, `longitude` (ADR 0028 L5-Q3, T593): a known position more than 0.0001° away in
+/// latitude or longitude, or one not known (not read yet, or unreadable). An image known without
+/// a position has none.
+pub fn has_other_position(known: ImagePosition, latitude: f64, longitude: f64) -> bool {
+    match known {
+        ImagePosition::At {
+            latitude: at_latitude,
+            longitude: at_longitude,
+        } => {
+            (at_latitude - latitude).abs() > SAME_POSITION_DEGREES
+                || (at_longitude - longitude).abs() > SAME_POSITION_DEGREES
+        }
+        ImagePosition::None => false,
+        ImagePosition::Unknown | ImagePosition::Unreadable => true,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPin {
     pub path: PathBuf,
@@ -326,6 +377,29 @@ mod tests {
 
     fn group(built: &BuiltClusters) -> ClusterKey {
         built.index.query(0.0, point(0.0, 0.0), point(1.0, 1.0))[0].key
+    }
+
+    #[test]
+    fn another_position_is_one_beyond_the_tolerance_or_one_not_known() {
+        let at = |latitude, longitude| ImagePosition::At {
+            latitude,
+            longitude,
+        };
+        assert!(!has_other_position(at(20.0, 40.0), 20.0, 40.0));
+        assert!(!has_other_position(at(20.00009, 39.99991), 20.0, 40.0));
+        assert!(has_other_position(at(20.0002, 40.0), 20.0, 40.0));
+        assert!(has_other_position(at(20.0, 39.9998), 20.0, 40.0));
+        assert!(!has_other_position(ImagePosition::None, 20.0, 40.0));
+        assert!(has_other_position(ImagePosition::Unknown, 20.0, 40.0));
+        assert!(has_other_position(ImagePosition::Unreadable, 20.0, 40.0));
+
+        let point = PinAfterWrite::At {
+            latitude: 20.0,
+            longitude: 40.0,
+        };
+        assert_eq!(point.position(), Some(at(20.0, 40.0)));
+        assert_eq!(PinAfterWrite::None.position(), Some(ImagePosition::None));
+        assert_eq!(PinAfterWrite::Keep.position(), None);
     }
 
     #[test]

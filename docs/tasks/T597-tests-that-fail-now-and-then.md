@@ -1,4 +1,4 @@
-# T597. The tests that fail now and then wait for the right thing — Blocked
+# T597. The tests that fail now and then wait for the right thing — Open
 
 - **Why:** owner, 2026-12-17. Five items under "Tests that fail now and then" in
   `docs/tasks/known-limits.md` (six tests) have each failed once and passed in the next run; one
@@ -78,3 +78,4 @@
 |---|---|---|
 | 2026-12-17 | Blocked | Added (owner, 2026-12-17): after T593, before T594. |
 | 2026-12-17 | Blocked | Cold read: item 1 checks the scheduler's guarantee (the third root live before the later `20.jpg`) instead of the start of its check, which raced the same way; no new hook. Item 2 safe: the per-process counter means only a dead process's folder is removed. Item 3 names the two known assumptions (`wait_for_reply`; the undo test's read after `finish_moves`), and the described wait is a new function in `connected`, `catalog_window`'s `until` unchanged. Item 4's messages at the call site, the `try_recv` check added. No other files |
+| 2026-12-17 | Open | T593 done |

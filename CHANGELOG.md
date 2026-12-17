@@ -34,7 +34,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The Map view: View ▸ Map, the key T or the Contact Sheet | Map switch in the command bar shows
   a folder or catalog tab's images as pins on a built-in world map in the contact sheet's place,
   with nearby images gathered into numbered circles. The wheel zooms, dragging pans, and +, − and
-  Show All sit at the top left. A folder tab reads the positions while the map is shown; a catalog
+  Show All sit at the top left, also before any image has a position. A right-click on the map
+  off a pin gives the place to the marked images with Set Position for Marked: one image without
+  a position is written at once; otherwise a question asks first, with a box for leaving images
+  that already have another position as they are. Images on a disk that is not connected, files
+  without metadata support and exports are left out and counted. Tasks shows the progress and
+  any file that failed, and each pin moves as its file is written. A folder tab reads the positions while the map is shown; a catalog
   tab has them already, also for images on a disk that is not connected. The status line says how
   many images have a position, and each tab keeps its own map and place on it. A click on a
   circle marks its images (Ctrl+click adds or removes them) so the usual keys act on them, and the

@@ -116,3 +116,4 @@
 | 2026-12-17 | Blocked | Chain review: the targets (`key_targets_split`, unlike T593's menu) and the read's absolute paths stated; a refused read counts every image as failed, as `ApplyQuestion::ask`; a running batch checked before asking and in `command_enabled`; `PinAfterWrite` from T593; a vanished file tested. **Asked of the owner (L5-Q6):** with several targets the map has no source, so several images with only camera positions give an enabled button and the status line "None of these images has an added position." instead of a greyed button |
 | 2026-12-17 | Blocked | The owner approved the several-image rule of point 2 as an amendment of L5-Q6 (ADR 0028 §4.14) |
 | 2026-12-17 | Blocked | Waits also for T597 (owner, 2026-12-17): the tests that fail now and then are fixed first |
+| 2026-12-17 | Blocked | T593 done; waits for T597 |

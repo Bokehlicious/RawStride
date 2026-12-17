@@ -1894,6 +1894,28 @@ mod tests {
         }
     }
 
+    /// ADR 0028 L5-Q7 (T593): a position set from the map is written without altitude, so a
+    /// camera altitude in Exif is not read as the new position's.
+    #[test]
+    fn primary_xmp_gps_without_altitude_reads_no_altitude_beside_a_camera_altitude() {
+        let result = xmp_gps_against(
+            FileKind::Jpeg,
+            [None, None, Some("18.068600"), Some("59.329300")],
+            None,
+            position(true),
+        );
+        assert_eq!(
+            result.metadata.position(),
+            Some(&expected_position(
+                "59.329300",
+                "18.068600",
+                None,
+                PositionSource::Xmp
+            ))
+        );
+        assert!(result.metadata.has_xmp_gps());
+    }
+
     #[test]
     fn primary_xmp_gps_within_tolerance_keeps_the_location_values() {
         let location = locations(vec![entry(&[

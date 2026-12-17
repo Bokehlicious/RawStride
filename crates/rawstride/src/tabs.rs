@@ -7,7 +7,7 @@ use rawstride_metadata::Rating;
 use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
 use crate::catalog_text::catalog_tab_title_text;
 use crate::filter::Filter;
-use crate::filter_values::{ExifSummary, TabValues};
+use crate::filter_values::{ExifSummary, ImagePosition, TabValues};
 use crate::map_state::TabMap;
 use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
@@ -671,6 +671,28 @@ impl Tabs {
     /// Invalidates the written image in every tab listing it.
     pub fn forget_iptc(&mut self, cwd: Option<&Path>, path: &Path) {
         self.for_filter_path(cwd, path, |values, file| values.forget_iptc(file));
+    }
+
+    /// Sets the position RawStride's own write gave `path` in every tab listing it, under each
+    /// tab's own path, as `forget_iptc` finds them, so its pin moves when its file is written
+    /// (ADR 0028 L5-Q9, T593). A tab's current image that leaves the map strip this way makes the
+    /// strip's next image current (L5-Q12).
+    pub fn set_written_position(
+        &mut self,
+        cwd: Option<&Path>,
+        path: &Path,
+        position: ImagePosition,
+    ) {
+        let strips: Vec<Option<Vec<usize>>> =
+            self.tabs.iter().map(Tab::strip_before_write).collect();
+        self.for_filter_path(cwd, path, |values, file| {
+            values.set_written_position(file, position);
+        });
+        for (tab, strip) in self.tabs.iter_mut().zip(strips) {
+            if let Some(strip) = strip {
+                tab.follow_strip_after_write(&strip);
+            }
+        }
     }
 
     /// Releases remaining marks under the original tab paths after a chunk finishes.

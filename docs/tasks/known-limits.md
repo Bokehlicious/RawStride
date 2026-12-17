@@ -748,6 +748,9 @@ Items a user cannot notice. Read when a task in the area is written.
   15,672,111 bytes, 56,529 below L2-Q4's limit of 15 MB, and `natural-earth-convert` writes
   nothing above it. Renewed Natural Earth data may exceed it; the owner then decides (the zoom-4
   level, another tolerance or a higher limit). From T557.
+- *Set Position for Marked with a Missing image is not tested:* the code leaves it out, counts it
+  in the question's line and clears the Missing status text when the question is asked
+  (`ask_set_position`), but no test covers it. From T593.
 
 ### The catalog (ADR 0030 K1–K5)
 

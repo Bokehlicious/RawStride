@@ -799,6 +799,32 @@ impl Tab {
         }
     }
 
+    /// The map strip's list while it shows only images without a position, before a written
+    /// position may take an image out of it (ADR 0028 L5-Q12, T593); `None` while the map or that
+    /// choice is not shown, when nothing moves.
+    pub fn strip_before_write(&self) -> Option<Vec<usize>> {
+        (self.mode == crate::tabs::ViewMode::Grid && self.map.shown && self.map.only_without)
+            .then(|| strip_list(self))
+    }
+
+    /// After a written position (L5-Q12, T593): when the current image was in the strip's list
+    /// `before` and has left the strip, the next image of the strip becomes current (the previous
+    /// at the end). The marking stays as it is.
+    pub fn follow_strip_after_write(&mut self, before: &[usize]) {
+        let Some(from) = before.iter().position(|&index| index == self.current) else {
+            return;
+        };
+        let after = strip_list(self);
+        if after.contains(&self.current) {
+            return;
+        }
+        let next = before.get(from + 1..).into_iter().flatten();
+        let previous = before.get(..from).into_iter().flatten().rev();
+        if let Some(&index) = next.chain(previous).find(|&&index| after.contains(&index)) {
+            self.current = index;
+        }
+    }
+
     /// A map group click over the visible file indexes in display order.
     pub fn click_group(
         &mut self,
