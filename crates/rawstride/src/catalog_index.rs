@@ -3300,6 +3300,13 @@ mod tests {
                 std::process::id(),
                 NEXT.fetch_add(1, Relaxed)
             ));
+            // A killed test process leaves its folders behind; a later process with the same id
+            // meets them. The per-process counter means only such a dead process's folder is here.
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("could not remove the left folder {dir:?}: {error:?}"),
+            }
             fs::create_dir(&dir).unwrap();
             let path = dir.join("catalog.sqlite");
             let mut catalog = CatalogShell::new(Some(path.clone()));
@@ -3734,32 +3741,64 @@ mod tests {
         let chunk_end = last_name.clone();
         let released = Arc::new(AtomicBool::new(false));
         let release = released.clone();
+        // The third root's check has started once it holds a slot, and it has held one if its
+        // reader has been called for its image (it may have finished and left the slot since).
+        let third_read = Arc::new(AtomicBool::new(false));
+        let reading_third = third_read.clone();
+        fixture.fake.set(move |paths| {
+            if paths
+                .iter()
+                .any(|path| path.file_name().is_some_and(|name| name == "third.jpg"))
+            {
+                reading_third.store(true, Relaxed);
+            }
+            Ok(answers(paths))
+        });
+        let live = fixture.index.live.clone();
         let (events, received) = mpsc::channel();
         fixture.fill_hook(
             vec![one.clone(), two.clone()],
             Arc::new(move |path| {
                 let name = path.file_name().unwrap();
+                let third_started = lock(&live).contains("three") || third_read.load(Relaxed);
                 if name == first_name.as_str() {
-                    let _ = events.send(path.to_owned());
+                    let _ = events.send((path.to_owned(), third_started));
                     until(|| release.load(Relaxed));
                 } else if name == chunk_end.as_str() || name == "third.jpg" {
-                    let _ = events.send(path.to_owned());
+                    let _ = events.send((path.to_owned(), third_started));
                 }
             }),
         );
         let mut notices = Vec::new();
-        let first = fixture.wait_for_fill_event(&received, &mut notices);
-        let second = fixture.wait_for_fill_event(&received, &mut notices);
+        let (first, _) = fixture.wait_for_fill_event(&received, &mut notices);
+        let (second, _) = fixture.wait_for_fill_event(&received, &mut notices);
         notices.extend(fixture.finish());
         assert_ne!(first, second);
         assert_eq!(lock(&fixture.index.live).len(), 2);
         fixture.index.enqueue(three, Work::Root { full: false });
         released.store(true, Relaxed);
-        let next = fixture.wait_for_fill_event(&received, &mut notices);
-        if next != third_image {
-            assert_eq!(
-                fixture.wait_for_fill_event(&received, &mut notices),
-                third_image
+        // Each fill disk gives up its slot after its first chunk while the third root waits, and
+        // non-fill work is started first, so the third root holds a slot before the second chunks
+        // run. Its thumbnail may still come after them: it needs a thread start, a folder walk
+        // and a read first.
+        let mut second_chunks = Vec::new();
+        let mut third_made = false;
+        while second_chunks.len() < 2 || !third_made {
+            let (path, third_started) = fixture.wait_for_fill_event(&received, &mut notices);
+            if path == third_image {
+                third_made = true;
+            } else {
+                second_chunks.push((path, third_started));
+            }
+        }
+        assert_eq!(second_chunks.len(), 2, "events: {second_chunks:?}");
+        assert_ne!(second_chunks[0].0, second_chunks[1].0);
+        // `enqueue` runs `start_disks` at once, so the third root waits in `waiting_disks` before
+        // the release: neither second chunk can start before it holds a slot.
+        for (path, third_started) in &second_chunks {
+            assert!(
+                *third_started,
+                "{path:?}'s thumbnail came before the third root held a slot: {second_chunks:?}"
             );
         }
         fixture.finish_fill(&mut notices);

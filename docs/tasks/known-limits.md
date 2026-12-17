@@ -582,6 +582,14 @@ this file. Sorted by what the user does.
   than 10,000 hits, the status line's counts include the exports hidden under their originals.
   *Details:* they count the search's hits. (T569, 2026-12-14.) Gone when K9 removes the limit of
   10,000.
+- **A removed image can keep its thumbnail.** *You notice:* in a catalog tab, an image whose file
+  was removed while its thumbnail was being made may go on showing that thumbnail instead of
+  being marked as missing, until F5 or another tab. *Details:* `ThumbWorker::forget_path`
+  (`rawstride-thumbcache`) leaves queued and in-flight requests alone and caches their results, so
+  such a request puts the image back in the cache and the cell's next request is answered as
+  ready from it; the same cause as "A gone file's thumbnail made while it went may be kept" under
+  Tabs following the disk. Rare: the file must go while its thumbnail is made. (T597, 2026-12-17:
+  found when its test failed under load; the test now forgets the image again.)
 
 ### Settings ▸ Catalog
 
@@ -805,30 +813,10 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### Tests that fail now and then
 
-- *Two tests of the catalog search under load* (`main.rs`, `connected::search`; T530,
-  2026-12-12): when the whole `search` module was run many times,
-  `last_import_tab_lists_the_imported_images` failed in 2 of 100 runs and later in 3 of 10, and
-  `undo_drops_a_catalog_hit_in_the_picked_folder` in 1 of 10. Another project was compiling during
-  part of the runs. The messages were not kept and the cause is not known. If one fails again,
-  keep its message; a task then.
-- *A 5 s wait that ran out:* `interrupt_ends_a_low_priority_process_waiting_for_a_ready_marker`
-  (`rawstride-metadata`, `worker.rs`) failed once in a `check.ps1` run of T530 (2026-12-12) and
-  passed in the next two. Which of its waits ran out was not noted. A task if it fails again.
-- *A test folder left from an earlier run:* `checking_an_added_root_keeps_another_roots_fill`
-  (`catalog_index.rs`) failed once in the reviewer's `check.ps1` run of T566 (2026-12-14) with
-  `AlreadyExists` at `fs::create_dir`: its `Fixture` names its folder
-  `rawstride-index-<process id>-<n>` in the temp folder and does not remove it, so a reused process
-  id meets an old folder (nine were left). It passed in the next run. A task if it fails again.
-- *A catalog tab's thumbnail wait that ran out:*
-  `catalog_folder_hides_confirmed_exports_and_keeps_current_on_the_original` (`main.rs`,
-  `connected::search`, T569) failed once in the reviewer's `check.ps1` run of T570 (2026-12-14)
-  with `catalog index timed out` from the module's 10 s `until`; which of its waits (the original
-  found gone, or back, in the thumbnail grid) was not shown. It passed in the next run. A task if
-  it fails again.
-- *A third root's change check that came after both fill chunks:*
-  `another_disks_change_check_gets_a_slot_between_fill_chunks` (`catalog_index.rs`, T518) failed
-  once in CI on `feature/gui-workspace` (2026-12-17, commit 9f21ebb, run 50059545461) at its
-  second wait for `third.jpg`: `left` was `two\20.jpg`, the second root's chunk end, so both
-  fill chunks ended before the third root's check got its slot. The same commit passed on `main`.
-  The test allows only one chunk end before `third.jpg`, which a slow runner
-  does not always meet. A task if it fails again.
+- *The Map view's tiles under load:*
+  `the_map_view_shows_when_tiles_cannot_be_fetched_and_a_tile_is_missing` (`main.rs`, `map_view`)
+  failed in 4 of 30 runs of the whole `main` test binary in T597's load runs (2026-12-17), each
+  time with "never: every tile drawn" from `frames_until`, and once in its first round; it passed
+  in every `check.ps1` run. Not looked into (outside T597). A task if it fails in a `check.ps1`
+  run or in CI.
+

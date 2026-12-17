@@ -1,4 +1,4 @@
-# T594. ADR 0028 L5: Remove Position and the right-click on a pin — Blocked
+# T594. ADR 0028 L5: Remove Position and the right-click on a pin — Open
 
 - **Why:** ADR 0028 L5, §4.13, L5-Q4, L5-Q6 (owner, 2026-12-17). The user removes an added
   position from the Location section or the filmstrip's right-click menu, always after a question,
@@ -117,3 +117,4 @@
 | 2026-12-17 | Blocked | The owner approved the several-image rule of point 2 as an amendment of L5-Q6 (ADR 0028 §4.14) |
 | 2026-12-17 | Blocked | Waits also for T597 (owner, 2026-12-17): the tests that fail now and then are fixed first |
 | 2026-12-17 | Blocked | T593 done; waits for T597 |
+| 2026-12-17 | Open | T597 done |

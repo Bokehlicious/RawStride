@@ -2556,9 +2556,11 @@ mod tests {
         )
         .unwrap();
         let limit = Duration::from_secs(5);
+        let version = wait_for_version(&worker, limit);
         assert_eq!(
-            wait_for_version(&worker, limit),
-            Some(Ok(crate::MIN_EXIFTOOL_VERSION))
+            version,
+            Some(Ok(crate::MIN_EXIFTOOL_VERSION)),
+            "the first start's version within {limit:?} (None: the wait ran out)"
         );
         let image = folder.path().join(format!("{SLOW_MARKER}.jpg"));
         std::fs::write(&image, b"synthetic image").unwrap();
@@ -2571,18 +2573,30 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(matches!(worker.try_recv(), Err(TryRecvError::Empty)));
+        let early = worker.try_recv();
+        assert!(
+            matches!(early, Err(TryRecvError::Empty)),
+            "an event came while ExifTool held the request, before the interrupt: {early:?}"
+        );
         worker.interrupt_low_priority().unwrap();
-        assert!(matches!(
-            worker.events.recv_timeout(limit).unwrap(),
-            Event::CatalogValuesRead { id: reply, values: Err(_) } if reply == id
-        ));
+        let interrupted = worker.events.recv_timeout(limit);
+        assert!(
+            matches!(
+                &interrupted,
+                Ok(Event::CatalogValuesRead { id: reply, values: Err(_) }) if *reply == id
+            ),
+            "the interrupted read's failed reply within {limit:?}: {interrupted:?}"
+        );
         let id = worker.read_catalog_values(vec![image]).unwrap();
-        assert!(matches!(
-            worker.events.recv_timeout(limit).unwrap(),
-            Event::CatalogValuesRead { id: reply, values: Err(error) }
-                if reply == id && error.contains("The ExifTool worker was stopped.")
-        ));
+        let stopped = worker.events.recv_timeout(limit);
+        assert!(
+            matches!(
+                &stopped,
+                Ok(Event::CatalogValuesRead { id: reply, values: Err(error) })
+                    if *reply == id && error.contains("The ExifTool worker was stopped.")
+            ),
+            "the next read's \"worker was stopped\" reply within {limit:?}: {stopped:?}"
+        );
     }
 
     #[test]

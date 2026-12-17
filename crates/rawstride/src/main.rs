@@ -36825,6 +36825,19 @@ mod tests {
                     assert!(!loupe.next_status.line.contains(opening));
                 }
 
+                /// `until` with the same limit, whose timeout names what it waited for.
+                fn until_named(what: &str, mut condition: impl FnMut() -> bool) {
+                    let start = Instant::now();
+                    let limit = Duration::from_secs(10);
+                    while !condition() {
+                        assert!(
+                            start.elapsed() < limit,
+                            "timed out after {limit:?} waiting for {what}"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+
                 impl Window {
                     fn photos(&self) -> Option<CatalogPlace> {
                         let photos = self.dir.0.join("Photos");
@@ -36870,7 +36883,7 @@ mod tests {
                     }
 
                     fn finish(&mut self) {
-                        until(|| {
+                        until_named("the catalog index to stop and its writes to end", || {
                             self.loupe.poll_catalog();
                             !self.loupe.catalog_index.running()
                                 && !self.loupe.catalog.has_pending_writes()
@@ -36920,7 +36933,7 @@ mod tests {
                 }
 
                 mod search {
-                    use super::{Window, until};
+                    use super::{Window, until, until_named};
                     use crate::inspector::ExifSubmit;
                     use crate::{
                         CameraAnswer, CatalogDraft, Command, DeleteStep, FilterDraft, FilterField,
@@ -37223,12 +37236,48 @@ mod tests {
                             self.draw_frame(Vec::new());
                         }
 
+                        /// Waits for one reply: the running query's. Its answer may be to an older
+                        /// request and dropped, and another query may wait in the queue.
                         fn wait_for_reply(&mut self) {
                             let loupe = &mut self.window.loupe;
-                            assert!(loupe.catalog_query_running.is_some());
-                            until(|| {
+                            assert!(
+                                loupe.catalog_query_running.is_some(),
+                                "no catalog query was sent"
+                            );
+                            until_named("the reply to the running catalog query", || {
                                 loupe.poll_catalog_queries();
                                 loupe.catalog_query_running.is_none()
+                            });
+                        }
+
+                        /// `wait_for_reply` that goes on until the latest request is answered.
+                        fn wait_for_latest_reply(&mut self) {
+                            assert!(
+                                self.window.loupe.catalog_query_running.is_some(),
+                                "no catalog query was sent"
+                            );
+                            self.wait_for_answer("the catalog's answer to the latest request");
+                        }
+
+                        /// Sends what is waiting and waits until every catalog tab has applied the
+                        /// answer to its latest request, so its files can be read: an answer to an
+                        /// older request is dropped, and a request made while another runs waits in
+                        /// the queue. An answer the shell holds back (`catalog_query_deferred`) has
+                        /// not updated the files and is not counted.
+                        fn wait_for_answer(&mut self, what: &str) {
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            until_named(what, || {
+                                loupe.send_catalog_queries(ctx);
+                                loupe.poll_catalog_queries();
+                                loupe.catalog_query_dirty.is_empty()
+                                    && loupe.catalog_query_queue.is_empty()
+                                    && loupe.catalog_query_running.is_none()
+                                    && loupe
+                                        .tabs
+                                        .tabs()
+                                        .iter()
+                                        .filter_map(|tab| tab.catalog.as_ref())
+                                        .all(|search| search.answered == search.request)
                             });
                         }
 
@@ -37260,7 +37309,7 @@ mod tests {
                         fn open_kind(&mut self, kind: CatalogKind) {
                             self.window.loupe.open_catalog_kind(kind);
                             self.draw_frame(Vec::new());
-                            self.wait_for_reply();
+                            self.wait_for_latest_reply();
                         }
 
                         fn record(&self, index: usize) -> ImageRecord {
@@ -43719,7 +43768,7 @@ mod tests {
                     impl SearchWindow {
                         fn open_hits(&mut self, text: &str) {
                             self.open_from_folder(text);
-                            self.wait_for_reply();
+                            self.wait_for_latest_reply();
                             self.press(egui::Key::Enter, egui::Modifiers::NONE);
                         }
 
@@ -43755,7 +43804,7 @@ mod tests {
                         }
 
                         fn finish_moves(&mut self) {
-                            until(|| {
+                            until_named("the moves to end", || {
                                 self.draw_frame(Vec::new());
                                 !self.window.loupe.moves.busy()
                             });
@@ -44102,13 +44151,15 @@ mod tests {
                         let picked = sibling_after_move(&source, "_picked");
                         assert!(picked.is_file());
                         search.press(egui::Key::F5, egui::Modifiers::NONE);
-                        search.wait_for_reply();
+                        search.wait_for_latest_reply();
                         assert_eq!(search.tab().files, std::slice::from_ref(&picked));
                         search.press(egui::Key::Z, egui::Modifiers::CTRL);
                         search.finish_moves();
+                        // The undo drops the hit at once (`drop_from_catalog_tabs`); no query.
+                        search.assert_no_query();
                         assert!(source.is_file());
                         assert!(!picked.exists());
-                        assert!(search.tab().files.is_empty());
+                        assert!(search.tab().files.is_empty(), "{:?}", search.tab().files);
                     }
 
                     #[test]
@@ -45046,7 +45097,7 @@ mod tests {
                         });
                         search.command(Command::ReloadFolder);
                         search.draw_frame(Vec::new());
-                        search.wait_for_reply();
+                        search.wait_for_latest_reply();
                         assert_eq!(search.tab().shown_total(), 6);
                         assert_cells(&mut search, false);
                         assert_eq!(
@@ -45093,7 +45144,7 @@ mod tests {
                             search.command(Command::ReloadFolder);
                             search.draw_frame(Vec::new());
                             search.command(Command::ExportsAsImages);
-                            search.wait_for_reply();
+                            search.wait_for_latest_reply();
                             assert_ne!(search.search().request, request);
                             assert_eq!(&search.tab().files[search.tab().current], current);
                             assert_cells(&mut search, false);
@@ -45112,7 +45163,7 @@ mod tests {
                             search.window.loupe.filter_window.as_mut().unwrap().draft =
                                 FilterDraft::from_filter(&filter);
                             search.click_label("OK");
-                            search.wait_for_reply();
+                            search.wait_for_latest_reply();
                             if filter.is_active() {
                                 assert!(search.sees_text(names[1]));
                                 assert_eq!(search.tab().files, std::slice::from_ref(&export));
@@ -45133,14 +45184,27 @@ mod tests {
                         let loupe = &mut search.window.loupe;
                         loupe.thumb_worker.forget_path(&original);
                         loupe.thumb_grid.forget(index);
-                        until(|| {
-                            search.draw_frame(Vec::new());
-                            search.search().missing.contains(&original)
-                                && matches!(
-                                    search.window.loupe.thumb_grid.state(index),
-                                    CellState::Failed(_)
-                                )
-                        });
+                        until_named(
+                            "the removed original's cell to be Missing and failed",
+                            || {
+                                search.draw_frame(Vec::new());
+                                // `forget_path` leaves queued and in-flight requests alone, and
+                                // their results are cached: a request still running when the file
+                                // was removed puts the original back in the cache, and the cell's
+                                // next request is answered as ready from it. Once the file is gone
+                                // a ready cell can only come from such a request; forget it again.
+                                let loupe = &mut search.window.loupe;
+                                if loupe.thumb_grid.state(index) == CellState::Ready {
+                                    loupe.thumb_worker.forget_path(&original);
+                                    loupe.thumb_grid.forget(index);
+                                }
+                                search.search().missing.contains(&original)
+                                    && matches!(
+                                        search.window.loupe.thumb_grid.state(index),
+                                        CellState::Failed(_)
+                                    )
+                            },
+                        );
                         assert!(search.sees_text(names[1]));
                         assert!(!search.tab().exports_hidden.contains(&export));
                         assert_eq!(search.tab().shown_total(), 5);
@@ -45151,7 +45215,7 @@ mod tests {
                         let loupe = &mut search.window.loupe;
                         loupe.thumb_worker.forget_path(&original);
                         loupe.thumb_grid.forget(index);
-                        until(|| {
+                        until_named("the restored original's cell to be ready again", || {
                             search.draw_frame(Vec::new());
                             !search.search().missing.contains(&original)
                                 && search.window.loupe.thumb_grid.state(index) == CellState::Ready
@@ -45177,7 +45241,7 @@ mod tests {
                         }]);
                         search.command(Command::ReloadFolder);
                         search.draw_frame(Vec::new());
-                        search.wait_for_reply();
+                        search.wait_for_latest_reply();
                         assert!(search.sees_text(names[1]));
                         assert_eq!(search.search().missing_hits, 1);
                         assert!(!search.tab().files.contains(&original));
