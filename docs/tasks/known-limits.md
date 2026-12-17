@@ -822,3 +822,15 @@ Items a user cannot notice. Read when a task in the area is written.
   with `catalog index timed out` from the module's 10 s `until`; which of its waits (the original
   found gone, or back, in the thumbnail grid) was not shown. It passed in the next run. A task if
   it fails again.
+- *A third root's change check that came after both fill chunks:*
+  `another_disks_change_check_gets_a_slot_between_fill_chunks` (`catalog_index.rs`, T518) failed
+  once in CI on `feature/gui-workspace` (2026-12-17, commit 9f21ebb, run 50059545461) at its
+  second wait for `third.jpg`: `left` was `two\20.jpg`, the second root's chunk end, so both
+  fill chunks ended before the third root's check got its slot. The same commit passed on `main`.
+  The test allows only one chunk end before `third.jpg`, which a slow runner
+  does not always meet. A task if it fails again.
+- *A directory read that Windows refused:*
+  `a_skipped_links_batch_prevents_the_later_profile_signature` (`catalog_index.rs`) failed once
+  in CI on `main` (2026-12-17, commit 8fbc22a, run 49994227389) at its first `batches.try_recv()`
+  with `Os { code: 87, kind: InvalidInput, message: "The parameter is incorrect." }`. The same
+  commit passed on `feature/gui-workspace`. The cause is not known. A task if it fails again.
