@@ -829,8 +829,3 @@ Items a user cannot notice. Read when a task in the area is written.
   fill chunks ended before the third root's check got its slot. The same commit passed on `main`.
   The test allows only one chunk end before `third.jpg`, which a slow runner
   does not always meet. A task if it fails again.
-- *A directory read that Windows refused:*
-  `a_skipped_links_batch_prevents_the_later_profile_signature` (`catalog_index.rs`) failed once
-  in CI on `main` (2026-12-17, commit 8fbc22a, run 49994227389) at its first `batches.try_recv()`
-  with `Os { code: 87, kind: InvalidInput, message: "The parameter is incorrect." }`. The same
-  commit passed on `feature/gui-workspace`. The cause is not known. A task if it fails again.
