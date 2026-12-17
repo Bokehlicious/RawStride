@@ -633,6 +633,16 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   camera data …", which A2-Q4 puts at the top of the kept area while the image's camera data is
   read. A task only if it comes to be in the way.
 
+## The window and full screen
+
+- **The mouse pointer can vanish in full screen.** *You notice:* on one PC the pointer is not drawn
+  in full screen, although buttons still highlight under it. *Details:*
+  [issue 20](https://github.com/Bokehlicious/RawStride/issues/20), 2026-12-17: RawStride 0.11.0,
+  Intel Arc Graphics, driver 32.0.101.9261. The reporter had "Display pointer trails" (Windows'
+  Pointer Options) on and says turning it off helps; a confirmation was asked for. Not reproduced,
+  and the code does not hide the pointer; a fault between pointer trails, full screen and the
+  graphics driver is a guess. A task if it is seen again or without pointer trails.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which
