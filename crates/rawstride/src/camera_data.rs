@@ -14,10 +14,11 @@ use crate::metadata::submit_error;
 
 const KEPT_ANSWERS: usize = 64;
 
-/// The search and collapsed groups for one All Camera Data section during this session.
+/// The search, collapsed groups and last answer's height for one All Camera Data section.
 #[derive(Debug, Default)]
 pub(crate) struct CameraDataView {
     pub search: String,
+    pub last_height: Option<f32>,
     collapsed: Vec<String>,
 }
 

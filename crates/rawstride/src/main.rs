@@ -22835,19 +22835,42 @@ fn draw_camera_data(
     search_id: &str,
     search_took_key: &mut bool,
 ) -> bool {
-    let data = match answer {
+    let content = ui.scope(|ui| match answer {
         None => {
-            column_note(ui, &camera_data_text(&CameraDataText::Reading));
-            return false;
+            let text = camera_data_text(&CameraDataText::Reading);
+            if let Some(height) = view.last_height {
+                let size = egui::vec2(ui.available_width(), height);
+                ui.allocate_ui(size, |ui| {
+                    ui.set_min_size(size);
+                    column_note(ui, &text);
+                });
+            } else {
+                column_note(ui, &text);
+            }
+            false
         }
         Some(CameraAnswer::Failed(reason)) => {
             let text = CameraDataText::ReadError(reason.clone());
             ui.add(egui::Label::new(camera_data_text(&text)).wrap());
-            return false;
+            false
         }
-        Some(CameraAnswer::Read(data)) => data,
-    };
+        Some(CameraAnswer::Read(data)) => {
+            draw_camera_data_rows(ui, data, view, search_id, search_took_key)
+        }
+    });
+    if answer.is_some() {
+        view.last_height = Some(content.response.rect.height());
+    }
+    content.inner
+}
 
+fn draw_camera_data_rows(
+    ui: &mut egui::Ui,
+    data: &rawstride_metadata::CameraData,
+    view: &mut CameraDataView,
+    search_id: &str,
+    search_took_key: &mut bool,
+) -> bool {
     // One row's height: a right-to-left layout centred vertically would fill the height left.
     let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let (groups, mut clicked) = ui
@@ -29136,6 +29159,96 @@ mod tests {
         }
     }
 
+    mod camera_data_layout {
+        use crate::{CameraAnswer, CameraDataView, column_note, draw_camera_data};
+        use rawstride_metadata::{CameraData, CameraGroup, CameraTag, CameraValue};
+        use std::sync::Arc;
+
+        fn draw(
+            mut content: impl FnMut(&mut egui::Ui),
+        ) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let mut rect = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    rect = ui
+                        .scope(|ui| {
+                            ui.set_width(240.0);
+                            content(ui);
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            output.textures_delta.clear();
+            (rect, output.shapes)
+        }
+
+        fn has_text(shapes: &[egui::epaint::ClippedShape], expected: &str) -> bool {
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+            })
+        }
+
+        #[test]
+        fn camera_data_reading_keeps_the_last_answers_height() {
+            const READING: &str = "Reading camera data …";
+            let read = CameraAnswer::Read(Arc::new(CameraData {
+                groups: ["File", "Exif"]
+                    .into_iter()
+                    .map(|name| CameraGroup {
+                        name: name.into(),
+                        tags: vec![CameraTag {
+                            name: "Orientation".into(),
+                            value: CameraValue::Text("Horizontal".into()),
+                        }],
+                    })
+                    .collect(),
+            }));
+            let reason = "The file could not be opened because it is no longer available.";
+            let failed = CameraAnswer::Failed(reason.into());
+            let headings = ["File (1)", "Exif (1)"];
+            let error = format!("The camera data could not be read: {reason}");
+            let mut view = CameraDataView::default();
+            let mut draw_section = |answer: Option<&CameraAnswer>| {
+                draw(|ui| {
+                    draw_camera_data(ui, answer, &mut view, "test-camera-data", &mut false);
+                })
+            };
+
+            let (one_line, _) = draw(|ui| column_note(ui, READING));
+            let (first, shapes) = draw_section(None);
+            assert!((first.height() - one_line.height()).abs() <= 0.5);
+            assert!(has_text(&shapes, READING));
+
+            for (answer, expected) in [(&read, headings.as_slice()), (&failed, &[error.as_str()])] {
+                let (shown, shapes) = draw_section(Some(answer));
+                for text in expected {
+                    assert!(has_text(&shapes, text), "expected {text}");
+                }
+                assert!(shown.height() > one_line.height() + 0.5);
+
+                let (reading, shapes) = draw_section(None);
+                assert!(
+                    (reading.height() - shown.height()).abs() <= 0.5,
+                    "{reading:?} {shown:?}"
+                );
+                assert!(has_text(&shapes, READING));
+                for text in headings.into_iter().chain([error.as_str()]) {
+                    assert!(!has_text(&shapes, text), "{text} is still shown");
+                }
+            }
+        }
+    }
+
     #[test]
     fn window_icon_is_the_128_px_png() {
         let icon = super::window_icon().unwrap();
@@ -30728,6 +30841,71 @@ mod tests {
             }
 
             const LOCATION_LINE: &str = "59.32930, 18.06860 · 12 m";
+
+            #[test]
+            fn preview_camera_data_stays_in_place_while_reading_at_the_bottom_of_the_column() {
+                const HEADING: &str = "ALL CAMERA DATA";
+                let mut window = MapWindow::with_location("camera-data-scroll", Open);
+                window.loupe.settings.shell.preview_location = Collapsed;
+                window.height = 2000.0;
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                assert_eq!(window.tab().current, 0);
+
+                let shapes = window.wait_for_text("Copy");
+                let unscrolled = visible_menu_label(&shapes, HEADING).unwrap();
+                // Shrink the viewport just past the last heading, accounting for the filmstrip
+                // below the column and the camera rows' wrapped text above it.
+                let remaining = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == "LOCATION" => {
+                            Some(shape.clip_rect.bottom() - text.visual_bounding_rect().center().y)
+                        }
+                        _ => None,
+                    })
+                    .expect("Location is the last heading in the column");
+                window.height -= remaining + 20.0;
+                window.frame(vec![]);
+                window.scroll_at(egui::pos2(unscrolled.x, 150.0), -10_000.0);
+                let shapes = window.frame(vec![]);
+                let before = visible_menu_label(&shapes, HEADING)
+                    .expect("All Camera Data is visible at the bottom of the column");
+                assert!(before.y < unscrolled.y, "{unscrolled:?} {before:?}");
+                assert!(
+                    window
+                        .loupe
+                        .metadata
+                        .camera_data(&window.paths[1])
+                        .is_none()
+                );
+
+                window.key(egui::Key::ArrowRight, false);
+                assert_eq!(window.tab().current, 1);
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let mut saw_reading = false;
+                loop {
+                    let shapes = window.frame(vec![]);
+                    if visible_menu_label(&shapes, "Reading camera data …").is_some() {
+                        let heading = visible_menu_label(&shapes, HEADING)
+                            .expect("All Camera Data stays visible while reading");
+                        assert!(
+                            (heading.y - before.y).abs() <= 0.5,
+                            "{before:?} {heading:?}"
+                        );
+                        saw_reading = true;
+                    }
+                    if visible_menu_label(&shapes, "Copy").is_some() {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "expected the second image's camera data"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(saw_reading, "expected at least one frame while reading");
+            }
 
             #[test]
             fn preview_location_stays_in_place_while_rereading_at_the_bottom_of_the_column() {

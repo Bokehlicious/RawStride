@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| T586 | All Camera Data keeps its height while reading | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

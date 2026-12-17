@@ -71,6 +71,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - The program no longer stands still for some seconds when Catalog ▸ Update Catalog finishes: the
   missing thumbnails are now counted in the background.
+- All Camera Data no longer shrinks to one line while the next image's camera data is read: it keeps
+  its height, so a column scrolled to its end does not jump.
 - The import window no longer jumps while you type: an error line under a field stays until the
   next check of the form, instead of disappearing at each key press and coming back.
 - Apply to All Marked and Paste All Fields no longer give other images the coordinates and altitude in
