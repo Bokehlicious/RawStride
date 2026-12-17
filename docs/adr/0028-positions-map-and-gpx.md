@@ -25,7 +25,8 @@
   questions (§4.9).
 - **Decided by the owner, 2026-12-17:** L9's walkthrough, the step's goal (§4.10), and L9's
   questions (§4.11), L-Q7 among them; `png` approved as a direct dependency (L9-Q11).
-- **Decided by the owner, 2026-12-17:** L5's walkthrough, the step's goal (§4.13).
+- **Decided by the owner, 2026-12-17:** L5's walkthrough, the step's goal (§4.13), and L5's
+  questions (§4.14).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -578,7 +579,8 @@ point.
 One image already has the wrong place. The owner drags it to the right spot. Now the question says
 that the image already has another position, with a box ticked from the start: keep the images'
 positions as they are. This is what protects a position from being overwritten silently. The owner
-unticks it and answers yes, and the image moves.
+unticks it and answers yes, and the image moves. *(Changed by L5-Q3, 2026-12-17: one image with a
+position gets the question "Replace it?" without a box; the box is for several images.)*
 
 In the preview the owner steps to an image without a position. The Location section shows "No
 position" and the button **Set on Map…**. A click closes the preview and shows the map with the
@@ -587,7 +589,8 @@ cancel. The owner clicks, and the image gets its place.
 
 An image has a position the owner wants to remove. **Remove Position** in the Location section, or
 in the right-click menu, removes it. If the camera recorded a position, the camera's is shown
-again; it stays in the file and cannot be removed.
+again; it stays in the file and cannot be removed. *(Changed by L5-Q6, 2026-12-17: Remove
+Position always asks first, also for one image, as it cannot be undone.)*
 
 Images in a catalog tab on a disk not connected cannot be changed: "Volume not connected", and
 nothing is written. A file that cannot be written does not stop the others, and its error is shown
@@ -621,6 +624,31 @@ not exist yet and is new; the filmstrip under the map already has a right-click 
 the marked images, where Remove Position can be added.
 
 **Measured:** `latency.ps1` in the preview with the Location section open, once; unchanged.
+
+### 4.14 L5's questions (decided by the owner, 2026-12-17: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L5-Q1 | Which images a drag carries | The marked images when the dragged image is marked, otherwise only the dragged image. The pile at the pointer shows the count. Dropped outside the map, or Escape while dragging, nothing happens. Dragged only from the filmstrip under the map, not from the contact sheet |
+| L5-Q2 | Where the position lands | Exactly where dropped, also on a pin or a cluster (§4.13 point 2). While dragging, the tip of a pin shows the point |
+| L5-Q3 | When a question is asked | One image without a position gets its place at once, without a question (§4.13 point 1). One image that has a position: "This image already has a position. Replace it?" with Replace and Cancel, and no box, which would make a yes do nothing. Several images: the question of Apply to All Marked in the metadata window, with the count, the line on how many already have another position and the box "Leave their positions as they are", ticked from the start (L1-Q5, L1-Q9). The camera's position counts as another position (L-Q3). **Changes §4.13's walkthrough** for one image with a position |
+| L5-Q4 | The right-click on the map | On the map itself: a menu with **Set Position for Marked**, greyed out with no image marked. On a pin or a cluster: its images are marked as by a click, and the filmstrip's right-click menu opens, which holds Remove Position |
+| L5-Q5 | Set on Map… | In the Location section of the inspector and the preview, only for an image without a position, as the sketch. The map stays where it last was (§4.13 point 7), the pointer becomes a crosshair, and a line at the top says "Click on the map where {name} was taken. Press Esc to cancel." A click sets the position at once. Escape, another tab or the contact sheet cancels. On a disk not connected the button is greyed out, with the hover text "Volume not connected" |
+| L5-Q6 | Remove Position | In the Location section beside Copy and Show on Map, and in the filmstrip's right-click menu; it acts on the marked images. It always asks first, also for one image, as it cannot be undone: "Remove the position of {n} images?" and, where it applies, "The camera's position is shown again for {k} of them." Greyed out when none of the images has an added position (§4.13 point 4). **Changes §4.13's walkthrough** for one image |
+| L5-Q7 | The altitude | A position from the map has no altitude. An added altitude is removed (§4.13 point 3). A camera altitude is not shown with the new position either: it belongs to the camera's place |
+| L5-Q8 | Undo and moving pins | No undo (§4.13 point 6). A pin on the map cannot be dragged (§4.13 point 5); an image is moved by dragging it from the filmstrip again |
+| L5-Q9 | The write and its faults | Through the metadata window's write path; Tasks shows "Saving metadata: n of m", and each pin moves when its file is written. A file that fails does not stop the others: it goes into Tasks' error list with its file name and keeps its old place on the map. An image that got a position after the question keeps it when the box was ticked, as the write checks it again on the file (T547). A file that has disappeared gives an error in the list; a file changed outside RawStride is read again (L4-Q8) |
+| L5-Q10 | A catalog tab | The catalog follows the write as with every other write. All images on a disk not connected: refused with "Volume not connected" before any question. Some of them: the question says "{k} images are on a volume not connected and are left as they are", and the others are written |
+| L5-Q11 | File types and the export | A file type without metadata support is skipped and counted in the question, as in Apply to All Marked. The position is written to the original only, not to its export (L-Q20, §4.13 point 8) |
+| L5-Q12 | "Show only images without a position" | An image that gets a position leaves the filmstrip; when it was the current image, the next becomes current, as in the contact sheet when a filter hides an image after a change |
+| L5-Q13 | Texts and keys | Set Position for Marked, Set on Map…, Remove Position, the line "Click on the map…" and the questions' texts go into the glossary in the tasks, with GR14's final texts (L-Q13). No keys of their own: Set Position for Marked needs a point on the map, and Delete already deletes files |
+| L5-Q14 | Measurement and hand check | `latency.ps1` in the preview with the Location section open, once, unchanged. Dragging over the street map feels as smooth as panning. The hand check follows the walkthrough (§4.13) |
+
+The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are L5-Q3 and L5-Q6; the
+import is not touched; an image without a value gets the position at once; a write that fails
+halfway, for one image and in a batch, is L5-Q9; a value read from the camera counts as another
+position (L5-Q3) and is shown again when an added one is removed (L5-Q6); a file that changes or
+disappears is L5-Q9; what the user sees when it goes wrong is L5-Q9 and L5-Q10.
 
 ## 5. Steps
 
