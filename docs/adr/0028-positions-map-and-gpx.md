@@ -26,7 +26,7 @@
 - **Decided by the owner, 2026-12-17:** L9's walkthrough, the step's goal (§4.10), and L9's
   questions (§4.11), L-Q7 among them; `png` approved as a direct dependency (L9-Q11).
 - **Decided by the owner, 2026-12-17:** L5's walkthrough, the step's goal (§4.13), and L5's
-  questions (§4.14).
+  questions (§4.14), L5-Q15 among them, which changes L3-Q14.
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -421,7 +421,7 @@ there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
 | L3-Q11 | While a folder's positions are read | The map can be used at once and the pins are filled in. The status line says "Reading positions 120 of 270". A rating set meanwhile may go first |
 | L3-Q12 | A file that cannot be read | Not counted as without a position. The status line says how many could not be read; the others are shown as usual |
 | L3-Q13 | Something changes while the map is open | A position changed in the metadata window moves the pin at once. Changed and removed files are followed as in the contact sheet |
-| L3-Q14 | No image has a position | The whole world with the text "No images with a position"; the images stay in the filmstrip |
+| L3-Q14 | No image has a position | The whole world with the text "No images with a position"; the images stay in the filmstrip. **Changed by L5-Q15 (owner, 2026-12-17):** the map can then be zoomed and dragged |
 | L3-Q15 | The measurement (**changes L-Q22**) | A catalog tab lists at most 10,000 images until ADR 0030 K9, so L3 measures a full tab of 10,000 on the map, which opens in at most 1 s; the 500,000 of All Photos are measured in K9. `latency.ps1` in a folder tab unchanged with the Map view open is still measured in L3 |
 | L3-Q16 | A new search or filter while the map is open (raised by the chain review of T575–T580) | In a catalog tab a changed search or filter shows all the new places. In a folder tab the map stays where it is when the filter changes |
 | L3-Q17 | An image that leaves the list (a rating under a filter, a delete), so that another becomes current (raised by the chain review) | The map stays where it is until the user steps or clicks |
@@ -643,6 +643,7 @@ the marked images, where Remove Position can be added.
 | L5-Q12 | "Show only images without a position" | An image that gets a position leaves the filmstrip; when it was the current image, the next becomes current, as in the contact sheet when a filter hides an image after a change |
 | L5-Q13 | Texts and keys | Set Position for Marked, Set on Map…, Remove Position, the line "Click on the map…" and the questions' texts go into the glossary in the tasks, with GR14's final texts (L-Q13). No keys of their own: Set Position for Marked needs a point on the map, and Delete already deletes files |
 | L5-Q14 | Measurement and hand check | `latency.ps1` in the preview with the Location section open, once, unchanged. Dragging over the street map feels as smooth as panning. The hand check follows the walkthrough (§4.13) |
+| L5-Q15 | The map when no image has a position (raised when the tasks were written; decided 2026-12-17) | The map can be zoomed and dragged as usual, so the images of a camera without GPS can be placed; the text "No images with a position" stays until the first pin, and Show All Places returns to the whole world. **Changes L3-Q14**, where such a map showed the whole world and could not be moved |
 
 The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are L5-Q3 and L5-Q6; the
 import is not touched; an image without a value gets the position at once; a write that fails
