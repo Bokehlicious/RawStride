@@ -65,15 +65,19 @@ pub struct MapColours {
 
 pub const fn map_colours(theme: Theme) -> MapColours {
     match theme {
+        // The map is light in both themes (ADR 0028 L9-Q13): the dark theme's `sea`, `land`,
+        // `lake`, `coast`, `border` and `halo` are the light theme's with each RGB channel
+        // multiplied by 0.88 and rounded, so that it does not glare; `label` and `ring` are the
+        // light theme's.
         Theme::Dark => MapColours {
-            sea: Color32::from_rgb(0x1b, 0x23, 0x29),
-            land: Color32::from_rgb(0x33, 0x37, 0x2f),
-            lake: Color32::from_rgb(0x1b, 0x23, 0x29),
-            coast: Color32::from_rgb(0x6b, 0x76, 0x80),
-            border: Color32::from_rgb(0x7d, 0x74, 0x60),
-            label: Color32::from_gray(0xd2),
-            halo: Color32::from_gray(0x1b),
-            ring: Color32::from_gray(0xf0),
+            sea: Color32::from_rgb(0xb4, 0xc2, 0xca),
+            land: Color32::from_rgb(0xd4, 0xd2, 0xcc),
+            lake: Color32::from_rgb(0xb4, 0xc2, 0xca),
+            coast: Color32::from_rgb(0x79, 0x88, 0x8f),
+            border: Color32::from_rgb(0x94, 0x86, 0x6b),
+            label: Color32::from_gray(0x30),
+            halo: Color32::from_gray(0xda),
+            ring: Color32::from_gray(0x20),
         },
         Theme::Light => MapColours {
             sea: Color32::from_rgb(0xcd, 0xdd, 0xe5),
@@ -150,14 +154,9 @@ impl<'a> PinSelection<'a> {
     }
 }
 
-fn outer_ring(style: MapPinStyle, marked: bool, theme: Theme) -> Option<Stroke> {
-    (style == MapPinStyle::Current && marked).then(|| {
-        let colour = match theme {
-            Theme::Dark => image_area::MARKED,
-            Theme::Light => MapPinStyle::Marked.colours().0,
-        };
-        Stroke::new(2.0, colour)
-    })
+fn outer_ring(style: MapPinStyle, marked: bool) -> Option<Stroke> {
+    (style == MapPinStyle::Current && marked)
+        .then(|| Stroke::new(2.0, MapPinStyle::Marked.colours().0))
 }
 
 impl MapPinStyle {
@@ -723,7 +722,7 @@ pub fn paint_pins(
         let (style, marked) = selection.style(built, pin);
         let (fill, text) = style.colours();
         let radius = style.radius(pin.count);
-        if let Some(outer) = outer_ring(style, marked, theme) {
+        if let Some(outer) = outer_ring(style, marked) {
             painter.circle_stroke(pos, radius + 2.0, outer);
         }
         painter.circle(pos, radius, fill, Stroke::new(2.0, ring));
@@ -930,21 +929,46 @@ mod tests {
             ]
         );
         for theme in THEMES {
-            let ring = outer_ring(styles[0].0, styles[0].1, theme).unwrap();
+            let ring = outer_ring(styles[0].0, styles[0].1).unwrap();
             assert_eq!(ring.width, 2.0);
-            assert_eq!(
-                ring.color,
-                match theme {
-                    Theme::Dark => image_area::MARKED,
-                    Theme::Light => MapPinStyle::Marked.colours().0,
-                }
-            );
+            assert_eq!(ring.color, MapPinStyle::Marked.colours().0);
             let colours = map_colours(theme);
             for background in [colours.land, colours.sea] {
                 assert!(contrast_ratio(ring.color, background) >= NON_TEXT_CONTRAST);
             }
             for (style, marked) in [(MapPinStyle::Current, false), styles[1], styles[2]] {
-                assert!(outer_ring(style, marked, theme).is_none());
+                assert!(outer_ring(style, marked).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn the_map_is_light_in_both_themes_a_little_darker_in_the_dark_one() {
+        let light = map_colours(Theme::Light);
+        let dark = map_colours(Theme::Dark);
+        let dimmed = |colour: Color32| {
+            let channel = |value: u8| (f32::from(value) * 0.88).round() as u8;
+            Color32::from_rgb(
+                channel(colour.r()),
+                channel(colour.g()),
+                channel(colour.b()),
+            )
+        };
+        assert_eq!(dark.sea, dimmed(light.sea));
+        assert_eq!(dark.land, dimmed(light.land));
+        assert_eq!(dark.lake, dimmed(light.lake));
+        assert_eq!(dark.coast, dimmed(light.coast));
+        assert_eq!(dark.border, dimmed(light.border));
+        assert_eq!(dark.halo, dimmed(light.halo));
+        assert_eq!(dark.label, light.label);
+        assert_eq!(dark.ring, light.ring);
+        for theme in THEMES {
+            let colours = map_colours(theme);
+            for background in [colours.land, colours.sea] {
+                assert!(
+                    contrast_ratio(background, Color32::BLACK) > 9.0,
+                    "{background:?}"
+                );
             }
         }
     }

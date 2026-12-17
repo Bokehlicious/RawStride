@@ -460,7 +460,7 @@ fn tile_colours_keep_hue_and_alpha_in_both_themes() {
         (
             TileTheme::Dark,
             [
-                209, 209, 209, 17, 31, 31, 31, 32, 66, 66, 174, 128, 123, 205, 123, 255,
+                0, 0, 0, 17, 224, 224, 224, 32, 28, 28, 196, 128, 14, 99, 14, 255,
             ],
         ),
         (
@@ -482,6 +482,13 @@ fn tile_colours_keep_hue_and_alpha_in_both_themes() {
         tile_colours(&mut partial, theme);
         assert_eq!(partial, [0, 128, 255, 100, 8]);
     }
+}
+
+#[test]
+fn a_dark_theme_tile_is_light_and_not_inverted() {
+    let mut pixels = [255, 255, 255, 200, 0, 0, 0, 60];
+    tile_colours(&mut pixels, TileTheme::Dark);
+    assert_eq!(pixels, [224, 224, 224, 200, 0, 0, 0, 60]);
 }
 
 fn point(x: f64, y: f64) -> WorldPoint {

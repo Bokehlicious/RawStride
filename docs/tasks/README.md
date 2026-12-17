@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T592](T592-the-map-light-in-both-themes.md) | ADR 0028 L9-Q13: the map light in both themes | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

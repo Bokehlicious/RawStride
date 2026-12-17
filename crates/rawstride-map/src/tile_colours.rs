@@ -1,4 +1,5 @@
-/// The window theme used to colour a map tile.
+/// The window theme used to colour a map tile. Both themes give a light map, the dark one a
+/// little darker so that it does not glare (ADR 0028 L9-Q13); a tile is never inverted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TileTheme {
     Dark,
@@ -24,7 +25,7 @@ pub fn tile_colours(rgba: &mut [u8], theme: TileTheme) {
             chroma / (1.0 - (2.0 * lightness - 1.0).abs())
         };
         let (lightness, saturation) = match theme {
-            TileTheme::Dark => (0.12 + 0.70 * (1.0 - lightness), 0.45 * saturation),
+            TileTheme::Dark => (0.88 * lightness, 0.75 * saturation),
             TileTheme::Light => (lightness, 0.75 * saturation),
         };
         let new_chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;

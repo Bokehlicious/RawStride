@@ -45,7 +45,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   contact sheet, and "Show only images without a position" leaves only those in the strip. The
   strip has the preview filmstrip's scroll bar. With Settings ▸ Map set to the street map, the
   Map view and the Location section's small map show OpenStreetMap's street map over the built-in
-  map, in the theme's colours, and the Map view zooms in to street level. Tiles are kept on disk,
+  map, and the Map view zooms in to street level. The map is light in both themes, a little
+  darker in the dark one. Tiles are kept on disk,
   so places seen before show without a connection; while tiles cannot be fetched, a line in the
   map's corner says so and the built-in map shows where a tile is missing. The attribution in the
   bottom right corner opens OpenStreetMap's copyright page.
