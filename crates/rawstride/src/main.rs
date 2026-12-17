@@ -32211,11 +32211,15 @@ mod tests {
                 starts: AtomicUsize,
                 calls: AtomicUsize,
                 paths: Mutex<Vec<String>>,
+                /// The fetches answered, in order: the path and whether it failed (T598).
+                answers: Mutex<Vec<(String, bool)>>,
                 failing: AtomicBool,
                 held: Mutex<bool>,
                 release: Condvar,
                 fetchers_ended: AtomicUsize,
                 now: AtomicU64,
+                /// How often the worker's coordinating thread read the clock: once a round.
+                clock_reads: AtomicUsize,
                 tile: Vec<u8>,
             }
 
@@ -32234,11 +32238,13 @@ mod tests {
                         starts: AtomicUsize::new(0),
                         calls: AtomicUsize::new(0),
                         paths: Mutex::new(Vec::new()),
+                        answers: Mutex::new(Vec::new()),
                         failing: AtomicBool::new(false),
                         held: Mutex::new(false),
                         release: Condvar::new(),
                         fetchers_ended: AtomicUsize::new(0),
                         now: AtomicU64::new(1_800_000_000),
+                        clock_reads: AtomicUsize::new(0),
                         tile,
                     })
                 }
@@ -32254,7 +32260,12 @@ mod tests {
                         held = self.release.wait(held).unwrap();
                     }
                     drop(held);
-                    if self.failing.load(SeqCst) {
+                    let failed = self.failing.load(SeqCst);
+                    self.answers
+                        .lock()
+                        .unwrap()
+                        .push((request.path.clone(), failed));
+                    if failed {
                         return Err(rawstride::HttpError::Network { code: 12029 });
                     }
                     Ok(rawstride::TileHttpAnswer {
@@ -32269,6 +32280,32 @@ mod tests {
 
                 fn calls(&self) -> usize {
                     self.calls.load(SeqCst)
+                }
+
+                /// Waits until the worker's coordinating thread has read the clock `rounds`
+                /// more times, as `FakeClock::rounds` in `map_tiles.rs`: a round reads it once,
+                /// before it handles the answers that came in.
+                fn rounds(&self, rounds: usize) {
+                    let target = self.clock_reads.load(SeqCst) + rounds;
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while self.clock_reads.load(SeqCst) < target {
+                        assert!(
+                            Instant::now() < deadline,
+                            "the tile worker stopped reading the clock"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+
+                /// The fetches, answers, clock and clock reads, for a test's failure message.
+                fn state(&self) -> String {
+                    format!(
+                        "calls {}, answers (path, failed) {:?}, clock {}, clock reads {}",
+                        self.calls(),
+                        self.answers.lock().unwrap(),
+                        self.now.load(SeqCst),
+                        self.clock_reads.load(SeqCst)
+                    )
                 }
 
                 fn hold(&self, held: bool) {
@@ -32319,7 +32356,10 @@ mod tests {
                         net.fetch(request)
                     })
                 });
-                let clock: rawstride::Clock = Arc::new(move || net.now.load(SeqCst));
+                let clock: rawstride::Clock = Arc::new(move || {
+                    net.clock_reads.fetch_add(1, SeqCst);
+                    net.now.load(SeqCst)
+                });
                 MapTiles::start_with(source, folder, limit_bytes, theme, repaint, 1, make, clock)
             }
 
@@ -36949,22 +36989,99 @@ mod tests {
                 assert_eq!(opened_pages().len(), 2);
             }
 
+            /// The street map's state for a failure message: the listed tiles not drawn, the
+            /// worker's status and the fake network's fetches and clock.
+            fn tile_state(window: &MapWindow, tiles: &[(TileId, [f64; 4])]) -> String {
+                let not_drawn: Vec<TileId> = tiles
+                    .iter()
+                    .map(|&(tile, _)| tile)
+                    .filter(|&tile| !has_texture(window, tile))
+                    .collect();
+                format!(
+                    "listed tiles not drawn {not_drawn:?}, status {:?}, {}",
+                    window.loupe.map_tiles.as_ref().map(MapTiles::status),
+                    window.net.state()
+                )
+            }
+
+            /// `frames_until`, failing with the street map's state for `tiles`.
+            fn frames_until_tiles(
+                window: &mut MapWindow,
+                tiles: &[(TileId, [f64; 4])],
+                what: &str,
+                mut done: impl FnMut(&MapWindow, &[egui::epaint::ClippedShape]) -> bool,
+            ) -> Vec<egui::epaint::ClippedShape> {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let shapes = window.frame(vec![]);
+                    if done(window, &shapes) {
+                        return shapes;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "never: {what}; {}",
+                        tile_state(window, tiles)
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+
+            /// Waits without drawing until every one of `tiles` has been answered as failed,
+            /// no fetch is in the fake network, and the worker has handled the last answer:
+            /// two more rounds, so the round that handled it read the clock before the test
+            /// moves it (T598).
+            fn wait_until_all_failed(window: &MapWindow, tiles: &[(TileId, [f64; 4])]) {
+                let source = TileSource::openstreetmap();
+                let paths: Vec<String> = tiles.iter().map(|&(tile, _)| source.path(tile)).collect();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    // `calls` is read first: a fetch begun after it shows in the check below.
+                    let calls = window.net.calls();
+                    let all_failed = {
+                        let answers = window.net.answers.lock().unwrap();
+                        answers.len() == calls
+                            && paths.iter().all(|path| {
+                                answers
+                                    .iter()
+                                    .any(|(answered, failed)| answered == path && *failed)
+                            })
+                    };
+                    if all_failed {
+                        window.net.rounds(2);
+                        let answered = window.net.answers.lock().unwrap().len();
+                        if window.net.calls() == calls && answered == calls {
+                            return;
+                        }
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "never: every listed tile answered as failed; {}",
+                        tile_state(window, tiles)
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+
             #[test]
             fn the_map_view_shows_when_tiles_cannot_be_fetched_and_a_tile_is_missing() {
                 let mut window = street_window("street-failing");
                 window.net.failing.store(true, SeqCst);
                 let (_, tiles) = show_street_map(&mut window);
-                let shapes = frames_until(&mut window, "the fault line", |_, shapes| {
-                    visible_menu_label(shapes, FAILED_LINE).is_some()
-                });
+                let shapes =
+                    frames_until_tiles(&mut window, &tiles, "the fault line", |_, shapes| {
+                        visible_menu_label(shapes, FAILED_LINE).is_some()
+                    });
                 assert_eq!(status(&window), TileStatus::Failing);
                 assert!(sea_rect(&shapes, true).is_some(), "the built-in map");
                 assert!(!all_drawn(&window, &tiles));
 
-                // A success ends it: the failed tiles are asked for again a minute later.
+                // A success ends it: the failed tiles are asked for again a minute later. The
+                // failures are turned off and the clock moved only once every listed tile has
+                // failed and no fetch is left, so the minute counts from every failure (T598).
+                wait_until_all_failed(&window, &tiles);
                 window.net.failing.store(false, SeqCst);
                 window.net.advance(61);
-                frames_until(&mut window, "every tile drawn", |window, shapes| {
+                frames_until_tiles(&mut window, &tiles, "every tile drawn", |window, shapes| {
                     all_drawn(window, &tiles) && visible_menu_label(shapes, FAILED_LINE).is_none()
                 });
                 assert_eq!(status(&window), TileStatus::Working);

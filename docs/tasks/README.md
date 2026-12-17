@@ -92,7 +92,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status | Model |
 |---|---|---|---|
 | [T596](T596-drag-images-from-the-map-strip.md) | ADR 0028 L5: drag images from the filmstrip onto the map | Open | Opus |
-| [T598](T598-map-tiles-test-waits-for-its-fetches.md) | The Map view's failing-tiles test waits for its fetches | Open | Opus |
 ## Writing a task (owner and reviewer)
 
 - **Number:** the next free number after the highest in this folder and `done/` (T599 next).
