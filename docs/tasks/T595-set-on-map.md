@@ -1,4 +1,4 @@
-# T595. ADR 0028 L5: Set on Map… in the Location section — Blocked
+# T595. ADR 0028 L5: Set on Map… in the Location section — Open
 
 - **Why:** ADR 0028 L5, §4.13, L5-Q5 (owner, 2026-12-17). An image without a position gets one by
   a click on the map, started from its Location section in the inspector or the preview. The
@@ -92,3 +92,4 @@
 | 2026-12-17 | Blocked | Added (ADR 0028 L5); waits for T594 |
 | 2026-12-17 | Blocked | Cold read: `draw_location_section` gets the metadata support and offline flag from its callers (`NoPosition` covers both); the greyed hover through `on_disabled_hover_text`; `command_enabled` checks a current image as `offline_current`; `placing` holds the tab's own path; the line wraps (`map_draw.rs` added) beside the zoom buttons; placing's own branch in `draw_map` before the pin branch, the double click and the right-click settled; Escape's place in the key loop; ending placing in one check per frame (not in `Tabs::activate`), stepping to another image and a filter hiding it included |
 | 2026-12-17 | Blocked | Chain review: Set on Map… greyed while a batch runs; a drag ends placing (T596), so one Escape has one thing to cancel; what a cancelled placing leaves (the preview closed, the image marked) stated |
+| 2026-12-17 | Open | T594 done |

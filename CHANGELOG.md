@@ -61,6 +61,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   shows the catalog's coordinates. Show on Map, or a click on the small map, opens the Map view
   with the image's pin in view; Copy puts the coordinates on the clipboard. While the next
   image's position is read, the section keeps its height, so the column does not jump.
+  Remove Position, there and in the right-click menu of the filmstrip under the map and of a
+  pin, removes an added position after a question; the camera's position is never changed.
 
 ### Changed
 

@@ -601,3 +601,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T592](T592-the-map-light-in-both-themes.md) | ADR 0028 L9-Q13: the map light in both themes |
 | [T593](T593-set-position-for-marked.md) | ADR 0028 L5: Set Position for Marked, its question and its write |
 | [T597](T597-tests-that-fail-now-and-then.md) | The tests that fail now and then wait for the right thing |
+| [T594](T594-remove-position.md) | ADR 0028 L5: Remove Position and the right-click on a pin |

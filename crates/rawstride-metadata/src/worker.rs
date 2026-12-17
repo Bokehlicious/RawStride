@@ -158,10 +158,11 @@ impl fmt::Debug for WriteSetup {
 
 pub type RequestId = u64;
 
-/// One image's position, its primary XMP GPS tag presence, or the read error.
+/// One image's position, its primary XMP GPS tag presence and its usable camera position (T594),
+/// or the read error.
 pub type PositionRead = (
     PathBuf,
-    std::result::Result<(Option<Position>, bool), String>,
+    std::result::Result<(Option<Position>, bool, Option<Position>), String>,
 );
 
 /// Shared cancellation flag for a queued position read.
@@ -1492,7 +1493,11 @@ fn read_positions(
                     let result = read
                         .map(|read| {
                             let metadata = &read.reconciled.metadata;
-                            (metadata.position().cloned(), metadata.has_xmp_gps())
+                            (
+                                metadata.position().cloned(),
+                                metadata.has_xmp_gps(),
+                                metadata.camera_position().cloned(),
+                            )
                         })
                         .map_err(|error| error.to_string());
                     (path, result)
@@ -2031,7 +2036,7 @@ mod tests {
                         let read = if Some(path) == failed_path {
                             Err(crate::Error::ExifTool(failure.into()).to_string())
                         } else {
-                            Ok((None, false))
+                            Ok((None, false, None))
                         };
                         (path.clone(), read)
                     })
@@ -2103,7 +2108,7 @@ mod tests {
             results.iter().map(|(path, _)| path).collect::<Vec<_>>(),
             images.iter().collect::<Vec<_>>()
         );
-        assert_eq!(results[0].1, Ok((Some(xmp), true)));
+        assert_eq!(results[0].1, Ok((Some(xmp), true, None)));
         assert!(
             results[1]
                 .1
@@ -2111,7 +2116,37 @@ mod tests {
                 .unwrap_err()
                 .contains("unreadable image")
         );
-        assert_eq!(results[2].1, Ok((None, true)));
+        assert_eq!(results[2].1, Ok((None, true, None)));
+        positions_finished(&worker, id, false);
+    }
+
+    #[test]
+    fn positions_read_gives_the_camera_position_beside_an_added_one() {
+        let images = position_paths(2);
+        let xmp = position(PositionSource::Xmp);
+        let camera = Position {
+            latitude: "55.5".into(),
+            longitude: "13.25".into(),
+            altitude: None,
+            source: PositionSource::Camera,
+        };
+        let mut with_camera = Metadata::new();
+        with_camera.insert_position(xmp.clone(), true);
+        with_camera.insert_camera_position(camera.clone());
+        let mut added_only = Metadata::new();
+        added_only.insert_position(xmp.clone(), true);
+        let factory = positions_factory().with_images(
+            images
+                .iter()
+                .cloned()
+                .zip([Ok(with_camera), Ok(added_only)])
+                .collect(),
+        );
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, _) = worker.read_positions(images.clone()).unwrap();
+        let results = positions_chunk(&worker, id, (2, 2));
+        assert_eq!(results[0].1, Ok((Some(xmp.clone()), true, Some(camera))));
+        assert_eq!(results[1].1, Ok((Some(xmp), true, None)));
         positions_finished(&worker, id, false);
     }
 
@@ -2146,7 +2181,7 @@ mod tests {
             );
             assert_eq!(
                 positions_chunk(&worker, id, (1, 1)),
-                [(image.clone(), Ok((Some(expected.clone()), true)))]
+                [(image.clone(), Ok((Some(expected.clone()), true, None)))]
             );
             positions_finished(&worker, id, false);
         }
@@ -3982,12 +4017,12 @@ mod tests {
             assert_eq!(
                 positions_chunk(&worker, id, (3, 3)),
                 [
-                    (xmp, Ok((Some(position(PositionSource::Xmp)), true))),
+                    (xmp, Ok((Some(position(PositionSource::Xmp)), true, None))),
                     (
                         location,
-                        Ok((Some(position(PositionSource::LocationCreated)), false))
+                        Ok((Some(position(PositionSource::LocationCreated)), false, None))
                     ),
-                    (empty, Ok((None, false))),
+                    (empty, Ok((None, false, None))),
                 ]
             );
             positions_finished(&worker, id, false);

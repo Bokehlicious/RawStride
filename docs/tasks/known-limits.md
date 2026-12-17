@@ -173,6 +173,9 @@ menu by the owner's choice, ADR 0019 §2.9.)
 - *The first frame:* in the frame of the right-click the menu is greyed by the image that was
   current before (the click is applied after the contact sheet is drawn); nothing can be chosen
   in that frame.
+- **Remove Position is grey for a moment.** *You notice:* right after a right-click on the map
+  or its filmstrip that changes the current image, Remove Position cannot be chosen until the
+  image's position has been read; it then becomes available in the open menu. From T594.
 
 ## Rotating images
 

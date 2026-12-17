@@ -54,6 +54,36 @@ pub fn show_on_map_hover() -> &'static str {
     "Show the image on the map"
 }
 
+/// The Location section's button and the map strip's right-click item that remove an added
+/// position (ADR 0028 L5, §4.13, T594).
+pub fn remove_position_label() -> &'static str {
+    "Remove Position"
+}
+
+/// The greyed Remove Position's hover text when its only image shows Source: Camera (L5-Q6).
+pub fn remove_position_camera_hover() -> &'static str {
+    "The camera's position is never changed."
+}
+
+/// The status line when none of the images read has a position to remove (L5-Q6).
+pub fn no_added_position_text() -> &'static str {
+    "None of these images has an added position."
+}
+
+/// The question before the position of `n` images is removed, also for one (L5-Q6).
+pub fn remove_position_question(n: usize) -> String {
+    if n == 1 {
+        "Remove the position of 1 image?".to_owned()
+    } else {
+        format!("Remove the position of {n} images?")
+    }
+}
+
+/// The question's line for the `k` images whose camera position is shown again (L5-Q6).
+pub fn camera_shown_again_text(k: usize) -> String {
+    format!("The camera's position is shown again for {k} of them.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +157,34 @@ mod tests {
         assert_eq!(copy_position_hover(), "Copy the position");
         assert_eq!(show_on_map_label(), "Show on Map");
         assert_eq!(show_on_map_hover(), "Show the image on the map");
+    }
+
+    #[test]
+    fn remove_position_texts_are_english_with_singular_and_plural() {
+        assert_eq!(remove_position_label(), "Remove Position");
+        assert_eq!(
+            remove_position_camera_hover(),
+            "The camera's position is never changed."
+        );
+        assert_eq!(
+            no_added_position_text(),
+            "None of these images has an added position."
+        );
+        assert_eq!(
+            remove_position_question(1),
+            "Remove the position of 1 image?"
+        );
+        assert_eq!(
+            remove_position_question(3),
+            "Remove the position of 3 images?"
+        );
+        assert_eq!(
+            camera_shown_again_text(1),
+            "The camera's position is shown again for 1 of them."
+        );
+        assert_eq!(
+            camera_shown_again_text(2),
+            "The camera's position is shown again for 2 of them."
+        );
     }
 }

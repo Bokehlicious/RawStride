@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T594](T594-remove-position.md) | ADR 0028 L5: Remove Position and the right-click on a pin | Open | Opus |
-| [T595](T595-set-on-map.md) | ADR 0028 L5: Set on Map… in the Location section | Blocked: waits for T594 | Opus |
+| [T595](T595-set-on-map.md) | ADR 0028 L5: Set on Map… in the Location section | Open | Opus |
 | [T596](T596-drag-images-from-the-map-strip.md) | ADR 0028 L5: drag images from the filmstrip onto the map | Blocked: waits for T595 | Opus |
 ## Writing a task (owner and reviewer)
 

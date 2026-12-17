@@ -228,6 +228,10 @@ use rawstride::{
     template_text, template_window_size, templates_folder, window_template, with_xmp_extension,
 };
 use rawstride::{
+    camera_shown_again_text, no_added_position_text, remove_position_camera_hover,
+    remove_position_label, remove_position_question,
+};
+use rawstride::{
     catalog_counts_text, catalog_index_notice_text, catalog_progress_text, catalog_status_text,
 };
 use rawstride::{current as style_lab_current, image_area_from};
@@ -487,7 +491,8 @@ impl ApplyPlan {
         skipped: usize,
         positions: &[PositionRead],
     ) -> ApplyPlan {
-        let read: HashMap<&Path, &Result<(Option<Position>, bool), String>> = positions
+        type Read = Result<(Option<Position>, bool, Option<Position>), String>;
+        let read: HashMap<&Path, &Read> = positions
             .iter()
             .map(|(path, result)| (path.as_path(), result))
             .collect();
@@ -505,10 +510,10 @@ impl ApplyPlan {
                 .iter()
                 .filter(|path| match (read.get(path.as_path()), new) {
                     (None | Some(Err(_)), _) => true,
-                    (Some(Ok((old, _))), Some(new)) => {
+                    (Some(Ok((old, _, _))), Some(new)) => {
                         old.as_ref().is_some_and(|old| !same_position(old, new))
                     }
-                    (Some(Ok((old, xmp_gps))), None) => {
+                    (Some(Ok((old, xmp_gps, _))), None) => {
                         *xmp_gps
                             || old
                                 .as_ref()
@@ -2501,6 +2506,18 @@ fn start_position_batch_on(
     keep_other: bool,
 ) -> bool {
     let (images, written) = position_batch(targets, latitude, longitude, keep_other);
+    start_batch_with_pins(metadata, pins, worker, images, written)
+}
+
+/// The start of a position batch of `images` (Set Position for Marked, T593, and Remove Position,
+/// T594), with `written` kept in `pins` when it starts; as `start_position_batch_on` says.
+fn start_batch_with_pins(
+    metadata: &mut MetadataCache,
+    pins: &mut HashMap<PathBuf, PinAfterWrite>,
+    worker: &mut impl MetadataSubmit,
+    images: PositionWrites,
+    written: HashMap<PathBuf, PinAfterWrite>,
+) -> bool {
     if metadata.start_position_batch(images, worker) {
         *pins = written;
         true
@@ -2550,6 +2567,155 @@ fn position_batch(
         })
         .collect();
     (images, pins)
+}
+
+/// An image whose position Remove Position removes (ADR 0028 L5-Q6, T594): its absolute path, as
+/// the metadata cache keys it, and whether the read found a camera position, which is shown
+/// again after the write: `None` when its read failed.
+#[derive(Clone, Debug, PartialEq)]
+struct RemovedImage {
+    path: PathBuf,
+    camera: Option<bool>,
+}
+
+/// Where the question of Remove Position is (L5-Q6, T594).
+enum RemoveStep {
+    /// The targets' positions are read (`MetadataCache::request_positions`); the question shows
+    /// the progress and Cancel.
+    Reading,
+    /// The question, its lines and the images it removes the position of.
+    Asking {
+        lines: Vec<String>,
+        removed: Vec<RemovedImage>,
+    },
+}
+
+/// The question of Remove Position (ADR 0028 L5-Q6, T594), opened at once and kept while the
+/// positions are read and while it is asked. It is dropped, and its read cancelled, when another
+/// tab becomes active (`tab_catalog_id` and `tab_folder` name the tab it was asked in).
+struct RemoveQuestion {
+    tab_catalog_id: Option<u64>,
+    tab_folder: Option<PathBuf>,
+    /// The targets as the metadata cache keys them (absolute, `resolve_path`), as they were read.
+    targets: Vec<PathBuf>,
+    /// The lines of the images left out (offline, without metadata support, Missing).
+    left_out: Vec<String>,
+    step: RemoveStep,
+    /// Cancel gets the focus on the first frame of either step.
+    focus_cancel: bool,
+}
+
+/// Which of `targets` Remove Position removes, from their positions `read` (ADR 0028 L5-Q6,
+/// T594), in the targets' order: an image whose read position is added (its source is not Camera
+/// and it is not the same as the read camera position, the rule of `position_origin`), one with
+/// `exif:GPS*` that cannot be used, and one whose read failed or is not in `read`. An `exif:GPS*`
+/// equal to the camera's is not counted: removing it shows nothing new.
+fn removed_images(targets: &[PathBuf], read: &[PositionRead]) -> Vec<RemovedImage> {
+    let read: HashMap<&Path, _> = read
+        .iter()
+        .map(|(path, result)| (path.as_path(), result))
+        .collect();
+    targets
+        .iter()
+        .filter_map(|path| {
+            let camera = match read.get(path.as_path()) {
+                None | Some(Err(_)) => None,
+                Some(Ok((position, xmp_gps, camera))) => {
+                    let added = position.as_ref().is_some_and(|position| {
+                        position.source != PositionSource::Camera
+                            && !camera
+                                .as_ref()
+                                .is_some_and(|camera| same_position(position, camera))
+                    });
+                    // Usable `exif:GPS*` is always the read position, with the source Xmp.
+                    let unusable = *xmp_gps
+                        && position
+                            .as_ref()
+                            .is_none_or(|position| position.source != PositionSource::Xmp);
+                    if !added && !unusable {
+                        return None;
+                    }
+                    Some(camera.is_some())
+                }
+            };
+            Some(RemovedImage {
+                path: path.clone(),
+                camera,
+            })
+        })
+        .collect()
+}
+
+/// The question of Remove Position once the positions are read (L5-Q6, T594): `None` when no
+/// image has a position to remove; otherwise the question, the line of the images whose camera
+/// position is shown again, the `left_out` lines, and the images to write.
+fn remove_asking(
+    targets: &[PathBuf],
+    read: &[PositionRead],
+    left_out: &[String],
+) -> Option<RemoveStep> {
+    let removed = removed_images(targets, read);
+    if removed.is_empty() {
+        return None;
+    }
+    let camera = removed
+        .iter()
+        .filter(|image| image.camera == Some(true))
+        .count();
+    let mut lines = vec![remove_position_question(removed.len())];
+    if camera > 0 {
+        lines.push(camera_shown_again_text(camera));
+    }
+    lines.extend(left_out.iter().cloned());
+    Some(RemoveStep::Asking { lines, removed })
+}
+
+/// Remove Position's batch (ADR 0028 L5-Q6, L5-Q9, T594): `Edit::Position { position: None }` for
+/// each removed image, and what its pin becomes when the write succeeds: none for an image
+/// without a camera position; `Keep` for one with a camera position, or whose read failed, whose
+/// pin the read after the batch then sets to what the file holds.
+fn remove_batch(removed: &[RemovedImage]) -> (PositionWrites, HashMap<PathBuf, PinAfterWrite>) {
+    let images = removed
+        .iter()
+        .map(|image| {
+            let write = Edit::Position {
+                position: None,
+                keep_other: false,
+            };
+            (image.path.clone(), vec![write])
+        })
+        .collect();
+    let pins = removed
+        .iter()
+        .map(|image| {
+            let pin = if image.camera == Some(false) {
+                PinAfterWrite::None
+            } else {
+                PinAfterWrite::Keep
+            };
+            (image.path.clone(), pin)
+        })
+        .collect();
+    (images, pins)
+}
+
+/// What Remove Position knows of its targets without a read (ADR 0028 L5-Q6, T594).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RemoveKnown {
+    /// No target is left: none, or only offline or Missing ones.
+    Nothing,
+    /// One target, the current image: the Location section's state decides.
+    Current,
+    /// Several targets, or one that is not the current image: whether one has a pin.
+    Several { any_pin: bool },
+}
+
+/// Remove Position's button in the Location section (ADR 0028 L5-Q6, T594), as its caller knows
+/// it: enabled, and the hover text of the greyed button.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct RemoveButton {
+    enabled: bool,
+    hover: Option<&'static str>,
 }
 
 struct MoveVolumeWrite {
@@ -2919,8 +3085,14 @@ struct Loupe {
     /// The point of the map right-clicked off a pin, in the view drawn at that frame, while the
     /// map's right-click menu is open (ADR 0028 L5-Q4, T593); `None` otherwise.
     map_menu_point: Option<WorldPoint>,
+    /// Whether the open right-click menu of the map was opened on a pin, and is the map strip
+    /// cells' menu (ADR 0028 L5-Q4, T594): decided at the frame of the right-click and kept while
+    /// the menu is open.
+    map_pin_menu: bool,
     /// The question of Set Position for Marked while it is asked (L5-Q3, T593).
     position_question: Option<PositionQuestion>,
+    /// The question of Remove Position while its read runs and while it is asked (L5-Q6, T594).
+    remove_question: Option<RemoveQuestion>,
     /// What each image of the running position batch shows when its write succeeds, by absolute
     /// path (L5-Q9, T593); cleared when the batch is refused or ends.
     pins_after_write: HashMap<PathBuf, PinAfterWrite>,
@@ -9809,7 +9981,7 @@ impl Loupe {
                         if response.secondary_clicked() {
                             right_clicked = Some(index);
                         }
-                        response.context_menu(|ui| self.image_context_menu(ui, commands));
+                        response.context_menu(|ui| self.image_context_menu(ui, commands, false));
                     }
                     // The four buttons while the pointer is over the cell (`contains_pointer`:
                     // `hovered` is false over a button) and no menu or popup is open; the
@@ -9873,7 +10045,7 @@ impl Loupe {
                                 right_clicked = Some(index);
                             }
                             button_response
-                                .context_menu(|ui| self.image_context_menu(ui, commands));
+                                .context_menu(|ui| self.image_context_menu(ui, commands, false));
                         }
                     }
                 }
@@ -10012,7 +10184,7 @@ impl Loupe {
         ui: &mut egui::Ui,
         full: egui::Rect,
         rect: egui::Rect,
-        _commands: &mut Vec<Command>,
+        commands: &mut Vec<Command>,
     ) {
         let Some(tab) = self.tabs.active() else {
             return;
@@ -10102,9 +10274,15 @@ impl Loupe {
             }
         }
         if let Some((latitude, longitude, targets)) =
-            self.map_menu(&response, rect, changed, built, &images)
+            self.map_menu(&response, rect, changed, built, &images, commands)
         {
             self.ask_set_position(targets, latitude, longitude);
+        }
+        // A right-click on a pin marks its images, as the click above does.
+        if response.secondary_clicked()
+            && let Some(tab) = self.tabs.active()
+        {
+            images = map_images(tab);
         }
 
         let Some(tab) = self.tabs.active() else {
@@ -10226,13 +10404,16 @@ impl Loupe {
         }
     }
 
-    /// The map's right-click menu (ADR 0028 L5-Q4, T593). A secondary click off a pin (or before a
-    /// cluster build exists) opens it and keeps the point under the pointer in `view`, the view
-    /// drawn this frame, while it is open; a right-click on a pin opens nothing here (T594 gives it
-    /// its own menu), and nothing opens while a dialog is open. Its one item, Set Position for
-    /// Marked, is a plain button (a `Command` cannot carry the point), greyed with no image marked
-    /// or a point outside the world. Returns the point's latitude and longitude and the marked
-    /// images, in the tab's own form, when the item is chosen.
+    /// The map's right-click menu (ADR 0028 L5-Q4, T593, T594). At the frame of a secondary click,
+    /// `hit_pin` decides which menu opens, and the choice is kept while it is open. On a pin, its
+    /// images are marked as a primary click marks them (`click_group` without Ctrl) and the map
+    /// strip cells' menu opens, with Remove Position, whose chosen items go into `commands`; a
+    /// right-click before a cluster build exists counts as off a pin. Off a pin, the menu keeps
+    /// the point under the pointer in `view`, the view drawn this frame, while it is open; its one
+    /// item, Set Position for Marked, is a plain button (a `Command` cannot carry the point),
+    /// greyed with no image marked or a point outside the world. Nothing opens while a dialog is
+    /// open. Returns the point's latitude and longitude and the marked images, in the tab's own
+    /// form, when Set Position for Marked is chosen.
     fn map_menu(
         &mut self,
         response: &egui::Response,
@@ -10240,27 +10421,36 @@ impl Loupe {
         view: rawstride_map::MapView,
         built: Option<&rawstride::BuiltClusters>,
         images: &rawstride::MapImages,
+        commands: &mut Vec<Command>,
     ) -> Option<(f64, f64, Vec<PathBuf>)> {
         let enabled = !self.dialog_open();
-        let off_pin = response
+        let clicked_at = response
             .secondary_clicked()
             .then(|| response.interact_pointer_pos())
-            .flatten()
-            .filter(|&pointer| {
-                let on_pin = match (self.tabs.active(), built) {
-                    (Some(tab), Some(built)) if !images.pins.is_empty() => {
-                        let selection = PinSelection::from_tab(tab);
-                        hit_pin(rect, view, built, &selection, pointer).is_some()
-                    }
-                    _ => false,
-                };
-                !on_pin
-            });
+            .flatten();
+        // The pin's images; an empty list is off a pin.
+        let pin_files = clicked_at
+            .and_then(|pointer| match (self.tabs.active(), built) {
+                (Some(tab), Some(built)) if !images.pins.is_empty() => {
+                    let selection = PinSelection::from_tab(tab);
+                    hit_pin(rect, view, built, &selection, pointer)
+                        .map(|pin| cluster_files(tab, built, pin.key))
+                }
+                _ => None,
+            })
+            .filter(|files| !files.is_empty());
         let open = if !enabled {
             Some(egui::SetOpenCommand::Bool(false))
-        } else if let Some(pointer) = off_pin {
+        } else if let Some(files) = pin_files {
+            self.map_menu_point = None;
+            self.map_pin_menu = true;
+            self.clear_map_strip_follow();
+            self.click_group(&files, false);
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if let Some(pointer) = clicked_at {
             let at = pointer - rect.min;
             self.map_menu_point = Some(view.to_world_point([f64::from(at.x), f64::from(at.y)]));
+            self.map_pin_menu = false;
             Some(egui::SetOpenCommand::Bool(true))
         } else if response.secondary_clicked() || response.clicked() {
             Some(egui::SetOpenCommand::Bool(false))
@@ -10270,13 +10460,18 @@ impl Loupe {
         let inside = self
             .map_menu_point
             .is_some_and(|point| (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y));
-        let tabs = &self.tabs;
+        let this = &*self;
         let mut chosen = false;
         let shown = egui::Popup::context_menu(response)
             .open_memory(open)
             .show(|ui| {
+                if this.map_pin_menu {
+                    this.image_context_menu(ui, commands, true);
+                    return;
+                }
                 // Looked at only while the menu is shown, not every frame the map is drawn.
-                let any_marked = tabs
+                let any_marked = this
+                    .tabs
                     .active()
                     .is_some_and(|tab| !tab.selection.marked_in(&tab.visible).is_empty());
                 let item = ui.add_enabled(
@@ -10288,6 +10483,9 @@ impl Loupe {
                     ui.close();
                 }
             });
+        if shown.is_none() {
+            self.map_pin_menu = false;
+        }
         if shown.is_none() || chosen {
             let point = self.map_menu_point.take();
             if chosen && let Some(point) = point {
@@ -12026,10 +12224,12 @@ impl Loupe {
     /// template window (T293), the filter and capture-time windows, the settings window, a shown import
     /// dialog, the question of "Open in {name}" (its step `Confirming`, T202), or the summary of
     /// a capture-time batch (T389) unless it waits for a confirmation already drawn, or the
-    /// question of Set Position for Marked (T593). The confirmation waits while one is (T189); the
-    /// two never wait for each other.
+    /// question of Set Position for Marked (T593) or of Remove Position (T594). The confirmation
+    /// waits while one is (T189); the two never wait for each other.
     fn other_dialog_open(&self) -> bool {
-        self.dialog_beside_position_open() || self.position_question.is_some()
+        self.dialog_beside_position_open()
+            || self.position_question.is_some()
+            || self.remove_question.is_some()
     }
 
     /// `other_dialog_open` without the question of Set Position for Marked (ADR 0028 L5-Q3,
@@ -12054,13 +12254,26 @@ impl Loupe {
             && !self.dialog_beside_position_open()
     }
 
+    /// Whether the question of Remove Position is shown this frame (T594), as
+    /// `position_question_shown` says of its own.
+    fn remove_question_shown(&self) -> bool {
+        self.remove_question.as_ref().is_some_and(|question| {
+            self.tab_is_active(question.tab_catalog_id, question.tab_folder.as_deref())
+        }) && !self.dialog_beside_position_open()
+    }
+
     /// Whether the active tab is the one `question` was asked in, compared as the delete's
     /// confirmation compares its own (`delete_tab_active`).
     fn question_tab_active(&self, question: &PositionQuestion) -> bool {
+        self.tab_is_active(question.tab_catalog_id, question.tab_folder.as_deref())
+    }
+
+    /// Whether the active tab is the catalog tab `catalog_id` or the tab of `folder` (T593, T594).
+    fn tab_is_active(&self, catalog_id: Option<u64>, folder: Option<&Path>) -> bool {
         self.tabs.active().is_some_and(|tab| {
             let id = tab.catalog.as_ref().map(|search| search.id);
-            id == question.tab_catalog_id
-                && match (tab.folder.as_deref(), question.tab_folder.as_deref()) {
+            id == catalog_id
+                && match (tab.folder.as_deref(), folder) {
                     (Some(open), Some(folder)) => same_folder(open, folder),
                     (None, None) => id.is_some(),
                     _ => false,
@@ -12425,7 +12638,7 @@ impl Loupe {
     /// (ADR 0017 §2.1, T110). Each section asks for its read only while the right column and the
     /// section are open (in the preview: the preview's column and its Info, T111); the metadata
     /// waits while the metadata window is open. The Metadata and Location sections share one read
-    /// (T583). Called after the frame's keys, so an image changed
+    /// (T583), which the Map view asks for also without them (T594). Called after the frame's keys, so an image changed
     /// by a key is followed in the same frame.
     fn follow_inspector(&mut self, ctx: &egui::Context) {
         let cwd = std::env::current_dir().ok();
@@ -12457,9 +12670,14 @@ impl Loupe {
             preview_parts(&shell).column == Some(ColumnState::Open)
                 && shell.preview_location == ColumnState::Open
         } else {
-            column_open
-                && (shell.inspector_metadata == ColumnState::Open
-                    || shell.inspector_location == ColumnState::Open)
+            // The Map view's menus need the read too, with no section shown: it decides
+            // Remove Position for one image (T594).
+            self.tabs
+                .active()
+                .is_some_and(|tab| tab.mode == ViewMode::Grid && tab.map.shown)
+                || column_open
+                    && (shell.inspector_metadata == ColumnState::Open
+                        || shell.inspector_location == ColumnState::Open)
         };
         let metadata_wait = self.metadata.inspector_request(
             image.as_deref(),
@@ -13124,6 +13342,7 @@ impl Loupe {
         let colours = palette(shell.theme);
         let street_source = self.settings.tile_source();
         let street_on = self.settings.map_source == MapSource::Street;
+        let remove_button = self.remove_position_button();
         let shown = egui::Panel::right("preview-column")
             .resizable(true)
             .default_size(clamp_column_width(
@@ -13275,6 +13494,7 @@ impl Loupe {
                                             image_location(&self.metadata, tab, path),
                                             shell.theme,
                                             &mut street,
+                                            remove_button,
                                             commands,
                                         );
                                     }
@@ -13596,7 +13816,8 @@ impl Loupe {
                             self.right_click(index);
                             ctx.request_repaint();
                         }
-                        cell_response.context_menu(|ui| self.image_context_menu(ui, commands));
+                        cell_response
+                            .context_menu(|ui| self.image_context_menu(ui, commands, true));
                     }
                 }
                 if held.as_deref() == Some(path.as_path()) {
@@ -14995,6 +15216,291 @@ impl Loupe {
         }
     }
 
+    /// What Remove Position knows of its targets without a read (ADR 0028 L5-Q6, T594): the
+    /// images of `key_targets_split` (the marked images, else the current one) less the offline
+    /// ones and the Missing ones, the latter checked without `&mut` as `catalog_image_missing`
+    /// does.
+    fn remove_position_known(&self) -> RemoveKnown {
+        let Some(tab) = self.tabs.active() else {
+            return RemoveKnown::Nothing;
+        };
+        let cwd = std::env::current_dir().ok();
+        let targets: Vec<PathBuf> = self
+            .key_targets_split()
+            .0
+            .into_iter()
+            .filter(|path| !catalog_image_missing(Some(tab), cwd.as_deref(), path))
+            .collect();
+        let current = tab.position().and_then(|_| tab.files.get(tab.current));
+        match targets.as_slice() {
+            [] => RemoveKnown::Nothing,
+            [only] if Some(only) == current => RemoveKnown::Current,
+            _ => RemoveKnown::Several {
+                any_pin: targets.iter().any(|path| {
+                    matches!(tab.filter_values.position(path), ImagePosition::At { .. })
+                }),
+            },
+        }
+    }
+
+    /// Whether Remove Position can be chosen (ADR 0028 L5-Q6, amended 2026-12-17, T594): never
+    /// while the editor's write or a batch runs; for the current image alone when its Location
+    /// section shows an added position; for several images (or one that is not the current
+    /// image) when one of them has a pin, whatever its source, which only the read knows.
+    fn remove_position_enabled(&self) -> bool {
+        if self.metadata.batch_running() || self.metadata.editor_saving() {
+            return false;
+        }
+        match self.remove_position_known() {
+            RemoveKnown::Nothing => false,
+            RemoveKnown::Current => matches!(
+                self.current_location(),
+                LocationState::Position {
+                    origin: Some(PositionOrigin::Added),
+                    ..
+                }
+            ),
+            RemoveKnown::Several { any_pin } => any_pin,
+        }
+    }
+
+    /// Remove Position's button as the Location section draws it (T594): greyed with the hover
+    /// text "The camera's position is never changed." when its only target shows Source: Camera.
+    fn remove_position_button(&self) -> RemoveButton {
+        let enabled = self.command_enabled(Command::RemovePosition);
+        let camera = !enabled
+            && self.remove_position_known() == RemoveKnown::Current
+            && matches!(
+                self.current_location(),
+                LocationState::Position {
+                    origin: Some(PositionOrigin::Camera),
+                    ..
+                }
+            );
+        RemoveButton {
+            enabled,
+            hover: camera.then(remove_position_camera_hover),
+        }
+    }
+
+    /// Remove Position (ADR 0028 L5, §4.13, L5-Q6, T594) on the images of `key_targets_split`:
+    /// nothing is asked while the editor's write or a batch runs (the status line says so). The
+    /// offline images, the Missing ones (`filter_missing_targets`), the files without metadata
+    /// support and the exports the tab knows are left out and counted, as Set Position for
+    /// Marked leaves them out; with none left the status line says why. Otherwise the question
+    /// opens at once and reads the targets' positions; a read that cannot start counts every
+    /// image as one whose read failed, as `ApplyQuestion::ask` does.
+    fn ask_remove_position(&mut self) {
+        if self.metadata.batch_running() || self.metadata.editor_saving() {
+            self.message = Some(write_running_text().to_owned());
+            return;
+        }
+        let (connected, offline) = self.key_targets_split();
+        let connected_count = connected.len();
+        let kept = self.filter_missing_targets(connected);
+        let missing = connected_count - kept.len();
+        let exports = self.export_images();
+        let cwd = std::env::current_dir().ok();
+        let mut skipped = 0;
+        let mut targets = Vec::new();
+        for path in kept {
+            if !supports_rating(&path) || exports.contains(&path) {
+                skipped += 1;
+                continue;
+            }
+            targets.push(match &cwd {
+                Some(cwd) => resolve_path(cwd, &path),
+                None => path,
+            });
+        }
+        if targets.is_empty() {
+            // The Missing text is already on the status line (`filter_missing_targets`).
+            if missing == 0 {
+                self.message = offline_message(offline, 0).or_else(|| {
+                    (skipped > 0).then(|| editor_text(&EditorText::SkippedFiles { files: skipped }))
+                });
+            }
+            return;
+        }
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let tab_catalog_id = tab.catalog.as_ref().map(|search| search.id);
+        let tab_folder = tab.folder.clone();
+        let mut left_out = Vec::new();
+        if offline > 0 {
+            left_out.push(offline_skipped_text(offline));
+        }
+        if missing > 0 {
+            left_out.push(missing_skipped_text(missing));
+            // The question's own line says it.
+            self.message = None;
+        }
+        if skipped > 0 {
+            left_out.push(editor_text(&EditorText::SkippedFiles { files: skipped }));
+        }
+        let step = match self
+            .metadata
+            .request_positions(&mut self.metadata_worker, targets.clone())
+        {
+            Ok(()) => RemoveStep::Reading,
+            Err(_) => match remove_asking(&targets, &[], &left_out) {
+                Some(step) => step,
+                None => {
+                    self.message = Some(no_added_position_text().to_owned());
+                    return;
+                }
+            },
+        };
+        self.remove_question = Some(RemoveQuestion {
+            tab_catalog_id,
+            tab_folder,
+            targets,
+            left_out,
+            step,
+            focus_cancel: true,
+        });
+    }
+
+    /// The question of Remove Position follows its read (T594): while it runs, the frames are
+    /// polled; when it has finished (or is gone from the cache), the question is asked, or, with
+    /// no position to remove, closed with the status line `no_added_position_text`.
+    fn follow_remove_read(&mut self, ctx: &egui::Context) {
+        if !self
+            .remove_question
+            .as_ref()
+            .is_some_and(|question| matches!(question.step, RemoveStep::Reading))
+        {
+            return;
+        }
+        let read = match self.metadata.positions_read() {
+            Some(read) if !read.finished => {
+                ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+                return;
+            }
+            Some(_) => self.metadata.take_positions().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let Some(question) = self.remove_question.take() else {
+            return;
+        };
+        match remove_asking(&question.targets, &read, &question.left_out) {
+            Some(step) => {
+                self.remove_question = Some(RemoveQuestion {
+                    step,
+                    focus_cancel: true,
+                    ..question
+                });
+            }
+            None => self.message = Some(no_added_position_text().to_owned()),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Closes the question of Remove Position; a read still running is cancelled (T594).
+    fn close_remove_question(&mut self) {
+        if let Some(question) = self.remove_question.take()
+            && matches!(question.step, RemoveStep::Reading)
+        {
+            self.metadata.cancel_positions();
+        }
+    }
+
+    /// The question of Remove Position (ADR 0028 L5-Q6, T594), an `egui::Modal` beside Set
+    /// Position for Marked's: while the positions are read, `ReadingPositions` and Cancel; then
+    /// its lines and Remove Position and Cancel. Cancel has the focus on the first frame of each;
+    /// Escape or a click outside is Cancel, which also cancels a running read. It waits while
+    /// another dialog is open and is dropped when another tab becomes active. Remove Position
+    /// starts the position batch of the removed images.
+    fn draw_remove_position_question(&mut self, ctx: &egui::Context) {
+        let Some(question) = &self.remove_question else {
+            return;
+        };
+        if !self.tab_is_active(question.tab_catalog_id, question.tab_folder.as_deref()) {
+            self.close_remove_question();
+            return;
+        }
+        self.follow_remove_read(ctx);
+        if self.dialog_beside_position_open() {
+            return;
+        }
+        let metadata = &self.metadata;
+        let Some(question) = &mut self.remove_question else {
+            return;
+        };
+        let focus_cancel = std::mem::take(&mut question.focus_cancel);
+        let modal =
+            egui::Modal::new(egui::Id::unique("remove-position-question")).show(ctx, |ui| {
+                // A fixed width and the confirm button's kept place: Cancel does not move when
+                // the read ends, and a click meant for it cannot remove.
+                ui.set_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+                let asking = match &question.step {
+                    RemoveStep::Reading => {
+                        let (read, total) = metadata
+                            .positions_read()
+                            .map_or((0, question.targets.len()), |read| (read.done, read.total));
+                        ui.label(editor_text(&EditorText::ReadingPositions { read, total }));
+                        false
+                    }
+                    RemoveStep::Asking { lines, .. } => {
+                        for line in lines {
+                            ui.label(line);
+                        }
+                        true
+                    }
+                };
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.horizontal(|ui| {
+                    // Not shown and not clickable while reading, but its place is taken.
+                    let confirm = ui
+                        .push_id("remove-position-confirm", |ui| {
+                            ui.add_visible(asking, egui::Button::new(remove_position_label()))
+                        })
+                        .inner;
+                    let cancel = ui
+                        .push_id("remove-position-cancel", |ui| {
+                            ui.button(editor_text(&EditorText::Cancel))
+                        })
+                        .inner;
+                    if focus_cancel {
+                        cancel.request_focus();
+                    }
+                    (confirm.clicked(), cancel.clicked())
+                })
+                .inner
+            });
+        let (confirm, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            self.close_remove_question();
+            ctx.request_repaint();
+        } else if confirm {
+            if let Some(RemoveQuestion {
+                step: RemoveStep::Asking { removed, .. },
+                ..
+            }) = self.remove_question.take()
+            {
+                self.start_remove_write(&removed);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Starts Remove Position's batch of `removed` (T594), as `start_position_write` starts Set
+    /// Position for Marked's: while the editor's write or a batch runs nothing is written and the
+    /// status line says so.
+    fn start_remove_write(&mut self, removed: &[RemovedImage]) {
+        let (images, written) = remove_batch(removed);
+        if !start_batch_with_pins(
+            &mut self.metadata,
+            &mut self.pins_after_write,
+            &mut self.metadata_worker,
+            images,
+            written,
+        ) {
+            self.message = Some(write_running_text().to_owned());
+        }
+    }
+
     /// The pin of an image of the position batch moves when its own write succeeds (ADR 0028
     /// L5-Q9, L3-Q13, T593), called for each answer after `forget_iptc`: the filter reads wait
     /// while the batch runs, and `forget_iptc` keeps the old position until the new read. Only
@@ -15664,6 +16170,7 @@ impl Loupe {
                 tab.is_some_and(|tab| tab.folder.is_some() || tab.catalog.is_some())
             }
             Command::ShowOnMap => matches!(self.current_location(), LocationState::Position { .. }),
+            Command::RemovePosition => self.remove_position_enabled(),
             // Compare opens with two images in the stepped list, and closes an open compare; the
             // other four act only in the compare (T153, T154).
             Command::Compare => self.compare.is_some() || self.compare_open_indexes().is_some(),
@@ -15835,6 +16342,7 @@ impl Loupe {
                 }
             }
             Command::ShowOnMap => self.show_on_map(ctx),
+            Command::RemovePosition => self.ask_remove_position(),
             Command::Fit => self.act(Action::Fit, None),
             Command::ToggleZoom => self.act(Action::ToggleZoom, None),
             Command::ZoomIn => self.act(Action::ZoomStep(1), None),
@@ -16365,12 +16873,22 @@ impl Loupe {
     /// The right-click menu on an image in the contact sheet or the preview (ADR 0019 §2.9,
     /// E-Q17, E-Q18): shared items use the menu bar's texts, keys and greying. The preview
     /// also has a View submenu for its commands (ADR 0027 §4.6). Clicked commands go into the
-    /// frame's `commands` and the popup closes.
-    fn image_context_menu(&self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+    /// frame's `commands` and the popup closes. The map strip's cells and the map's pins
+    /// (`on_map_strip`) end it with Remove Position (ADR 0028 L5, T594).
+    fn image_context_menu(
+        &self,
+        ui: &mut egui::Ui,
+        commands: &mut Vec<Command>,
+        on_map_strip: bool,
+    ) {
         let catalog = self.tabs.active().and_then(|tab| tab.catalog.as_ref());
         let in_missing = catalog.is_some_and(|search| search.kind == CatalogKind::Missing);
-        for entry in image_context_entries_for_tab(self.in_preview(), catalog.is_some(), in_missing)
-        {
+        for entry in image_context_entries_for_tab(
+            self.in_preview(),
+            catalog.is_some(),
+            in_missing,
+            on_map_strip,
+        ) {
             self.menu_entry(ui, entry, commands);
         }
     }
@@ -17012,6 +17530,7 @@ impl Loupe {
                         self.settings.shell.histogram_scale,
                     )
                 });
+                let remove = self.remove_position_button();
                 let (exif, metadata) = (&self.exif, &self.metadata);
                 let tab = self.tabs.active();
                 let mut toggled = [false; 6];
@@ -17049,6 +17568,7 @@ impl Loupe {
                                     &histogram,
                                     &mut self.inspector_camera_view,
                                     &mut street,
+                                    remove,
                                     &mut self.search_took_key,
                                     &mut self.library_has_focus,
                                     commands,
@@ -17240,6 +17760,7 @@ impl Loupe {
             && self.remove_missing_question.is_none()
             && self.move_volume_question.is_none()
             && self.position_question.is_none()
+            && self.remove_question.is_none()
         {
             if self.in_preview() {
                 self.switch_mode(ViewMode::Grid);
@@ -17370,9 +17891,9 @@ impl Loupe {
                 // The modal handles Escape and focused buttons.
                 continue;
             }
-            // The question of Set Position for Marked takes every key while it is shown (T593);
-            // its modal handles Escape and focused buttons.
-            if self.position_question_shown() {
+            // The question of Set Position for Marked (T593) or of Remove Position (T594) takes
+            // every key while it is shown; its modal handles Escape and focused buttons.
+            if self.position_question_shown() || self.remove_question_shown() {
                 continue;
             }
             // The question of "Open in {name}" above 100 images takes every key while it is shown
@@ -17912,9 +18433,9 @@ impl Loupe {
         }
         self.last_white_balance.clone_from(&frame.white_balance);
         if context_menu {
-            response.context_menu(|ui| self.image_context_menu(ui, commands));
+            response.context_menu(|ui| self.image_context_menu(ui, commands, false));
             if let Some((_, held, _)) = &held_area {
-                held.context_menu(|ui| self.image_context_menu(ui, commands));
+                held.context_menu(|ui| self.image_context_menu(ui, commands, false));
             }
         }
         // Even if the Pick Gray menu item is outside the image, its click toggles the mode.
@@ -23256,6 +23777,7 @@ fn draw_inspector(
     histogram: &HistogramPanel,
     camera_view: &mut CameraDataView,
     street: &mut StreetMap<'_>,
+    remove: RemoveButton,
     search_took_key: &mut bool,
     has_focus: &mut bool,
     commands: &mut Vec<Command>,
@@ -23337,6 +23859,7 @@ fn draw_inspector(
                         image_location(metadata, tab, path),
                         shell.theme,
                         street,
+                        remove,
                         commands,
                     );
                 }
@@ -23490,12 +24013,14 @@ fn draw_location_details(
 }
 
 /// Draws the Location section in the inspector and the preview. The map and Show on Map
-/// button both open the large map at the image's position.
+/// button both open the large map at the image's position. Remove Position follows Copy while a
+/// position is shown (ADR 0028 L5, T594), enabled and greyed as `remove` says.
 fn draw_location_section(
     ui: &mut egui::Ui,
     state: LocationState,
     theme: Theme,
     street: &mut StreetMap<'_>,
+    remove: RemoveButton,
     commands: &mut Vec<Command>,
 ) -> bool {
     let map_clicked = draw_location_details(ui, state, theme, street);
@@ -23507,7 +24032,7 @@ fn draw_location_section(
         } => Some((latitude, longitude)),
         _ => None,
     };
-    let (show, copy) = ui
+    let (show, copy, removed) = ui
         .horizontal_wrapped(|ui| {
             let show = ui
                 .add_enabled(
@@ -23523,7 +24048,18 @@ fn draw_location_section(
                 )
                 .on_hover_text(shell_text(ShellText::CopyPositionHover))
                 .clicked();
-            (show, copy)
+            let removed = coordinates.is_some() && {
+                let button = ui.add_enabled(
+                    remove.enabled,
+                    egui::Button::new(command_text(Command::RemovePosition)),
+                );
+                match remove.hover {
+                    Some(hover) => button.on_disabled_hover_text(hover),
+                    None => button,
+                }
+                .clicked()
+            };
+            (show, copy, removed)
         })
         .inner;
     if copy && let Some((latitude, longitude)) = coordinates {
@@ -23533,7 +24069,10 @@ fn draw_location_section(
     if show || map_clicked {
         commands.push(Command::ShowOnMap);
     }
-    show || map_clicked || copy
+    if removed {
+        commands.push(Command::RemovePosition);
+    }
+    show || map_clicked || copy || removed
 }
 
 fn catalog_folder<'a>(
@@ -24183,6 +24722,7 @@ impl eframe::App for Loupe {
         self.draw_capture_window(&ctx);
         self.draw_delete_window(&ctx);
         self.draw_position_question(&ctx);
+        self.draw_remove_position_question(&ctx);
         self.draw_remove_missing_question(&ctx);
         self.draw_move_volume_question(&ctx);
         self.draw_open_window(&ctx);
@@ -24969,7 +25509,9 @@ fn prepare_loupe(
             delete_focus_cancel: false,
             delete_button: None,
             map_menu_point: None,
+            map_pin_menu: false,
             position_question: None,
+            remove_question: None,
             pins_after_write: HashMap::new(),
             open: OpenStep::Idle,
             open_skipped: 0,
@@ -28629,17 +29171,23 @@ mod tests {
                 Ok((
                     Some(read_position("59", "18", PositionSource::Camera)),
                     false,
+                    None,
                 )),
             ),
             (
                 others[1].clone(),
-                Ok((Some(read_position("40", "5", PositionSource::Xmp)), true)),
+                Ok((
+                    Some(read_position("40", "5", PositionSource::Xmp)),
+                    true,
+                    None,
+                )),
             ),
             (
                 others[2].clone(),
                 Ok((
                     Some(read_position("60.00009", "9.99991", PositionSource::Xmp)),
                     true,
+                    None,
                 )),
             ),
         ];
@@ -28715,7 +29263,7 @@ mod tests {
             &mut cache,
             &mut worker,
             id,
-            vec![(PathBuf::from("b.jpg"), Ok((same, false)))],
+            vec![(PathBuf::from("b.jpg"), Ok((same, false, None)))],
         );
         let plan = asked_plan(question.follow(&mut cache));
         assert_eq!(
@@ -28749,23 +29297,29 @@ mod tests {
                 Ok((
                     Some(read_position("55", "13", PositionSource::Camera)),
                     false,
+                    None,
                 )),
             ),
             (
                 path(1),
-                Ok((Some(read_position("40", "5", PositionSource::Xmp)), true)),
+                Ok((
+                    Some(read_position("40", "5", PositionSource::Xmp)),
+                    true,
+                    None,
+                )),
             ),
             (
                 path(2),
                 Ok((
                     Some(read_position("41", "6", PositionSource::LocationCreated)),
                     false,
+                    None,
                 )),
             ),
             // `exif:GPS*` that is not usable.
-            (path(3), Ok((None, true))),
+            (path(3), Ok((None, true, None))),
             (path(4), Err("unreadable image".to_owned())),
-            (path(5), Ok((None, false))),
+            (path(5), Ok((None, false, None))),
         ];
         answer_positions(&mut cache, &mut worker, id, results);
         let plan = asked_plan(question.follow(&mut cache));
@@ -28793,6 +29347,126 @@ mod tests {
                     keep_other: false,
                 }]
         }));
+    }
+
+    /// ADR 0028 L5-Q6 (T594): an added position, unusable `exif:GPS*` and a failed read are
+    /// removed; the camera's position, and an `exif:GPS*` equal to it, are not. Each removed
+    /// image is written with no position; its pin goes, or stays until the read after the batch
+    /// when the camera has a position or it is not known.
+    #[test]
+    fn remove_position_counts_added_unusable_and_unread_positions_but_never_the_cameras() {
+        use rawstride_metadata::PositionSource::{Camera, LocationCreated, Xmp};
+
+        let camera = read_position("59.3293", "18.0686", Camera);
+        let targets: Vec<PathBuf> = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+            .map(|name| PathBuf::from(format!("{name}.jpg")))
+            .into();
+        let path = |index: usize| targets[index].clone();
+        let read = vec![
+            // Added in XMP, without and with a camera position.
+            (
+                path(0),
+                Ok((Some(read_position("20", "40", Xmp)), true, None)),
+            ),
+            (
+                path(1),
+                Ok((
+                    Some(read_position("30", "50", Xmp)),
+                    true,
+                    Some(camera.clone()),
+                )),
+            ),
+            // The camera's alone, and XMP equal to it within 0.0001°.
+            (
+                path(2),
+                Ok((Some(camera.clone()), false, Some(camera.clone()))),
+            ),
+            (
+                path(3),
+                Ok((
+                    Some(read_position("59.32931", "18.06859", Xmp)),
+                    true,
+                    Some(camera.clone()),
+                )),
+            ),
+            // `exif:GPS*` that cannot be used, over the camera's.
+            (
+                path(4),
+                Ok((Some(camera.clone()), true, Some(camera.clone()))),
+            ),
+            (path(5), Err("unreadable image".to_owned())),
+            // `path(6)` is not in the read.
+            (
+                path(7),
+                Ok((Some(read_position("1", "2", LocationCreated)), false, None)),
+            ),
+            (path(8), Ok((None, false, None))),
+        ];
+        let removed = super::removed_images(&targets, &read);
+        let expected = [
+            (0, Some(false)),
+            (1, Some(true)),
+            (4, Some(true)),
+            (5, None),
+        ]
+        .into_iter()
+        .chain([(6, None), (7, Some(false))])
+        .map(|(index, camera)| super::RemovedImage {
+            path: path(index),
+            camera,
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(removed, expected);
+
+        let left_out = vec!["1 image skipped: its disk is not connected.".to_owned()];
+        let Some(super::RemoveStep::Asking { lines, removed }) =
+            super::remove_asking(&targets, &read, &left_out)
+        else {
+            panic!("expected the question");
+        };
+        assert_eq!(
+            lines,
+            [
+                "Remove the position of 6 images?",
+                "The camera's position is shown again for 2 of them.",
+                "1 image skipped: its disk is not connected.",
+            ]
+        );
+        assert_eq!(removed, expected);
+
+        let (writes, pins) = super::remove_batch(&removed);
+        let none = super::Edit::Position {
+            position: None,
+            keep_other: false,
+        };
+        assert_eq!(
+            writes,
+            expected
+                .iter()
+                .map(|image| (image.path.clone(), vec![none.clone()]))
+                .collect::<Vec<_>>()
+        );
+        for (index, pin) in [
+            (0, rawstride::PinAfterWrite::None),
+            (1, rawstride::PinAfterWrite::Keep),
+            (4, rawstride::PinAfterWrite::Keep),
+            (5, rawstride::PinAfterWrite::Keep),
+            (6, rawstride::PinAfterWrite::Keep),
+            (7, rawstride::PinAfterWrite::None),
+        ] {
+            assert_eq!(pins[&path(index)], pin, "{index}");
+        }
+
+        // Only camera positions, or none: no question.
+        let cameras = [path(2), path(3), path(8)];
+        assert!(super::remove_asking(&cameras, &read, &[]).is_none());
+        // One image is asked about too, without the camera line.
+        let Some(super::RemoveStep::Asking { lines, .. }) =
+            super::remove_asking(&[path(0)], &read, &[])
+        else {
+            panic!("expected the question for one image");
+        };
+        assert_eq!(lines, ["Remove the position of 1 image?"]);
     }
 
     #[test]
@@ -31586,6 +32260,7 @@ mod tests {
                             loupe.draw_metadata_window(ctx);
                             loupe.draw_settings_window(ctx);
                             loupe.draw_position_question(ctx);
+                            loupe.draw_remove_position_question(ctx);
                         },
                     );
                     for command in commands {
@@ -31602,8 +32277,15 @@ mod tests {
 
                 fn with_location(name: &str, preview_camera_data: rawstride::ColumnState) -> Self {
                     let mut window = Self::new(name);
-                    window.draw_location = true;
-                    let shell = &mut window.loupe.settings.shell;
+                    window.show_location(preview_camera_data);
+                    window
+                }
+
+                /// Draws the side columns with the Location sections open (also for a window
+                /// with a journal, T594).
+                fn show_location(&mut self, preview_camera_data: rawstride::ColumnState) {
+                    self.draw_location = true;
+                    let shell = &mut self.loupe.settings.shell;
                     shell.columns_hidden = false;
                     shell.left_column = Collapsed;
                     shell.right_column = Open;
@@ -31617,7 +32299,6 @@ mod tests {
                     shell.preview_histogram = Collapsed;
                     shell.preview_clipping = Collapsed;
                     shell.preview_camera_data = preview_camera_data;
-                    window
                 }
 
                 fn wait_for_text(&mut self, text: &str) -> Vec<egui::epaint::ClippedShape> {
@@ -34435,6 +35116,10 @@ mod tests {
                     assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
                 }
                 assert!(window.loupe.map_menu_point.is_none());
+                // T594: the pin's own menu opened (the map strip's); it is closed first.
+                window.wait_for_text("Remove Position");
+                egui::Popup::close_all(&window.ctx);
+                window.frame(vec![]);
                 // Off the pin it opens, and keeps its point while open.
                 right_click(&mut window, pin + egui::vec2(120.0, 80.0));
                 window.wait_for_text(SET_POSITION);
@@ -34459,6 +35144,484 @@ mod tests {
                 assert!(!rawstride::strip_list(window.tab()).contains(&0));
                 assert_eq!(window.tab().current, 1);
                 assert_eq!(marked(&window), [0]);
+            }
+
+            // --- Remove Position (ADR 0028 L5, T594) ---
+
+            const REMOVE: &str = "Remove Position";
+            const NO_ADDED: &str = "None of these images has an added position.";
+
+            /// The last painted text `label`: a dialog's over the window behind it.
+            fn last_label(
+                shapes: &[egui::epaint::ClippedShape],
+                label: &str,
+            ) -> Option<egui::Pos2> {
+                shapes.iter().rev().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let center = text.visual_bounding_rect().center();
+                        shape.clip_rect.contains(center).then_some(center)
+                    }
+                    _ => None,
+                })
+            }
+
+            /// Clicks the question's Remove Position, over the Location section's button.
+            fn click_question_remove(window: &mut MapWindow) {
+                let pos = (0..4)
+                    .find_map(|_| last_label(&window.frame(vec![]), REMOVE))
+                    .expect("the question's Remove Position");
+                window.click(pos);
+            }
+
+            /// Right-clicks the map strip's cell of file `index` and chooses Remove Position.
+            fn remove_from_strip(window: &mut MapWindow, index: usize) {
+                let shapes = window.frame(vec![]);
+                let position = rawstride::strip_list(window.tab())
+                    .iter()
+                    .position(|&file| file == index)
+                    .unwrap();
+                right_click(window, strip_cell(&shapes, position));
+                window.click_text(REMOVE);
+                assert!(window.loupe.remove_question.is_some() || window.loupe.message.is_some());
+            }
+
+            fn no_removal(window: &mut MapWindow) {
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.remove_question.is_none());
+                assert!(!window.loupe.metadata.batch_running());
+            }
+
+            /// The paths the question removes the position of, once asked.
+            fn removed_paths(window: &MapWindow) -> Vec<PathBuf> {
+                match window
+                    .loupe
+                    .remove_question
+                    .as_ref()
+                    .map(|question| &question.step)
+                {
+                    Some(crate::RemoveStep::Asking { removed, .. }) => {
+                        removed.iter().map(|image| image.path.clone()).collect()
+                    }
+                    _ => panic!("expected the question"),
+                }
+            }
+
+            fn task_errors(window: &MapWindow) -> Vec<String> {
+                window
+                    .loupe
+                    .tasks
+                    .errors()
+                    .map(|error| error.text.clone())
+                    .collect()
+            }
+
+            #[test]
+            fn remove_position_is_enabled_for_an_added_position_and_greyed_with_a_hover_for_the_cameras()
+             {
+                let mut window = MapWindow::with_location("remove-position-button", Collapsed);
+                window.ctx.all_styles_mut(|style| {
+                    style.interaction.tooltip_delay = 0.0;
+                    style.interaction.show_tooltips_only_when_still = false;
+                });
+                let [added, camera] = window.paths.clone();
+                add_position(&added, 20.0, 40.0, false);
+                write_location(&camera);
+                window.wait_for_text("20.00000, 40.00000");
+                window.wait_for_text("Source: Added");
+                assert!(window.loupe.command_enabled(Command::RemovePosition));
+                assert_eq!(
+                    window.loupe.remove_position_button(),
+                    crate::RemoveButton {
+                        enabled: true,
+                        hover: None
+                    }
+                );
+
+                window.loupe.tabs.active_mut().unwrap().current = 1;
+                window.wait_for_text(LOCATION_LINE);
+                window.wait_for_text("Source: Camera");
+                assert!(!window.loupe.command_enabled(Command::RemovePosition));
+                let button = visible_menu_label(&window.frame(vec![]), REMOVE)
+                    .expect("the greyed button is shown with a camera position");
+                window.frame(vec![egui::Event::PointerMoved(button)]);
+                window.wait_for_text("The camera's position is never changed.");
+                // A click on the greyed button asks nothing.
+                window.click(button);
+                no_removal(&mut window);
+
+                // Several marked: enabled when one of them has a pin, whatever its source.
+                window.fill_positions(&[None, Some((59.3293, 18.0686))]);
+                mark_only(&mut window, &[0, 1]);
+                assert!(window.loupe.command_enabled(Command::RemovePosition));
+                window.fill_positions(&[None, None]);
+                assert!(!window.loupe.command_enabled(Command::RemovePosition));
+            }
+
+            #[test]
+            fn remove_position_asks_also_for_one_image_and_writes_only_at_remove() {
+                let mut window = MapWindow::with_journal("remove-position-one");
+                window.show_location(Collapsed);
+                let files = window.photos(2);
+                add_position(&files[0], 20.0, 40.0, false);
+                window.wait_for_text("Source: Added");
+                let ask = |window: &mut MapWindow| {
+                    window.click_text(REMOVE);
+                    // The question opens at once, while the position is read.
+                    assert!(window.loupe.remove_question.is_some());
+                    window.wait_for_text("Remove the position of 1 image?");
+                    assert!(!window.loupe.metadata.batch_running());
+                };
+
+                ask(&mut window);
+                window.click_text("Cancel");
+                no_removal(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), false));
+
+                ask(&mut window);
+                window.key(egui::Key::Escape, false);
+                no_removal(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), false));
+
+                ask(&mut window);
+                assert_eq!(removed_paths(&window), [files[0].clone()]);
+                click_question_remove(&mut window);
+                until_written(&mut window);
+                assert!(window.loupe.remove_question.is_none());
+                assert_eq!(xmp_gps(&files[0]), (None, None, false));
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+            }
+
+            #[test]
+            fn three_marked_remove_only_the_two_added_and_the_cameras_pin_is_kept() {
+                let mut window = MapWindow::with_journal("remove-position-three");
+                let files = window.photos(3);
+                add_position(&files[0], 20.0, 40.0, false);
+                // An added position over a camera position, and a camera position alone.
+                write_location(&files[1]);
+                add_position(&files[1], 30.0, 50.0, false);
+                write_location(&files[2]);
+                let camera_only = std::fs::read(&files[2]).unwrap();
+                window.fill_positions(&[
+                    Some((20.0, 40.0)),
+                    Some((30.0, 50.0)),
+                    Some((59.3293, 18.0686)),
+                ]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                remove_from_strip(&mut window, 0);
+                window.wait_for_text("Remove the position of 2 images?");
+                window.wait_for_text("The camera's position is shown again for 1 of them.");
+                assert_eq!(removed_paths(&window), [files[0].clone(), files[1].clone()]);
+                window.click_text(REMOVE);
+                until_written(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (None, None, false));
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+                let camera = rawstride_metadata::ExifTool::start()
+                    .unwrap()
+                    .execute(&[
+                        "-s".into(),
+                        "-n".into(),
+                        "-EXIF:GPSLatitude".into(),
+                        "-EXIF:GPSLongitude".into(),
+                        files[1].display().to_string(),
+                    ])
+                    .unwrap();
+                assert!(camera.contains("59.3293"), "{camera}");
+                assert!(camera.contains("18.0686"), "{camera}");
+                assert_eq!(std::fs::read(&files[2]).unwrap(), camera_only);
+                // The first pin is gone; the second stays until a read shows the camera's.
+                let values = &window.tab().filter_values;
+                assert_eq!(values.position(&files[0]), ImagePosition::None);
+                assert!(matches!(
+                    values.position(&files[1]),
+                    ImagePosition::At { .. }
+                ));
+            }
+
+            #[test]
+            fn only_camera_positions_ask_nothing_and_the_status_line_says_so() {
+                let mut window = MapWindow::with_journal("remove-position-cameras");
+                let files = window.photos(3);
+                for file in &files {
+                    write_location(file);
+                }
+                window.fill_positions(&[Some((59.3293, 18.0686)); 3]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                // Several images give an enabled item; only the read knows the sources.
+                assert!(window.loupe.command_enabled(Command::RemovePosition));
+                remove_from_strip(&mut window, 0);
+                frames_until(&mut window, "the status line's text", |window, _| {
+                    window.loupe.remove_question.is_none()
+                });
+                assert_eq!(window.loupe.message.as_deref(), Some(NO_ADDED));
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "Remove the position of 3 images?").is_none());
+                assert!(!window.loupe.metadata.batch_running());
+            }
+
+            #[test]
+            fn a_right_click_on_a_cluster_marks_its_images_and_opens_the_strips_menu() {
+                let mut window = MapWindow::new("remove-position-cluster");
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 10.0))]);
+                map_with_marked(&mut window, &[]);
+                let shapes = frames_until(&mut window, "the cluster's pin", |_, shapes| {
+                    pin_centres(shapes).len() == 1
+                });
+                let pin = pin_centres(&shapes)[0];
+                right_click(&mut window, pin);
+                window.wait_for_text(REMOVE);
+                assert_eq!(marked(&window), [0, 1]);
+                assert_eq!(window.tab().current, 0);
+                assert!(window.loupe.map_menu_point.is_none());
+                // The choice is kept while the menu is open.
+                for _ in 0..3 {
+                    let shapes = window.frame(vec![]);
+                    assert!(visible_menu_label(&shapes, REMOVE).is_some());
+                    assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                    assert!(visible_menu_label(&shapes, "Delete to Recycle Bin").is_some());
+                }
+                // Chosen, and the read finds no added position: the marking stays.
+                window.click_text(REMOVE);
+                frames_until(&mut window, "the read's end", |window, _| {
+                    window.loupe.remove_question.is_none()
+                });
+                assert_eq!(window.loupe.message.as_deref(), Some(NO_ADDED));
+                assert_eq!(marked(&window), [0, 1]);
+                assert!(!window.loupe.map_pin_menu);
+
+                // The contact sheet's right-click menu has no Remove Position.
+                window.key(egui::Key::T, false);
+                assert!(!window.tab().map.shown);
+                let shapes = window.frame(vec![]);
+                let cell = visible_menu_label(&shapes, "a.jpg").expect("the cell's name");
+                right_click(&mut window, cell);
+                let shapes = window.wait_for_text("Delete to Recycle Bin");
+                assert!(visible_menu_label(&shapes, REMOVE).is_none());
+            }
+
+            #[test]
+            fn an_xmp_position_equal_to_the_cameras_is_greyed_and_not_counted() {
+                let mut window = MapWindow::with_journal("remove-position-same");
+                window.show_location(Collapsed);
+                let files = window.photos(2);
+                write_location(&files[0]);
+                add_position(&files[0], 59.3293, 18.0686, false);
+                add_position(&files[1], 20.0, 40.0, false);
+                window.wait_for_text("Source: Camera");
+                assert!(!window.loupe.command_enabled(Command::RemovePosition));
+                assert_eq!(
+                    window.loupe.remove_position_button().hover,
+                    Some("The camera's position is never changed.")
+                );
+
+                window.fill_positions(&[Some((59.3293, 18.0686)), Some((20.0, 40.0))]);
+                mark_only(&mut window, &[0, 1]);
+                assert!(window.loupe.command_enabled(Command::RemovePosition));
+                window.click_text(REMOVE);
+                let shapes = window.wait_for_text("Remove the position of 1 image?");
+                assert!(
+                    visible_menu_label(
+                        &shapes,
+                        "The camera's position is shown again for 1 of them."
+                    )
+                    .is_none()
+                );
+                assert_eq!(removed_paths(&window), [files[1].clone()]);
+                click_question_remove(&mut window);
+                until_written(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (Some(59.3293), Some(18.0686), false));
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+            }
+
+            #[test]
+            fn cancel_or_escape_while_the_positions_are_read_cancels_the_read_and_writes_nothing() {
+                use crate::metadata::tests::FakeSubmit;
+                let mut window = MapWindow::with_journal("remove-position-reading");
+                let files = window.photos(2);
+                add_position(&files[0], 20.0, 40.0, false);
+                for escape in [false, true] {
+                    // A read that never answers, as the question has started it.
+                    let mut fake = FakeSubmit::new([]);
+                    window
+                        .loupe
+                        .metadata
+                        .request_positions(&mut fake, files.clone())
+                        .unwrap();
+                    window.loupe.remove_question = Some(crate::RemoveQuestion {
+                        tab_catalog_id: None,
+                        tab_folder: Some(window.dir.clone()),
+                        targets: files.clone(),
+                        left_out: Vec::new(),
+                        step: crate::RemoveStep::Reading,
+                        focus_cancel: true,
+                    });
+                    window.wait_for_text("Reading positions: 0 of 2 images");
+                    if escape {
+                        window.key(egui::Key::Escape, false);
+                    } else {
+                        window.click_text("Cancel");
+                    }
+                    no_removal(&mut window);
+                    assert!(fake.position_reads[0].2.is_cancelled(), "{escape}");
+                    assert!(window.loupe.metadata.positions_read().is_none());
+                    assert!(fake.edits_writes.is_empty());
+                    assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), false));
+                }
+            }
+
+            #[test]
+            fn with_the_side_columns_hidden_the_pins_menu_removes_the_added_position() {
+                let mut window = MapWindow::with_journal("remove-position-no-columns");
+                // The inspector is followed, as in every frame of the program; no section shows.
+                window.show_location(Collapsed);
+                window.loupe.settings.shell.columns_hidden = true;
+                let files = window.photos(2);
+                add_position(&files[0], 0.0, 10.0, false);
+                window.fill_positions(&[Some((0.0, 10.0)), None]);
+                map_with_marked(&mut window, &[]);
+                let shapes = frames_until(&mut window, "the image's pin", |_, shapes| {
+                    pin_centres(shapes).len() == 1
+                });
+                right_click(&mut window, pin_centres(&shapes)[0]);
+                window.wait_for_text(REMOVE);
+                frames_until(&mut window, "the item enabled by the read", |window, _| {
+                    window.loupe.command_enabled(Command::RemovePosition)
+                });
+                window.click_text(REMOVE);
+                window.wait_for_text("Remove the position of 1 image?");
+                window.click_text(REMOVE);
+                until_written(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (None, None, false));
+            }
+
+            #[test]
+            fn cancel_keeps_its_place_and_nothing_can_be_confirmed_while_the_positions_are_read() {
+                use crate::metadata::tests::FakeSubmit;
+                let mut window = MapWindow::with_journal("remove-position-place");
+                let files = window.photos(1);
+                add_position(&files[0], 20.0, 40.0, false);
+                let reading = |window: &mut MapWindow| {
+                    // A read that never answers, as the question has started it.
+                    let mut fake = FakeSubmit::new([]);
+                    window
+                        .loupe
+                        .metadata
+                        .request_positions(&mut fake, files.clone())
+                        .unwrap();
+                    window.loupe.remove_question = Some(crate::RemoveQuestion {
+                        tab_catalog_id: None,
+                        tab_folder: Some(window.dir.clone()),
+                        targets: files.clone(),
+                        left_out: Vec::new(),
+                        step: crate::RemoveStep::Reading,
+                        focus_cancel: true,
+                    });
+                    for _ in 0..3 {
+                        window.frame(vec![]);
+                    }
+                    window.frame(vec![])
+                };
+
+                let shapes = reading(&mut window);
+                let cancel = visible_menu_label(&shapes, "Cancel").unwrap();
+                assert!(last_label(&shapes, REMOVE).is_none());
+
+                window.loupe.metadata.cancel_positions();
+                window.loupe.remove_question.as_mut().unwrap().step =
+                    crate::remove_asking(&files, &[], &[]).unwrap();
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                let shapes = window.frame(vec![]);
+                let asking = visible_menu_label(&shapes, "Cancel").unwrap();
+                assert!(cancel.distance(asking) < 0.5, "{cancel:?} {asking:?}");
+                let confirm = last_label(&shapes, REMOVE).unwrap();
+
+                window.loupe.remove_question = None;
+                reading(&mut window);
+                window.click(confirm);
+                assert!(matches!(
+                    window.loupe.remove_question.as_ref().unwrap().step,
+                    crate::RemoveStep::Reading
+                ));
+                assert!(!window.loupe.metadata.batch_running());
+                assert_eq!(xmp_gps(&files[0]), (Some(20.0), Some(40.0), false));
+            }
+
+            #[test]
+            fn a_file_removed_before_the_write_is_listed_in_tasks_and_the_others_are_written() {
+                let mut window = MapWindow::with_journal("remove-position-vanished");
+                let files = window.photos(3);
+                for (file, longitude) in files.iter().zip([40.0, 50.0, 60.0]) {
+                    add_position(file, 20.0, longitude, false);
+                }
+                window.fill_positions(&[
+                    Some((20.0, 40.0)),
+                    Some((20.0, 50.0)),
+                    Some((20.0, 60.0)),
+                ]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                remove_from_strip(&mut window, 0);
+                window.wait_for_text("Remove the position of 3 images?");
+                std::fs::remove_file(&files[1]).unwrap();
+                window.click_text(REMOVE);
+                until_written(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (None, None, false));
+                assert_eq!(xmp_gps(&files[2]), (None, None, false));
+                let errors = task_errors(&window);
+                assert!(
+                    errors.iter().any(|error| error.contains("frame-1.jpg")),
+                    "{errors:?}"
+                );
+            }
+
+            #[test]
+            fn a_catalog_tab_reads_and_writes_only_its_connected_image_and_names_the_offline_one() {
+                let mut window = MapWindow::with_journal("remove-position-catalog");
+                // With the offline image left out, one target remains, the current image: its
+                // Location section's read decides the item (L5-Q6).
+                window.show_location(Collapsed);
+                add_position(&window.paths[0], 20.0, 100.0, false);
+                add_position(&window.paths[1], 20.0, 100.0, false);
+                open_offline_catalog(&mut window, 100.0, false);
+                let connected = image_index(&window, 0);
+                let offline = image_index(&window, 1);
+                map_with_marked(&mut window, &[connected, offline]);
+                let shapes = window.frame(vec![]);
+                let position = rawstride::strip_list(window.tab())
+                    .iter()
+                    .position(|&file| file == connected)
+                    .unwrap();
+                // The large map, not the Location section's small one, has the strip below it.
+                let map = shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.fill == map_colours(Theme::Dark).sea => {
+                            Some(rect.rect.intersect(shape.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .max_by(|a, b| a.area().total_cmp(&b.area()))
+                    .unwrap();
+                let stride = crate::FILMSTRIP_CELL_WIDTH + crate::FILMSTRIP_SPACING;
+                let cell = map.left_bottom() + egui::vec2(position as f32 * stride + 60.0, 60.0);
+                right_click(&mut window, cell);
+                assert_eq!(window.tab().current, connected);
+                assert_eq!(marked(&window).len(), 2);
+                window.wait_for_text("Source: Added");
+                // The menu's item, over the Location section's button.
+                let item = last_label(&window.frame(vec![]), REMOVE).unwrap();
+                window.click(item);
+                window.wait_for_text("Remove the position of 1 image?");
+                window.wait_for_text("1 image skipped: its disk is not connected.");
+                let question = window.loupe.remove_question.as_ref().unwrap();
+                assert_eq!(question.targets, [window.paths[0].clone()]);
+                click_question_remove(&mut window);
+                until_written(&mut window);
+                assert_eq!(xmp_gps(&window.paths[0]), (None, None, false));
+                assert_eq!(xmp_gps(&window.paths[1]), (Some(20.0), Some(100.0), false));
+                assert!(task_errors(&window).is_empty());
             }
 
             #[test]

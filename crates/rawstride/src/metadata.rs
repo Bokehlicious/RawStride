@@ -2815,7 +2815,7 @@ pub(crate) mod tests {
         assert_eq!((read.done, read.total, read.finished), (0, 2, false));
         let id = worker.position_reads[0].0;
         let results = [
-            (images[0].clone(), Ok((None, true))),
+            (images[0].clone(), Ok((None, true, None))),
             (images[1].clone(), Err("unreadable image".into())),
         ];
         for (index, result) in results.iter().enumerate() {
@@ -2872,7 +2872,7 @@ pub(crate) mod tests {
         worker.events.extend([
             WorkerEvent::PositionsRead {
                 id: old_id,
-                results: vec![(images[0].clone(), Ok((None, true)))],
+                results: vec![(images[0].clone(), Ok((None, true, None)))],
                 done: 1,
                 total: 1,
             },
@@ -2897,7 +2897,7 @@ pub(crate) mod tests {
             .request_positions(&mut worker, images.clone())
             .unwrap();
         let id = worker.position_reads[0].0;
-        let first = (images[0].clone(), Ok((None, false)));
+        let first = (images[0].clone(), Ok((None, false, None)));
         cache.apply(
             WorkerEvent::PositionsRead {
                 id,

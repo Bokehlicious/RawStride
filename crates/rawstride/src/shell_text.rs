@@ -879,6 +879,7 @@ pub fn command_text(command: Command) -> String {
             crate::map_text::map_switch_text(crate::map_text::MapSwitch::Map).to_owned()
         }
         Command::ShowOnMap => crate::location_text::show_on_map_label().to_owned(),
+        Command::RemovePosition => crate::location_text::remove_position_label().to_owned(),
         Command::Fit => "Fit".to_owned(),
         Command::ToggleZoom => "Fit ↔ 100%".to_owned(),
         Command::ZoomIn => "Zoom In".to_owned(),
@@ -1049,6 +1050,13 @@ mod tests {
             "Show the image on the map"
         );
         assert_eq!(KeyAction::of_command(Command::ShowOnMap), None);
+    }
+
+    #[test]
+    fn remove_position_uses_the_location_buttons_text() {
+        use super::*;
+        assert_eq!(command_text(Command::RemovePosition), "Remove Position");
+        assert_eq!(KeyAction::of_command(Command::RemovePosition), None);
     }
 
     #[test]

@@ -234,8 +234,9 @@ pub use keymap::{
     is_modifier_key, keys_path, load_key_map, save_key_map,
 };
 pub use location_text::{
-    location_coordinates, location_line, location_section_text, location_source_text,
-    position_unreadable_text,
+    camera_shown_again_text, location_coordinates, location_line, location_section_text,
+    location_source_text, no_added_position_text, position_unreadable_text,
+    remove_position_camera_hover, remove_position_label, remove_position_question,
 };
 pub use loupe_text::{
     ExposureButton, PROFILE_UNUSABLE_TEXT, READING_RATINGS_TEXT, compare_side_text, error_text,

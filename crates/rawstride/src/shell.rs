@@ -983,6 +983,10 @@ pub enum Command {
     ToggleView,
     ToggleMap,
     ShowOnMap,
+    /// The added position removed from the target images after a question (the Location
+    /// section's button and the map strip's right-click item, no key; ADR 0028 L5-Q6, L5-Q13,
+    /// T594).
+    RemovePosition,
     Fit,
     ToggleZoom,
     ZoomIn,
@@ -1538,13 +1542,16 @@ pub const PREVIEW_VIEW_MENU: &[MenuEntry] = &[
 
 /// The right-click menu entries for the contact sheet or the preview (ADR 0019 E-Q17).
 pub fn image_context_entries(in_preview: bool, in_catalog: bool) -> Vec<MenuEntry> {
-    image_context_entries_for_tab(in_preview, in_catalog, false)
+    image_context_entries_for_tab(in_preview, in_catalog, false, false)
 }
 
+/// As [`image_context_entries`], with Remove from Catalog in a Missing tab and, for the map
+/// strip's cells only (`on_map_strip`), Remove Position at the end (ADR 0028 L5, T594).
 pub fn image_context_entries_for_tab(
     in_preview: bool,
     in_catalog: bool,
     in_missing: bool,
+    on_map_strip: bool,
 ) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     for &entry in IMAGE_CONTEXT_MENU {
@@ -1561,6 +1568,9 @@ pub fn image_context_entries_for_tab(
     }
     if in_missing {
         entries.push(item(Command::RemoveFromCatalog, None));
+    }
+    if on_map_strip {
+        entries.push(item(Command::RemovePosition, None));
     }
     entries
 }
@@ -1624,7 +1634,7 @@ mod tests {
     #[test]
     fn the_default_map_gives_every_menu_item_its_old_key() {
         let map = KeyMap::default();
-        let context_items = image_context_entries_for_tab(true, true, true)
+        let context_items = image_context_entries_for_tab(true, true, true, true)
             .into_iter()
             .flat_map(|entry| match entry {
                 MenuEntry::Item(item) => vec![item],
@@ -2818,10 +2828,30 @@ mod tests {
             assert!(!expected.contains(&remove));
             expected.push(remove);
             assert_eq!(
-                image_context_entries_for_tab(in_preview, true, true),
+                image_context_entries_for_tab(in_preview, true, true, false),
                 expected
             );
         }
+    }
+
+    /// Remove Position ends the map strip's menu only (ADR 0028 L5, T594), also after Remove from
+    /// Catalog; the contact sheet's and the preview's menus do not have it.
+    #[test]
+    fn only_the_map_strips_menu_ends_with_remove_position() {
+        let remove = item(Command::RemovePosition, None);
+        for in_preview in [false, true] {
+            for in_missing in [false, true] {
+                let other = image_context_entries_for_tab(in_preview, true, in_missing, false);
+                assert!(!other.contains(&remove));
+                let mut expected = other;
+                expected.push(remove);
+                assert_eq!(
+                    image_context_entries_for_tab(in_preview, true, in_missing, true),
+                    expected
+                );
+            }
+        }
+        assert_eq!(KeyAction::of_command(Command::RemovePosition), None);
     }
 
     /// Apply Template is only in the right-click menu (U13-Q8, T303): no menu of the menu bar has
