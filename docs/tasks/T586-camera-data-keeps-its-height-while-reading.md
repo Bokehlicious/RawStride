@@ -1,4 +1,4 @@
-# T586. All Camera Data keeps its height while reading — Blocked: waits for T585
+# T586. All Camera Data keeps its height while reading — Open
 
 - **Why:** ADR 0023 A2-Q4, changed by the owner 2026-12-16 after ADR 0028 L4's hand check (T584's
   log, T585). On an image whose camera data is not in the cache, All Camera Data shows one line,
@@ -56,3 +56,4 @@
 |---|---|---|
 | 2026-12-16 | Blocked | Added (ADR 0023 A2-Q4, owner 2026-12-16); waits for T585, whose fixture opens the preview's All Camera Data |
 | 2026-12-16 | Blocked | Cold read: the height measured as the content scope's rectangle (the cursor's move holds one spacing more), the branches' early returns restructured so `None` never overwrites it, "first image" is the first in the session (the view is not reset with the cache), a harness for the unit test, a `Failed` case, the window test's images, height and a frame with the reading text required; Model Sonnet → Opus. Theoretical, left here: a group opened or closed by animation when the image changes keeps an in-between height for one read |
+| 2026-12-17 | Open | T585 done: `MapWindow::with_location(name, preview_camera_data)` opens the preview's All Camera Data |

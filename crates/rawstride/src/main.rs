@@ -22590,7 +22590,7 @@ fn location_state(read: InspectorState<'_>, catalog: Option<ImagePosition>) -> L
 }
 
 /// The Location section above its buttons (ADR 0028 L4, §4.8). While reading, the status
-/// takes the map's place so the section keeps that space while the user steps.
+/// reserves space for the map, a single line of coordinates and the source.
 fn draw_location_details(
     ui: &mut egui::Ui,
     state: LocationState,
@@ -22626,8 +22626,13 @@ fn draw_location_details(
             ui.add(egui::Label::new(no_position_text()).wrap());
         }
         LocationState::Reading => {
+            use egui::emath::GuiRounding as _;
+
             let width = ui.available_width();
-            let height = location_map_height(width);
+            let row = ui
+                .text_style_height(&egui::TextStyle::Body)
+                .round_to_pixels(ui.pixels_per_point());
+            let height = location_map_height(width) + 2.0 * (row + ui.spacing().item_spacing.y);
             ui.allocate_ui(egui::vec2(width, height), |ui| {
                 ui.set_min_size(egui::vec2(width, height));
                 ui.add(egui::Label::new(panel_text(&PanelText::Loading)).wrap());
@@ -29100,7 +29105,7 @@ mod tests {
 
         #[test]
         fn while_reading_the_section_keeps_the_height_of_a_shown_positions_map() {
-            let (_, shapes) = draw(at(59.3293, Some(12.0), PositionOrigin::Camera));
+            let (position, shapes) = draw(at(59.3293, Some(12.0), PositionOrigin::Camera));
             let map = map_area(&shapes).expect("a shown position has a map");
             assert!((map.width() - 240.0).abs() <= 1.0, "{map:?}");
             assert!(
@@ -29109,8 +29114,8 @@ mod tests {
             );
             let (reading, shapes) = draw(LocationState::Reading);
             assert!(
-                (reading.height() - map.height()).abs() <= 1.0,
-                "{reading:?} {map:?}"
+                (reading.height() - position.height()).abs() <= 0.5,
+                "{reading:?} {position:?}"
             );
             // An empty area: no background and no pin.
             assert!(map_area(&shapes).is_none());
@@ -30351,6 +30356,7 @@ mod tests {
         mod map_view {
             use super::*;
             use crate::{CatalogKind, FilterField, MetaFilter, QueryAnswer, Row, SettingsPage};
+            use rawstride::ColumnState::{Collapsed, Open};
             use rawstride::filter_values::ImagePosition;
             use rawstride::map_draw::map_colours;
             use rawstride::{
@@ -30456,11 +30462,10 @@ mod tests {
                     output.shapes
                 }
 
-                fn with_location(name: &str) -> Self {
+                fn with_location(name: &str, preview_camera_data: rawstride::ColumnState) -> Self {
                     let mut window = Self::new(name);
                     window.draw_location = true;
                     let shell = &mut window.loupe.settings.shell;
-                    use rawstride::ColumnState::{Collapsed, Open};
                     shell.columns_hidden = false;
                     shell.left_column = Collapsed;
                     shell.right_column = Open;
@@ -30473,6 +30478,7 @@ mod tests {
                     shell.preview_zoom = Collapsed;
                     shell.preview_histogram = Collapsed;
                     shell.preview_clipping = Collapsed;
+                    shell.preview_camera_data = preview_camera_data;
                     window
                 }
 
@@ -30724,9 +30730,79 @@ mod tests {
             const LOCATION_LINE: &str = "59.32930, 18.06860 · 12 m";
 
             #[test]
+            fn preview_location_stays_in_place_while_rereading_at_the_bottom_of_the_column() {
+                let mut window = MapWindow::with_location("location-scroll", Open);
+                window.loupe.settings.shell.preview_location = Open;
+                // Show both answers before shrinking the window to make the column scroll.
+                window.height = 2000.0;
+                for path in &window.paths {
+                    write_location(path);
+                }
+                for (index, key) in [egui::Key::Enter, egui::Key::ArrowRight]
+                    .into_iter()
+                    .enumerate()
+                {
+                    window.key(key, false);
+                    assert_eq!(window.tab().current, index);
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    loop {
+                        let shapes = window.frame(vec![]);
+                        let position_shown = visible_menu_label(&shapes, LOCATION_LINE).is_some();
+                        let camera_data_read = matches!(
+                            window.loupe.metadata.camera_data(&window.paths[index]),
+                            Some(crate::CameraAnswer::Read(_))
+                        );
+                        if position_shown && camera_data_read {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "expected both reads of image {index}, position shown: {position_shown}, Location: {:?}, camera data read: {camera_data_read}",
+                            window.loupe.current_location(),
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+
+                let shapes = window.frame(vec![]);
+                let location = visible_menu_label(&shapes, "LOCATION").unwrap();
+                window.height = 550.0;
+                window.frame(vec![]);
+                window.scroll_at(egui::pos2(location.x, 150.0), -10_000.0);
+                let shapes = window.wait_for_text("Show on Map");
+                let before = visible_menu_label(&shapes, "LOCATION")
+                    .expect("Location is visible at the bottom of the column");
+                assert!(before.y < location.y, "{location:?} {before:?}");
+                assert!(visible_menu_label(&shapes, LOCATION_LINE).is_some());
+
+                window.key(egui::Key::ArrowLeft, false);
+                assert_eq!(window.tab().current, 0);
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let mut saw_reading = false;
+                loop {
+                    let shapes = window.frame(vec![]);
+                    let heading = visible_menu_label(&shapes, "LOCATION")
+                        .expect("Location stays visible while stepping back");
+                    assert!(
+                        (heading.y - before.y).abs() <= 0.5,
+                        "{before:?} {heading:?}"
+                    );
+                    saw_reading |= visible_menu_label(&shapes, "Reading metadata …").is_some();
+                    if visible_menu_label(&shapes, LOCATION_LINE).is_some() {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "expected the first image's position"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(saw_reading, "expected at least one frame while reading");
+            }
+
+            #[test]
             fn preview_location_reads_only_when_open_and_keeps_its_own_setting() {
-                use rawstride::ColumnState::{Collapsed, Open};
-                let mut window = MapWindow::with_location("preview-location");
+                let mut window = MapWindow::with_location("preview-location", Collapsed);
                 let path = window.paths[0].clone();
                 write_location(&path);
                 window.key(egui::Key::Enter, false);
@@ -30758,7 +30834,7 @@ mod tests {
 
             #[test]
             fn location_copy_round_trips_and_both_buttons_are_disabled_without_a_position() {
-                let mut window = MapWindow::with_location("location-copy");
+                let mut window = MapWindow::with_location("location-copy", Collapsed);
                 let [positioned, plain] = window.paths.clone();
                 let missing = window.dir.join("missing.jpg");
                 window.loupe.tabs.open_in_active(
@@ -30808,7 +30884,7 @@ mod tests {
 
             #[test]
             fn inspector_show_on_map_opens_the_fitted_map_and_preserves_the_current_image() {
-                let mut window = MapWindow::with_location("location-first-map");
+                let mut window = MapWindow::with_location("location-first-map", Collapsed);
                 write_location(&window.paths[0]);
                 window
                     .loupe
@@ -30844,7 +30920,7 @@ mod tests {
 
             #[test]
             fn show_on_map_brings_the_map_pin_into_a_kept_view_without_changing_zoom() {
-                let mut window = MapWindow::with_location("location-kept-map");
+                let mut window = MapWindow::with_location("location-kept-map", Collapsed);
                 write_location(&window.paths[0]);
                 window.wait_for_text(LOCATION_LINE);
                 // A catalog can hold a different pin from the file's metadata.
@@ -30886,7 +30962,7 @@ mod tests {
 
             #[test]
             fn preview_show_on_map_closes_preview_compare_and_gray_picking() {
-                let mut window = MapWindow::with_location("location-preview-map");
+                let mut window = MapWindow::with_location("location-preview-map", Collapsed);
                 write_location(&window.paths[1]);
                 window.loupe.settings.shell.preview_location = rawstride::ColumnState::Open;
                 window.key(egui::Key::Enter, false);
@@ -30906,7 +30982,7 @@ mod tests {
 
             #[test]
             fn the_small_location_map_handles_clicks_and_has_a_fixed_view() {
-                let mut window = MapWindow::with_location("location-small-map-click");
+                let mut window = MapWindow::with_location("location-small-map-click", Collapsed);
                 write_location(&window.paths[0]);
                 let before = window.wait_for_text(LOCATION_LINE);
                 let centre = map_rect(&before).center();

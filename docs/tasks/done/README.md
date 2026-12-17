@@ -591,3 +591,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T582](T582-position-origin-camera-or-added.md) | ADR 0028 L4: a position's origin, Camera or Added |
 | [T583](T583-location-section-in-the-inspector.md) | ADR 0028 L4: the Location section in the inspector |
 | [T584](T584-location-section-buttons-and-preview.md) | ADR 0028 L4: Show on Map, Copy and the Location section in the preview |
+| [T585](T585-location-section-keeps-its-height-while-reading.md) | ADR 0028 L4-Q11: the Location section keeps its whole height while reading |

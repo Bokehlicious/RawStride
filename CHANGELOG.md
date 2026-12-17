@@ -48,7 +48,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   small map with a pin where the current image was taken, its coordinates and altitude, and
   whether the position is the camera's or was added. An image on a disk that is not connected
   shows the catalog's coordinates. Show on Map, or a click on the small map, opens the Map view
-  with the image's pin in view; Copy puts the coordinates on the clipboard.
+  with the image's pin in view; Copy puts the coordinates on the clipboard. While the next
+  image's position is read, the section keeps its height, so the column does not jump.
 
 ### Changed
 
