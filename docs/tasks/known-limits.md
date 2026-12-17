@@ -822,13 +822,3 @@ Items a user cannot notice. Read when a task in the area is written.
   with `catalog index timed out` from the module's 10 s `until`; which of its waits (the original
   found gone, or back, in the thumbnail grid) was not shown. It passed in the next run. A task if
   it fails again.
-- *A test folder that could not be moved back:*
-  `a_skipped_links_batch_prevents_the_later_profile_signature` (`catalog_index.rs`, T564) failed
-  twice in CI on `main` (run 49994227389 and its rerun, 2026-12-17) while the same commit passed on
-  `feature/gui-workspace`. The test renames the root's folder away to make it unreachable and
-  then back; the rename back (line 5534) gave `Os { code: 87, kind: InvalidInput, message: "The
-  parameter is incorrect." }`. Not reproduced locally (30 runs). The cause is not known; perhaps
-  the runner's virus scan still held the folder, or its path ending in `\`. T591 (done
-  2026-12-17) builds the path without the `\` and retries both renames for up to 10 s; if it still
-  fails, its message names the paths, the tries and the last error. Removed when CI on `main`
-  passes after the next push.
