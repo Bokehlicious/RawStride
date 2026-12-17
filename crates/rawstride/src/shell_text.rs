@@ -181,6 +181,8 @@ pub enum ShellText {
     CopyPosition,
     CopyPositionHover,
     ShowOnMapHover,
+    /// Set on Map…'s hover text in the Location section (ADR 0028 L5-Q5, T595).
+    SetOnMapHover,
 }
 
 /// The text of `text`.
@@ -190,6 +192,7 @@ pub fn shell_text(text: ShellText) -> &'static str {
         ShellText::CopyPosition => crate::location_text::copy_position_label(),
         ShellText::CopyPositionHover => crate::location_text::copy_position_hover(),
         ShellText::ShowOnMapHover => crate::location_text::show_on_map_hover(),
+        ShellText::SetOnMapHover => crate::location_text::set_on_map_hover(),
         ShellText::Tasks => "Tasks",
         ShellText::Inspector => "Inspector",
         ShellText::NoTasks => "No tasks in progress.",
@@ -880,6 +883,7 @@ pub fn command_text(command: Command) -> String {
         }
         Command::ShowOnMap => crate::location_text::show_on_map_label().to_owned(),
         Command::RemovePosition => crate::location_text::remove_position_label().to_owned(),
+        Command::SetOnMap => crate::location_text::set_on_map_label().to_owned(),
         Command::Fit => "Fit".to_owned(),
         Command::ToggleZoom => "Fit ↔ 100%".to_owned(),
         Command::ZoomIn => "Zoom In".to_owned(),
@@ -1057,6 +1061,16 @@ mod tests {
         use super::*;
         assert_eq!(command_text(Command::RemovePosition), "Remove Position");
         assert_eq!(KeyAction::of_command(Command::RemovePosition), None);
+    }
+
+    #[test]
+    fn set_on_map_uses_the_location_buttons_texts() {
+        use super::*;
+        assert_eq!(command_text(Command::SetOnMap), "Set on Map…");
+        assert_eq!(
+            shell_text(ShellText::SetOnMapHover),
+            "Click on the map to set the position"
+        );
     }
 
     #[test]

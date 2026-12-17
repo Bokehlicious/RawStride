@@ -987,6 +987,9 @@ pub enum Command {
     /// section's button and the map strip's right-click item, no key; ADR 0028 L5-Q6, L5-Q13,
     /// T594).
     RemovePosition,
+    /// The current image's position set by a click on the Map view (the Location section's
+    /// button only, in no menu and with no key; ADR 0028 L5-Q5, L5-Q13, T595).
+    SetOnMap,
     Fit,
     ToggleZoom,
     ZoomIn,
@@ -2852,6 +2855,30 @@ mod tests {
             }
         }
         assert_eq!(KeyAction::of_command(Command::RemovePosition), None);
+    }
+
+    /// Set on Map… is the Location section's button only (ADR 0028 L5-Q13, T595): no menu of the
+    /// menu bar and no right-click menu has it, and it has no key.
+    #[test]
+    fn set_on_map_is_in_no_menu_and_has_no_key() {
+        assert!(
+            !menu_items()
+                .iter()
+                .any(|menu_item| menu_item.command == Command::SetOnMap),
+            "Set on Map… is in the menu bar"
+        );
+        for in_preview in [false, true] {
+            for in_missing in [false, true] {
+                for on_map_strip in [false, true] {
+                    let entries =
+                        image_context_entries_for_tab(in_preview, true, in_missing, on_map_strip);
+                    assert!(
+                        !items_in(entries.iter()).any(|item| item.command == Command::SetOnMap)
+                    );
+                }
+            }
+        }
+        assert_eq!(KeyAction::of_command(Command::SetOnMap), None);
     }
 
     /// Apply Template is only in the right-click menu (U13-Q8, T303): no menu of the menu bar has

@@ -718,6 +718,12 @@ impl Tabs {
         &self.tabs
     }
 
+    /// Every tab, active or not, for the Map view's once-a-frame end of placing (ADR 0028 L5-Q5,
+    /// T595); the tabs cannot be added, removed or reordered through it.
+    pub fn tabs_mut(&mut self) -> &mut [Tab] {
+        &mut self.tabs
+    }
+
     /// Every catalog tab's list of files and its search, active or not, so a write reaches each
     /// tab listing the path (T481 point 4).
     pub fn catalog_tabs_mut(&mut self) -> impl Iterator<Item = (&[PathBuf], &mut CatalogSearch)> {

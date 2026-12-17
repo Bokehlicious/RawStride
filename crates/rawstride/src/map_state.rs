@@ -7,7 +7,7 @@ use rawstride_map::{CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, WorldPoint, t
 
 use crate::filter_values::ImagePosition;
 use crate::map_clusters::BuiltClusters;
-use crate::tabs::Tab;
+use crate::tabs::{Tab, ViewMode};
 
 pub const FIT_MARGIN: f64 = 60.0;
 pub const FIT_MAX_ZOOM: f64 = 10.0;
@@ -27,6 +27,9 @@ pub struct TabMap {
     pub follow_target: Option<PathBuf>,
     /// A point to bring into the kept view once the map's dimensions are known.
     pub show_point: Option<WorldPoint>,
+    /// The image whose position a click on the map sets, in the tab's own form, from Set on Map…
+    /// until the click or the end of placing (ADR 0028 L5-Q5, T595).
+    pub placing: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,6 +267,29 @@ pub fn splitting_zoom(
 }
 
 impl Tab {
+    /// The once-a-frame check of placing (ADR 0028 L5-Q5, T595): it goes on only in the `active`
+    /// tab while the tab shows the map in the contact sheet's mode (not the preview, not the
+    /// contact sheet after **T**) and its current image, still in the visible list, is the
+    /// placing image. Otherwise placing ends; nothing is written.
+    pub fn check_placing(&mut self, active: bool) {
+        let Some(placing) = &self.map.placing else {
+            return;
+        };
+        let current = self.position().and_then(|_| self.files.get(self.current));
+        let visible = self
+            .visible
+            .iter()
+            .any(|&index| self.files.get(index) == Some(placing));
+        if !active
+            || self.mode != ViewMode::Grid
+            || !self.map.shown
+            || current != Some(placing)
+            || !visible
+        {
+            self.map.placing = None;
+        }
+    }
+
     /// Queue a pan only for an active choice, with a position already available at that choice.
     pub(crate) fn queue_map_follow(&mut self, previous: usize) {
         if !self.map.shown || self.current == previous {
@@ -524,6 +550,60 @@ mod tests {
         assert_eq!(tabs.active().unwrap().map, kept());
         tabs.open_in_active("photos".into(), vec!["a.jpg".into()], 0);
         assert_eq!(tabs.active().unwrap().map, TabMap::default());
+    }
+
+    /// ADR 0028 L5-Q5 (T595): placing goes on only in the active tab showing the map, with the
+    /// placing image current and visible.
+    #[test]
+    fn placing_ends_off_the_map_on_another_image_or_tab_and_when_hidden() {
+        let files = ["a.jpg", "b.jpg"].map(PathBuf::from);
+        let placing = |tab: &mut Tab| {
+            tab.mode = ViewMode::Grid;
+            tab.map.shown = true;
+            tab.current = 0;
+            tab.visible = vec![0, 1];
+            tab.map.placing = Some(files[0].clone());
+        };
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("photos".into(), files.to_vec(), 0);
+        let tab = tabs.active_mut().unwrap();
+
+        placing(tab);
+        tab.check_placing(true);
+        assert_eq!(tab.map.placing.as_ref(), Some(&files[0]));
+
+        let ends: [&dyn Fn(&mut Tab) -> bool; 6] = [
+            &|_| false,
+            &|tab| {
+                tab.mode = ViewMode::Loupe;
+                true
+            },
+            &|tab| {
+                tab.map.shown = false;
+                true
+            },
+            &|tab| {
+                tab.current = 1;
+                true
+            },
+            // Hidden by a filter, or removed from the list.
+            &|tab| {
+                tab.visible = vec![1];
+                true
+            },
+            &|tab| {
+                tab.files.remove(0);
+                tab.visible = vec![0];
+                true
+            },
+        ];
+        for (index, end) in ends.iter().enumerate() {
+            let mut tab = tab.clone();
+            placing(&mut tab);
+            let active = end(&mut tab);
+            tab.check_placing(active);
+            assert_eq!(tab.map.placing, None, "{index}");
+        }
     }
 
     #[test]

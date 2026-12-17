@@ -42,8 +42,8 @@ use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::map_draw::{
     MapBackground, PinSelection, StreetMap, TileTextures, hit_pin, location_map_height,
     location_map_point, map_attribution, map_colours, map_controls, map_pointer,
-    open_copyright_page, paint_map_text, paint_pins, paint_position_mark, paint_tiles,
-    paint_tiles_failed, tile_ids, tile_theme, view_tiles,
+    open_copyright_page, paint_map_text, paint_pins, paint_placing_line, paint_position_mark,
+    paint_tiles, paint_tiles_failed, tile_ids, tile_theme, view_tiles,
 };
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
@@ -2718,6 +2718,17 @@ struct RemoveButton {
     hover: Option<&'static str>,
 }
 
+/// Set on Map… in the Location section (ADR 0028 L5-Q5, T595), as its caller knows it: whether
+/// the image's file type has metadata support (without it "No position" stands alone), whether
+/// the image is on a disk not connected (greyed with its hover text), and whether the command
+/// can be chosen now (`command_enabled`, also greyed while a batch or the editor's write runs).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SetOnMapButton {
+    supports_metadata: bool,
+    offline: bool,
+    enabled: bool,
+}
+
 struct MoveVolumeWrite {
     number: u64,
     volume_key: String,
@@ -3089,6 +3100,9 @@ struct Loupe {
     /// cells' menu (ADR 0028 L5-Q4, T594): decided at the frame of the right-click and kept while
     /// the menu is open.
     map_pin_menu: bool,
+    /// The last primary click on the map placed an image (ADR 0028 L5-Q5, T595): the second
+    /// click of a double click in the same gesture does nothing. Cleared by the next click.
+    map_placed_click: bool,
     /// The question of Set Position for Marked while it is asked (L5-Q3, T593).
     position_question: Option<PositionQuestion>,
     /// The question of Remove Position while its read runs and while it is asked (L5-Q6, T594).
@@ -10156,6 +10170,74 @@ impl Loupe {
         }
     }
 
+    /// Whether Set on Map… can be chosen (ADR 0028 L5-Q5, T595): the active tab's current image
+    /// is shown (as `offline_current` checks it), connected, of a file type with metadata
+    /// support, and its Location section shows No position; never while the editor's write or a
+    /// batch runs (T593 point 5).
+    fn set_on_map_enabled(&self) -> bool {
+        if self.metadata.batch_running() || self.metadata.editor_saving() {
+            return false;
+        }
+        let Some(tab) = self.tabs.active() else {
+            return false;
+        };
+        let Some(path) = tab.position().and_then(|_| tab.files.get(tab.current)) else {
+            return false;
+        };
+        self.offline_current().is_none()
+            && supports_rating(path)
+            && matches!(self.current_location(), LocationState::NoPosition)
+    }
+
+    /// Set on Map… (ADR 0028 L5, §4.13, L5-Q5, T595): from the preview, the preview is left as
+    /// `show_on_map` leaves it; the map is shown and the map strip's follow cleared as there; the
+    /// current image stays current and is marked alone, as a plain click marks it, and placing
+    /// starts with it in the tab's own form. The view is not moved: a kept view stays, and with
+    /// none the map shows what it shows now. A placing cancelled later leaves the preview closed
+    /// and the image marked.
+    fn set_on_map(&mut self, ctx: &egui::Context) {
+        if self.in_preview() {
+            self.exposure.pick_event(PickEvent::Escape);
+            self.close_compare();
+            self.scroll_request = self.switch_mode(ViewMode::Grid);
+        }
+        self.clear_map_strip_follow();
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.map.shown = true;
+            tab.map.followed = None;
+            tab.map.follow_target = None;
+            tab.selection.click(tab.current);
+            tab.map.placing = tab.files.get(tab.current).cloned();
+            self.wheel_notches = 0.0;
+            ctx.request_repaint();
+        }
+    }
+
+    /// The once-a-frame check of placing (ADR 0028 L5-Q5, T595), after the frame's keys: placing
+    /// ends on every tab that is not the active one, and on the active one when it no longer
+    /// shows the map with the placing image current and visible (`Tab::check_placing`). Not in
+    /// `Tabs::activate`, which `update_catalog_search` also uses for a moment.
+    fn check_placing(&mut self) {
+        let active = self.tabs.active_index();
+        for (index, tab) in self.tabs.tabs_mut().iter_mut().enumerate() {
+            tab.check_placing(index == active);
+        }
+    }
+
+    /// The placing image of the active tab while its map is placing (T595).
+    fn placing_image(&self) -> Option<&Path> {
+        self.tabs
+            .active()
+            .and_then(|tab| tab.map.placing.as_deref())
+    }
+
+    /// Ends placing in the active tab (T595); nothing is written.
+    fn end_placing(&mut self) {
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.map.placing = None;
+        }
+    }
+
     fn draw_map_strip(&mut self, ui: &mut egui::Ui, rect: egui::Rect, commands: &mut Vec<Command>) {
         let blocked = self.dialog_open();
         let mut strip = ui.new_child(
@@ -10238,9 +10320,41 @@ impl Loupe {
         let mut worker = self.map_clusters.take();
         let built = worker.as_mut().and_then(MapClusters::built);
         let double = response.double_clicked_by(egui::PointerButton::Primary);
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        // The second click of a double click whose first click placed an image (T595).
+        let after_placing = self.map_placed_click && double;
+        if clicked || double {
+            self.map_placed_click = false;
+        }
+        let placing = self.placing_image().map(Path::to_path_buf);
+        if enabled && placing.is_some() && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         let mut open_preview = false;
-        if enabled
-            && (double || response.clicked_by(egui::PointerButton::Primary))
+        if let Some(image) = placing {
+            // Placing's own branch (ADR 0028 L5-Q5, T595): a click on the map, on a pin too,
+            // sets the placing image's position and selects nothing; a point outside the world
+            // does nothing and placing goes on.
+            if enabled
+                && clicked
+                && !after_placing
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let at = pointer - rect.min;
+                let point = changed.to_world_point([f64::from(at.x), f64::from(at.y)]);
+                if (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y) {
+                    let place = to_lat_lon(point);
+                    self.end_placing();
+                    self.map_placed_click = true;
+                    self.ask_set_position(vec![image], place.lat, place.lon);
+                    if let Some(tab) = self.tabs.active() {
+                        images = map_images(tab);
+                    }
+                }
+            }
+        } else if enabled
+            && !after_placing
+            && (double || clicked)
             && let Some(pointer) = response.interact_pointer_pos()
             && let (Some(tab), Some(built)) = (self.tabs.active(), built)
             && !images.pins.is_empty()
@@ -10353,7 +10467,10 @@ impl Loupe {
             worker.request(images.pins);
         }
         self.map_clusters = worker;
-        let show_all = map_controls(ui, rect, enabled, &mut changed);
+        let (show_all, column) = map_controls(ui, rect, enabled, &mut changed);
+        if let Some(placing) = self.placing_image() {
+            paint_placing_line(&painter, rect, column, &image_name(placing), theme);
+        }
         if let Some(text) = empty_text
             .as_deref()
             .or_else(|| no_positions.then(no_positions_text))
@@ -10412,8 +10529,8 @@ impl Loupe {
     /// the point under the pointer in `view`, the view drawn this frame, while it is open; its one
     /// item, Set Position for Marked, is a plain button (a `Command` cannot carry the point),
     /// greyed with no image marked or a point outside the world. Nothing opens while a dialog is
-    /// open. Returns the point's latitude and longitude and the marked images, in the tab's own
-    /// form, when Set Position for Marked is chosen.
+    /// open or while an image is placed (T595). Returns the point's latitude and longitude and the
+    /// marked images, in the tab's own form, when Set Position for Marked is chosen.
     fn map_menu(
         &mut self,
         response: &egui::Response,
@@ -10423,7 +10540,8 @@ impl Loupe {
         images: &rawstride::MapImages,
         commands: &mut Vec<Command>,
     ) -> Option<(f64, f64, Vec<PathBuf>)> {
-        let enabled = !self.dialog_open();
+        // While placing a right-click opens no menu and marks nothing (T595).
+        let enabled = !self.dialog_open() && self.placing_image().is_none();
         let clicked_at = response
             .secondary_clicked()
             .then(|| response.interact_pointer_pos())
@@ -13343,6 +13461,7 @@ impl Loupe {
         let street_source = self.settings.tile_source();
         let street_on = self.settings.map_source == MapSource::Street;
         let remove_button = self.remove_position_button();
+        let set_on_map_enabled = self.command_enabled(Command::SetOnMap);
         let shown = egui::Panel::right("preview-column")
             .resizable(true)
             .default_size(clamp_column_width(
@@ -13495,6 +13614,11 @@ impl Loupe {
                                             shell.theme,
                                             &mut street,
                                             remove_button,
+                                            SetOnMapButton {
+                                                supports_metadata: supports_rating(path),
+                                                offline,
+                                                enabled: set_on_map_enabled,
+                                            },
                                             commands,
                                         );
                                     }
@@ -16171,6 +16295,7 @@ impl Loupe {
             }
             Command::ShowOnMap => matches!(self.current_location(), LocationState::Position { .. }),
             Command::RemovePosition => self.remove_position_enabled(),
+            Command::SetOnMap => self.set_on_map_enabled(),
             // Compare opens with two images in the stepped list, and closes an open compare; the
             // other four act only in the compare (T153, T154).
             Command::Compare => self.compare.is_some() || self.compare_open_indexes().is_some(),
@@ -16343,6 +16468,7 @@ impl Loupe {
             }
             Command::ShowOnMap => self.show_on_map(ctx),
             Command::RemovePosition => self.ask_remove_position(),
+            Command::SetOnMap => self.set_on_map(ctx),
             Command::Fit => self.act(Action::Fit, None),
             Command::ToggleZoom => self.act(Action::ToggleZoom, None),
             Command::ZoomIn => self.act(Action::ZoomStep(1), None),
@@ -17531,6 +17657,7 @@ impl Loupe {
                     )
                 });
                 let remove = self.remove_position_button();
+                let set_on_map_enabled = self.command_enabled(Command::SetOnMap);
                 let (exif, metadata) = (&self.exif, &self.metadata);
                 let tab = self.tabs.active();
                 let mut toggled = [false; 6];
@@ -17569,6 +17696,7 @@ impl Loupe {
                                     &mut self.inspector_camera_view,
                                     &mut street,
                                     remove,
+                                    set_on_map_enabled,
                                     &mut self.search_took_key,
                                     &mut self.library_has_focus,
                                     commands,
@@ -17984,6 +18112,14 @@ impl Loupe {
             let keyboard_taken = search_took_key
                 || ctx.egui_wants_keyboard_input()
                 || (self.library_has_focus && matches!(key, egui::Key::Enter | egui::Key::Space));
+            // Escape ends placing on the map and does nothing else (ADR 0028 L5-Q5, T595): after
+            // the dialogs and questions above, before the key map, not while a text field has
+            // the keyboard.
+            if key == egui::Key::Escape && !keyboard_taken && self.placing_image().is_some() {
+                self.end_placing();
+                ctx.request_repaint();
+                continue;
+            }
             // The key map first (ADR 0017 §2.4, U8-Q1–U8-Q13, T280): every changeable key is
             // looked up in it, so a key moved away from an action no longer does it. The Catalog
             // shortcut from the search box was handled above. A key moved to a letter must not
@@ -18049,6 +18185,8 @@ impl Loupe {
             self.request_import_start();
         }
         self.follow_hidden_exports();
+        // Placing on the map ends once a frame, after the keys, where it no longer applies (T595).
+        self.check_placing();
         // The compare closes by itself when its preview, tab or held image is gone (T153); checked
         // here every frame, before anything of it is drawn.
         self.follow_compare();
@@ -23778,6 +23916,7 @@ fn draw_inspector(
     camera_view: &mut CameraDataView,
     street: &mut StreetMap<'_>,
     remove: RemoveButton,
+    set_on_map_enabled: bool,
     search_took_key: &mut bool,
     has_focus: &mut bool,
     commands: &mut Vec<Command>,
@@ -23860,6 +23999,11 @@ fn draw_inspector(
                         shell.theme,
                         street,
                         remove,
+                        SetOnMapButton {
+                            supports_metadata: supports_rating(path),
+                            offline,
+                            enabled: set_on_map_enabled,
+                        },
                         commands,
                     );
                 }
@@ -24014,13 +24158,16 @@ fn draw_location_details(
 
 /// Draws the Location section in the inspector and the preview. The map and Show on Map
 /// button both open the large map at the image's position. Remove Position follows Copy while a
-/// position is shown (ADR 0028 L5, T594), enabled and greyed as `remove` says.
+/// position is shown (ADR 0028 L5, T594), enabled and greyed as `remove` says. Set on Map… comes
+/// first while the section shows No position for a file type with metadata support (L5-Q5,
+/// T595), greyed as `set_on_map` says, with the hover text of a disk not connected.
 fn draw_location_section(
     ui: &mut egui::Ui,
     state: LocationState,
     theme: Theme,
     street: &mut StreetMap<'_>,
     remove: RemoveButton,
+    set_on_map: SetOnMapButton,
     commands: &mut Vec<Command>,
 ) -> bool {
     let map_clicked = draw_location_details(ui, state, theme, street);
@@ -24032,8 +24179,22 @@ fn draw_location_section(
         } => Some((latitude, longitude)),
         _ => None,
     };
-    let (show, copy, removed) = ui
+    let show_set_on_map =
+        matches!(state, LocationState::NoPosition) && set_on_map.supports_metadata;
+    let (set, show, copy, removed) = ui
         .horizontal_wrapped(|ui| {
+            let set = show_set_on_map && {
+                let button = ui.add_enabled(
+                    set_on_map.enabled && !set_on_map.offline,
+                    egui::Button::new(command_text(Command::SetOnMap)),
+                );
+                if set_on_map.offline {
+                    button.on_disabled_hover_text(volume_not_connected_text())
+                } else {
+                    button.on_hover_text(shell_text(ShellText::SetOnMapHover))
+                }
+                .clicked()
+            };
             let show = ui
                 .add_enabled(
                     coordinates.is_some(),
@@ -24059,12 +24220,15 @@ fn draw_location_section(
                 }
                 .clicked()
             };
-            (show, copy, removed)
+            (set, show, copy, removed)
         })
         .inner;
     if copy && let Some((latitude, longitude)) = coordinates {
         ui.ctx()
             .copy_text(location_coordinates(latitude, longitude));
+    }
+    if set {
+        commands.push(Command::SetOnMap);
     }
     if show || map_clicked {
         commands.push(Command::ShowOnMap);
@@ -24072,7 +24236,7 @@ fn draw_location_section(
     if removed {
         commands.push(Command::RemovePosition);
     }
-    show || map_clicked || copy || removed
+    set || show || map_clicked || copy || removed
 }
 
 fn catalog_folder<'a>(
@@ -25510,6 +25674,7 @@ fn prepare_loupe(
             delete_button: None,
             map_menu_point: None,
             map_pin_menu: false,
+            map_placed_click: false,
             position_question: None,
             remove_question: None,
             pins_after_write: HashMap::new(),
@@ -35622,6 +35787,336 @@ mod tests {
                 assert_eq!(xmp_gps(&window.paths[0]), (None, None, false));
                 assert_eq!(xmp_gps(&window.paths[1]), (Some(20.0), Some(100.0), false));
                 assert!(task_errors(&window).is_empty());
+            }
+
+            // --- Set on Map… (ADR 0028 L5, T595) ---
+
+            const SET_ON_MAP: &str = "Set on Map…";
+
+            /// The Map view's line while the image named `name` is placed.
+            fn placing_line(name: &str) -> String {
+                format!("Click on the map where {name} was taken. Press Esc to cancel.")
+            }
+
+            /// The painted text `text`'s rectangle and its galley's number of rows.
+            fn painted_text(
+                shapes: &[egui::epaint::ClippedShape],
+                text: &str,
+            ) -> Option<(egui::Rect, usize)> {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(painted) if painted.galley.text() == text => {
+                        Some((painted.visual_bounding_rect(), painted.galley.rows.len()))
+                    }
+                    _ => None,
+                })
+            }
+
+            /// A window with a journal and the Location sections drawn, two photos without a
+            /// position (the map knows it), the first one current.
+            fn placing_window(name: &str) -> (MapWindow, Vec<PathBuf>) {
+                let mut window = MapWindow::with_journal(name);
+                window.show_location(Collapsed);
+                let files = window.photos(2);
+                window.fill_positions(&[None, None]);
+                (window, files)
+            }
+
+            /// Chooses Set on Map… in the current image's Location section and returns the Map
+            /// view's rectangle once the line is drawn.
+            fn start_placing(window: &mut MapWindow) -> egui::Rect {
+                window.wait_for_text(SET_ON_MAP);
+                window.click_text(SET_ON_MAP);
+                let current = window.tab().files[window.tab().current].clone();
+                assert_eq!(window.tab().map.placing.as_ref(), Some(&current));
+                let line = placing_line(&crate::image_name(&current));
+                sea_rect(&window.wait_for_text(&line), true).expect("the Map view")
+            }
+
+            /// No position is written to either file, and no question is asked.
+            fn nothing_placed(window: &mut MapWindow, files: &[PathBuf]) {
+                no_question_or_write(window);
+                for file in files {
+                    assert_eq!(xmp_gps(file), (None, None, false), "{file:?}");
+                }
+            }
+
+            #[test]
+            fn set_on_map_is_shown_only_for_no_position_with_metadata_support_and_greyed_offline() {
+                let mut window = MapWindow::with_location("set-on-map-button", Collapsed);
+                window.ctx.all_styles_mut(|style| {
+                    style.interaction.tooltip_delay = 0.0;
+                    style.interaction.show_tooltips_only_when_still = false;
+                });
+                let [positioned, plain] = window.paths.clone();
+                let missing = window.dir.join("missing.jpg");
+                let png = window.dir.join("frame-9.png");
+                std::fs::write(&png, b"not metadata").unwrap();
+                write_location(&positioned);
+                let files = [positioned, plain, missing, png];
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(window.dir.clone(), files.to_vec(), 0);
+                // The tab sorts its files: each is made current by its path.
+                let show = |window: &mut MapWindow, file: usize| {
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.current = tab
+                        .files
+                        .iter()
+                        .position(|path| *path == files[file])
+                        .unwrap();
+                };
+                show(&mut window, 1);
+                // While reading, then without a position.
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "Reading metadata …").is_some());
+                assert!(visible_menu_label(&shapes, SET_ON_MAP).is_none());
+                window.wait_for_text(SET_ON_MAP);
+                assert!(window.loupe.command_enabled(Command::SetOnMap));
+                // With a position, unreadable, and a file type without metadata support.
+                for (current, text) in [
+                    (0, LOCATION_LINE),
+                    (2, "Position could not be read"),
+                    (3, "No position"),
+                ] {
+                    show(&mut window, current);
+                    let shapes = window.wait_for_text(text);
+                    assert!(visible_menu_label(&shapes, SET_ON_MAP).is_none(), "{text}");
+                    assert!(!window.loupe.command_enabled(Command::SetOnMap), "{text}");
+                }
+
+                // An offline catalog image without a position: greyed, with its hover text.
+                let mut hits = catalog_hits(&window.paths, 100.0);
+                hits.positions
+                    .insert(window.paths[1].clone(), ImagePosition::None);
+                let order = window.loupe.settings.shell.sort;
+                window.loupe.tabs.open_catalog(
+                    CatalogKind::Search,
+                    Filter::default(),
+                    MetaFilter::default(),
+                    order,
+                    hits,
+                    (1, 0),
+                );
+                window.loupe.load_active_tab();
+                let offline = image_index(&window, 1);
+                window.loupe.tabs.active_mut().unwrap().current = offline;
+                let shapes = window.wait_for_text(SET_ON_MAP);
+                assert!(!window.loupe.command_enabled(Command::SetOnMap));
+                let button = visible_menu_label(&shapes, SET_ON_MAP).unwrap();
+                window.frame(vec![egui::Event::PointerMoved(button)]);
+                window.wait_for_text("Volume not connected.");
+                window.click(button);
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                assert!(!window.tab().map.shown);
+                assert_eq!(window.tab().map.placing, None);
+            }
+
+            #[test]
+            fn set_on_map_from_the_inspector_places_without_moving_and_a_click_writes_at_once() {
+                let (mut window, files) = placing_window("set-on-map-inspector");
+                let kept = window.set_view(10.0, 4.0);
+                mark_only(&mut window, &[1]);
+                let rect = start_placing(&mut window);
+                assert!(window.tab().map.shown);
+                assert_eq!(window.tab().current, 0);
+                assert!(marked(&window).is_empty());
+                assert_eq!(window.tab().selection.anchor(), Some(0));
+                let view = window.tab().map.view.expect("the kept view");
+                assert!((view.centre.x - kept.centre.x).abs() < 1e-9, "{view:?}");
+                assert!((view.centre.y - kept.centre.y).abs() < 1e-9, "{view:?}");
+                assert!((view.zoom - kept.zoom).abs() < 1e-9, "{view:?}");
+
+                let pos = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, pos);
+                window.click(pos);
+                assert!(window.loupe.position_question.is_none());
+                assert_eq!(window.tab().map.placing, None);
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, &placing_line("frame-0.jpg")).is_none());
+            }
+
+            #[test]
+            fn set_on_map_from_the_preview_closes_it_and_shows_the_map_placing() {
+                let (mut window, files) = placing_window("set-on-map-preview");
+                // The preview column's Location section, open, below its other sections.
+                window.loupe.settings.shell.preview_location = Open;
+                window.height = 2000.0;
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                start_placing(&mut window);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+                assert!(window.tab().map.shown);
+                for _ in 0..3 {
+                    window.frame(vec![]);
+                }
+                assert_eq!(window.tab().map.placing.as_ref(), Some(&files[0]));
+            }
+
+            #[test]
+            fn a_click_on_a_pin_while_placing_writes_and_selects_nothing_and_no_menu_opens() {
+                let (mut window, files) = placing_window("set-on-map-pin");
+                window.fill_positions(&[None, Some((0.0, 10.0))]);
+                window.set_view(10.0, 4.0);
+                let rect = start_placing(&mut window);
+                let shapes = frames_until(&mut window, "the second image's pin", |_, shapes| {
+                    pin_centres(shapes).len() == 1
+                });
+                let pin = pin_centres(&shapes)[0];
+                // A right-click opens no menu and marks nothing.
+                right_click(&mut window, pin);
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "Remove Position").is_none());
+                assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                assert!(marked(&window).is_empty());
+                assert!(window.tab().map.placing.is_some());
+
+                let place = place_at(&window, rect, pin);
+                window.click(pin);
+                assert_eq!(window.tab().map.placing, None);
+                assert_eq!(window.tab().current, 0);
+                assert!(marked(&window).is_empty());
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+            }
+
+            #[test]
+            fn escape_a_tab_switch_t_the_preview_and_a_step_end_placing_and_no_write_follows() {
+                let (mut window, files) = placing_window("set-on-map-ends");
+                let other = window.dir.join("other");
+                std::fs::create_dir(&other).unwrap();
+                window
+                    .loupe
+                    .tabs
+                    .open_behind(other.clone(), vec![other.join("x.jpg")]);
+                window.set_view(10.0, 4.0);
+                let ctrl = egui::Modifiers::CTRL;
+                /// What ends placing, and how.
+                type End<'a> = (&'a str, &'a dyn Fn(&mut MapWindow));
+                let ends: [End; 5] = [
+                    ("Escape", &|window| {
+                        window.key(egui::Key::Escape, false);
+                        // Escape does nothing else: the map stays.
+                        assert!(window.tab().map.shown);
+                    }),
+                    ("a tab switch", &|window| {
+                        window.key_with_modifiers(egui::Key::Tab, false, ctrl);
+                        assert_eq!(window.loupe.tabs.active_index(), 1);
+                        assert_eq!(window.loupe.tabs.tabs()[0].map.placing, None);
+                        // Back to the first tab, wrapping.
+                        window.key_with_modifiers(egui::Key::Tab, false, ctrl);
+                        assert_eq!(window.loupe.tabs.active_index(), 0);
+                    }),
+                    ("T", &|window| {
+                        window.key(egui::Key::T, false);
+                        assert!(!window.tab().map.shown);
+                        assert_eq!(window.tab().map.placing, None);
+                        window.key(egui::Key::T, false);
+                    }),
+                    ("the preview", &|window| {
+                        window.key(egui::Key::Enter, false);
+                        assert_eq!(window.tab().mode, ViewMode::Loupe);
+                        assert_eq!(window.tab().map.placing, None);
+                        window.key(egui::Key::Escape, false);
+                        assert_eq!(window.tab().mode, ViewMode::Grid);
+                    }),
+                    ("a step", &|window| {
+                        window.key(egui::Key::ArrowRight, false);
+                        assert_eq!(window.tab().current, 1);
+                    }),
+                ];
+                for (what, end) in ends {
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.current = 0;
+                    tab.selection = Default::default();
+                    let rect = start_placing(&mut window);
+                    end(&mut window);
+                    assert_eq!(window.tab().map.placing, None, "{what}");
+                    assert!(window.tab().map.shown, "{what}");
+                    let shapes = window.frame(vec![]);
+                    assert!(
+                        visible_menu_label(&shapes, &placing_line("frame-0.jpg")).is_none(),
+                        "{what}"
+                    );
+                    window.click(rect.center() + egui::vec2(60.0, -40.0));
+                    nothing_placed(&mut window, &files);
+                }
+            }
+
+            #[test]
+            fn a_double_click_while_placing_writes_once_and_neither_selects_nor_opens_the_preview()
+            {
+                let (mut window, files) = placing_window("set-on-map-double");
+                window.fill_positions(&[None, Some((0.0, 10.0))]);
+                window.set_view(10.0, 4.0);
+                let rect = start_placing(&mut window);
+                let shapes = frames_until(&mut window, "the second image's pin", |_, shapes| {
+                    pin_centres(shapes).len() == 1
+                });
+                // On a single image's pin, whose double click opens the preview otherwise.
+                let pin = pin_centres(&shapes)[0];
+                let place = place_at(&window, rect, pin);
+                window.click_pin(pin, egui::Modifiers::NONE, 2);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+                assert_eq!(window.tab().current, 0);
+                assert!(marked(&window).is_empty());
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_ne!(
+                    window.loupe.message.as_deref(),
+                    Some("Metadata is being written. Try again when it is done.")
+                );
+                assert_written_at(&files[0], place);
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+            }
+
+            #[test]
+            fn a_long_name_on_a_narrow_map_wraps_within_it_beside_the_zoom_buttons() {
+                let mut window = MapWindow::with_location("set-on-map-long", Collapsed);
+                let name = format!("{}.jpg", "a_very_long_file_name".repeat(8));
+                let long = window.dir.join(&name);
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(window.dir.clone(), vec![long.clone()], 0);
+                window.fill_positions(&[None]);
+                window.key(egui::Key::T, false);
+                window.loupe.tabs.active_mut().unwrap().map.placing = Some(long);
+                let line = placing_line(&name);
+                let shapes = window.wait_for_text(&line);
+                let map = sea_rect(&shapes, true).expect("the Map view");
+                let (text, rows) = painted_text(&shapes, &line).unwrap();
+                assert!(rows > 1, "{rows}");
+                assert!(map.contains_rect(text), "{text:?} in {map:?}");
+                let (show_all, _) = painted_text(&shapes, "Show All").unwrap();
+                assert!(text.left() > show_all.right(), "{text:?} {show_all:?}");
+            }
+
+            #[test]
+            fn placing_in_a_tab_without_any_position_zooms_with_the_wheel_and_the_click_writes() {
+                let (mut window, files) = placing_window("set-on-map-no-position");
+                let rect = start_placing(&mut window);
+                assert_eq!(window.tab().map.view, None);
+                window.wheel(rect.center() + egui::vec2(40.0, 30.0));
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                let kept = window.tab().map.view.expect("the wheel's view is kept");
+                assert!(kept.zoom > 0.0, "{kept:?}");
+                assert!(window.tab().map.placing.is_some());
+                let pos = rect.center() + egui::vec2(-50.0, 30.0);
+                let place = place_at(&window, rect, pos);
+                window.click(pos);
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
             }
 
             #[test]

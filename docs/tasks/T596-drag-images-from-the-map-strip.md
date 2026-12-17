@@ -1,4 +1,4 @@
-# T596. ADR 0028 L5: drag images from the filmstrip onto the map — Blocked
+# T596. ADR 0028 L5: drag images from the filmstrip onto the map — Open
 
 - **Why:** ADR 0028 L5, §4.13, L5-Q1, L5-Q2, L5-Q8 (owner, 2026-12-17). The user places images by
   dragging them from the filmstrip under the map and dropping them where they were taken. The
@@ -87,3 +87,4 @@
 | 2026-12-17 | Blocked | Added (ADR 0028 L5); waits for T595 |
 | 2026-12-17 | Blocked | Cold read: the release detected in `draw_map` (it runs before the strip and has the frame's view) from the pointer's release and the map's `contains_pointer`, not the cell's `drag_stopped`; paths carried, the tab by its index; the pile shows the grabbed cell's picture, painted in `main.rs`; zoom through `contains_pointer`; the scroll bar band; Escape before `ClearMarking`; the strip not drawn clears the drag; the fixture from T593 |
 | 2026-12-17 | Blocked | Chain review: a drag started while placing ends placing (point 5), Escape in the same place as placing's; a test added |
+| 2026-12-17 | Open | T595 done |

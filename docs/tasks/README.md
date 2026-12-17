@@ -91,11 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T595](T595-set-on-map.md) | ADR 0028 L5: Set on Map… in the Location section | Open | Opus |
-| [T596](T596-drag-images-from-the-map-strip.md) | ADR 0028 L5: drag images from the filmstrip onto the map | Blocked: waits for T595 | Opus |
+| [T596](T596-drag-images-from-the-map-strip.md) | ADR 0028 L5: drag images from the filmstrip onto the map | Open | Opus |
+| [T598](T598-map-tiles-test-waits-for-its-fetches.md) | The Map view's failing-tiles test waits for its fetches | Open | Opus |
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T598 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T599 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

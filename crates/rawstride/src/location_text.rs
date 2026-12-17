@@ -84,6 +84,22 @@ pub fn camera_shown_again_text(k: usize) -> String {
     format!("The camera's position is shown again for {k} of them.")
 }
 
+/// The Location section's button that sets an image's position by a click on the map (ADR 0028
+/// L5, L5-Q5, T595), also the command's text.
+pub fn set_on_map_label() -> &'static str {
+    "Set on Map…"
+}
+
+/// Set on Map…'s hover text (L5-Q5).
+pub fn set_on_map_hover() -> &'static str {
+    "Click on the map to set the position"
+}
+
+/// The Map view's line while the position of the image named `name` is placed (L5-Q5).
+pub fn place_on_map_text(name: &str) -> String {
+    format!("Click on the map where {name} was taken. Press Esc to cancel.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +201,16 @@ mod tests {
         assert_eq!(
             camera_shown_again_text(2),
             "The camera's position is shown again for 2 of them."
+        );
+    }
+
+    #[test]
+    fn set_on_map_texts_are_english_and_name_the_image() {
+        assert_eq!(set_on_map_label(), "Set on Map…");
+        assert_eq!(set_on_map_hover(), "Click on the map to set the position");
+        assert_eq!(
+            place_on_map_text("DSC01234.ARW"),
+            "Click on the map where DSC01234.ARW was taken. Press Esc to cancel."
         );
     }
 }

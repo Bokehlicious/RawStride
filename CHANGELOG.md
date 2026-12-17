@@ -63,6 +63,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   image's position is read, the section keeps its height, so the column does not jump.
   Remove Position, there and in the right-click menu of the filmstrip under the map and of a
   pin, removes an added position after a question; the camera's position is never changed.
+  Set on Map…, there for an image without a position, opens the Map view, where a click sets
+  where the image was taken; Escape cancels.
 
 ### Changed
 

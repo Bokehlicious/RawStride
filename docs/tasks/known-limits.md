@@ -830,6 +830,6 @@ Items a user cannot notice. Read when a task in the area is written.
   `the_map_view_shows_when_tiles_cannot_be_fetched_and_a_tile_is_missing` (`main.rs`, `map_view`)
   failed in 4 of 30 runs of the whole `main` test binary in T597's load runs (2026-12-17), each
   time with "never: every tile drawn" from `frames_until`, and once in its first round; it passed
-  in every `check.ps1` run. Not looked into (outside T597). A task if it fails in a `check.ps1`
-  run or in CI.
+  in every `check.ps1` run. Not looked into (outside T597). It failed in the reviewer's
+  `check.ps1` of T595 (2026-12-17): T598.
 

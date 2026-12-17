@@ -287,6 +287,37 @@ pub fn paint_map_text(
     colours: &MapColours,
 ) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), colours.label);
+    paint_map_galley(painter, anchor, align, galley, colours)
+}
+
+/// As [`paint_map_text`], with `text` wrapped within `wrap_width` (rule 13: a long text is never
+/// cut off).
+pub fn paint_map_text_wrapped(
+    painter: &Painter,
+    anchor: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    wrap_width: f32,
+    colours: &MapColours,
+) -> Rect {
+    let galley = painter.layout(
+        text.to_owned(),
+        FontId::proportional(size),
+        colours.label,
+        wrap_width.max(0.0),
+    );
+    paint_map_galley(painter, anchor, align, galley, colours)
+}
+
+/// Paints `galley` with the map's text halo and returns its rectangle.
+fn paint_map_galley(
+    painter: &Painter,
+    anchor: Pos2,
+    align: Align2,
+    galley: std::sync::Arc<egui::Galley>,
+    colours: &MapColours,
+) -> Rect {
     let rect = align.anchor_size(anchor, galley.size());
     let pos = rect.min;
     for offset in [
@@ -829,16 +860,49 @@ pub fn map_pointer(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -
     response
 }
 
-/// Draws the controls above the map and reports a click on Show All.
-pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> bool {
+/// The size of the Map view's line while an image's position is placed (T595).
+const PLACING_TEXT_SIZE: f32 = 16.0;
+
+/// The Map view's line while the image named `name` is placed (ADR 0028 L5-Q5, T595), at the
+/// top of the map and centred beside the zoom buttons' `column`, not over it: it wraps within the
+/// map's width less the column, so a long name is never cut off. Returns the line's rectangle.
+pub fn paint_placing_line(
+    painter: &Painter,
+    rect: Rect,
+    column: Rect,
+    name: &str,
+    theme: Theme,
+) -> Rect {
+    let left = column.right().max(rect.left()) + CONTROLS_INSET;
+    let right = rect.right() - CONTROLS_INSET;
+    paint_map_text_wrapped(
+        painter,
+        pos2((left + right) / 2.0, rect.top() + CONTROLS_INSET),
+        Align2::CENTER_TOP,
+        &crate::location_text::place_on_map_text(name),
+        PLACING_TEXT_SIZE,
+        right - left,
+        &map_colours(theme),
+    )
+}
+
+/// How far inside the map's top left corner its controls are drawn.
+const CONTROLS_INSET: f32 = 8.0;
+
+/// Draws the controls above the map and reports a click on Show All, and the column the controls
+/// take (T595: the placing line is drawn beside it).
+pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> (bool, Rect) {
     let mut controls = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("map-controls")
-            .max_rect(Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max))
+            .max_rect(Rect::from_min_max(
+                rect.min + vec2(CONTROLS_INSET, CONTROLS_INSET),
+                rect.max,
+            ))
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     controls.set_clip_rect(ui.clip_rect().intersect(rect));
-    controls
+    let show_all = controls
         .add_enabled_ui(enabled, |ui| {
             for (text, hover, step) in [
                 (zoom_in_text(), zoom_in_hover(), 1.0),
@@ -852,7 +916,8 @@ pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) 
                 .on_hover_text(show_all_places_hover())
                 .clicked()
         })
-        .inner
+        .inner;
+    (show_all, controls.min_rect())
 }
 
 #[cfg(test)]
@@ -873,6 +938,27 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// ADR 0028 L5-Q5 (T595): a long name on a narrow map wraps beside the zoom buttons' column,
+    /// within the map, at its top.
+    #[test]
+    fn the_placing_line_wraps_beside_the_controls_within_the_map() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(260.0, 400.0));
+            let column = Rect::from_min_size(pos2(18.0, 28.0), vec2(90.0, 80.0));
+            let name = format!("{}.ARW", "a_very_long_file_name".repeat(4));
+            let line = paint_placing_line(&ui.painter_at(rect), rect, column, &name, Theme::Dark);
+            assert!(line.left() >= column.right(), "{line:?}");
+            assert!(line.right() <= rect.right(), "{line:?}");
+            assert!(
+                (line.top() - rect.top() - CONTROLS_INSET).abs() < 0.5,
+                "{line:?}"
+            );
+            assert!(line.height() > 2.0 * PLACING_TEXT_SIZE, "{line:?}");
+        });
+        output.textures_delta.clear();
     }
 
     #[test]
