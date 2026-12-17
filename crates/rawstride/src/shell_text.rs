@@ -490,6 +490,24 @@ pub enum SettingsText {
     HistogramStandard,
     HistogramEv,
     HistogramNote,
+    /// The choice of the built-in map on the page Map (ADR 0028 L9, T589).
+    BuiltInMap,
+    /// The choice of the street map on the page Map (T589).
+    StreetMap,
+    /// The note under the choice: what the tile provider sees (L9-Q3, T589).
+    StreetMapNote,
+    /// The label of the disk space of the kept map tiles (L9-Q7, T589).
+    MapCacheSize,
+    /// The suffix of that number, with its space (T589).
+    MapCacheSizeSuffix,
+    /// The button that removes the kept map tiles at once (L9-Q7, T589).
+    EmptyMapCache,
+    /// The note under the disk space row (T589).
+    MapCacheNote,
+    /// The note shown when Empty has removed the kept map tiles (T589).
+    MapCacheEmptied,
+    /// The reason Empty failed when its job stopped without a result (T589).
+    MapEmptyStopped,
 }
 
 /// The text of `text` in the settings window.
@@ -528,6 +546,7 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::Page(SettingsPage::Preview) => "Preview",
         SettingsText::Page(SettingsPage::MarksAndHistogram) => "Marks and Histogram",
         SettingsText::Page(SettingsPage::Catalog) => "Catalog",
+        SettingsText::Page(SettingsPage::Map) => "Map",
         SettingsText::RestoreDefaults => "Restore Defaults",
         SettingsText::ChangeKey => "Change",
         SettingsText::ClearKey => "Clear",
@@ -578,7 +597,26 @@ pub fn settings_text(text: SettingsText) -> &'static str {
         SettingsText::HistogramNote => {
             "EV shows the stops below the white level, down to the deep-shadow level."
         }
+        SettingsText::BuiltInMap => "Built-in map",
+        SettingsText::StreetMap => "Street map from the internet (OpenStreetMap)",
+        SettingsText::StreetMapNote => {
+            "Map tiles are fetched from OpenStreetMap's servers. They see this PC's IP address and which area is viewed. No images or positions are sent."
+        }
+        SettingsText::MapCacheSize => "Disk space for map tiles",
+        SettingsText::MapCacheSizeSuffix => " MB",
+        SettingsText::EmptyMapCache => "Empty",
+        SettingsText::MapCacheNote => {
+            "Map tiles already seen are kept on this PC and shown without network. When the space is used up, the tiles used longest ago are removed."
+        }
+        SettingsText::MapCacheEmptied => "The kept map tiles were removed.",
+        SettingsText::MapEmptyStopped => "the job stopped before it finished",
     }
+}
+
+/// The line shown on the page Map when Empty could not remove the kept map tiles (ADR 0028 L9,
+/// L9-Q7, T589).
+pub fn map_empty_error_text(error: &str) -> String {
+    format!("The map tiles could not be removed: {error}")
 }
 
 /// The message shown under an invalid profile field (ADR 0029 §2.1.2, T411).
@@ -1893,6 +1931,7 @@ mod tests {
                 SettingsPage::Preview,
                 SettingsPage::MarksAndHistogram,
                 SettingsPage::Catalog,
+                SettingsPage::Map,
             ]
         );
         let names: Vec<&str> = SettingsPage::ALL
@@ -1909,6 +1948,7 @@ mod tests {
                 "Preview",
                 "Marks and Histogram",
                 "Catalog",
+                "Map",
             ]
         );
         for (index, name) in names.iter().enumerate() {
@@ -1985,6 +2025,44 @@ mod tests {
         ] {
             assert_eq!(settings_text(text), expected);
         }
+    }
+
+    /// The page Map's texts (ADR 0028 L9, L9-Q3, L9-Q7, T589).
+    #[test]
+    fn map_settings_texts() {
+        for (text, expected) in [
+            (SettingsText::Page(SettingsPage::Map), "Map"),
+            (SettingsText::BuiltInMap, "Built-in map"),
+            (
+                SettingsText::StreetMap,
+                "Street map from the internet (OpenStreetMap)",
+            ),
+            (
+                SettingsText::StreetMapNote,
+                "Map tiles are fetched from OpenStreetMap's servers. They see this PC's IP address and which area is viewed. No images or positions are sent.",
+            ),
+            (SettingsText::MapCacheSize, "Disk space for map tiles"),
+            (SettingsText::MapCacheSizeSuffix, " MB"),
+            (SettingsText::EmptyMapCache, "Empty"),
+            (
+                SettingsText::MapCacheNote,
+                "Map tiles already seen are kept on this PC and shown without network. When the space is used up, the tiles used longest ago are removed.",
+            ),
+            (
+                SettingsText::MapCacheEmptied,
+                "The kept map tiles were removed.",
+            ),
+            (
+                SettingsText::MapEmptyStopped,
+                "the job stopped before it finished",
+            ),
+        ] {
+            assert_eq!(settings_text(text), expected);
+        }
+        assert_eq!(
+            map_empty_error_text("Access is denied. (os error 5)"),
+            "The map tiles could not be removed: Access is denied. (os error 5)"
+        );
     }
 
     #[test]

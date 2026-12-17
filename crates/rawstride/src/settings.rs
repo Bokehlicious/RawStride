@@ -12,8 +12,10 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use rawstride_map::TileSource;
 use rawstride_metadata::edit::EditOptions;
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::write_plan::WriteSettings;
@@ -37,6 +39,16 @@ const FALLBACK_ENCODING: &str = "fallback_encoding";
 /// The key of the startup update check (ADR 0031 UC-Q2, T432).
 const CHECK_UPDATES_AT_STARTUP: &str = "check_updates_at_startup";
 const CATALOG: &str = "catalog";
+/// The keys of the settings page Map (ADR 0028 L9, L9-Q1, L9-Q7, T589).
+const MAP_SOURCE: &str = "map_source";
+const MAP_TILE_ADDRESS: &str = "map_tile_address";
+const MAP_ATTRIBUTION: &str = "map_attribution";
+const MAP_CACHE_MB: &str = "map_cache_mb";
+/// The values of [`MAP_SOURCE`].
+const BUILT_IN: &str = "built-in";
+const STREET: &str = "street";
+/// The highest zoom of the street map's tiles (L9-Q1).
+const MAP_MAX_ZOOM: u8 = 19;
 /// The value of [`FALLBACK_ENCODING`] for Windows-1252.
 const WINDOWS_1252: &str = "windows-1252";
 /// The value of [`FALLBACK_ENCODING`] for ISO 8859-1 (Latin-1).
@@ -176,6 +188,15 @@ pub struct Settings {
     /// Check for updates at startup when due (ADR 0031 UC-Q2, T432).
     pub check_updates_at_startup: bool,
     pub catalog: bool,
+    /// The maps' background: the built-in map or the street map (ADR 0028 L9, L-Q2, T589).
+    pub map_source: MapSource,
+    /// The street map's tile address and attribution (L9-Q1); not shown in the Settings window,
+    /// so the source can change by the settings file without a new version.
+    pub map_tile_address: String,
+    pub map_attribution: String,
+    /// The disk space the kept map tiles may use, in MB, within [`Settings::MAP_CACHE_MB_RANGE`]
+    /// (L9-Q7).
+    pub map_cache_mb: u32,
     /// The main window's remembered state (ADR 0017 §2.5, T109).
     pub shell: ShellSettings,
     /// The external programs in the list's order, the first the default program; at most
@@ -193,11 +214,69 @@ impl Default for Settings {
             fallback: Fallback::Windows1252,
             check_updates_at_startup: false,
             catalog: false,
+            map_source: MapSource::BuiltIn,
+            map_tile_address: TileSource::openstreetmap().template().to_owned(),
+            map_attribution: TileSource::openstreetmap().attribution().to_owned(),
+            map_cache_mb: Settings::MAP_CACHE_MB_DEFAULT,
             shell: ShellSettings::default(),
             external_programs: Vec::new(),
             editor_layout: EditorLayout::default(),
         }
     }
+}
+
+impl Settings {
+    /// The range of [`Settings::map_cache_mb`] (L9-Q7).
+    pub const MAP_CACHE_MB_RANGE: RangeInclusive<u32> = 50..=20_000;
+    /// The default of [`Settings::map_cache_mb`] (L9-Q7).
+    pub const MAP_CACHE_MB_DEFAULT: u32 = 500;
+
+    /// The street map's tile source (L9-Q1): the address and attribution of the settings, or
+    /// OpenStreetMap's with its own attribution when the address does not parse.
+    pub fn tile_source(&self) -> TileSource {
+        TileSource::parse(&self.map_tile_address, &self.map_attribution, MAP_MAX_ZOOM)
+            .unwrap_or_else(TileSource::openstreetmap)
+    }
+
+    /// Restore Defaults of the settings page Map (T589): the map source, the disk space, the tile
+    /// address and the attribution.
+    pub fn restore_map_defaults(&mut self) {
+        let defaults = Settings::default();
+        self.map_source = defaults.map_source;
+        self.map_cache_mb = defaults.map_cache_mb;
+        self.map_tile_address = defaults.map_tile_address;
+        self.map_attribution = defaults.map_attribution;
+    }
+}
+
+/// The maps' background (ADR 0028 L9, L-Q2, T589).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapSource {
+    /// The built-in map, drawn without network.
+    BuiltIn,
+    /// The street map, whose tiles are fetched from the internet (OpenStreetMap by default).
+    Street,
+}
+
+/// Reads [`MAP_CACHE_MB`]: a whole number, clamped into [`Settings::MAP_CACHE_MB_RANGE`] (a
+/// negative number and one too large for a `u32` are clamped too); `None` for anything else.
+fn parse_map_cache_mb(value: &str) -> Option<u32> {
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, value),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let range = Settings::MAP_CACHE_MB_RANGE;
+    if negative {
+        return Some(*range.start());
+    }
+    Some(
+        digits
+            .parse::<u32>()
+            .map_or(*range.end(), |mb| mb.clamp(*range.start(), *range.end())),
+    )
 }
 
 /// The most external programs the list holds (ADR 0019 §2.1, E-Q1).
@@ -564,6 +643,23 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
             CATALOG => match parse_bool(value) {
                 Some(on) => settings.catalog = on,
                 None => problems.push(bad("true or false")),
+            },
+            MAP_SOURCE => match value {
+                BUILT_IN => settings.map_source = MapSource::BuiltIn,
+                STREET => settings.map_source = MapSource::Street,
+                _ => problems.push(bad(&format!("{BUILT_IN} or {STREET}"))),
+            },
+            // An address that does not parse is kept; `tile_source` falls back (L9-Q1).
+            MAP_TILE_ADDRESS => settings.map_tile_address = value.to_string(),
+            MAP_ATTRIBUTION => settings.map_attribution = value.to_string(),
+            // A number outside the range is clamped without a problem (L9-Q7).
+            MAP_CACHE_MB => match parse_map_cache_mb(value) {
+                Some(mb) => settings.map_cache_mb = mb,
+                None => problems.push(bad(&format!(
+                    "a whole number from {} to {}",
+                    Settings::MAP_CACHE_MB_RANGE.start(),
+                    Settings::MAP_CACHE_MB_RANGE.end()
+                ))),
             },
             THEME => match parse_theme(value) {
                 Some(theme) => shell.theme = theme,
@@ -949,6 +1045,7 @@ pub fn save_settings_with_library(
     if settings.catalog {
         text.push_str(&format!("{CATALOG} = true\n"));
     }
+    text.push_str(&map_lines(settings));
     text.push_str(&shell_lines(&settings.shell));
     text.push_str(&editor_layout_lines(&settings.editor_layout));
     text.push_str(&external_program_lines(&settings.external_programs));
@@ -967,6 +1064,31 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// The lines of the settings page Map (T589), each only when it is not the default.
+fn map_lines(settings: &Settings) -> String {
+    let defaults = Settings::default();
+    let mut text = String::new();
+    if settings.map_source == MapSource::Street {
+        text.push_str(&format!("{MAP_SOURCE} = {STREET}\n"));
+    }
+    if settings.map_tile_address != defaults.map_tile_address {
+        text.push_str(&format!(
+            "{MAP_TILE_ADDRESS} = {}\n",
+            settings.map_tile_address
+        ));
+    }
+    if settings.map_attribution != defaults.map_attribution {
+        text.push_str(&format!(
+            "{MAP_ATTRIBUTION} = {}\n",
+            settings.map_attribution
+        ));
+    }
+    if settings.map_cache_mb != defaults.map_cache_mb {
+        text.push_str(&format!("{MAP_CACHE_MB} = {}\n", settings.map_cache_mb));
+    }
+    text
 }
 
 /// The lines of the main window's remembered state.
@@ -1536,9 +1658,10 @@ mod tests {
     use rawstride_viewcore::{FocusMap, Levels, Sharpening};
 
     use super::{
-        ExternalProgram, MAX_EXTERNAL_PROGRAMS, SavedLibrary, Settings, ShellSettings, WindowRect,
-        add_profile_suffixes, apply_profile_texts, load_settings, load_settings_and_library,
-        save_settings, save_settings_with_library, settings_path, tidied_programs,
+        ExternalProgram, MAX_EXTERNAL_PROGRAMS, MapSource, SavedLibrary, Settings, ShellSettings,
+        TileSource, WindowRect, add_profile_suffixes, apply_profile_texts, load_settings,
+        load_settings_and_library, save_settings, save_settings_with_library, settings_path,
+        tidied_programs,
     };
     use crate::clipping::{MarkColour, MarkColours};
     use crate::editor::EditorSection;
@@ -1639,6 +1762,144 @@ mod tests {
         assert!(!settings.check_updates_at_startup);
         assert_one_problem_on_line(&problems, 2);
         assert!(problems[0].contains("check_updates_at_startup"));
+    }
+
+    /// The four settings of the page Map (ADR 0028 L9, T589) are saved and read back; the
+    /// defaults write no line.
+    #[test]
+    fn the_map_settings_are_saved_and_read_and_the_defaults_write_no_line() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.map_source, MapSource::BuiltIn);
+        assert_eq!(
+            defaults.map_tile_address,
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        );
+        assert_eq!(defaults.map_attribution, "© OpenStreetMap contributors");
+        assert_eq!(defaults.map_cache_mb, 500);
+
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        save_settings(&path, &defaults).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("map_"), "{text}");
+
+        let settings = Settings {
+            map_source: MapSource::Street,
+            map_tile_address: "https://tiles.example.com/{z}/{x}/{y}.png?key=a".to_owned(),
+            map_attribution: "© Example".to_owned(),
+            map_cache_mb: 1234,
+            ..Settings::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "\nmap_source = street\n",
+            "\nmap_tile_address = https://tiles.example.com/{z}/{x}/{y}.png?key=a\n",
+            "\nmap_attribution = © Example\n",
+            "\nmap_cache_mb = 1234\n",
+        ] {
+            assert!(text.contains(line), "{line:?} not in {text}");
+        }
+        let (loaded, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded, settings);
+
+        let (_dir, path) = TempDir::with_file("# RawStride\nmap_source = built-in\n");
+        let (loaded, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.map_source, MapSource::BuiltIn);
+    }
+
+    #[test]
+    fn a_bad_map_source_or_disk_space_keeps_the_default_and_reports_the_key() {
+        let (_dir, path) = TempDir::with_file("# RawStride\nmap_source = satellite\n");
+        let (settings, problems) = load_settings(&path);
+        assert_eq!(settings.map_source, MapSource::BuiltIn);
+        assert_one_problem_on_line(&problems, 2);
+        assert!(problems[0].contains("map_source"), "{problems:?}");
+
+        let (_dir, path) = TempDir::with_file("# RawStride\n\nmap_cache_mb = x\n");
+        let (settings, problems) = load_settings(&path);
+        assert_eq!(settings.map_cache_mb, 500);
+        assert_one_problem_on_line(&problems, 3);
+        assert!(problems[0].contains("map_cache_mb"), "{problems:?}");
+    }
+
+    /// A disk space outside 50–20,000 MB is clamped without a problem (L9-Q7).
+    #[test]
+    fn a_map_disk_space_outside_the_range_is_clamped_without_a_problem() {
+        for (value, expected) in [
+            ("10", 50),
+            ("99999", 20_000),
+            ("-3", 50),
+            ("99999999999999999999", 20_000),
+            ("50", 50),
+            ("20000", 20_000),
+        ] {
+            let (_dir, path) = TempDir::with_file(&format!("map_cache_mb = {value}\n"));
+            let (settings, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{value}: {problems:?}");
+            assert_eq!(settings.map_cache_mb, expected, "{value}");
+        }
+    }
+
+    /// The tile source of the settings (L9-Q1): the default, a valid other address, and an
+    /// address without `{y}`, which gives OpenStreetMap's with its own attribution.
+    #[test]
+    fn the_tile_source_comes_from_the_address_or_falls_back_to_openstreetmap() {
+        let default = Settings::default().tile_source();
+        assert_eq!(default, TileSource::openstreetmap());
+        assert_eq!(
+            default.template(),
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        );
+        assert_eq!(default.attribution(), "© OpenStreetMap contributors");
+        assert_eq!(default.max_zoom(), 19);
+
+        let other = Settings {
+            map_tile_address: "https://tiles.example.com/{z}/{x}/{y}.png".to_owned(),
+            map_attribution: "© Example".to_owned(),
+            ..Settings::default()
+        }
+        .tile_source();
+        assert_eq!(
+            other.template(),
+            "https://tiles.example.com/{z}/{x}/{y}.png"
+        );
+        assert_eq!(other.attribution(), "© Example");
+        assert_eq!(other.max_zoom(), 19);
+
+        let without_y = Settings {
+            map_tile_address: "https://tiles.example.com/{z}/{x}.png".to_owned(),
+            map_attribution: "© Example".to_owned(),
+            ..Settings::default()
+        }
+        .tile_source();
+        assert_eq!(without_y, TileSource::openstreetmap());
+        assert_eq!(without_y.attribution(), "© OpenStreetMap contributors");
+    }
+
+    /// Restore Defaults of the page Map sets the four map settings back and nothing else.
+    #[test]
+    fn restore_map_defaults_sets_only_the_map_settings_back() {
+        let mut settings = Settings {
+            map_source: MapSource::Street,
+            map_tile_address: "https://tiles.example.com/{z}/{x}/{y}.png".to_owned(),
+            map_attribution: "© Example".to_owned(),
+            map_cache_mb: 60,
+            catalog: true,
+            create_iim: true,
+            ..Settings::default()
+        };
+        settings.restore_map_defaults();
+        assert_eq!(
+            settings,
+            Settings {
+                catalog: true,
+                create_iim: true,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]

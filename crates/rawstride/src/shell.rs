@@ -62,11 +62,13 @@ pub enum SettingsPage {
     MarksAndHistogram,
     /// The catalog switch and its folders (ADR 0030 K2).
     Catalog,
+    /// The maps' background and the disk space of the kept map tiles (ADR 0028 L9, T589).
+    Map,
 }
 
 impl SettingsPage {
     /// The pages in the order of the menu.
-    pub const ALL: [SettingsPage; 7] = [
+    pub const ALL: [SettingsPage; 8] = [
         SettingsPage::General,
         SettingsPage::ExternalPrograms,
         SettingsPage::MetadataWindow,
@@ -74,6 +76,7 @@ impl SettingsPage {
         SettingsPage::Preview,
         SettingsPage::MarksAndHistogram,
         SettingsPage::Catalog,
+        SettingsPage::Map,
     ];
 }
 
@@ -1982,6 +1985,7 @@ mod tests {
                 SettingsPage::Preview,
                 SettingsPage::MarksAndHistogram,
                 SettingsPage::Catalog,
+                SettingsPage::Map,
             ]
         );
     }

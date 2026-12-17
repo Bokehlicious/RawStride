@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T589](T589-settings-page-map.md) | ADR 0028 L9: the settings page Map | Open | Opus |
-| [T590](T590-street-map-drawn-on-the-map.md) | ADR 0028 L9: the street map drawn in the Map view and the Location section | Blocked | Opus |
+| [T590](T590-street-map-drawn-on-the-map.md) | ADR 0028 L9: the street map drawn in the Map view and the Location section | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 

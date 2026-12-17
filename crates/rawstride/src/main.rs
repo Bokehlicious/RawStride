@@ -204,6 +204,7 @@ use rawstride::{
     settings_card, settings_menu_width, settings_window_size, take_key_press,
 };
 use rawstride::{LabValues, apply_shapes};
+use rawstride::{MapSource, map_empty_error_text, map_tile_folder};
 use rawstride::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
@@ -235,6 +236,7 @@ use rawstride::{reading_metadata_text, unreadable_images_text};
 use rawstride::{set as set_style_lab, values_text};
 use rawstride_catalog::{CatalogError, Change as CatalogChange, RootCounts, RootRow};
 use rawstride_imagecheck::RawImageCheck;
+use rawstride_map::TileCache;
 use rawstride_metadata::edit::{Edit, EditOptions};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
@@ -2532,6 +2534,12 @@ struct Loupe {
     settings_catalog_index_running: bool,
     settings_catalog_roots_error: Option<String>,
     settings_catalog_recovery: Option<String>,
+    /// The kept map tiles' folder (`map_tile_folder()`, ADR 0028 L9, T589); `None` without
+    /// LOCALAPPDATA, which disables Empty on the settings page Map.
+    map_tile_folder: Option<PathBuf>,
+    /// The settings page Map's Empty (L9-Q7, T589): its job on a thread of its own, polled in
+    /// `ui()`, and its result until the Settings window closes.
+    map_empty: MapEmpty,
     /// The key slot whose Change waits for a key (T281); at most one. The key is taken at the top
     /// of `ui()`, before anything is drawn.
     key_wait: Option<KeySlot>,
@@ -3218,10 +3226,55 @@ impl Loupe {
         self.settings_catalog_index_running = false;
         self.settings_catalog_roots_error = None;
         self.settings_catalog_recovery = None;
+        // Empty's result is gone at the next opening; a job still running is kept, so a second
+        // Empty cannot start while it runs (T589).
+        if matches!(self.map_empty, MapEmpty::Done(_)) {
+            self.map_empty = MapEmpty::Idle;
+        }
         self.key_wait = None;
         self.key_refusal = None;
         self.suffixes_text.clear();
         self.profile_texts.clear();
+    }
+
+    /// Empty of the settings page Map (ADR 0028 L9, L9-Q7, T589): removes the kept map tiles on
+    /// a thread of its own, at once and not at Save, so the window never waits on many files.
+    /// Nothing starts while a job runs or without a folder.
+    fn start_map_empty(&mut self) {
+        if matches!(self.map_empty, MapEmpty::Running(_)) {
+            return;
+        }
+        let Some(folder) = self.map_tile_folder.clone() else {
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("map-tiles-empty".to_owned())
+            .spawn(move || {
+                // The window may be gone when the job ends; nothing waits for the answer then.
+                let _ = sender.send(TileCache::empty_all(&folder));
+            });
+        self.map_empty = match started {
+            Ok(_) => MapEmpty::Running(receiver),
+            Err(error) => MapEmpty::Done(Err(error.to_string())),
+        };
+    }
+
+    /// Takes Empty's result when its job has ended (T589); called every frame, the Settings
+    /// window open or not. Returns whether the job still runs.
+    fn poll_map_empty(&mut self) -> bool {
+        let MapEmpty::Running(receiver) = &self.map_empty else {
+            return false;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result.map_err(|error| error.to_string()),
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => {
+                Err(settings_text(SettingsText::MapEmptyStopped).to_owned())
+            }
+        };
+        self.map_empty = MapEmpty::Done(result);
+        false
     }
 
     /// Takes the next key press for a waiting Change of the page Keyboard Shortcuts (ADR 0017
@@ -3317,6 +3370,11 @@ impl Loupe {
                 histogram_scale: chosen.shell.histogram_scale,
                 ..self.settings.shell.clone()
             },
+            // The page Map's source and disk space (T589), the space kept within its range.
+            map_cache_mb: chosen.map_cache_mb.clamp(
+                *Settings::MAP_CACHE_MB_RANGE.start(),
+                *Settings::MAP_CACHE_MB_RANGE.end(),
+            ),
             ..chosen
         };
         if chosen.shell.levels != self.settings.shell.levels {
@@ -3494,6 +3552,8 @@ impl Loupe {
         let mut restore_preview = false;
         let mut restore_marks = false;
         let mut restore_catalog = false;
+        let mut restore_map = false;
+        let mut empty_map_tiles = false;
         let mut add_catalog_folder = false;
         let mut start_new_catalog = false;
         let mut remove_catalog_folder = None;
@@ -3566,6 +3626,12 @@ impl Loupe {
                                     .clicked();
                                 ui.add_space(PANEL_ROW_SPACING);
                             }
+                            SettingsPage::Map => {
+                                restore_map = ui
+                                    .button(settings_text(SettingsText::RestoreDefaults))
+                                    .clicked();
+                                ui.add_space(PANEL_ROW_SPACING);
+                            }
                             SettingsPage::General | SettingsPage::ExternalPrograms => {}
                         }
                         ui.horizontal(|ui| {
@@ -3619,6 +3685,7 @@ impl Loupe {
                     SettingsPage::Preview => "settings-preview",
                     SettingsPage::MarksAndHistogram => "settings-marks-and-histogram",
                     SettingsPage::Catalog => "settings-catalog",
+                    SettingsPage::Map => "settings-map",
                 };
                 // The page Keyboard Shortcuts: its widths worked out with the page's width before
                 // the scroll area, then the heading row above it, which stays at the top while the
@@ -3795,6 +3862,13 @@ impl Loupe {
                             (add_catalog_folder, start_new_catalog, remove_catalog_folder) =
                                 self.draw_catalog_page(ui);
                         }
+                        SettingsPage::Map => {
+                            let has_folder = self.map_tile_folder.is_some();
+                            self.draw_settings_card(ui, None, |ui| {
+                                empty_map_tiles =
+                                    draw_map_page(ui, &mut chosen, &self.map_empty, has_folder);
+                            });
+                        }
                     });
                 if page == SettingsPage::KeyboardShortcuts {
                     new_key_scroll_x = Some(scrolled.state.clamped_offset().x);
@@ -3838,6 +3912,14 @@ impl Loupe {
         }
         if restore_marks {
             restore_marks_defaults(&mut chosen.shell);
+        }
+        // The window's copy only; Empty's line stays (T589).
+        if restore_map {
+            chosen.restore_map_defaults();
+        }
+        if empty_map_tiles {
+            self.start_map_empty();
+            ctx.request_repaint();
         }
         for click in layout_clicks {
             let layout = &mut chosen.editor_layout;
@@ -18159,6 +18241,72 @@ fn draw_histogram_section(ui: &mut egui::Ui, scale: &mut HistogramScale) {
     draw_settings_note(ui, SettingsText::HistogramNote);
 }
 
+/// Empty of the settings page Map (ADR 0028 L9, L9-Q7, T589).
+enum MapEmpty {
+    Idle,
+    /// The job runs on its own thread; its result comes over the channel.
+    Running(std::sync::mpsc::Receiver<std::io::Result<()>>),
+    /// The job's result, shown on the page until the Settings window closes.
+    Done(Result<(), String>),
+}
+
+/// The settings page Map (ADR 0028 L9, L9-Q3, L9-Q7, T589): the choice of map, what the street
+/// map's provider sees, the disk space of the kept tiles and Empty, which is disabled while its job
+/// runs and without a tile folder (`has_folder`). The choice and the space take effect at Save;
+/// Empty acts at once. Returns the click on Empty.
+fn draw_map_page(
+    ui: &mut egui::Ui,
+    chosen: &mut Settings,
+    empty: &MapEmpty,
+    has_folder: bool,
+) -> bool {
+    for (value, text) in [
+        (MapSource::BuiltIn, SettingsText::BuiltInMap),
+        (MapSource::Street, SettingsText::StreetMap),
+    ] {
+        with_field_border(ui, |ui| {
+            ui.radio_value(&mut chosen.map_source, value, settings_text(text))
+        });
+    }
+    draw_settings_note(ui, SettingsText::StreetMapNote);
+    ui.add_space(PANEL_ROW_SPACING);
+    let mut clicked = false;
+    settings_grid("map-controls").show(ui, |ui| {
+        let label = ui.add(egui::Label::new(settings_text(SettingsText::MapCacheSize)));
+        ui.horizontal(|ui| {
+            with_field_border(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut chosen.map_cache_mb)
+                        .range(Settings::MAP_CACHE_MB_RANGE)
+                        .suffix(settings_text(SettingsText::MapCacheSizeSuffix)),
+                )
+            })
+            .labelled_by(label.id);
+            let running = matches!(empty, MapEmpty::Running(_));
+            clicked = ui
+                .add_enabled(
+                    has_folder && !running,
+                    egui::Button::new(settings_text(SettingsText::EmptyMapCache)),
+                )
+                .clicked();
+        });
+        ui.end_row();
+    });
+    draw_settings_note(ui, SettingsText::MapCacheNote);
+    match empty {
+        MapEmpty::Done(Ok(())) => draw_settings_note(ui, SettingsText::MapCacheEmptied),
+        MapEmpty::Done(Err(error)) => {
+            let colour = ui.visuals().error_fg_color;
+            ui.add(
+                egui::Label::new(egui::RichText::new(map_empty_error_text(error)).color(colour))
+                    .wrap(),
+            );
+        }
+        MapEmpty::Idle | MapEmpty::Running(_) => {}
+    }
+    clicked
+}
+
 fn draw_mark_colour(ui: &mut egui::Ui, label: SettingsText, colour: &mut MarkColour) {
     let label = ui.add(egui::Label::new(settings_text(label)));
     egui::ComboBox::from_id_salt(label.id)
@@ -23241,6 +23389,9 @@ impl eframe::App for Loupe {
         self.poll_locate_folder();
         self.poll_move_volume();
         self.poll_catalog_queries();
+        if self.poll_map_empty() {
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
         let working = input_work
             || thumbs_waiting
             || (self.in_preview() && matches!(self.last_frame_status, Status::Preparing { .. }));
@@ -24000,6 +24151,8 @@ fn prepare_loupe(
             settings_catalog_index_running: false,
             settings_catalog_roots_error: None,
             settings_catalog_recovery: None,
+            map_tile_folder: map_tile_folder(),
+            map_empty: MapEmpty::Idle,
             key_wait: None,
             key_refusal: None,
             key_scroll_x: 0.0,
@@ -30468,7 +30621,10 @@ mod tests {
 
         mod map_view {
             use super::*;
-            use crate::{CatalogKind, FilterField, MetaFilter, QueryAnswer, Row, SettingsPage};
+            use crate::{
+                CatalogKind, FilterField, MapEmpty, MapSource, MetaFilter, QueryAnswer, Row,
+                Settings, SettingsPage, SettingsText, map_empty_error_text, settings_text,
+            };
             use rawstride::ColumnState::{Collapsed, Open};
             use rawstride::filter_values::ImagePosition;
             use rawstride::map_draw::map_colours;
@@ -32594,6 +32750,275 @@ mod tests {
                 assert!(window.tab().map.view.is_none());
                 window.until_kept();
                 assert_eq!(window.tab().map.view, Some(fitted));
+            }
+
+            /// The settings page Map's window (ADR 0028 L9, T589): Save writes to a settings file
+            /// and Empty works in a tile folder, both beside the test's image folder and removed
+            /// with it, never in `%LOCALAPPDATA%`. Returns the window and the tile folder.
+            fn map_settings_window(name: &str) -> (MapWindow, PathBuf) {
+                let mut window = MapWindow::new(name);
+                let root = window.dir.parent().unwrap().to_owned();
+                window.loupe.settings_path = Some(root.join("settings").join("settings.txt"));
+                let tiles = root.join("map-tiles");
+                std::fs::create_dir_all(&tiles).unwrap();
+                window.loupe.map_tile_folder = Some(tiles.clone());
+                (window, tiles)
+            }
+
+            fn settings_file(window: &MapWindow) -> Option<String> {
+                std::fs::read_to_string(window.loupe.settings_path.as_ref().unwrap()).ok()
+            }
+
+            /// The laid-out rectangles (not the glyphs', so left-aligned texts share their left
+            /// edge) of the visible texts that are exactly `text`.
+            fn text_rects(shapes: &[egui::epaint::ClippedShape], text: &str) -> Vec<egui::Rect> {
+                shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(shown) if shown.galley.text() == text => {
+                            let rect = shown.galley.rect.translate(shown.pos.to_vec2());
+                            shape.clip_rect.contains(rect.center()).then_some(rect)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            /// How the visible text `text` is painted: its colour and opacity, which a disabled
+            /// widget fades.
+            fn text_look(
+                shapes: &[egui::epaint::ClippedShape],
+                text: &str,
+            ) -> (egui::Color32, f32) {
+                shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(shown) if shown.galley.text() == text => {
+                            Some((shown.fallback_color, shown.opacity_factor))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("expected painted text {text}"))
+            }
+
+            fn shows_text_starting(shapes: &[egui::epaint::ClippedShape], start: &str) -> bool {
+                shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(shown)
+                        if shown.galley.text().starts_with(start))
+                })
+            }
+
+            fn open_map_page(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                window.loupe.open_settings_window(SettingsPage::Map);
+                window.wait_for_text(settings_text(SettingsText::MapCacheSize))
+            }
+
+            /// Draws frames and takes Empty's result as `ui()` does, until the job has ended
+            /// (at most 5 s).
+            fn wait_for_empty(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let running = window.loupe.poll_map_empty();
+                    let shapes = window.frame(vec![]);
+                    if !running {
+                        return shapes;
+                    }
+                    assert!(Instant::now() < deadline, "Empty never ended");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            #[test]
+            fn the_settings_page_map_is_listed_last_and_opens() {
+                let (mut window, _tiles) = map_settings_window("settings-map-listed");
+                window.loupe.open_settings_window(SettingsPage::General);
+                let general = settings_text(SettingsText::Page(SettingsPage::General));
+                let shapes = window.wait_for_text(general);
+                let left = text_rects(&shapes, general)[0].min.x;
+                // Each page's name in the menu, found by the menu's left edge.
+                let names: Vec<egui::Rect> = SettingsPage::ALL
+                    .iter()
+                    .map(|&page| {
+                        let name = settings_text(SettingsText::Page(page));
+                        text_rects(&shapes, name)
+                            .into_iter()
+                            .find(|rect| (rect.min.x - left).abs() < 0.5)
+                            .unwrap_or_else(|| panic!("{name} is not in the menu"))
+                    })
+                    .collect();
+                assert!(
+                    names
+                        .windows(2)
+                        .all(|pair| pair[0].center().y < pair[1].center().y),
+                    "{names:?}"
+                );
+                assert_eq!(SettingsPage::ALL.last(), Some(&SettingsPage::Map));
+                window.click(names[7].center());
+                assert_eq!(window.loupe.settings_page, SettingsPage::Map);
+                for text in [
+                    SettingsText::BuiltInMap,
+                    SettingsText::StreetMap,
+                    SettingsText::EmptyMapCache,
+                ] {
+                    window.wait_for_text(settings_text(text));
+                }
+            }
+
+            #[test]
+            fn the_street_map_is_kept_by_save_and_dropped_by_cancel() {
+                let (mut window, _tiles) = map_settings_window("settings-map-save");
+                assert_eq!(window.loupe.settings.map_source, MapSource::BuiltIn);
+                open_map_page(&mut window);
+                window.click_text(settings_text(SettingsText::StreetMap));
+                assert_eq!(
+                    window.loupe.settings_window.as_ref().unwrap().map_source,
+                    MapSource::Street
+                );
+                window.click_text(settings_text(SettingsText::Cancel));
+                assert!(window.loupe.settings_window.is_none());
+                assert_eq!(window.loupe.settings.map_source, MapSource::BuiltIn);
+                assert_eq!(settings_file(&window), None);
+
+                open_map_page(&mut window);
+                assert_eq!(
+                    window.loupe.settings_window.as_ref().unwrap().map_source,
+                    MapSource::BuiltIn
+                );
+                window.click_text(settings_text(SettingsText::StreetMap));
+                window.click_text(settings_text(SettingsText::Save));
+                assert!(window.loupe.settings_window.is_none());
+                assert_eq!(window.loupe.settings.map_source, MapSource::Street);
+                let text = settings_file(&window).unwrap();
+                assert!(text.contains("\nmap_source = street\n"), "{text}");
+            }
+
+            #[test]
+            fn a_map_disk_space_below_the_range_is_saved_as_50() {
+                let (mut window, _tiles) = map_settings_window("settings-map-clamp");
+                open_map_page(&mut window);
+                window.loupe.settings_window.as_mut().unwrap().map_cache_mb = 10;
+                window.click_text(settings_text(SettingsText::Save));
+                assert!(window.loupe.settings_window.is_none());
+                assert_eq!(window.loupe.settings.map_cache_mb, 50);
+                let text = settings_file(&window).unwrap();
+                assert!(text.contains("\nmap_cache_mb = 50\n"), "{text}");
+
+                // Save itself clamps, whatever the field let through.
+                window.loupe.save_settings_window(Settings {
+                    map_cache_mb: 10,
+                    ..Settings::default()
+                });
+                assert_eq!(window.loupe.settings.map_cache_mb, 50);
+                window.loupe.save_settings_window(Settings {
+                    map_cache_mb: 99_999,
+                    ..Settings::default()
+                });
+                assert_eq!(window.loupe.settings.map_cache_mb, 20_000);
+            }
+
+            #[test]
+            fn restore_defaults_sets_the_four_map_defaults_in_the_window_copy() {
+                let (mut window, _tiles) = map_settings_window("settings-map-restore");
+                open_map_page(&mut window);
+                {
+                    let copy = window.loupe.settings_window.as_mut().unwrap();
+                    copy.map_source = MapSource::Street;
+                    copy.map_cache_mb = 1234;
+                    copy.map_tile_address = "https://tiles.example.com/{z}/{x}/{y}.png".into();
+                    copy.map_attribution = "© Example".into();
+                    copy.create_iim = true;
+                }
+                window.click_text(settings_text(SettingsText::RestoreDefaults));
+                let copy = window.loupe.settings_window.as_ref().unwrap();
+                let defaults = Settings::default();
+                assert_eq!(copy.map_source, defaults.map_source);
+                assert_eq!(copy.map_cache_mb, defaults.map_cache_mb);
+                assert_eq!(copy.map_tile_address, defaults.map_tile_address);
+                assert_eq!(copy.map_attribution, defaults.map_attribution);
+                assert!(copy.create_iim, "only the page Map's settings");
+            }
+
+            #[test]
+            fn empty_removes_the_kept_tiles_and_its_note_is_gone_at_the_next_opening() {
+                let (mut window, tiles) = map_settings_window("settings-map-empty");
+                std::fs::write(tiles.join("tile.png"), b"x").unwrap();
+                open_map_page(&mut window);
+                window.click_text(settings_text(SettingsText::EmptyMapCache));
+                let shapes = wait_for_empty(&mut window);
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Done(Ok(()))));
+                assert!(!tiles.join("tile.png").exists());
+                let emptied = settings_text(SettingsText::MapCacheEmptied);
+                assert!(!text_rects(&shapes, emptied).is_empty());
+
+                window.click_text(settings_text(SettingsText::Cancel));
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Idle));
+                let shapes = open_map_page(&mut window);
+                assert!(text_rects(&shapes, emptied).is_empty());
+            }
+
+            #[test]
+            fn empty_stays_disabled_while_its_job_runs_after_cancel_and_a_new_opening() {
+                let (mut window, tiles) = map_settings_window("settings-map-running");
+                std::fs::write(tiles.join("tile.png"), b"x").unwrap();
+                let empty = settings_text(SettingsText::EmptyMapCache);
+                let enabled = text_look(&open_map_page(&mut window), empty);
+                window.click_text(settings_text(SettingsText::Cancel));
+                let (sender, receiver) = std::sync::mpsc::channel();
+                window.loupe.map_empty = MapEmpty::Running(receiver);
+                assert_ne!(text_look(&open_map_page(&mut window), empty), enabled);
+                window.click_text(settings_text(SettingsText::Cancel));
+                assert!(window.loupe.settings_window.is_none());
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Running(_)));
+
+                assert_ne!(text_look(&open_map_page(&mut window), empty), enabled);
+                window.click_text(empty);
+                assert!(window.loupe.settings_window.is_some());
+                assert!(tiles.join("tile.png").exists(), "no second job");
+                // Still the held job: its answer is the one taken.
+                assert!(window.loupe.poll_map_empty());
+                sender.send(Err(std::io::Error::other("held"))).unwrap();
+                wait_for_empty(&mut window);
+                assert!(matches!(
+                    &window.loupe.map_empty,
+                    MapEmpty::Done(Err(error)) if error == "held"
+                ));
+            }
+
+            #[test]
+            fn empty_is_disabled_without_a_tile_folder() {
+                let (mut window, _tiles) = map_settings_window("settings-map-no-folder");
+                let empty = settings_text(SettingsText::EmptyMapCache);
+                let enabled = text_look(&open_map_page(&mut window), empty);
+                window.click_text(settings_text(SettingsText::Cancel));
+                window.loupe.map_tile_folder = None;
+                assert_ne!(text_look(&open_map_page(&mut window), empty), enabled);
+                window.click_text(empty);
+                assert!(window.loupe.settings_window.is_some());
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Idle));
+            }
+
+            /// A file another program holds without sharing cannot be removed, so Empty shows
+            /// its failure line (a plain open does not stop a delete).
+            #[cfg(windows)]
+            #[test]
+            fn empty_shows_the_failure_line_when_a_tile_cannot_be_removed() {
+                use std::os::windows::fs::OpenOptionsExt;
+
+                let (mut window, tiles) = map_settings_window("settings-map-failure");
+                let held = tiles.join("held.png");
+                std::fs::write(&held, b"x").unwrap();
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&held)
+                    .unwrap();
+                open_map_page(&mut window);
+                window.click_text(settings_text(SettingsText::EmptyMapCache));
+                let shapes = wait_for_empty(&mut window);
+                assert!(matches!(window.loupe.map_empty, MapEmpty::Done(Err(_))));
+                assert!(shows_text_starting(&shapes, &map_empty_error_text("")));
+                drop(file);
+                assert!(held.exists());
             }
         }
 

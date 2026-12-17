@@ -1,4 +1,4 @@
-# T590. ADR 0028 L9: the street map drawn in the Map view and the Location section — Blocked
+# T590. ADR 0028 L9: the street map drawn in the Map view and the Location section — Open
 
 - **Why:** ADR 0028 L9, §4.10, L9-Q4, L9-Q5, L9-Q6, L9-Q8, L9-Q9, L9-Q12 (owner, 2026-12-17). With
   Settings ▸ Map on the street map (T589), the Map view and the Location section's small map show
@@ -138,3 +138,4 @@
 | 2026-12-17 | Blocked | Added (ADR 0028 L9); waits for T589 |
 | 2026-12-17 | Blocked | Cold read: `fitted_view` and `shown_view` get a `max_zoom` parameter, their callers and tests follow; the kept zoom capped in `shown_view`, kept as it is; textures only for listed tiles, released at a named end of frame, and T588 answers a tile again when it is listed anew, so no fixed budget; the worker started in `follow_map_tiles` at the frame's start; the small map reaches it through a `StreetMap` passed down from `draw_inspector` and `draw_preview`; the small map's max zoom raised; the attribution through `paint_map_text`'s returned rect and `ui.interact`, ordered over the map's click; `open_web_page` as a seam for the tests; no folder means no worker; Empty drops the worker (T589); the HSL formula's reason corrected (the tile's water lighter than its land, judged in the hand check); ±1 per channel |
 | 2026-12-17 | Blocked | Chain review: a seam `start_map_tiles`, faked by `MapWindow`, so no test (T589's included) reaches the network; `tile_colours` moved to T587 and done by the worker (`set_theme`), at most 8 new textures a frame, old textures kept through a theme change; `rawstride-map` no longer in this task; `lib.rs` added; `Debug` for `TileTextures` and `StreetMap`; the Location's list sent only after the inspector's delay, so stepping through offline images fetches nothing; the fault line only while a listed tile lacks a texture; no worker started while Empty runs, which stops the old one on its own thread; MB as 1,048,576 bytes; a double click reaches 17, not 19 |
+| 2026-12-17 | Open | T589 Done; cold read and chain review noted |
