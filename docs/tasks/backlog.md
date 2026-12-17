@@ -163,6 +163,16 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   turns act on. To decide in ADR 0030 before a task: the corner, the badge's look, and the text
   for other types (`TIF`). A stack that opens in the grid is a larger question, not taken up.
 
+- **Choosing where the catalog and the map tiles are kept** (owner, 2026-12-17, after L9's hand
+  check). Today both lie in `%LOCALAPPDATA%\RawStride` (ADR 0030 K-Q17, ADR 0028 L9-Q7), on the
+  system drive. A folder chosen in Settings would let them lie on another disk, for space or to be
+  in the backup. `settings.txt`, which keeps the chosen folders, stays where it is. To decide in
+  ADR 0030 and ADR 0028 before a task:
+  - *The map tiles:* a cache, so a new folder starts empty and the old one can be emptied; simple.
+  - *The catalog:* whether a change moves the existing file or starts a new catalog there, what
+    happens with two windows open, and that a network drive is refused (an SQLite file on a network
+    share can be damaged; compare K-Q21). Changes K-Q17 and K-Q22's Catalog page.
+
 ## Technical work
 
 - **The next LibRaw release, and libjpeg-turbo 3.2.1** (release checks for 0.10.0, 2026-12-05,

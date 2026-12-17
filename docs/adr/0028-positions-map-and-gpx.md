@@ -408,7 +408,7 @@ there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
 |---|---|---|
 | L3-Q1 | The key | **T** switches between the contact sheet and the map; it can be changed in Settings as the other keys |
 | L3-Q2 | What is remembered | Each tab remembers whether it shows the map. At a new start the contact sheet is shown |
-| L3-Q3 | The map's colours | The map follows the theme: a muted dark map in the dark theme, a muted light one in the light theme. The filmstrip under it stays dark grey in both (ADR 0017 U1-Q4). Pins, groups and place names are clearly seen in both. The look of L9's online tiles in the dark theme is one of L9's questions |
+| L3-Q3 | The map's colours | **Changed by L9-Q13 (owner, 2026-12-17):** the map is light in both themes. Before: the map follows the theme: a muted dark map in the dark theme, a muted light one in the light theme. The filmstrip under it stays dark grey in both (ADR 0017 U1-Q4). Pins, groups and place names are clearly seen in both. The look of L9's online tiles in the dark theme is one of L9's questions |
 | L3-Q4 | Zoom and pan | The wheel zooms at the pointer; buttons + and −; a button "Show All" shows all places again |
 | L3-Q5 | An image whose place is outside what is shown | When it is chosen in the filmstrip, the map moves so that its pin is seen; the zoom is unchanged |
 | L3-Q6 | A click on a pin or a group | Marks its images; Ctrl+click adds or removes them. A click on the empty map does nothing |
@@ -499,7 +499,8 @@ is viewed, and that no images or positions are sent.
 The owner chooses the street map and goes to the Map view of a trip. The map looks as before, but
 zooming in shows streets, houses and paths down to the level of a block. Tiles not yet fetched are
 shown for a moment with the built-in map and then filled in. A corner says "© OpenStreetMap
-contributors". The dark theme gives a dark street map, the light theme a light one.
+contributors". The dark theme gives a dark street map, the light theme a light one. *(Changed by
+L9-Q13 after the hand check, 2026-12-17: the map is light in both themes.)*
 
 The Location section in the inspector then shows street level, so the owner sees which house an
 image was taken at. A map already seen is shown at once the next time, also without network.
@@ -527,7 +528,7 @@ source without a new version recommended.
 | L9-Q1 | The provider | OpenStreetMap's own tiles by default. The tile address and the attribution text are settings, so the source can be changed without a new version (the policy's recommendation). Providers of the same data with an API key (for example MapTiler, Thunderforest, Stadia Maps) are tried and written in only when needed, after their terms are checked |
 | L9-Q2 | Where it is turned on | Only in Settings ▸ Map, where the text on what the provider sees stands (L-Q2). No button on the map itself |
 | L9-Q3 | The setting's text | "Map tiles are fetched from OpenStreetMap's servers. They see this PC's IP address and which area is viewed. No images or positions are sent." The final texts follow GR14 and the glossary |
-| L9-Q4 | The dark theme (L3-Q3) | In the dark theme the tiles' lightness is inverted and their colours muted, so the map is dark and its text readable; in the light theme they are muted lightly. Pins and groups are clearly seen in both |
+| L9-Q4 | The dark theme (L3-Q3) | **Changed by L9-Q13 (owner, 2026-12-17):** the tiles are not inverted. Before: in the dark theme the tiles' lightness is inverted and their colours muted, so the map is dark and its text readable; in the light theme they are muted lightly. Pins and groups are clearly seen in both |
 | L9-Q5 | Zoom | With the street map the map zooms in to level 19 (blocks and houses); the built-in map stops at 12 (L2-Q6). The Location section's small map shows level 15 with the street map, otherwise level 10 as now (L4-Q2) |
 | L9-Q6 | What is fetched | Only the tiles shown, in the Map view and in the Location section. The section follows the 200 ms rule, so fast stepping fetches nothing (§2.7). No preloading |
 | L9-Q7 | The tiles kept on disk | In `%LOCALAPPDATA%\RawStride\map-tiles`, by default at most 500 MB, changeable, with a button "Empty". Each tile is kept as long as the server says, at least 7 days; an old tile is shown while it is fetched again. When the limit is reached, the tiles used longest ago are removed |
@@ -542,6 +543,16 @@ batch, no write that fails halfway and does not touch the import. A failed write
 folder (a full disk) shows the tile without keeping it; a damaged kept tile is fetched again;
 what the user sees when it goes wrong is L9-Q8. New glossary terms (Built-in map, Street map,
 map tiles) are added in the tasks, with GR14's final texts (L-Q13).
+
+### 4.12 After L9's hand check (decided by the owner, 2026-12-17)
+
+At L9's hand check the light map was clearer than the dark one, both the built-in map and the
+street map: the dark street map, with its lightness inverted, loses contrast and some of its
+colours.
+
+| # | Question | Answer |
+|---|---|---|
+| L9-Q13 | The map's colours in the dark theme (changes L3-Q3 and L9-Q4) | The map is light in both themes, the built-in map and the street map alike, in the Map view and in the Location section's small map (L4-Q2). In the dark theme it is a little darker than in the light theme, so that it does not glare in a dark window; street map tiles are never inverted. The filmstrip stays dark grey (L3-Q3). Pins, groups and place names are clearly seen on the light map in both themes, checked at the step's hand check. No setting to choose a dark map; one can be added later if it is missed |
 
 ## 5. Steps
 
