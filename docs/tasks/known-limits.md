@@ -610,6 +610,18 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   folder watcher reported each step. If it is seen again, log the folder's changes with their
   times as then and compare. A task only if it is seen again.
 
+## The inspector and the preview's right column (ADR 0023, ADR 0028 L4)
+
+Each item starts with what a user notices, in plain words; the details and where it came from
+follow (`reviewing.md` §9). Sorted by what the user does.
+
+- **A text flickers at All Camera Data when you step.** *You notice:* when the next image is
+  shown, a line of text appears at the top of All Camera Data for a moment; the column no longer
+  jumps. *Details:* seen at the hand check of T585 and T586 (owner, 2026-12-17), who finds it no
+  bother and put it aside for the next step. Not reproduced; most likely the reading text "Reading
+  camera data …", which A2-Q4 puts at the top of the kept area while the image's camera data is
+  read. A task only if it comes to be in the way.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which
