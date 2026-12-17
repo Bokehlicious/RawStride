@@ -23,6 +23,8 @@
   cluster of 3,780 included (L-Q22).
 - **Decided by the owner, 2026-12-16:** L4's walkthrough, the step's goal (§4.8), and L4's
   questions (§4.9).
+- **Decided by the owner, 2026-12-17:** L9's walkthrough, the step's goal (§4.10), and L9's
+  questions (§4.11), L-Q7 among them; `png` approved as a direct dependency (L9-Q11).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -277,7 +279,7 @@ For scale: `pw-loupe` is about 51,000 lines (2026-11-19).
 | L-Q4 | Place search on the map and filling city, country … from a position (geocoding, reverse geocoding)? | Not in this ADR (§6): both need an online service; a later amendment |
 | L-Q5 | Leaving the position out of an exported image (ADR 0025)? | Yes, an export option; an amendment of ADR 0025 |
 | L-Q6 | Undoing a GPX run that wrote many files? | The "don't overwrite" default first; an undo of a run (keeping the previous values per file) decided in L7 |
-| L-Q7 | TLS for source C: `rustls` (with `ring`) or the system's TLS (`native-tls`, SChannel on Windows); licences against ADR 0002 | Decided with L9; licences checked then |
+| L-Q7 | TLS for source C: `rustls` (with `ring`) or the system's TLS (`native-tls`, SChannel on Windows); licences against ADR 0002 | Decided with L9; licences checked then. **Decided by the owner, 2026-12-17 (L9-Q11):** Windows' own WinHTTP, as the update check (ADR 0031 UC-Q4); no new crate |
 | L-Q8 | Own map component or an existing crate (§2.6)? | Own |
 | L-Q9 | Format of source B: PMTiles (one file, read without a database) or MBTiles (SQLite, a new dependency) | PMTiles; MBTiles only if the owner's files need it |
 | L-Q10 | Which file types? | Those with metadata support in ADR 0007 |
@@ -484,6 +486,62 @@ value read from the camera and one added are told apart as Camera and Added; a f
 disappears is L4-Q8, what the user sees when it goes wrong L4-Q7. New glossary terms (Location,
 Show on Map, No position, Camera and Added as a source, "Position could not be read") are added in
 the tasks, with GR14's final texts (L-Q13).
+
+### 4.10 L9's walkthrough (approved by the owner, 2026-12-17)
+
+The step's goal; the hand check follows it (`docs/tasks/reviewing.md` §12).
+
+The owner opens Settings and a new page, Map. It offers **Built-in map**, chosen by default, and
+**Street map from the internet (OpenStreetMap)**. Under the choice a plain text says that the map
+tiles are fetched from OpenStreetMap's servers, that they see this PC's IP address and which area
+is viewed, and that no images or positions are sent.
+
+The owner chooses the street map and goes to the Map view of a trip. The map looks as before, but
+zooming in shows streets, houses and paths down to the level of a block. Tiles not yet fetched are
+shown for a moment with the built-in map and then filled in. A corner says "© OpenStreetMap
+contributors". The dark theme gives a dark street map, the light theme a light one.
+
+The Location section in the inspector then shows street level, so the owner sees which house an
+image was taken at. A map already seen is shown at once the next time, also without network.
+Without network and without a kept tile, the built-in map is shown with a quiet line saying that
+the street map could not be fetched; no dialog. The preview and the contact sheet are as fast as
+before.
+
+**Differs from §2.2's sketches:** nothing; street level is what the sketches showed. Placing an
+image on the map comes with L5.
+
+**Checked before the questions (2026-12-17):** WinHTTP is already used for HTTPS by the update
+check (ADR 0031 UC-Q4); the `png` crate is already in the program through egui. OpenStreetMap's
+tile usage policy (operations.osmfoundation.org/policies/tiles, read 2026-12-17): a desktop
+program may use the tiles, and heavy use can be blocked without notice; a clear, stable
+User-Agent naming the program; tiles kept as the server's `Cache-Control`, `Expires` and `ETag`
+say, or at least 7 days, with conditional requests for an expired tile and no no-cache headers;
+only the tiles being viewed, no bulk or "download for offline" and no preloading of areas; "©
+OpenStreetMap contributors" always seen on the map, linked to its copyright page; switching the
+source without a new version recommended.
+
+### 4.11 L9's questions (decided by the owner, 2026-12-17: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L9-Q1 | The provider | OpenStreetMap's own tiles by default. The tile address and the attribution text are settings, so the source can be changed without a new version (the policy's recommendation). Providers of the same data with an API key (for example MapTiler, Thunderforest, Stadia Maps) are tried and written in only when needed, after their terms are checked |
+| L9-Q2 | Where it is turned on | Only in Settings ▸ Map, where the text on what the provider sees stands (L-Q2). No button on the map itself |
+| L9-Q3 | The setting's text | "Map tiles are fetched from OpenStreetMap's servers. They see this PC's IP address and which area is viewed. No images or positions are sent." The final texts follow GR14 and the glossary |
+| L9-Q4 | The dark theme (L3-Q3) | In the dark theme the tiles' lightness is inverted and their colours muted, so the map is dark and its text readable; in the light theme they are muted lightly. Pins and groups are clearly seen in both |
+| L9-Q5 | Zoom | With the street map the map zooms in to level 19 (blocks and houses); the built-in map stops at 12 (L2-Q6). The Location section's small map shows level 15 with the street map, otherwise level 10 as now (L4-Q2) |
+| L9-Q6 | What is fetched | Only the tiles shown, in the Map view and in the Location section. The section follows the 200 ms rule, so fast stepping fetches nothing (§2.7). No preloading |
+| L9-Q7 | The tiles kept on disk | In `%LOCALAPPDATA%\RawStride\map-tiles`, by default at most 500 MB, changeable, with a button "Empty". Each tile is kept as long as the server says, at least 7 days; an old tile is shown while it is fetched again. When the limit is reached, the tiles used longest ago are removed |
+| L9-Q8 | No network, or a fetch that fails | Kept tiles are shown; a missing tile is drawn with the built-in map, and a corner of the map says "Map tiles could not be fetched"; no dialog. A provider that blocks gives the same text; Settings works as usual |
+| L9-Q9 | The attribution | "© OpenStreetMap contributors" in the bottom right corner of the Map view and of the small map. A click opens OpenStreetMap's copyright page in the browser, as the update link (ADR 0031 UC-Q11) |
+| L9-Q10 | How RawStride names itself | The User-Agent `RawStride/<version> (+<repository address>)`, the same in every version except the version number |
+| L9-Q11 | TLS (L-Q7) and new dependencies | Windows' WinHTTP, as the update check (ADR 0031 UC-Q4): neither `rustls` nor `native-tls`, and no new crate. The only new direct dependency is `png` (MIT OR Apache-2.0, compatible with ADR 0002), already in the program through egui; approved by the owner, 2026-12-17 (`AGENTS.md` §3) |
+| L9-Q12 | Measurement and hand check | Tiles are fetched and decoded in a thread of their own, with their own GPU budget (§2.7). `latency.ps1` with the Map view open, unchanged. The hand check follows the walkthrough (§4.10) |
+
+The edge cases of `docs/tasks/reviewing.md` §6: L9 writes nothing into an image, so it has no
+batch, no write that fails halfway and does not touch the import. A failed write to the tile
+folder (a full disk) shows the tile without keeping it; a damaged kept tile is fetched again;
+what the user sees when it goes wrong is L9-Q8. New glossary terms (Built-in map, Street map,
+map tiles) are added in the tasks, with GR14's final texts (L-Q13).
 
 ## 5. Steps
 
