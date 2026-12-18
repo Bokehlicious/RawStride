@@ -9,7 +9,9 @@
   `crates/rawstride/src/browse.rs`, `crates/rawstride/src/filter_values.rs`,
   `crates/rawstride/src/metadata.rs`, `crates/rawstride/src/map_state.rs`,
   `crates/rawstride/src/main.rs`, `crates/rawstride/src/catalog_text.rs` (two texts),
-  `crates/rawstride/src/lib.rs` (exports only), `docs/test-inventory.md`.
+  `crates/rawstride/src/lib.rs` (exports only),
+  `crates/rawstride/tests/catalog_tab_measure.rs` (adapted to the new `catalog_files` only, its
+  measurement unchanged; T608 measures), `docs/test-inventory.md`.
 - **Model:** Opus — a worker request answered while the user scrolls, the metadata cache the cells
   and rating keys read, and the filter's two evaluations (K-Q55).
 - **What:** (find functions by name; line numbers move)
@@ -78,8 +80,9 @@
     scrolling to it, once its details have come (the wait names "the last row's details are in
     the cache and no details request is running"), and no file is read for filter values with a
     metadata filter set; (2) the volume is connected and the query runs again, as the catalog
-    tests do (`refresh_catalog_tab()`, then `answer_catalog_with_offline(&[])`; K-Q111), and none
-    of the 3,000 is offline any more; (3) with all 3,000 marked, a three-star key reaches all
+    tests do (`refresh_catalog_tab()`, then `answer_catalog_with_offline(&[drive])` with the
+    volume's drive; K-Q111), and none of the 3,000 is offline any more; (3) with all 3,000
+    marked, a three-star key reaches all
     3,000 through `pending_rating_writes()` and leaves their labels as stored, also for rows whose
     details were never fetched. (A write to an image on a volume not connected is skipped, K-Q90,
     K-Q108, so the write is tested only after step 2.)
@@ -101,3 +104,4 @@
 | 2026-12-18 | Blocked | Chain review: answers applied by `HitKey`; an error answer retried after 2 s; a row without details stays listed until the next answer; the cache never drops a shown row; a waiting command holds paths, Undo by path; the two status texts written out |
 | 2026-12-18 | Open | T606 Done |
 | 2026-12-18 | Open | From the agent's question: the `mod catalog_window` test had the three-star write reach 3,000 images on a volume not connected, against K-Q90 and K-Q108 (such writes are skipped). The test now runs in three steps: stars after scrolling while not connected, the volume connected and the query run again, then the write |
+| 2026-12-18 | Open | From the agent's second question: `tests/catalog_tab_measure.rs` added to the files (it calls `catalog_files`, so it must be adapted to compile; its measurement unchanged; approved by the owner); step 2 connects with `answer_catalog_with_offline(&[drive])`, since the helper takes the connected drives (`&[]`, as written before, leaves none connected) |
