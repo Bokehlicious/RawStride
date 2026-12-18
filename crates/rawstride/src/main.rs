@@ -141,7 +141,7 @@ use rawstride::{
     read_order, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
     sorting_text,
 };
-use rawstride::{CaptureTime, FileList, SavedLibrary, TooManyFiles};
+use rawstride::{CaptureTime, FileList, SavedLibrary, TabFiles, TooManyFiles};
 use rawstride::{CatalogFileMetadata, offline_folder_text};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
@@ -353,10 +353,10 @@ const WINDOW_SETTLE_FRAMES: u32 = 30;
 
 fn open_tab_files(tabs: &[Tab], current_dir: &Path) -> HashSet<PathBuf> {
     tabs.iter()
-        .flat_map(|tab| &tab.files)
+        .flat_map(|tab| tab.files.paths())
         .map(|path| {
             if path.is_absolute() {
-                path.clone()
+                path
             } else {
                 current_dir.join(path)
             }
@@ -377,17 +377,17 @@ fn metadata_subject(tab: Option<&Tab>, cwd: Option<&Path>) -> Option<PathBuf> {
         .then(|| {
             marked
                 .iter()
-                .filter_map(|&index| tab.files.get(index))
+                .filter_map(|&index| tab.files.path(index))
                 .find(|path| !offline_in(tab, path))
         })
         .flatten();
     let path = match first_marked {
         Some(path) => path,
-        None => tab.position().and_then(|_| tab.files.get(tab.current))?,
+        None => tab.position().and_then(|_| tab.files.path(tab.current))?,
     };
     Some(match cwd {
-        Some(cwd) => resolve_path(cwd, path),
-        None => path.clone(),
+        Some(cwd) => resolve_path(cwd, &path),
+        None => path,
     })
 }
 
@@ -422,11 +422,11 @@ fn marked_subjects(tab: Option<&Tab>, cwd: Option<&Path>) -> Vec<PathBuf> {
     }
     marked
         .iter()
-        .filter_map(|&index| tab.files.get(index))
+        .filter_map(|&index| tab.files.path(index))
         .filter(|path| !offline_in(tab, path))
         .map(|path| match cwd {
-            Some(cwd) => resolve_path(cwd, path),
-            None => path.clone(),
+            Some(cwd) => resolve_path(cwd, &path),
+            None => path,
         })
         .collect()
 }
@@ -679,10 +679,10 @@ impl ApplyQuestion {
 /// is the current cell also when several images are marked.
 fn inspector_subject(tab: Option<&Tab>, cwd: Option<&Path>) -> Option<PathBuf> {
     let tab = tab?;
-    let path = tab.position().and_then(|_| tab.files.get(tab.current))?;
+    let path = tab.position().and_then(|_| tab.files.path(tab.current))?;
     Some(match cwd {
-        Some(cwd) => resolve_path(cwd, path),
-        None => path.clone(),
+        Some(cwd) => resolve_path(cwd, &path),
+        None => path,
     })
 }
 
@@ -845,11 +845,7 @@ impl CaptureDialog {
     }
 
     fn refresh(&mut self, tab: &Tab) {
-        let listed: HashSet<_> = tab.files.iter().map(PathBuf::as_path).collect();
         self.window.refresh(&tab.files, |path| {
-            if !listed.contains(path) {
-                return None;
-            }
             let camera = tab.filter_values.camera(path);
             let (make, model, serial_number) = camera.unwrap_or_default();
             Some(ShiftImage {
@@ -2922,7 +2918,7 @@ struct Loupe {
     /// The active tab's files (in the tab's own form) the current `thumb_grid` was made for, so
     /// a change of those files carries the made thumbnails to their new places (ADR 0026 §3.5,
     /// T257). Empty when no tab is open.
-    thumb_files: Vec<PathBuf>,
+    thumb_files: TabFiles,
     /// The open tabs' files another program added while they were listed, so a thumbnail made
     /// from a file still being written is made anew once it changed (ADR 0026 §3.2, the addition
     /// to F-Q7, T254). One for all tabs: a file stays kept across a tab switch or F5 while its
@@ -5362,24 +5358,24 @@ impl Loupe {
             let Some(search) = &tab.catalog else { continue };
             let Some(file) = tab
                 .files
-                .iter()
+                .paths()
                 .find(|file| file.as_path() == path)
                 .or_else(|| {
                     tab.files
-                        .iter()
+                        .paths()
                         .find(|file| !search.is_offline(file) && matches(file))
                 })
             else {
                 continue;
             };
-            if search.missing.contains(file) {
+            if search.missing.contains(&file) {
                 marked = true;
                 continue;
             }
-            if file != path && tab_pending(&self.metadata, cwd.as_deref())(file) {
+            if file != path && tab_pending(&self.metadata, cwd.as_deref())(&file) {
                 return None;
             }
-            let Some(known) = search.known.get(file) else {
+            let Some(known) = search.known.get(&file) else {
                 continue;
             };
             if self.locate_pending.as_ref().is_some_and(|moving| {
@@ -5387,7 +5383,7 @@ impl Loupe {
             }) {
                 return None;
             }
-            let Some(letter) = window_disk(Some(file), cwd.as_deref(), true) else {
+            let Some(letter) = window_disk(Some(&file), cwd.as_deref(), true) else {
                 continue;
             };
             let root = IndexRoot {
@@ -5462,7 +5458,7 @@ impl Loupe {
         tab.position()?;
         tab.catalog
             .as_ref()?
-            .offline_kind(tab.files.get(tab.current)?)
+            .offline_kind(&tab.files.path(tab.current)?)
     }
 
     fn clear_missing(&mut self, path: &Path, file: &Path) {
@@ -5740,7 +5736,7 @@ impl Loupe {
         };
         let changes: Vec<_> = indexes
             .into_iter()
-            .filter_map(|index| search.known.get(tab.files.get(index)?))
+            .filter_map(|index| search.known.get(&tab.files.path(index)?))
             .map(|known| CatalogChange::RemoveMissing {
                 volume_key: known.volume_key.clone(),
                 folder: known.folder.clone(),
@@ -6146,10 +6142,8 @@ impl Loupe {
         else {
             return CatalogAnswerAction::Defer;
         };
-        let paths = [
-            tab.files.get(tab.current).map(PathBuf::as_path),
-            Some(open.compare.held()),
-        ];
+        let current = tab.files.path(tab.current);
+        let paths = [current.as_deref(), Some(open.compare.held())];
         let was_offline = paths.map(|path| path.is_some_and(|path| search.is_offline(path)));
         if !was_offline.contains(&true) {
             return CatalogAnswerAction::Defer;
@@ -6359,15 +6353,14 @@ impl Loupe {
         match answer.result {
             Ok((files, not_connected, missing)) => {
                 let window_offline = active && self.metadata_window_goes_offline(&files);
-                if self
-                    .tabs
-                    .set_catalog_files(index, order, files, (not_connected, missing))
-                    .is_err()
-                {
+                let result =
+                    self.tabs
+                        .set_catalog_files(index, order, files, (not_connected, missing));
+                self.update_catalog_search(index, |search| search.answered = answer.number);
+                if let Err(TooManyFiles) = result {
                     self.message = Some(too_many_files_text().into());
                     return;
                 }
-                self.update_catalog_search(index, |search| search.answered = answer.number);
                 if active {
                     self.clear_catalog_unavailable_message();
                     // Keep the status message through a successful refresh of this tab.
@@ -6433,7 +6426,7 @@ impl Loupe {
         if let Some(tab) = self.tabs.active()
             && subject.as_ref().is_some_and(|path| offline_in(tab, path))
         {
-            if !tab.files.contains(&window.path) {
+            if !tab.files.holds(&window.path) {
                 self.close_metadata_window();
             }
             return;
@@ -6597,7 +6590,7 @@ impl Loupe {
         }
         let marked = tab.selection.marked_in(&tab.visible);
         let image_marked = marked.contains(&index);
-        let file = tab.files.get(index).cloned();
+        let file = tab.files.path(index);
         match button {
             ThumbButton::RotateLeft | ThumbButton::RotateRight => {
                 self.run_command(ctx, button.command());
@@ -6961,9 +6954,10 @@ impl Loupe {
         self.tabs
             .record_capture(&read.path, read.time, read.exif.as_ref());
         self.capture_read_arrived = true;
-        self.exif_arrived |= self.tabs.active().is_some_and(|tab| {
-            tab.meta_filter.needs(Group::Exif) && tab.files.contains(&read.path)
-        });
+        self.exif_arrived |= self
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.meta_filter.needs(Group::Exif) && tab.files.holds(&read.path));
     }
 
     /// Delivers XMP capture reads from the metadata worker to sorting and filtering (ADR 0020 C2).
@@ -7064,8 +7058,8 @@ impl Loupe {
                 || iptc == ReadScope::Folder
                     && (!map_needs_folder || {
                         let pending = tab_pending(&self.metadata, cwd);
-                        tab.files.iter().any(|path| {
-                            !offline_in(tab, path) && tab.filter_values.wants_iptc(path, &pending)
+                        tab.files.paths().any(|path| {
+                            !offline_in(tab, &path) && tab.filter_values.wants_iptc(&path, &pending)
                         })
                     });
             let mut folder_order =
@@ -7367,7 +7361,7 @@ impl Loupe {
             return self.switch_mode(ViewMode::Grid);
         };
         let tab = self.tabs.active()?;
-        match resolve_paths(&tab.files) {
+        match resolve_paths(tab.files.paths()) {
             Ok(files) => {
                 let paths: Vec<PathBuf> = tab
                     .visible
@@ -7743,9 +7737,9 @@ impl Loupe {
             tab.exports_hidden = hidden_files;
             let original = tab
                 .files
-                .get(tab.current)
-                .and_then(|path| hidden.get(path))
-                .and_then(|original| tab.files.iter().position(|path| path == original));
+                .path(tab.current)
+                .and_then(|path| hidden.get(&path))
+                .and_then(|original| tab.files.position_of(original));
             if let Some(index) = original {
                 tab.current = index;
             }
@@ -7773,7 +7767,7 @@ impl Loupe {
             let programs = &self.settings.external_programs;
             let named_files: Vec<_> = tab
                 .files
-                .iter()
+                .paths()
                 .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
                 .collect();
             let resolved: HashMap<_, _> = named_files
@@ -7854,21 +7848,21 @@ impl Loupe {
                 && let Some(search) = &tab.catalog
             {
                 tab.files
-                    .iter()
+                    .paths()
                     .enumerate()
                     .filter(|(_, path)| {
-                        !tab.exports_hidden.contains(*path) && !search.missing.contains(*path)
+                        !tab.exports_hidden.contains(path) && !search.missing.contains(path)
                     })
                     .filter_map(|(index, path)| {
-                        let known = search.known.get(path)?;
+                        let known = search.known.get(&path)?;
                         let mut picture = catalog_thumbnail_export(
                             &known.folder,
                             &known.volume_key,
                             &known.file_name,
-                            search.links.get(path)?,
+                            search.links.get(&path)?,
                             &self.settings.external_programs,
                         )?;
-                        picture.path = export_path(path, &picture.path);
+                        picture.path = export_path(&path, &picture.path);
                         Some((index, picture))
                     })
                     .collect()
@@ -7901,14 +7895,8 @@ impl Loupe {
         else {
             return HashMap::new();
         };
-        let folders: HashSet<PathBuf> = tab
-            .files
-            .iter()
-            .filter_map(|path| path.parent())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .map(Path::to_path_buf)
-            .collect();
+        let folders: HashSet<_> = tab.files.iter_parts().map(|(folder, _)| folder).collect();
+        let folders: Vec<_> = folders.into_iter().map(Path::to_path_buf).collect();
         let names: HashMap<PathBuf, usize> = folders
             .into_iter()
             .map(|folder| {
@@ -7922,19 +7910,19 @@ impl Loupe {
         let cwd = std::env::current_dir().ok();
         let programs = &self.settings.external_programs;
         tab.files
-            .iter()
+            .paths()
             .enumerate()
-            .filter(|(_, path)| !tab.exports_hidden.contains(*path))
+            .filter(|(_, path)| !tab.exports_hidden.contains(path))
             .filter_map(|(index, path)| {
                 let name = path.file_name()?.to_str()?;
                 let (_, files) = self.editor_files.get(*names.get(path.parent()?)?)?;
                 let export =
                     thumbnail_export(image_matches(name, programs, files), name, |found| {
                         self.metadata
-                            .preserved(&export_key(path, &found.relative, cwd.as_deref()))
+                            .preserved(&export_key(&path, &found.relative, cwd.as_deref()))
                     })?;
                 let picture = ExportPicture {
-                    path: export_path(path, &export.relative),
+                    path: export_path(&path, &export.relative),
                     modified: export.modified,
                     stored: None,
                 };
@@ -8144,10 +8132,8 @@ impl Loupe {
     /// closed tabs are dropped (T254).
     fn retain_added_files(&mut self) {
         let tabs = self.tabs.tabs();
-        self.added_files.retain(|path| {
-            tabs.iter()
-                .any(|tab| tab.files.iter().any(|file| file == path))
-        });
+        self.added_files
+            .retain(|path| tabs.iter().any(|tab| tab.files.holds(path)));
     }
 
     /// At a listing where nothing came or went (T254): each kept file of the active tab whose
@@ -8172,7 +8158,7 @@ impl Loupe {
                 if pending(&path) {
                     return None;
                 }
-                let index = tab.files.iter().position(|file| *file == path)?;
+                let index = tab.files.position_of(&path)?;
                 Some((index, path))
             })
             .collect();
@@ -8454,7 +8440,7 @@ impl Loupe {
         let tab = self.tabs.active()?;
         Some(ImportPosition {
             folder: tab.folder.clone()?,
-            current: tab.files.get(tab.current).cloned(),
+            current: tab.files.path(tab.current),
             mode: tab.mode,
         })
     }
@@ -8547,7 +8533,7 @@ impl Loupe {
             let relisted = if active {
                 self.tabs.active_mut().and_then(|tab| {
                     let folder = tab.folder.clone()?;
-                    let listed = with_placed(&folder, &tab.files, &group.images);
+                    let listed = with_placed(&folder, &tab.files.to_vec(), &group.images);
                     Some(relist_tab(
                         tab,
                         listed,
@@ -8568,7 +8554,7 @@ impl Loupe {
                 let Some(folder) = tab.folder.clone() else {
                     continue;
                 };
-                let listed = with_placed(&folder, &tab.files, &group.images);
+                let listed = with_placed(&folder, &tab.files.to_vec(), &group.images);
                 too_many |= relist_tab(
                     tab,
                     listed,
@@ -9131,10 +9117,10 @@ impl Loupe {
                 .into_iter()
                 .map(|(path, known)| (path, known.rating, known.turn, known.xmp_capture_time))
                 .collect();
-            self.metadata.begin_known(tab.files, known)
+            self.metadata.begin_known(tab.files.to_vec(), known)
         } else {
             self.metadata
-                .begin_load(tab.files, &mut self.metadata_worker)
+                .begin_load(tab.files.to_vec(), &mut self.metadata_worker)
         }
     }
 
@@ -9162,7 +9148,7 @@ impl Loupe {
         let Some(tab) = self.tabs.active().cloned() else {
             self.thumb_grid = ThumbGrid::new(self.thumb_generation, 0);
             self.export_grid = ThumbGrid::new(self.thumb_generation, 0);
-            self.thumb_files.clear();
+            self.thumb_files.clear_all();
             self.thumb_textures.clear();
             return true;
         };
@@ -9180,7 +9166,7 @@ impl Loupe {
         let catalog = tab.catalog.is_some();
         let loaded = if reload && !catalog {
             self.metadata
-                .begin_reload(tab.files, &mut self.metadata_worker)
+                .begin_reload(tab.files.to_vec(), &mut self.metadata_worker)
         } else {
             self.begin_tab_metadata(tab)
         };
@@ -9370,7 +9356,7 @@ impl Loupe {
         let active: HashMap<PathBuf, usize> = self
             .tabs
             .active()
-            .and_then(|tab| resolve_paths(&tab.files).ok())
+            .and_then(|tab| resolve_paths(tab.files.paths()).ok())
             .map(|files| {
                 files
                     .into_iter()
@@ -9463,7 +9449,8 @@ impl Loupe {
                     if self
                         .tabs
                         .active()
-                        .and_then(|tab| tab.files.get(event.index))
+                        .and_then(|tab| tab.files.path(event.index))
+                        .as_ref()
                         != Some(&event.path)
                     {
                         continue;
@@ -9623,12 +9610,12 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return false;
         };
-        let Some(path) = tab.files.get(index) else {
+        let Some(path) = tab.files.path(index) else {
             return false;
         };
         cell_picture(
             &self.thumb_grid.state(index),
-            CellMark::for_path(tab.catalog.as_ref(), path),
+            CellMark::for_path(tab.catalog.as_ref(), &path),
             self.thumb_textures.get(&index),
             self.stored_textures.get(&index),
             self.export_cell(index),
@@ -9674,7 +9661,7 @@ impl Loupe {
                 {
                     return None;
                 }
-                let known = catalog.known.get(tab.files.get(index)?)?;
+                let known = catalog.known.get(&tab.files.path(index)?)?;
                 self.stored_thumbnails_asked
                     .insert(index)
                     .then(|| CatalogThumbnailRequest {
@@ -9726,7 +9713,7 @@ impl Loupe {
         let held = self.compare.as_ref().and_then(|open| {
             let path = open.compare.held();
             let kind = tab.catalog.as_ref()?.offline_kind(path)?;
-            let index = tab.files.iter().position(|file| file == path)?;
+            let index = tab.files.position_of(path)?;
             Some((index, kind))
         });
         [current, held]
@@ -9904,16 +9891,16 @@ impl Loupe {
                     .set_visible(index_span(visible_files.iter().copied()));
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
                 for index in self.thumb_grid.to_request_indexes(visible_files, cell) {
-                    if let Some(path) = tab.files.get(index)
+                    if let Some(path) = tab.files.path(index)
                         && !tab
                             .catalog
                             .as_ref()
-                            .is_some_and(|search| search.is_offline(path))
+                            .is_some_and(|search| search.is_offline(&path))
                     {
-                        if self.added_files.contains(path) {
-                            self.added_files.note_requested(path, file_stamp(path));
+                        if self.added_files.contains(&path) {
+                            self.added_files.note_requested(&path, file_stamp(&path));
                         }
-                        let orientation = read_orientation(&self.metadata, cwd.as_deref(), path);
+                        let orientation = read_orientation(&self.metadata, cwd.as_deref(), &path);
                         self.thumb_worker.request(ThumbnailRequest {
                             generation: self.thumb_generation,
                             index,
@@ -9929,10 +9916,10 @@ impl Loupe {
                     .copied()
                     .filter(|index| {
                         self.export_pictures.contains_key(index)
-                            && tab.files.get(*index).is_some_and(|path| {
+                            && tab.files.path(*index).is_some_and(|path| {
                                 !tab.catalog
                                     .as_ref()
-                                    .is_some_and(|search| search.is_offline(path))
+                                    .is_some_and(|search| search.is_offline(&path))
                             })
                     })
                     .collect();
@@ -9964,7 +9951,7 @@ impl Loupe {
                 let mut clicked_button = None;
                 let pointer = ui.input(|input| input.pointer.hover_pos());
                 for (position, &index) in positions.clone().zip(visible_files) {
-                    let Some(path) = tab.files.get(index) else {
+                    let Some(path) = tab.files.path(index) else {
                         continue;
                     };
                     let row = position / column_count;
@@ -9996,7 +9983,7 @@ impl Loupe {
                         && response.contains_pointer()
                         && !egui::Popup::is_any_open(ui.ctx());
                     let marks = if self.settings.shell.edit_marks {
-                        edit_marks(&self.image_edits(path))
+                        edit_marks(&self.image_edits(&path))
                     } else {
                         EditMarks::default()
                     };
@@ -10007,17 +9994,17 @@ impl Loupe {
                             image: image_rect,
                             label: label_rect,
                         },
-                        path,
+                        &path,
                         tab.catalog
                             .as_ref()
                             .and_then(|search| search.labels.get(path.parent()?))
                             .map(|label| (label.as_str(), ui.visuals().weak_text_color())),
-                        shown_rating(&self.metadata, cwd.as_deref(), path),
+                        shown_rating(&self.metadata, cwd.as_deref(), &path),
                         marks,
                         tab.selection.is_marked(index),
                         index == tab.current,
                         hovered,
-                        CellMark::for_path(tab.catalog.as_ref(), path),
+                        CellMark::for_path(tab.catalog.as_ref(), &path),
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         self.stored_textures.get(&index),
@@ -10069,7 +10056,7 @@ impl Loupe {
                         // for a kind with metadata support, which `open_window` needs.
                         let facts = ButtonFacts {
                             rotate: true,
-                            metadata: supports_rating(path),
+                            metadata: supports_rating(&path),
                             preview: true,
                         };
                         let under_pointer = pointer.and_then(|at| button_at(image_rect, at));
@@ -10240,11 +10227,11 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return false;
         };
-        let Some(path) = tab.position().and_then(|_| tab.files.get(tab.current)) else {
+        let Some(path) = tab.position().and_then(|_| tab.files.path(tab.current)) else {
             return false;
         };
         self.offline_current().is_none()
-            && supports_rating(path)
+            && supports_rating(&path)
             && matches!(self.current_location(), LocationState::NoPosition)
     }
 
@@ -10266,7 +10253,7 @@ impl Loupe {
             tab.map.followed = None;
             tab.map.follow_target = None;
             tab.selection.click(tab.current);
-            tab.map.placing = tab.files.get(tab.current).cloned();
+            tab.map.placing = tab.files.path(tab.current);
             self.wheel_notches = 0.0;
             ctx.request_repaint();
         }
@@ -10309,10 +10296,10 @@ impl Loupe {
             tab.selection
                 .marked_in(&tab.visible)
                 .into_iter()
-                .filter_map(|file| tab.files.get(file).cloned())
+                .filter_map(|file| tab.files.path(file))
                 .collect()
         } else {
-            tab.files.get(index).cloned().into_iter().collect()
+            tab.files.path(index).into_iter().collect()
         };
         if images.is_empty() {
             return;
@@ -10376,8 +10363,8 @@ impl Loupe {
             .active()
             .and_then(|tab| {
                 tab.files
-                    .get(index)
-                    .map(|path| CellMark::for_path(tab.catalog.as_ref(), path))
+                    .path(index)
+                    .map(|path| CellMark::for_path(tab.catalog.as_ref(), &path))
             })
             .unwrap_or(CellMark::None);
         let (picture, ..) = cell_picture(
@@ -10461,9 +10448,9 @@ impl Loupe {
                     zoom: moved.zoom,
                 });
             }
-            let current = tab.position().and_then(|_| tab.files.get(tab.current));
+            let current = tab.position().and_then(|_| tab.files.path(tab.current));
             let target = tab.map.follow_target.take();
-            if let (Some(previous), Some(current)) = (tab.map.followed.as_ref(), current)
+            if let (Some(previous), Some(current)) = (tab.map.followed.as_ref(), current.as_ref())
                 && current != previous
                 && target.as_ref() == Some(current)
                 && let Some(pin) = images.pins.iter().find(|pin| pin.path == *current)
@@ -10691,10 +10678,7 @@ impl Loupe {
         }
         self.map_covers = covers;
         if let Some(tab) = self.tabs.active_mut() {
-            tab.map.followed = tab
-                .position()
-                .and_then(|_| tab.files.get(tab.current))
-                .cloned();
+            tab.map.followed = tab.position().and_then(|_| tab.files.path(tab.current));
             if show_all {
                 tab.map.view = None;
                 ui.ctx().request_repaint();
@@ -10807,7 +10791,7 @@ impl Loupe {
                         tab.selection
                             .marked_in(&tab.visible)
                             .into_iter()
-                            .filter_map(|index| tab.files.get(index).cloned())
+                            .filter_map(|index| tab.files.path(index))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -10860,30 +10844,31 @@ impl Loupe {
         let import_status = self.hidden_import_status();
         // The status line is always shown in full (T110: `I` toggles the inspector now).
         {
-            let current_path = tab.position().and_then(|_| tab.files.get(tab.current));
-            let mut parts = if let (Some(position), Some(path)) = (tab.position(), current_path) {
-                // "3 / 12 (av 31) · 12 markerade · TN100423.ARW": the marking before the name
-                // (owner decision 2026-11-10; ADR 0014 §5.3 lists the parts).
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                let mut parts = vec![position_text(
-                    position,
-                    tab.visible.len(),
-                    tab.shown_total(),
-                )];
-                if let Some(marked) = marked_text(tab.selection.count()) {
-                    parts.push(marked);
-                }
-                parts.push(name);
-                parts
-            } else {
-                vec![
-                    nothing_shown
-                        .unwrap_or_else(|| shell_text(ShellText::NoImageSelected).to_string()),
-                ]
-            };
+            let current_path = tab.position().and_then(|_| tab.files.path(tab.current));
+            let mut parts =
+                if let (Some(position), Some(path)) = (tab.position(), current_path.as_ref()) {
+                    // "3 / 12 (av 31) · 12 markerade · TN100423.ARW": the marking before the name
+                    // (owner decision 2026-11-10; ADR 0014 §5.3 lists the parts).
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    let mut parts = vec![position_text(
+                        position,
+                        tab.visible.len(),
+                        tab.shown_total(),
+                    )];
+                    if let Some(marked) = marked_text(tab.selection.count()) {
+                        parts.push(marked);
+                    }
+                    parts.push(name);
+                    parts
+                } else {
+                    vec![
+                        nothing_shown
+                            .unwrap_or_else(|| shell_text(ShellText::NoImageSelected).to_string()),
+                    ]
+                };
             if let Some(reading_metadata) = reading_metadata {
                 if parts.first() != Some(&reading_metadata) {
                     parts.push(reading_metadata);
@@ -10909,7 +10894,7 @@ impl Loupe {
                 parts.push(sorting);
             }
             self.add_catalog_search_status(&mut parts);
-            if let Some(notice) = self.metadata.notice(current_path.map(PathBuf::as_path)) {
+            if let Some(notice) = self.metadata.notice(current_path.as_deref()) {
                 parts.push(notice);
             }
             if let Some(status) = import_status {
@@ -11078,7 +11063,7 @@ impl Loupe {
             Some(cwd) => resolve_path(cwd, file),
             None => file.clone(),
         };
-        let current = tab.files.iter().position(|file| key(file) == path)?;
+        let current = tab.files.paths().position(|file| key(&file) == path)?;
         let steps = metadata_steps(
             &tab.visible,
             &tab.selection.marked_in(&tab.visible),
@@ -11086,10 +11071,10 @@ impl Loupe {
         );
         let index = metadata_neighbour(&steps, current, forward, |index| {
             tab.files
-                .get(index)
-                .is_some_and(|file| supports_rating(file) && !offline_in(tab, file))
+                .path(index)
+                .is_some_and(|file| supports_rating(&file) && !offline_in(tab, &file))
         })?;
-        Some((index, key(tab.files.get(index)?)))
+        Some((index, key(&tab.files.path(index)?)))
     }
 
     /// Does a move or a close of the metadata window (`window`, taken out of `self`). A move
@@ -13307,7 +13292,7 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let Some(held) = tab.files.get(held).cloned() else {
+        let Some(held) = tab.files.path(held) else {
             return;
         };
         let folder = tab.folder.clone();
@@ -13427,7 +13412,7 @@ impl Loupe {
         let Some(current) = self
             .tabs
             .active()
-            .and_then(|tab| tab.files.get(tab.current).cloned())
+            .and_then(|tab| tab.files.path(tab.current))
         else {
             return;
         };
@@ -13459,10 +13444,10 @@ impl Loupe {
         let Some(open) = &self.compare else {
             return;
         };
-        let list: Vec<(usize, &Path)> = tab
+        let list: Vec<_> = tab
             .preview_list(only_marked)
             .into_iter()
-            .filter_map(|index| Some((index, tab.files.get(index)?.as_path())))
+            .filter_map(|index| Some((index, tab.files.path(index)?)))
             .collect();
         let Some((to, new_held)) = open.compare.swap_target(&list, tab.current) else {
             return;
@@ -13984,7 +13969,7 @@ impl Loupe {
                     keep_files
                         .iter()
                         .filter_map(|&index| {
-                            let path = tab.files.get(index)?.clone();
+                            let path = tab.files.path(index)?;
                             let mark = CellMark::for_path(tab.catalog.as_ref(), &path);
                             Some((index, path, tab.selection.is_marked(index), mark))
                         })
@@ -14237,9 +14222,9 @@ impl Loupe {
             .selection
             .targets(&tab.visible, tab.current, tab.mode)
             .into_iter()
-            .filter_map(|index| tab.files.get(index))
+            .filter_map(|index| tab.files.path(index))
             .partition(|path| offline_in(tab, path));
-        (connected.into_iter().cloned().collect(), offline.len())
+        (connected, offline.len())
     }
 
     /// The connected images alone, for the tests.
@@ -14340,7 +14325,7 @@ impl Loupe {
                 {
                     let mut shown = targets
                         .iter()
-                        .filter_map(|target| tab.files.iter().position(|file| file == target))
+                        .filter_map(|target| tab.files.position_of(target))
                         .filter(|&index| self.cell_shows_export(index));
                     if let Some(first) = shown.next() {
                         let count = 1 + shown.count();
@@ -14598,7 +14583,7 @@ impl Loupe {
         &mut self,
         folders: &[PathBuf],
         list: impl Fn(&Tab) -> Result<(Vec<PathBuf>, Option<PathBuf>), String>,
-    ) -> (bool, Vec<String>) {
+    ) -> (bool, Vec<TabListingError>) {
         let ready = self.ratings_ready();
         let active_folder = self.tabs.active().and_then(|tab| tab.folder.clone());
         let cwd = std::env::current_dir().ok();
@@ -14617,19 +14602,16 @@ impl Loupe {
             for tab in self.tabs.tabs_of_folder_mut(folder) {
                 match list(tab) {
                     Ok((files, current)) => {
-                        if tab
-                            .replace_files(
-                                files,
-                                current.as_deref(),
-                                is_active && ready,
-                                &rating_of,
-                            )
-                            .is_err()
-                        {
-                            errors.push(too_many_files_text().into());
+                        if let Err(TooManyFiles) = tab.replace_files(
+                            files,
+                            current.as_deref(),
+                            is_active && ready,
+                            &rating_of,
+                        ) {
+                            errors.push(TabListingError::TooManyFiles);
                         }
                     }
-                    Err(error) => errors.push(error),
+                    Err(error) => errors.push(TabListingError::Message(error)),
                 }
             }
             active |= is_active;
@@ -14667,7 +14649,7 @@ impl Loupe {
         &mut self,
         folders: &[PathBuf],
         current: Option<&Path>,
-    ) -> (bool, Vec<String>) {
+    ) -> (bool, Vec<TabListingError>) {
         let active_folder = self.tabs.active().and_then(|tab| tab.folder.clone());
         let is_active = |folder: &Path| {
             active_folder
@@ -14699,7 +14681,7 @@ impl Loupe {
                 let listed = match list_folder(&tab_folder) {
                     Ok((files, _)) => leave_out_waiting(self.import_tabs.as_ref(), files),
                     Err(error) => {
-                        errors.push(error);
+                        errors.push(TabListingError::Message(error));
                         continue;
                     }
                 };
@@ -14712,7 +14694,7 @@ impl Loupe {
                             .find(|(_, path)| path.as_path() == current)
                             .map(|(file, _)| file.clone()),
                         Err(error) => {
-                            errors.push(error);
+                            errors.push(TabListingError::Message(error));
                             continue;
                         }
                     },
@@ -14731,7 +14713,7 @@ impl Loupe {
                     Ok(relisted) => {
                         self.capture_read_arrived |= is_active(folder) && !relisted.gone.is_empty()
                     }
-                    Err(TooManyFiles) => errors.push(too_many_files_text().into()),
+                    Err(TooManyFiles) => errors.push(TabListingError::TooManyFiles),
                 }
             }
         }
@@ -14747,7 +14729,7 @@ impl Loupe {
     /// its files. Then the active tab is loaded again when it was one of them (its new files'
     /// ratings are not in the metadata cache), and the sort is followed. With no tab open on any
     /// of `folders`, nothing is done. Returns the errors.
-    fn relist_tabs(&mut self, ctx: &egui::Context, folders: &[PathBuf]) -> Vec<String> {
+    fn relist_tabs(&mut self, ctx: &egui::Context, folders: &[PathBuf]) -> Vec<TabListingError> {
         let open: Vec<PathBuf> = folders
             .iter()
             .filter(|folder| {
@@ -14788,13 +14770,13 @@ impl Loupe {
         let moved_from: HashSet<_> = moved_from.into_iter().collect();
         let folders = image_folders(result.moved.iter().map(|image| image.image.as_path()));
         let (active, mut errors) = self.replace_tab_files(&folders, |tab| {
-            let resolved = resolve_paths(&tab.files)?;
+            let resolved = resolve_paths(tab.files.paths())?;
             let files = tab
                 .files
-                .iter()
+                .paths()
                 .zip(resolved)
                 .filter(|(_, path)| !moved_from.contains(path))
-                .map(|(file, _)| file.clone())
+                .map(|(file, _)| file)
                 .collect();
             Ok((files, None))
         });
@@ -14805,20 +14787,23 @@ impl Loupe {
         self.moves.undo.push(result.moved);
         let now = ClockTime::now();
         for error in &errors {
-            self.tasks.add_error(error, now);
+            self.tasks.add_error(error.text(), now);
         }
         for (image, reason) in &result.failed {
             self.tasks
                 .add_error(&move_failed_text(&image_name(image), reason), now);
         }
-        if errors.iter().any(|error| error == too_many_files_text()) {
+        if errors
+            .iter()
+            .any(|error| matches!(error, TabListingError::TooManyFiles))
+        {
             self.message = Some(too_many_files_text().into());
             return;
         }
         match result.failed.as_slice() {
             [] => {
                 if let Some(error) = errors.last() {
-                    self.message = Some(error.clone());
+                    self.message = Some(error.text().into());
                 } else if !self.moves.busy() && self.message.as_deref() == Some(move_running_text())
                 {
                     self.message = None;
@@ -14861,7 +14846,7 @@ impl Loupe {
             if let Some(rating) = &image.restore
                 && let Err(error) = self.metadata.restore_rating(&image.image, rating.clone())
             {
-                errors.push(error.to_string());
+                errors.push(TabListingError::Message(error.to_string()));
             }
         }
         let moved_to: Vec<_> = restored
@@ -14881,12 +14866,16 @@ impl Loupe {
             // The relist listed the folder from disk, so it may also have brought in files
             // another program added while the listing was held (T251): any file of the tab not
             // in the metadata cache means its ratings are read again.
-            match self.tabs.active().map(|tab| resolve_paths(&tab.files)) {
+            match self
+                .tabs
+                .active()
+                .map(|tab| resolve_paths(tab.files.paths()))
+            {
                 Some(Ok(files)) if files.iter().all(|file| self.metadata.has_image(file)) => {
                     // Restored files lost their filter values when they left the tab. Deliver
                     // their kept XMP reads again, as on a relist (ADR 0020 C2).
                     if let Err(error) = self.metadata.add_files(files, &mut self.metadata_worker) {
-                        errors.push(error);
+                        errors.push(TabListingError::Message(error));
                     }
                     self.active_reordered();
                     // The frame already took its XMP answers before following the undo.
@@ -14916,7 +14905,7 @@ impl Loupe {
         errors.extend(self.relist_tabs(ctx, &moved_to_folders(&restored)));
         let now = ClockTime::now();
         for error in &errors {
-            self.tasks.add_error(error, now);
+            self.tasks.add_error(error.text(), now);
         }
         for (image, reason) in &failed {
             self.tasks
@@ -14924,11 +14913,14 @@ impl Loupe {
         }
         // A restored rating or a folder listing that failed is shown as `batch_done` does (T178).
         self.message = Some(match (failed.last(), errors.last()) {
-            _ if errors.iter().any(|error| error == too_many_files_text()) => {
+            _ if errors
+                .iter()
+                .any(|error| matches!(error, TabListingError::TooManyFiles)) =>
+            {
                 too_many_files_text().into()
             }
             (Some((image, reason)), _) => undo_failed_text(&image_name(image), reason),
-            (None, Some(error)) => error.clone(),
+            (None, Some(error)) => error.text().into(),
             (None, None) => undone_text(restored.len()),
         });
     }
@@ -14994,9 +14986,8 @@ impl Loupe {
         }
         let shown: Vec<_> = tab
             .files
-            .iter()
-            .filter(|path| !tab.exports_hidden.contains(*path))
-            .cloned()
+            .paths()
+            .filter(|path| !tab.exports_hidden.contains(path))
             .collect();
         let files = match resolve_paths(&shown) {
             Ok(files) => files,
@@ -15219,7 +15210,7 @@ impl Loupe {
         prepared: Vec<PreparedDelete>,
     ) -> Result<(Vec<PreparedDelete>, ImagePartners), String> {
         let files = match self.tabs.active() {
-            Some(tab) => resolve_paths(&tab.files)?,
+            Some(tab) => resolve_paths(tab.files.paths())?,
             None => Vec::new(),
         };
         let tab_path = |path: &Path| files.iter().find(|file| same_path(file, path));
@@ -15448,12 +15439,12 @@ impl Loupe {
         };
         let cwd = std::env::current_dir().ok();
         let cwd = cwd.as_deref();
-        let named: Vec<(&str, &PathBuf)> = tab
+        let named: Vec<_> = tab
             .files
-            .iter()
-            .filter_map(|path| Some((path.file_name()?.to_str()?, path)))
+            .paths()
+            .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
             .collect();
-        let names: Vec<&str> = named.iter().map(|(name, _)| *name).collect();
+        let names: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
         let resolved: HashMap<String, PathBuf> = named
             .iter()
             .map(|(name, path)| (name.to_lowercase(), metadata_key(path, cwd)))
@@ -15578,10 +15569,10 @@ impl Loupe {
             .into_iter()
             .filter(|path| !catalog_image_missing(Some(tab), cwd.as_deref(), path))
             .collect();
-        let current = tab.position().and_then(|_| tab.files.get(tab.current));
+        let current = tab.position().and_then(|_| tab.files.path(tab.current));
         match targets.as_slice() {
             [] => RemoveKnown::Nothing,
-            [only] if Some(only) == current => RemoveKnown::Current,
+            [only] if Some(only) == current.as_ref() => RemoveKnown::Current,
             _ => RemoveKnown::Several {
                 any_pin: targets.iter().any(|path| {
                     matches!(tab.filter_values.position(path), ImagePosition::At { .. })
@@ -16174,11 +16165,11 @@ impl Loupe {
         let Some(file) = self
             .tabs
             .active()
-            .and_then(|tab| tab.files.get(tab.current))
+            .and_then(|tab| tab.files.path(tab.current))
         else {
             return;
         };
-        let path = match resolve_paths(std::slice::from_ref(file)) {
+        let path = match resolve_paths([&file]) {
             Ok(paths) => paths.into_iter().next(),
             Err(error) => {
                 self.message = Some(error);
@@ -16208,14 +16199,14 @@ impl Loupe {
         let deleted = &result.files;
         let catalog_active = self.drop_from_catalog_tabs(deleted);
         let folders = image_folders(deleted.iter().map(PathBuf::as_path));
-        let (active, mut errors) = self.replace_tab_files(&folders, |tab| {
-            let resolved = resolve_paths(&tab.files)?;
+        let (active, errors) = self.replace_tab_files(&folders, |tab| {
+            let resolved = resolve_paths(tab.files.paths())?;
             let files = tab
                 .files
-                .iter()
+                .paths()
                 .zip(resolved)
                 .filter(|(_, path)| !deleted.iter().any(|file| same_path(file, path)))
-                .map(|(file, _)| file.clone())
+                .map(|(file, _)| file)
                 .collect();
             Ok((files, None))
         });
@@ -16240,18 +16231,22 @@ impl Loupe {
         };
         let now = ClockTime::now();
         for error in &errors {
-            self.tasks.add_error(error, now);
+            self.tasks.add_error(error.text(), now);
         }
         for (_, error) in &result.failed {
             self.tasks.add_error(&failure_text(error), now);
         }
         // A folder listing that failed is shown as `batch_done` does when nothing failed.
         self.message = Some(match result.failed.as_slice() {
-            _ if errors.iter().any(|error| error == too_many_files_text()) => {
+            _ if errors
+                .iter()
+                .any(|error| matches!(error, TabListingError::TooManyFiles)) =>
+            {
                 too_many_files_text().into()
             }
             [] => errors
-                .pop()
+                .last()
+                .map(|error| error.text().into())
                 .unwrap_or_else(|| deleted_text(result.images.len())),
             [(_, error)] => failure_text(error),
             [.., (_, error)] => deletes_failed_text(
@@ -16335,10 +16330,10 @@ impl Loupe {
         };
         let reference = tab
             .files
-            .get(tab.current)
+            .path(tab.current)
             .filter(|path| !offline_in(tab, path))
-            .unwrap_or(first)
-            .clone();
+            .unwrap_or_else(|| first.clone());
+
         let wanted = capture_window_requests(tab, &paths, &self.capture_reads.capture_in_flight);
         let mut dialog = CaptureDialog {
             window: CaptureWindow::new(paths, reference),
@@ -17974,7 +17969,7 @@ impl Loupe {
         let mut matches = Tabs::matching_file(cwd, &written.path);
         let shown = if matches!(written.value, None | Some(WrittenValue::Position)) {
             let Some(active_file) = self.tabs.active().and_then(|tab| {
-                tab.files.iter().find(|file| {
+                tab.files.paths().find(|file| {
                     !tab.catalog
                         .as_ref()
                         .is_some_and(|search| search.is_offline(file))
@@ -17983,10 +17978,10 @@ impl Loupe {
             }) else {
                 return;
             };
-            let Some(rating) = shown_rating(&self.metadata, cwd, active_file) else {
+            let Some(rating) = shown_rating(&self.metadata, cwd, &active_file) else {
                 return;
             };
-            Some((rating, read_orientation(&self.metadata, cwd, active_file)))
+            Some((rating, read_orientation(&self.metadata, cwd, &active_file)))
         } else {
             None
         };
@@ -18047,7 +18042,7 @@ impl Loupe {
             let index = self
                 .tabs
                 .active()
-                .and_then(|tab| tab.files.iter().position(|file| *file == kept));
+                .and_then(|tab| tab.files.position_of(&kept));
             if let Some(index) = index
                 && matches!(self.thumb_grid.state(index), CellState::Failed(_))
             {
@@ -18633,7 +18628,7 @@ impl Loupe {
         let total = tab.map_or(0, Tab::shown_total);
         let offline_status = offline.and_then(|_| {
             let tab = tab?;
-            let path = tab.files.get(tab.current)?;
+            let path = tab.files.path(tab.current)?;
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -18755,10 +18750,10 @@ impl Loupe {
                     compare_side_text(&held_frame)
                 };
                 let current_text = current_offline
-                    .and_then(|(index, _)| tab?.files.get(index))
+                    .and_then(|(index, _)| tab?.files.path(index))
                     .map_or_else(
                         || compare_side_text(&frame),
-                        |path| offline_side_text(&image_name(path)),
+                        |path| offline_side_text(&image_name(&path)),
                     );
                 paint_side_text(ui, held_rect, &held_text);
                 paint_side_text(ui, current_rect, &current_text);
@@ -19564,9 +19559,14 @@ fn image_extensions() -> Vec<String> {
 
 /// The paths as the metadata cache keys them (`MetadataCache::begin_load`): relative paths are
 /// taken from the current folder.
-fn resolve_paths(files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn resolve_paths(
+    files: impl IntoIterator<Item = impl AsRef<Path>>,
+) -> Result<Vec<PathBuf>, String> {
     let cwd = std::env::current_dir().map_err(|e| path_resolution_error_text(&e.to_string()))?;
-    Ok(files.iter().map(|path| resolve_path(&cwd, path)).collect())
+    Ok(files
+        .into_iter()
+        .map(|path| resolve_path(&cwd, path.as_ref()))
+        .collect())
 }
 
 /// The properties the default layout's form shows, left out of the window's other metadata (D16,
@@ -21496,30 +21496,33 @@ fn rewritten_exports(
         .collect()
 }
 
-fn lower_file_name(path: &Path) -> Option<String> {
-    Some(path.file_name()?.to_str()?.to_lowercase())
+fn lower_file_name(name: &std::ffi::OsStr) -> Option<String> {
+    Some(name.to_str()?.to_lowercase())
 }
 
-fn hidden_tab_files(files: &[PathBuf], names: &HashMap<String, String>) -> HashSet<PathBuf> {
+fn hidden_tab_files(files: &impl FileList, names: &HashMap<String, String>) -> HashSet<PathBuf> {
     if names.is_empty() {
         return HashSet::new();
     }
     files
-        .iter()
-        .filter(|path| lower_file_name(path).is_some_and(|name| names.contains_key(&name)))
-        .cloned()
+        .paths()
+        .filter(|path| {
+            path.file_name()
+                .and_then(lower_file_name)
+                .is_some_and(|name| names.contains_key(&name))
+        })
         .collect()
 }
 
 fn original_index(
-    files: &[PathBuf],
+    files: &impl FileList,
     current: usize,
     hidden: &HashMap<String, String>,
 ) -> Option<usize> {
-    let original = hidden.get(&lower_file_name(files.get(current)?)?)?;
+    let original = hidden.get(&lower_file_name(files.file_name(current)?)?)?;
     files
-        .iter()
-        .position(|path| lower_file_name(path).as_ref() == Some(original))
+        .iter_parts()
+        .position(|(_, name)| lower_file_name(name).as_ref() == Some(original))
 }
 
 /// The shown rating of a tab file, looked up by the resolved path the metadata cache keys by (a
@@ -21617,7 +21620,7 @@ fn filter_read_order(
         !eligible.contains(&i)
     })
     .into_iter()
-    .filter_map(|i| tab.files.get(i).cloned())
+    .filter_map(|i| tab.files.path(i))
     .collect()
 }
 
@@ -21630,7 +21633,7 @@ fn folder_read_order(
     let list = tab.star_label_list(ratings_ready, rating_of);
     read_order(tab.files.len(), &list, tab.current, |_| false)
         .into_iter()
-        .filter_map(|i| tab.files.get(i).cloned())
+        .filter_map(|i| tab.files.path(i))
         .collect()
 }
 
@@ -21828,7 +21831,7 @@ fn search_counts(
     let files: Vec<_> = tab
         .star_label_list(ratings_ready, rating_of)
         .into_iter()
-        .filter_map(|i| tab.files.get(i).cloned())
+        .filter_map(|i| tab.files.path(i))
         .collect();
     Some(tab.filter_values.filter_counts(&tab.meta_filter, &files))
 }
@@ -21948,12 +21951,26 @@ fn relist_tab(
     )?;
     if !relisted.changed()
         && let Some(current) = current
-        && tab.files.iter().any(|file| file == current)
+        && tab.files.holds(current)
     {
-        let files = tab.files.clone();
+        let files = tab.files.to_vec();
         tab.replace_files(files, Some(current), ratings_ready, rating_of)?;
     }
     Ok(relisted)
+}
+
+enum TabListingError {
+    TooManyFiles,
+    Message(String),
+}
+
+impl TabListingError {
+    fn text(&self) -> &str {
+        match self {
+            Self::TooManyFiles => too_many_files_text(),
+            Self::Message(message) => message,
+        }
+    }
 }
 
 /// The decision of "Reload Folder" on the active tab (ADR 0026 §2, §3.1, T242): `listing` is
@@ -22157,13 +22174,12 @@ fn capture_reread_paths(
         return HashSet::new();
     }
     tabs.iter()
-        .flat_map(|tab| &tab.files)
+        .flat_map(|tab| tab.files.paths())
         .filter(|file| {
             reread.contains(file.as_path())
                 || (!file.is_absolute()
                     && cwd.is_some_and(|cwd| reread.contains(resolve_path(cwd, file).as_path())))
         })
-        .cloned()
         .collect()
 }
 
@@ -22240,12 +22256,11 @@ fn capture_sort_waiting(tab: &Tab, order: SortOrder) -> bool {
     if tab.catalog.is_some() || order.key != SortKey::Capture {
         return false;
     }
-    let waiting = if tab.sorted == Some(order) {
-        &tab.unplaced
+    if tab.sorted == Some(order) {
+        tab.unplaced.iter().any(|path| !tab.capture.is_read(path))
     } else {
-        &tab.files
-    };
-    waiting.iter().any(|path| !tab.capture.is_read(path))
+        tab.files.paths().any(|path| !tab.capture.is_read(&path))
+    }
 }
 
 /// The capture times to ask for in the active tab under `order` (U14-Q4, ADR 0026 F-Q6, T242):
@@ -22266,10 +22281,10 @@ fn capture_requests(tab: &Tab, order: SortOrder, in_flight: &HashSet<PathBuf>) -
             .collect();
     }
     read_order(tab.files.len(), &tab.visible, tab.current, |index| {
-        tab.files.get(index).is_none_or(|path| !wanted(path))
+        tab.files.path(index).is_none_or(|path| !wanted(&path))
     })
     .into_iter()
-    .filter_map(|index| tab.files.get(index).cloned())
+    .filter_map(|index| tab.files.path(index))
     .collect()
 }
 
@@ -22334,7 +22349,7 @@ fn grid_note(tab: &Tab, index: usize, view: GridView) -> GridNote {
         .iter()
         .skip(top)
         .take(count)
-        .filter_map(|&file| tab.files.get(file).cloned())
+        .filter_map(|&file| tab.files.path(file))
         .collect();
     GridNote {
         tab: index,
@@ -22374,7 +22389,7 @@ fn anchor_step(
     let shown: Vec<PathBuf> = tab
         .visible
         .iter()
-        .filter_map(|&file| tab.files.get(file).cloned())
+        .filter_map(|&file| tab.files.path(file))
         .collect();
     match top_position(&anchor.from_top, &shown) {
         Some(new_top) => AnchorStep::Set(anchored_offset(
@@ -25833,7 +25848,7 @@ fn prepare_loupe(
             stored_thumbnails_asked: HashSet::new(),
             stored_exports_asked: HashSet::new(),
             thumbs_waiting: false,
-            thumb_files: Vec::new(),
+            thumb_files: TabFiles::new(),
             added_files: AddedFiles::default(),
             thumb_generation: 0,
             thumb_textures: HashMap::new(),
@@ -26000,6 +26015,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use rawstride::TabFiles;
+
     mod catalog_thumbnail_cells {
         use super::super::{
             CellMark, CellState, ExportCell, ThumbGrid, cell_picture, stored_thumbnail_image,
@@ -26635,7 +26652,10 @@ mod tests {
         let files = [export.clone(), PathBuf::from("shoot/other.jpg")];
         let hidden = HashMap::from([("photo-export.jpg".to_owned(), "photo.arw".to_owned())]);
 
-        assert_eq!(hidden_tab_files(&files, &hidden), HashSet::from([export]));
+        assert_eq!(
+            hidden_tab_files(&files.to_vec(), &hidden),
+            HashSet::from([export])
+        );
     }
 
     #[test]
@@ -26652,9 +26672,9 @@ mod tests {
             ("other-export.jpg".to_owned(), "other.arw".to_owned()),
         ]);
 
-        assert_eq!(original_index(&files, 0, &hidden), Some(2));
-        assert_eq!(original_index(&files, 1, &hidden), None);
-        assert_eq!(original_index(&files, 2, &hidden), None);
+        assert_eq!(original_index(&files.to_vec(), 0, &hidden), Some(2));
+        assert_eq!(original_index(&files.to_vec(), 1, &hidden), None);
+        assert_eq!(original_index(&files.to_vec(), 2, &hidden), None);
     }
 
     #[test]
@@ -29139,9 +29159,12 @@ mod tests {
     /// `marked` Ctrl+clicked in that order.
     fn tab_with(mode: ViewMode, current: usize, marked: &[usize]) -> Tab {
         let mut tab = Tab {
-            files: (0..6)
-                .map(|n| PathBuf::from(format!("img{n}.jpg")))
-                .collect(),
+            files: TabFiles::from_paths(
+                (0..6)
+                    .map(|n| PathBuf::from(format!("img{n}.jpg")))
+                    .collect(),
+            )
+            .unwrap(),
             current,
             mode,
             visible: (0..6).rev().collect(),
@@ -31232,10 +31255,10 @@ mod tests {
         use crate::focus_point::CropAnswer;
         use crate::metadata::{CaptureAnswer, CaptureBatchDone, MetadataCache};
         use rawstride::{
-            CaptureTime, Command, Field, FieldError, ImportDialog, ImportEvent, ImportForm,
-            ImportTabs, KeyAction, Relisted, SortFollow, SortKey, SortOrder, Tab, Tabs, ViewMode,
-            anchored_offset, folder_changed_text, folder_gone_text, list_folder, load_key_map,
-            removed_by_another_program_text,
+            CaptureTime, Command, Field, FieldError, FileList, ImportDialog, ImportEvent,
+            ImportForm, ImportTabs, KeyAction, Relisted, SortFollow, SortKey, SortOrder, Tab,
+            TabFiles, Tabs, ViewMode, anchored_offset, folder_changed_text, folder_gone_text,
+            list_folder, load_key_map, removed_by_another_program_text,
         };
         use std::collections::{HashMap, HashSet};
         use std::path::{Path, PathBuf};
@@ -32107,7 +32130,7 @@ mod tests {
                 tab.draw_until_ready();
                 let textures =
                     [ORIGINAL, IN_SUBFOLDER].map(|index| tab.loupe.export_textures[&index].id());
-                tab.loupe.tabs.active_mut().unwrap().files.reverse();
+                tab.loupe.tabs.active_mut().unwrap().files.reverse_order();
                 tab.loupe.active_changed(false);
                 assert_eq!(
                     tab.pictures(),
@@ -32197,11 +32220,11 @@ mod tests {
             let absolute = cwd.join("second").join("b.jpg");
             let tabs = [
                 Tab {
-                    files: vec![relative.clone()],
+                    files: TabFiles::from_paths(vec![relative.clone()]).unwrap(),
                     ..Default::default()
                 },
                 Tab {
-                    files: vec![absolute.clone()],
+                    files: TabFiles::from_paths(vec![absolute.clone()]).unwrap(),
                     ..Default::default()
                 },
             ];
@@ -32279,12 +32302,17 @@ mod tests {
                 metadata.begin_known(files.clone(), known).unwrap();
                 Tab {
                     folder: Some(folder),
-                    files,
+                    files: TabFiles::from_paths(files).unwrap(),
                     ..Default::default()
                 }
             });
             let (closed, remaining) = tabs.split_last().unwrap();
-            assert!(closed.files.iter().all(|path| metadata.keeps_rating(path)));
+            assert!(
+                closed
+                    .files
+                    .paths()
+                    .all(|path| metadata.keeps_rating(&path))
+            );
 
             let start = Instant::now();
             let open = open_tab_files(remaining, &cwd);
@@ -32292,12 +32320,17 @@ mod tests {
             let elapsed = start.elapsed();
 
             assert!(elapsed < Duration::from_secs(1), "pruning took {elapsed:?}");
-            assert!(closed.files.iter().all(|path| !metadata.keeps_rating(path)));
+            assert!(
+                closed
+                    .files
+                    .paths()
+                    .all(|path| !metadata.keeps_rating(&path))
+            );
             assert!(
                 remaining
                     .iter()
-                    .flat_map(|tab| &tab.files)
-                    .all(|path| metadata.keeps_rating(path))
+                    .flat_map(|tab| tab.files.paths())
+                    .all(|path| metadata.keeps_rating(&path))
             );
         }
 
@@ -32896,10 +32929,10 @@ mod tests {
                 fn fill_positions(&mut self, coords: &[Option<(f64, f64)>]) {
                     let tab = self.loupe.tabs.active_mut().unwrap();
                     tab.filter_values
-                        .mark_in_flight(&tab.files[..coords.len()].to_vec());
-                    for (path, &position) in tab.files.iter().zip(coords) {
+                        .mark_in_flight(&tab.files.paths().take(coords.len()).collect::<Vec<_>>());
+                    for (path, &position) in tab.files.paths().zip(coords) {
                         tab.filter_values.record_iptc(
-                            path,
+                            &path,
                             Ok(&FilterValues {
                                 position,
                                 ..Default::default()
@@ -33832,12 +33865,7 @@ mod tests {
                     egui::TextureOptions::LINEAR,
                 );
                 let id = texture.id();
-                let offline = window
-                    .tab()
-                    .files
-                    .iter()
-                    .position(|path| path == &window.paths[1])
-                    .unwrap();
+                let offline = window.tab().files.position_of(&window.paths[1]).unwrap();
                 assert!(window.loupe.is_catalog_offline(&window.paths[1]));
                 window.loupe.stored_textures.insert(offline, texture);
                 let shapes = window.frame(vec![]);
@@ -34255,7 +34283,7 @@ mod tests {
                 assert!(window.tab().map.view.is_none());
 
                 let tab = window.loupe.tabs.active_mut().unwrap();
-                tab.files.push(window.paths[1].clone());
+                tab.files.append_path(window.paths[1].clone()).unwrap();
                 tab.visible.push(1);
                 window.fill_positions(&[Some((10.0, 10.0)), Some((45.0, 120.0))]);
                 let deadline = Instant::now() + Duration::from_secs(10);
@@ -34333,7 +34361,7 @@ mod tests {
                         .contains(&rawstride::unreadable_images_text(2).unwrap())
                 );
 
-                window.loupe.tabs.active_mut().unwrap().files.clear();
+                window.loupe.tabs.active_mut().unwrap().files.clear_all();
                 window.loupe.tabs.active_mut().unwrap().visible.clear();
                 window.loupe.message = None;
                 let shapes = window.frame(vec![]);
@@ -34571,7 +34599,7 @@ mod tests {
                 let index = window
                     .tab()
                     .files
-                    .iter()
+                    .paths()
                     .position(|path| *path == offline)
                     .unwrap();
                 window.loupe.tabs.active_mut().unwrap().current = index;
@@ -36155,7 +36183,7 @@ mod tests {
             fn start_placing(window: &mut MapWindow) -> egui::Rect {
                 window.wait_for_text(SET_ON_MAP);
                 window.click_text(SET_ON_MAP);
-                let current = window.tab().files[window.tab().current].clone();
+                let current = window.tab().files.path(window.tab().current).unwrap();
                 assert_eq!(window.tab().map.placing.as_ref(), Some(&current));
                 let line = placing_line(&crate::image_name(&current));
                 sea_rect(&window.wait_for_text(&line), true).expect("the Map view")
@@ -36192,7 +36220,7 @@ mod tests {
                     let tab = window.loupe.tabs.active_mut().unwrap();
                     tab.current = tab
                         .files
-                        .iter()
+                        .paths()
                         .position(|path| *path == files[file])
                         .unwrap();
                 };
@@ -37123,12 +37151,7 @@ mod tests {
             /// The index in the active tab of `window.paths[path]`.
             fn image_index(window: &MapWindow, path: usize) -> usize {
                 let wanted = &window.paths[path];
-                window
-                    .tab()
-                    .files
-                    .iter()
-                    .position(|file| file == wanted)
-                    .unwrap()
+                window.tab().files.position_of(wanted).unwrap()
             }
 
             /// Draws frames until `done` holds (at most 10 s) and returns the last frame's shapes.
@@ -37777,8 +37800,9 @@ mod tests {
             use rawstride::library_catalog::catalog_rows;
             use rawstride::meta_filter::Condition;
             use rawstride::{
-                CatalogIndex, CatalogReads, CatalogShell, CatalogState, ColumnState, IndexNotice,
-                IndexRoot, ShellSettings, catalog_error_text, catalog_write_error_text,
+                CatalogIndex, CatalogReads, CatalogShell, CatalogState, ColumnState, FileList,
+                IndexNotice, IndexRoot, ShellSettings, catalog_error_text,
+                catalog_write_error_text,
             };
             use rawstride_catalog::{CatalogError, Change, LibrarySummary, RootRow};
             use rawstride_metadata::CatalogValues;
@@ -39044,7 +39068,7 @@ mod tests {
                         let files = &window.loupe.tabs.active().unwrap().files;
                         expected
                             .iter()
-                            .all(|path| files.iter().any(|file| folder_key(file) == *path))
+                            .all(|path| files.paths().any(|file| folder_key(&file) == *path))
                     });
                 }
 
@@ -39072,8 +39096,8 @@ mod tests {
                             .active()
                             .unwrap()
                             .files
-                            .iter()
-                            .any(|file| folder_key(file) == folder_key(&path))
+                            .paths()
+                            .any(|file| folder_key(&file) == folder_key(&path))
                     });
                     std::fs::remove_file(&path).unwrap();
                     assert_eq!(
@@ -39283,8 +39307,8 @@ mod tests {
                     use rawstride::meta_filter::{Condition, ConditionKind};
                     use rawstride::{
                         CaptureTime, CatalogKind, CatalogSearch, CatalogState, CellState,
-                        ColumnState, ExternalProgram, OpenRequest, OpenStep, RatingKey, SortOrder,
-                        dxo_photolab_profile, stamp_file,
+                        ColumnState, ExternalProgram, FileList, OpenRequest, OpenStep, RatingKey,
+                        SortOrder, dxo_photolab_profile, stamp_file,
                     };
                     use rawstride_catalog::{Change, EditorLink, ImageRecord, Reader};
                     use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
@@ -39699,7 +39723,7 @@ mod tests {
                         assert!(!search.tab().filter.is_active());
                         assert_eq!(search.tab().mode, ViewMode::Grid);
                         assert_eq!(
-                            search.tab().files,
+                            search.tab().files.to_vec(),
                             [0, 2, 1].map(|index| search.paths[index].clone())
                         );
                     }
@@ -39717,7 +39741,10 @@ mod tests {
                         };
                         search.open_kind(CatalogKind::AllPhotos);
                         let [newest, _, second] = search.paths.clone();
-                        assert_eq!(search.tab().files, [newest.clone(), second.clone()]);
+                        assert_eq!(
+                            search.tab().files.to_vec(),
+                            [newest.clone(), second.clone()]
+                        );
                         let loupe = &mut search.window.loupe;
                         loupe.set_sort(
                             &search.window.ctx,
@@ -39728,7 +39755,7 @@ mod tests {
                         );
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [second, newest]);
+                        assert_eq!(search.tab().files.to_vec(), [second, newest]);
                         search.draw_frame(Vec::new());
                         assert!(
                             search
@@ -39763,8 +39790,8 @@ mod tests {
                             month: 3,
                         });
                         assert_eq!(search.tab().files.len(), 2);
-                        assert!(search.tab().files.contains(&search.paths[0]));
-                        assert!(search.tab().files.contains(&search.paths[2]));
+                        assert!(search.tab().files.holds(&search.paths[0]));
+                        assert!(search.tab().files.holds(&search.paths[2]));
                         search.command(Command::FilterWindow);
                         let window = search.window.loupe.filter_window.as_ref().unwrap();
                         let [row] = window.draft.rows() else {
@@ -39790,7 +39817,7 @@ mod tests {
                             Change::Upsert(unreadable),
                         ]);
                         search.open_kind(CatalogKind::Undated);
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         assert!(search.tab().meta_filter.rows().is_empty());
                     }
 
@@ -39832,9 +39859,9 @@ mod tests {
                             name: "Photos".into(),
                         });
                         assert_eq!(search.tab().files.len(), 3);
-                        assert!(search.tab().files.contains(&search.paths[0]));
-                        assert!(search.tab().files.contains(&search.paths[1]));
-                        assert!(search.tab().files.contains(&search.paths[2]));
+                        assert!(search.tab().files.holds(&search.paths[0]));
+                        assert!(search.tab().files.holds(&search.paths[1]));
+                        assert!(search.tab().files.holds(&search.paths[2]));
                     }
 
                     #[test]
@@ -39856,7 +39883,11 @@ mod tests {
                             };
                             search.open_catalog_with_offline(kind.clone(), &[]);
                             assert_eq!(search.tab().files.len(), 1);
-                            assert!(search.search().is_offline(&search.tab().files[0]));
+                            assert!(
+                                search
+                                    .search()
+                                    .is_offline(&search.tab().files.path(0).unwrap())
+                            );
                             assert_eq!(search.search().not_connected, 0);
                             search.draw_frame(Vec::new());
                             let status = &search.window.loupe.next_status.line;
@@ -39881,7 +39912,7 @@ mod tests {
                             };
                             search.open_catalog_with_offline(kind, &[drive]);
                             assert_eq!(search.search().id, id);
-                            assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                            assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                             assert!(search.search().offline.is_empty());
                             assert!(!search.search().folder_disconnected);
                         }
@@ -40044,7 +40075,7 @@ mod tests {
                             let shown: Vec<_> = tab
                                 .visible
                                 .iter()
-                                .map(|&index| tab.files[index].clone())
+                                .map(|&index| tab.files.path(index).unwrap())
                                 .collect();
                             assert_eq!(shown, expected);
                             assert!(search.search().is_offline(&offline));
@@ -40073,7 +40104,7 @@ mod tests {
                         let names: Vec<_> = search
                             .tab()
                             .files
-                            .iter()
+                            .paths()
                             .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
                             .collect();
                         assert_eq!(names.len(), 3);
@@ -40083,13 +40114,13 @@ mod tests {
                             let tab = loupe.tabs.active_mut().unwrap();
                             let catalog = tab.catalog.as_mut().unwrap();
                             catalog.missing.extend([offline.clone(), missing.clone()]);
-                            tab.files.iter().position(|path| path == &offline).unwrap()
+                            tab.files.position_of(&offline).unwrap()
                         };
                         let mut textures = Vec::new();
                         for (path, store) in [(offline, true), (missing, true), (connected, false)]
                         {
                             let tab = loupe.tabs.active().unwrap();
-                            let index = tab.files.iter().position(|file| file == &path).unwrap();
+                            let index = tab.files.position_of(&path).unwrap();
                             let load = |name| {
                                 ctx.load_texture(
                                     name,
@@ -40250,7 +40281,7 @@ mod tests {
                             return;
                         };
                         search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
-                        let current = search.tab().files[search.tab().current].clone();
+                        let current = search.tab().files.path(search.tab().current).unwrap();
                         assert!(search.search().is_offline(&current));
                         search.window.loupe.switch_mode(ViewMode::Loupe).unwrap();
                         until(|| {
@@ -40503,7 +40534,7 @@ mod tests {
                         loupe.switch_mode(ViewMode::Loupe).unwrap();
                         loupe.loupe_move(crate::LoupeMove::Last);
                         let current = search.tab().current;
-                        let path = search.tab().files[current].clone();
+                        let path = search.tab().files.path(current).unwrap();
                         assert_eq!(path.file_name().unwrap(), "sample-birch.jpg");
                         let notice = "This image's disk is not connected.";
                         let mut stored_id = None;
@@ -40602,7 +40633,10 @@ mod tests {
                         loupe.settings.shell.filmstrip = false;
                         loupe.switch_mode(ViewMode::Loupe).unwrap();
                         loupe.loupe_move(crate::LoupeMove::Last);
-                        assert_eq!(search.tab().files[search.tab().current], offline);
+                        assert_eq!(
+                            search.tab().files.path(search.tab().current).unwrap(),
+                            offline
+                        );
                         for (drives, path, kind) in [
                             (&[][..], &offline, Some(crate::OfflineKind::NotUnique)),
                             (std::slice::from_ref(&drive), &connected, None),
@@ -40615,7 +40649,7 @@ mod tests {
                             }
                             let tab = search.tab();
                             assert_eq!(tab.mode, ViewMode::Loupe);
-                            assert_eq!(tab.files[tab.current], *path);
+                            assert_eq!(tab.files.path(tab.current).unwrap(), *path);
                             assert_eq!(tab.position(), Some(2));
                             let index = tab.current;
                             until(|| {
@@ -40697,7 +40731,7 @@ mod tests {
 
                         let [alder, birch, _] = search.paths.clone();
                         assert_eq!(
-                            search.tab().files,
+                            search.tab().files.to_vec(),
                             [
                                 alder.clone(),
                                 offline_a.clone(),
@@ -40711,7 +40745,10 @@ mod tests {
                         let assert_current =
                             |search: &mut SearchWindow, path: &Path, pos, shown| {
                                 let connected = [alder.as_path(), birch.as_path()].contains(&path);
-                                assert_eq!(search.tab().files[search.tab().current], path);
+                                assert_eq!(
+                                    search.tab().files.path(search.tab().current).unwrap(),
+                                    path
+                                );
                                 let start = Instant::now();
                                 until(|| {
                                     let shapes = search.draw_frame(Vec::new());
@@ -40787,7 +40824,10 @@ mod tests {
                         assert_current(&mut search, &offline_a, 1, 4);
 
                         search.window.loupe.open_compare();
-                        assert_eq!(search.tab().files[search.tab().current], offline_b);
+                        assert_eq!(
+                            search.tab().files.path(search.tab().current).unwrap(),
+                            offline_b
+                        );
                         let loupe = &search.window.loupe;
                         assert_eq!(loupe.compare.as_ref().unwrap().held_shown_path, None);
                         assert_eq!(
@@ -40850,9 +40890,13 @@ mod tests {
                             CatalogKind::AllPhotos,
                             &[drive, duplicate('Y'), duplicate('Z')],
                         );
-                        let first = search.tab().files.first().unwrap().clone();
-                        let second = search.tab().files.last().unwrap().clone();
-                        let connected = search.tab().files[1].clone();
+                        let first = search.tab().files.path(0).unwrap();
+                        let second = search
+                            .tab()
+                            .files
+                            .path(search.tab().files.len() - 1)
+                            .unwrap();
+                        let connected = search.tab().files.path(1).unwrap();
                         assert!(!search.search().is_offline(&connected));
                         assert_eq!(first.file_name().unwrap(), "a-offline.jpg");
                         assert_eq!(second.file_name().unwrap(), "z-offline.jpg");
@@ -40874,12 +40918,7 @@ mod tests {
                                 let loupe = &search.window.loupe;
                                 images.iter().all(|&(path, held, kind)| {
                                     let name = path.file_name().unwrap().to_str().unwrap();
-                                    let index = search
-                                        .tab()
-                                        .files
-                                        .iter()
-                                        .position(|file| file == path)
-                                        .unwrap();
+                                    let index = search.tab().files.position_of(path).unwrap();
                                     let label = super::super::visible_menu_label(
                                         &shapes,
                                         &rawstride::offline_side_text(name),
@@ -40970,7 +41009,7 @@ mod tests {
                             ..Default::default()
                         });
                         let new_held_index = search.tab().files.len() - 1;
-                        assert_eq!(search.tab().files[new_held_index], first);
+                        assert_eq!(search.tab().files.path(new_held_index).unwrap(), first);
                         assert_offline(
                             &mut search,
                             &[(&first, true, NotConnected), (&second, false, NotUnique)],
@@ -40994,7 +41033,7 @@ mod tests {
                         let connected = search.paths[0].clone();
                         let loupe = &mut search.window.loupe;
                         let tab = loupe.tabs.active_mut().unwrap();
-                        tab.current = tab.files.iter().position(|path| path == &offline).unwrap();
+                        tab.current = tab.files.position_of(&offline).unwrap();
                         let current = tab.current;
                         let count = loupe.tabs.tabs().len();
                         let active = loupe.tabs.active_index();
@@ -41028,7 +41067,7 @@ mod tests {
                         assert_eq!(loupe.tabs.tabs().len(), count);
                         assert_eq!(loupe.tabs.active_index(), active);
                         assert_eq!(search.tab().current, current);
-                        assert_eq!(search.tab().files[current], resolved);
+                        assert_eq!(search.tab().files.path(current).unwrap(), resolved);
                     }
 
                     #[test]
@@ -41191,7 +41230,10 @@ mod tests {
                         search.answer_catalog_with_offline(&[drive]);
                         assert!(search.search().disk_names.is_empty());
                         assert!(search.search().offline.is_empty());
-                        assert_eq!(search.tab().files[search.tab().current], current);
+                        assert_eq!(
+                            search.tab().files.path(search.tab().current).unwrap(),
+                            current
+                        );
                         until(|| {
                             let shapes = search.draw_frame(Vec::new());
                             let loupe = &search.window.loupe;
@@ -41268,7 +41310,8 @@ mod tests {
                         let drives = write_compare_disks(&mut search, &images);
                         open_disk_compare(&mut search, &drives[..1]);
                         let initial_held = images[0].clone();
-                        let initial_current = search.tab().files[search.tab().current].clone();
+                        let initial_current =
+                            search.tab().files.path(search.tab().current).unwrap();
                         assert!(search.search().is_offline(&initial_current));
                         for connected in [1, 0] {
                             search.window.loupe.refresh_catalog_tab();
@@ -41276,7 +41319,7 @@ mod tests {
                             search.draw_frame(Vec::new());
                             let loupe = &search.window.loupe;
                             let open = loupe.compare.as_ref().unwrap();
-                            let current = &search.tab().files[search.tab().current];
+                            let current = &search.tab().files.path(search.tab().current).unwrap();
                             if connected == 1 {
                                 assert_eq!(current, &images[1]);
                                 assert!(search.search().is_offline(open.compare.held()));
@@ -41425,7 +41468,7 @@ mod tests {
                         loupe.settings.shell.preview_info = ColumnState::Open;
                         loupe.settings.shell.preview_camera_data = ColumnState::Open;
                         loupe.show_export = true;
-                        let path = search.tab().files[search.tab().current].clone();
+                        let path = search.tab().files.path(search.tab().current).unwrap();
                         search.press(egui::Key::R, egui::Modifiers::NONE);
                         let start = Instant::now();
                         until(|| {
@@ -41454,7 +41497,7 @@ mod tests {
                             start.elapsed() >= Duration::from_millis(450)
                                 && matches!(loupe.last_frame_status, crate::Status::Error(_))
                         });
-                        assert_eq!(search.tab().files[search.tab().current], path);
+                        assert_eq!(search.tab().files.path(search.tab().current).unwrap(), path);
                         assert!(search.search().missing.is_empty());
                     }
 
@@ -41470,7 +41513,7 @@ mod tests {
                         let [alder, birch, _] = search.paths.clone();
                         let loupe = &mut search.window.loupe;
                         let tab = loupe.tabs.active_mut().unwrap();
-                        tab.current = tab.files.iter().position(|path| path == &offline).unwrap();
+                        tab.current = tab.files.position_of(&offline).unwrap();
                         let current = tab.current;
                         tab.selection.all(&tab.visible);
                         assert_eq!(loupe.key_targets(), [alder.clone(), birch.clone()]);
@@ -41546,8 +41589,7 @@ mod tests {
                             let loupe = self.loupe();
                             loupe.message = None;
                             let tab = loupe.tabs.active_mut().unwrap();
-                            let index =
-                                |path: &Path| tab.files.iter().position(|file| file == path);
+                            let index = |path: &Path| tab.files.position_of(path);
                             let marked: Vec<_> =
                                 marked.iter().map(|path| index(path).unwrap()).collect();
                             tab.current = index(current).unwrap();
@@ -41833,7 +41875,7 @@ mod tests {
                         for path in [&alder, &birch] {
                             assert!(sibling_after_move(path, "_picked").is_file());
                         }
-                        assert_eq!(batch.search.tab().files, [offline]);
+                        assert_eq!(batch.search.tab().files.to_vec(), [offline]);
                     }
 
                     #[test]
@@ -42120,7 +42162,7 @@ mod tests {
                         let [alder, birch] = batch.connected();
                         let offline = batch.offline.clone();
                         assert_eq!(
-                            batch.search.tab().files,
+                            batch.search.tab().files.to_vec(),
                             [alder.clone(), offline.clone(), birch.clone()]
                         );
                         batch.mark_mixed();
@@ -42178,7 +42220,12 @@ mod tests {
                         batch.loupe().refresh_catalog_tab();
                         batch.search.answer_catalog_with_offline(&drives);
                         assert_eq!(
-                            batch.search.tab().files[batch.search.tab().current],
+                            batch
+                                .search
+                                .tab()
+                                .files
+                                .path(batch.search.tab().current)
+                                .unwrap(),
                             offline
                         );
                         let window = batch.loupe().metadata_window.as_ref().unwrap();
@@ -42186,7 +42233,7 @@ mod tests {
 
                         batch.loupe().refresh_catalog_tab();
                         batch.search.answer_catalog_with_offline(&[]);
-                        assert!(!batch.search.tab().files.contains(&alder));
+                        assert!(!batch.search.tab().files.holds(&alder));
                         assert!(batch.loupe().metadata_window.is_none());
                         assert_eq!(batch.message(), None);
 
@@ -42333,7 +42380,7 @@ mod tests {
                         search.open_kind(CatalogKind::LastImport);
                         assert_eq!(search.search().id, id);
                         assert_eq!(search.window.loupe.tabs.tabs().len(), count);
-                        assert_eq!(search.tab().files, images);
+                        assert_eq!(search.tab().files.to_vec(), images);
                     }
 
                     #[test]
@@ -42344,7 +42391,7 @@ mod tests {
                         let images = search.import_named(&["import-a.jpg", "import-b.jpg"]);
                         search.open_kind(CatalogKind::LastImport);
                         assert_eq!(search.tab().files.len(), images.len());
-                        assert!(images.iter().all(|path| search.tab().files.contains(path)));
+                        assert!(images.iter().all(|path| search.tab().files.holds(path)));
                     }
 
                     #[test]
@@ -42356,7 +42403,7 @@ mod tests {
                         record.unreadable = true;
                         search.write_changes(vec![Change::Upsert(record)]);
                         search.open_kind(CatalogKind::Unreadable);
-                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[1].clone()]);
                     }
 
                     #[test]
@@ -42374,7 +42421,7 @@ mod tests {
                             missing: true,
                         }]);
                         search.open_kind(CatalogKind::Missing);
-                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&path));
                         assert!(search.search().missing.contains(&path));
                         search.wait_for_failed_thumbnail();
                         assert!(search.draws_missing_cell());
@@ -42431,12 +42478,7 @@ mod tests {
                         };
                         let [missing, present, _] = search.paths.clone();
                         assert!(search.search().missing.contains(&present));
-                        let index = search
-                            .tab()
-                            .files
-                            .iter()
-                            .position(|file| file == &present)
-                            .unwrap();
+                        let index = search.tab().files.position_of(&present).unwrap();
                         let loupe = &mut search.window.loupe;
                         loupe.tabs.set_current(index);
                         assert_eq!(loupe.catalog.root_counts().unwrap()[0].missing, 2);
@@ -42462,7 +42504,7 @@ mod tests {
 
                         search.press(egui::Key::F5, egui::Modifiers::NONE);
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [missing]);
+                        assert_eq!(search.tab().files.to_vec(), [missing]);
                     }
 
                     #[test]
@@ -42491,7 +42533,7 @@ mod tests {
                             mark,
                         ]);
                         let tab = search.window.loupe.tabs.active_mut().unwrap();
-                        tab.current = tab.files.iter().position(|file| file == &present).unwrap();
+                        tab.current = tab.files.position_of(&present).unwrap();
                         // Simulate a stale tab after its former volume's letter was reused.
                         tab.catalog
                             .as_mut()
@@ -42594,14 +42636,14 @@ mod tests {
                             let loupe = &mut search.window.loupe;
                             let tab = loupe.tabs.active_mut().unwrap();
                             let current = tab.current;
-                            let path = tab.files[current].clone();
+                            let path = tab.files.path(current).unwrap();
                             let other = tab
                                 .visible
                                 .iter()
                                 .copied()
                                 .find(|&index| index != current)
                                 .unwrap();
-                            let kept = tab.files[other].clone();
+                            let kept = tab.files.path(other).unwrap();
                             if preview {
                                 tab.selection.all(&tab.visible);
                                 loupe.switch_mode(ViewMode::Loupe);
@@ -42613,8 +42655,8 @@ mod tests {
                             search.click_label("Remove");
                             finish_remove(&mut search, "1 image removed from the catalog.");
                             search.wait_for_reply();
-                            assert_eq!(search.tab().files, [kept]);
-                            assert!(!search.tab().files.contains(&path));
+                            assert_eq!(search.tab().files.to_vec(), [kept]);
+                            assert!(!search.tab().files.holds(&path));
                         }
                     }
 
@@ -42628,7 +42670,7 @@ mod tests {
                         search.type_search("alder");
                         search.finish_delay();
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         ask_remove(&mut search, 1);
                         search.click_label("Remove");
                         finish_remove(&mut search, "1 image removed from the catalog.");
@@ -42713,7 +42755,7 @@ mod tests {
                         ask_remove(&mut search, 2);
                         search.write_changes(vec![missing_mark(&search, 0, false)]);
                         search.open_kind(CatalogKind::Missing);
-                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[1].clone()]);
                         assert_remove_question(&mut search, 2);
                         search.click_label("Remove");
                         finish_remove(&mut search, "1 image removed from the catalog.");
@@ -42826,7 +42868,7 @@ mod tests {
                         // Put a rejected change after a valid one to exercise transaction rollback.
                         let loupe = &mut search.window.loupe;
                         let tab = loupe.tabs.active_mut().unwrap();
-                        let path = &tab.files[*tab.visible.last().unwrap()];
+                        let path = &tab.files.path(*tab.visible.last().unwrap()).unwrap();
                         tab.catalog
                             .as_mut()
                             .unwrap()
@@ -43468,7 +43510,7 @@ mod tests {
                                     .search
                                     .tab()
                                     .files
-                                    .iter()
+                                    .paths()
                                     .position(|file| file.ends_with(current))
                                     .unwrap();
                                 locate.loupe().tabs.set_current(index);
@@ -43513,11 +43555,14 @@ mod tests {
                                 assert_eq!(search.kind, kind);
                                 assert_eq!(tab.files.len(), files);
                                 assert!(
-                                    tab.files.iter().all(|file| file.is_file()),
+                                    tab.files.paths().all(|file| file.is_file()),
                                     "{:?}",
                                     tab.files
                                 );
-                                assert_eq!(tab.files[tab.current], root.join(current));
+                                assert_eq!(
+                                    tab.files.path(tab.current).unwrap(),
+                                    root.join(current)
+                                );
                             }
                             assert!(locate.loupe().tabs.titles().contains(&"Moved".into()));
                             locate.search.window.finish();
@@ -43529,7 +43574,7 @@ mod tests {
                                 return;
                             };
                             locate.search.open_kind(CatalogKind::AllPhotos);
-                            let shown = locate.search.tab().files.clone();
+                            let shown = locate.search.tab().files.to_vec();
                             assert_eq!(shown.len(), 4);
                             rename(&locate.old, &locate.new);
                             locate.queue_move();
@@ -43539,7 +43584,7 @@ mod tests {
                                     locate.assert_done();
                                 }
                                 // The tab's query has not been answered: it still lists the old paths.
-                                assert_eq!(locate.search.tab().files, shown);
+                                assert_eq!(locate.search.tab().files.to_vec(), shown);
                                 for path in &shown {
                                     locate
                                         .loupe()
@@ -43662,7 +43707,7 @@ mod tests {
                             assert_eq!(locate.roots(), [locate.new_path()]);
                             let files = &locate.search.tab().files;
                             assert_eq!(files.len(), 4);
-                            assert!(files.iter().all(|file| file.starts_with(&locate.new)));
+                            assert!(files.paths().all(|file| file.starts_with(&locate.new)));
                         }
 
                         #[test]
@@ -44453,16 +44498,17 @@ mod tests {
                                     ids.push(moved.0.search.search().id);
                                     assert!(!moved.0.search.tab().files.is_empty());
                                     assert!(
-                                        moved.0.search.tab().files.iter().all(|file| moved
+                                        moved.0.search.tab().files.paths().all(|file| moved
                                             .0
                                             .search
                                             .search()
-                                            .is_offline(file))
+                                            .is_offline(&file))
                                     );
                                 }
                                 let active = moved.0.search.tab();
                                 let index = active.visible[1];
-                                let hit = &moved.0.search.search().known[&active.files[index]];
+                                let hit = &moved.0.search.search().known
+                                    [&active.files.path(index).unwrap()];
                                 let original_image =
                                     rawstride::folder_on_letter(place.letter, &hit.folder)
                                         .join(&hit.file_name);
@@ -44488,20 +44534,23 @@ mod tests {
                                     let search = tab.catalog.as_ref().unwrap();
                                     let ordinary = tab
                                         .files
-                                        .iter()
+                                        .paths()
                                         .filter(|file| !search.is_offline(file))
                                         .count();
                                     assert_eq!(ordinary, [0, 4, 1, 4][index]);
                                     assert_eq!(tab.files.len() - ordinary, usize::from(index <= 1));
                                     assert!(
                                         tab.files
-                                            .iter()
+                                            .paths()
                                             .filter(|file| !search.is_offline(file))
                                             .all(|file| file.is_file())
                                     );
                                 }
                                 let active = moved.0.search.tab();
-                                assert_eq!(active.files[active.current], original_image);
+                                assert_eq!(
+                                    active.files.path(active.current).unwrap(),
+                                    original_image
+                                );
                                 moved.0.search.window.finish();
                             }
 
@@ -44727,7 +44776,7 @@ mod tests {
                                         .search
                                         .tab()
                                         .files
-                                        .iter()
+                                        .paths()
                                         .all(|file| file.starts_with(&moved.0.old))
                                 );
                             }
@@ -44784,7 +44833,7 @@ mod tests {
                         };
                         search.open_kind(march.clone());
                         let first = search.search().id;
-                        let march_files = search.tab().files.clone();
+                        let march_files = search.tab().files.to_vec();
                         let count = search.window.loupe.tabs.tabs().len();
                         search.window.loupe.set_rows(Vec::new());
                         search.open_kind(CatalogKind::Month {
@@ -44806,7 +44855,7 @@ mod tests {
                             search.window.loupe.poll_catalog_queries();
                             search.search().request == search.search().answered
                         });
-                        assert_eq!(search.tab().files, march_files);
+                        assert_eq!(search.tab().files.to_vec(), march_files);
                     }
 
                     #[test]
@@ -44846,7 +44895,7 @@ mod tests {
                             })
                         };
                         assert_eq!(title(&search), "March 2024");
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         assert!(highlighted(&search.window, "March"));
                         assert!(!highlighted(&search.window, "All Photos"));
 
@@ -44866,7 +44915,7 @@ mod tests {
                         assert_eq!(search.search().id, tab_id);
                         assert_eq!(search.window.loupe.tabs.tabs().len(), tab_count);
                         assert_eq!(title(&search), "March 2024");
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     #[test]
@@ -44879,7 +44928,7 @@ mod tests {
                         search.type_search("alder");
                         search.finish_delay();
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         assert!(
                             search
                                 .window
@@ -44890,7 +44939,7 @@ mod tests {
                         );
                         search.open_kind(CatalogKind::AllPhotos);
                         assert_eq!(search.search().id, id);
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     impl SearchWindow {
@@ -44899,7 +44948,7 @@ mod tests {
                             search.open_from_folder("alder");
                             search.wait_for_reply();
                             assert_eq!(search.tab().mode, ViewMode::Grid);
-                            assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                            assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                             assert_eq!(search.window.loupe.thumb_grid.state(0), CellState::Missing);
                             Some(search)
                         }
@@ -44998,7 +45047,7 @@ mod tests {
                         let second = search.window.loupe.tabs.active_index();
                         assert_ne!(first, second);
                         let path = search.paths[0].clone();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&path));
                         std::fs::remove_file(&path).unwrap();
                         search.wait_for_failed_thumbnail();
                         for index in [first, second] {
@@ -45380,8 +45429,11 @@ mod tests {
                         };
                         search.open_hits("sample");
                         let tab = search.tab();
-                        let path = tab.files[tab.current].clone();
-                        let next = tab.files[tab.visible[tab.position().unwrap() + 1]].clone();
+                        let path = tab.files.path(tab.current).unwrap();
+                        let next = tab
+                            .files
+                            .path(tab.visible[tab.position().unwrap() + 1])
+                            .unwrap();
                         let text = format!(
                             "{} was not found. It is marked Missing.",
                             crate::image_name(&path)
@@ -45419,7 +45471,7 @@ mod tests {
                         search.type_search("birch");
                         search.finish_delay();
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&present));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&present));
 
                         // The file has returned since the catalog marked it Missing.
                         std::fs::copy(&search.paths[2], &present).unwrap();
@@ -45433,7 +45485,7 @@ mod tests {
                         search.window.loupe.set_search("alder");
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&missing));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&missing));
                         assert!(search.search().missing.contains(&missing));
                         let text = "sample-alder.jpg was not found. It is marked Missing.";
                         let window = search.window.loupe.metadata_window.as_ref().unwrap();
@@ -45615,7 +45667,7 @@ mod tests {
                         let [missing, present, _] = search.paths.clone();
                         std::fs::remove_file(&missing).unwrap();
                         search.finish_failed_pick();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&missing));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&missing));
                         assert!(!present.exists());
                         assert!(sibling_after_move(&present, "_picked").is_file());
                         search.assert_missing_stored(&missing);
@@ -45680,7 +45732,7 @@ mod tests {
                         std::fs::remove_file(&path).unwrap();
                         search.command(Command::Stars(2));
                         search.command(Command::NextTab);
-                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[1].clone()]);
                         search.wait_for_write(&path);
                         search.assert_write_failed();
                         assert!(search.search().missing.is_empty());
@@ -45833,7 +45885,7 @@ mod tests {
                         };
                         search.open_hits("jpg");
                         search.press(egui::Key::A, egui::Modifiers::CTRL);
-                        let current = search.tab().files[search.tab().current].clone();
+                        let current = search.tab().files.path(search.tab().current).unwrap();
                         let old = if current == search.paths[0] {
                             "Orchid study"
                         } else {
@@ -45882,7 +45934,7 @@ mod tests {
                         };
                         search.open_hits("jpg");
                         search.press(egui::Key::A, egui::Modifiers::CTRL);
-                        let current = search.tab().files[search.tab().current].clone();
+                        let current = search.tab().files.path(search.tab().current).unwrap();
                         let own = search
                             .paths
                             .iter()
@@ -45975,7 +46027,7 @@ mod tests {
                         };
                         search.open_hits("jpg");
                         search.press(egui::Key::A, egui::Modifiers::CTRL);
-                        let current = search.tab().files[search.tab().current].clone();
+                        let current = search.tab().files.path(search.tab().current).unwrap();
                         let old = if current == search.paths[0] {
                             "Orchid study"
                         } else {
@@ -46073,7 +46125,7 @@ mod tests {
                             .unwrap_or_else(|error| panic!("{result}: {error}"));
                         search.window.loupe.open(&raw, false);
                         assert!(search.tab().catalog.is_none());
-                        assert_eq!(search.tab().files[search.tab().current], raw);
+                        assert_eq!(search.tab().files.path(search.tab().current).unwrap(), raw);
                         let mut printed_code32 = false;
                         until(|| match std::fs::remove_file(&raw) {
                             Ok(()) => true,
@@ -46181,7 +46233,7 @@ mod tests {
                         search.window.loupe.catalog_hit_limit = 2;
                         search.open_hits("jpg");
                         assert_eq!(
-                            search.tab().files,
+                            search.tab().files.to_vec(),
                             [search.paths[2].clone(), search.paths[0].clone()]
                         );
                         search.draw_frame(Vec::new());
@@ -46204,7 +46256,7 @@ mod tests {
 
                         search.wait_for_reply();
                         assert_eq!(
-                            search.tab().files,
+                            search.tab().files.to_vec(),
                             [
                                 search.paths[2].clone(),
                                 search.paths[0].clone(),
@@ -46303,7 +46355,7 @@ mod tests {
                         search.add_same_search_tab();
                         let second = search.window.loupe.tabs.active_index();
                         let path = search.paths[1].clone();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&path));
                         search.assert_known(1);
                         let shapes = search.draw_frame(Vec::new());
                         search.click_at(text_clip(&shapes, "sample-birch.jpg").center());
@@ -46311,7 +46363,7 @@ mod tests {
                         search.press(key, modifiers);
                         search.command(Command::NextTab);
                         assert!(search.tab().catalog.is_none());
-                        assert!(!search.tab().files.contains(&path));
+                        assert!(!search.tab().files.holds(&path));
                         assert!(search.window.loupe.metadata.write_pending(&path));
                         until(|| {
                             search.draw_frame(Vec::new());
@@ -46367,9 +46419,11 @@ mod tests {
                             year: 2024,
                             month: 3,
                         });
-                        let path = search.tab().files[search.tab().current].clone();
+                        let path = search.tab().files.path(search.tab().current).unwrap();
                         let is_visible = |tab: &rawstride::Tab| {
-                            tab.visible.iter().any(|&index| tab.files[index] == path)
+                            tab.visible
+                                .iter()
+                                .any(|&index| tab.files.path(index).unwrap() == path)
                         };
                         assert!(is_visible(search.tab()));
                         search.click_label("Image");
@@ -46395,7 +46449,7 @@ mod tests {
                         });
 
                         assert!(!is_visible(search.tab()));
-                        assert!(search.tab().files.contains(&path));
+                        assert!(search.tab().files.holds(&path));
                         let corrected = CaptureTime::parse("2024:04:15 10:00:00").unwrap();
                         assert_eq!(
                             search.search().known[&path].xmp_capture_time.as_deref(),
@@ -46406,7 +46460,7 @@ mod tests {
                         assert!(search.tab().catalog.is_none());
                         search.command(Command::NextTab);
                         assert!(!is_visible(search.tab()));
-                        assert!(search.tab().files.contains(&path));
+                        assert!(search.tab().files.holds(&path));
                         search.assert_no_query();
                     }
 
@@ -46418,7 +46472,7 @@ mod tests {
                         };
                         search.open_hits("Orchid");
                         let path = search.paths[0].clone();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&path));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&path));
                         assert_eq!(search.tab().visible.len(), 1);
                         search.edit_title("Orchid study", "Birch study");
                         search.click_label("OK");
@@ -46493,7 +46547,7 @@ mod tests {
                         assert!(picked.is_file());
                         search.press(egui::Key::F5, egui::Modifiers::NONE);
                         search.wait_for_latest_reply();
-                        assert_eq!(search.tab().files, std::slice::from_ref(&picked));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&picked));
                         search.press(egui::Key::Z, egui::Modifiers::CTRL);
                         search.finish_moves();
                         // The undo drops the hit at once (`drop_from_catalog_tabs`); no query.
@@ -46546,7 +46600,7 @@ mod tests {
                         let raw = jpeg.with_extension("ARW");
                         std::fs::copy(&jpeg, &raw).unwrap();
                         search.open_hits("alder");
-                        assert_eq!(search.tab().files, std::slice::from_ref(&jpeg));
+                        assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&jpeg));
                         let before = recycle_bin_count(&jpeg);
                         search.click_label("Image");
                         search.click_label("Delete to Recycle Bin");
@@ -46693,7 +46747,7 @@ mod tests {
                             return;
                         };
                         search.open_hits("alder");
-                        let hit = search.tab().files[0].clone();
+                        let hit = search.tab().files.path(0).unwrap();
                         let source = search.paths[0].clone();
                         assert_ne!(hit, source);
                         assert!(hit.is_file());
@@ -46703,7 +46757,7 @@ mod tests {
                         search.window.loupe.open(source.parent().unwrap(), true);
                         search.draw_frame(Vec::new());
                         assert!(search.tab().catalog.is_none());
-                        assert!(search.tab().files.contains(&source));
+                        assert!(search.tab().files.holds(&source));
                         search.click_label("sample-alder.jpg");
                         search.edit_title("Orchid study", "Field notes");
                         search.click_label("OK");
@@ -46839,16 +46893,16 @@ mod tests {
                         let catalog_tab = search.window.loupe.tabs.active_index();
                         let original = &search.window.loupe.tabs.tabs()[initial_tab];
                         assert!(original.meta_filter.is_active());
-                        let alder = original
-                            .files
-                            .iter()
-                            .position(|path| path == &search.paths[0]);
+                        let alder = original.files.position_of(&search.paths[0]);
                         assert!(original.selection.is_marked(alder.unwrap()));
                         let shapes = search.draw_frame(Vec::new());
                         search.right_click_at(text_clip(&shapes, "sample-birch.jpg").center());
                         search.click_label("Go to Folder");
                         assert_eq!(search.tab().folder.as_deref(), search.paths[1].parent());
-                        assert_eq!(search.tab().files[search.tab().current], search.paths[1]);
+                        assert_eq!(
+                            search.tab().files.path(search.tab().current).unwrap(),
+                            search.paths[1]
+                        );
                         assert_eq!(search.tab().mode, ViewMode::Grid);
                         assert!(
                             search.window.loupe.tabs.tabs()[catalog_tab]
@@ -46870,7 +46924,10 @@ mod tests {
                         search.click_label("Go to Folder");
                         assert_eq!(search.window.loupe.tabs.active_index(), initial_tab);
                         assert_eq!(search.tab().folder.as_deref(), search.paths[0].parent());
-                        assert_eq!(search.tab().files[search.tab().current], search.paths[0]);
+                        assert_eq!(
+                            search.tab().files.path(search.tab().current).unwrap(),
+                            search.paths[0]
+                        );
                         assert_eq!(search.tab().mode, ViewMode::Grid);
                         assert!(!search.tab().meta_filter.is_active());
                         assert!(
@@ -46934,8 +46991,10 @@ mod tests {
                             ("IMG_3.ARW", r"Exports\IMG_3_DxO.jpg", &records[5]),
                         ] {
                             let index = catalog_cell_index(&search, name);
-                            let path =
-                                crate::export_path(&search.tab().files[index], Path::new(relative));
+                            let path = crate::export_path(
+                                &search.tab().files.path(index).unwrap(),
+                                Path::new(relative),
+                            );
                             let loupe = &mut search.window.loupe;
                             loupe.follow_hidden_exports();
                             assert!(loupe.tabs.active().unwrap().exports_hidden.contains(&path));
@@ -47016,7 +47075,7 @@ mod tests {
                                     .as_ref()
                                     .unwrap()
                                     .missing
-                                    .contains(&loupe.thumb_files[index])
+                                    .contains(&loupe.thumb_files.path(index).unwrap())
                             );
                             assert_eq!(
                                 catalog_cell_picture(loupe, index),
@@ -47152,7 +47211,7 @@ mod tests {
                         search
                             .tab()
                             .files
-                            .iter()
+                            .paths()
                             .position(|path| path.file_name().unwrap() == name)
                             .unwrap()
                     }
@@ -47162,8 +47221,10 @@ mod tests {
                         index: usize,
                     ) -> (Option<egui::TextureId>, bool) {
                         let tab = loupe.tabs.active().unwrap();
-                        let mark =
-                            crate::CellMark::for_path(tab.catalog.as_ref(), &tab.files[index]);
+                        let mark = crate::CellMark::for_path(
+                            tab.catalog.as_ref(),
+                            &tab.files.path(index).unwrap(),
+                        );
                         let (picture, _, export) = crate::cell_picture(
                             &loupe.thumb_grid.state(index),
                             mark,
@@ -47452,10 +47513,10 @@ mod tests {
 
                         search.command(Command::SelectAll);
                         assert_eq!(search.tab().selection.count(), 4);
-                        for (index, path) in search.tab().files.iter().enumerate() {
+                        for (index, path) in search.tab().files.paths().enumerate() {
                             assert_eq!(
                                 search.tab().selection.is_marked(index),
-                                !search.tab().exports_hidden.contains(path)
+                                !search.tab().exports_hidden.contains(&path)
                             );
                         }
 
@@ -47464,10 +47525,13 @@ mod tests {
                         assert_cells(&mut search, true);
                         assert!(search.tab().exports_hidden.is_empty());
                         let tab = search.window.loupe.tabs.active_mut().unwrap();
-                        tab.current = tab.files.iter().position(|path| path == &export).unwrap();
+                        tab.current = tab.files.position_of(&export).unwrap();
                         search.command(Command::ExportsAsImages);
                         assert_cells(&mut search, false);
-                        assert_eq!(search.tab().files[search.tab().current], original);
+                        assert_eq!(
+                            search.tab().files.path(search.tab().current).unwrap(),
+                            original
+                        );
                         assert_eq!(search.search().request, request);
                         search.assert_no_query();
 
@@ -47479,17 +47543,22 @@ mod tests {
                             search.command(Command::ExportsAsImages);
                             assert_cells(&mut search, true);
                             let tab = search.window.loupe.tabs.active_mut().unwrap();
-                            tab.current =
-                                tab.files.iter().position(|path| path == current).unwrap();
+                            tab.current = tab.files.position_of(current).unwrap();
                             let request = search.search().request;
                             search.command(Command::ReloadFolder);
                             search.draw_frame(Vec::new());
                             search.command(Command::ExportsAsImages);
                             search.wait_for_latest_reply();
                             assert_ne!(search.search().request, request);
-                            assert_eq!(&search.tab().files[search.tab().current], current);
+                            assert_eq!(
+                                &search.tab().files.path(search.tab().current).unwrap(),
+                                current
+                            );
                             assert_cells(&mut search, false);
-                            assert_eq!(search.tab().files[search.tab().current], expected);
+                            assert_eq!(
+                                search.tab().files.path(search.tab().current).unwrap(),
+                                expected
+                            );
                         }
 
                         let mut jpeg = MetaFilter::default();
@@ -47507,7 +47576,10 @@ mod tests {
                             search.wait_for_latest_reply();
                             if filter.is_active() {
                                 assert!(search.sees_text(names[1]));
-                                assert_eq!(search.tab().files, std::slice::from_ref(&export));
+                                assert_eq!(
+                                    search.tab().files.to_vec(),
+                                    std::slice::from_ref(&export)
+                                );
                                 assert!(search.tab().exports_hidden.is_empty());
                             } else {
                                 assert_cells(&mut search, false);
@@ -47515,12 +47587,7 @@ mod tests {
                         }
 
                         let request = search.search().request;
-                        let index = search
-                            .tab()
-                            .files
-                            .iter()
-                            .position(|path| path == &original)
-                            .unwrap();
+                        let index = search.tab().files.position_of(&original).unwrap();
                         std::fs::remove_file(&original).unwrap();
                         let loupe = &mut search.window.loupe;
                         loupe.thumb_worker.forget_path(&original);
@@ -47575,7 +47642,7 @@ mod tests {
                         search.wait_for_latest_reply();
                         assert!(search.sees_text(names[1]));
                         assert_eq!(search.search().missing_hits, 1);
-                        assert!(!search.tab().files.contains(&original));
+                        assert!(!search.tab().files.holds(&original));
                         assert!(!search.tab().exports_hidden.contains(&export));
 
                         search.command(Command::CloseTab);
@@ -47655,7 +47722,10 @@ mod tests {
                                 );
                                 assert_eq!(search.tab().exports_hidden, [export].into());
                                 assert_eq!(search.tab().shown_total(), 1);
-                                assert_eq!(search.tab().files[search.tab().visible[0]], original);
+                                assert_eq!(
+                                    search.tab().files.path(search.tab().visible[0]).unwrap(),
+                                    original
+                                );
                             } else {
                                 search.open_kind(kind);
                                 search.draw_frame(Vec::new());
@@ -47664,17 +47734,20 @@ mod tests {
                                 search.command(Command::ExportsAsImages);
                                 search.draw_frame(Vec::new());
                                 let tab = search.window.loupe.tabs.active_mut().unwrap();
-                                tab.current =
-                                    tab.files.iter().position(|path| path == &paths[2]).unwrap();
+                                tab.current = tab.files.position_of(&paths[2]).unwrap();
                                 search.command(Command::ExportsAsImages);
                                 search.draw_frame(Vec::new());
-                                assert_eq!(search.tab().files[search.tab().current], paths[0]);
+                                assert_eq!(
+                                    search.tab().files.path(search.tab().current).unwrap(),
+                                    paths[0]
+                                );
                                 assert!(
-                                    search
+                                    search.tab().visible.iter().any(|&index| search
                                         .tab()
-                                        .visible
-                                        .iter()
-                                        .any(|&index| search.tab().files[index] == paths[1])
+                                        .files
+                                        .path(index)
+                                        .unwrap()
+                                        == paths[1])
                                 );
                             }
                         }
@@ -47800,7 +47873,7 @@ mod tests {
                         search.wait_for_reply();
                         search.window.loupe.settings.shell.right_column = ColumnState::Open;
                         search.window.loupe.settings.shell.inspector_info = ColumnState::Collapsed;
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         search.window.loupe.settings.shell.inspector_edits = ColumnState::Open;
                         let shapes = search.draw_frame(Vec::new());
                         assert_eq!(edit_mark_strokes(&shapes), (1, 0));
@@ -47865,7 +47938,7 @@ mod tests {
                             (offline_path.clone(), "archived.dop", "archived-export.jpg"),
                         ] {
                             let tab = search.window.loupe.tabs.active_mut().unwrap();
-                            tab.current = tab.files.iter().position(|file| file == &path).unwrap();
+                            tab.current = tab.files.position_of(&path).unwrap();
                             let shapes = search.draw_frame(Vec::new());
                             let label = |text| {
                                 super::super::visible_menu_label(&shapes, text)
@@ -47985,7 +48058,7 @@ mod tests {
                         };
                         search.open_kind(CatalogKind::AllPhotos);
                         assert_eq!(
-                            search.tab().files,
+                            search.tab().files.to_vec(),
                             [cedar.clone(), alder.clone(), birch.clone()]
                         );
                         search.command(Command::ToggleView);
@@ -48059,7 +48132,7 @@ mod tests {
                         assert_eq!(search.tab().meta_filter.search(), "alder");
                         assert!(search.tab().files.is_empty());
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         search.assert_known(0);
                     }
 
@@ -48105,7 +48178,7 @@ mod tests {
                         search.press(egui::Key::Enter, egui::Modifiers::NONE);
                         search.press(egui::Key::K, modifiers);
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         search.assert_known(0);
                     }
 
@@ -48125,7 +48198,7 @@ mod tests {
                             "alder"
                         );
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     #[test]
@@ -48139,7 +48212,7 @@ mod tests {
                         search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
                         assert_eq!(search.tab().meta_filter.search(), "alder");
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     #[test]
@@ -48171,7 +48244,7 @@ mod tests {
                         assert_eq!(search.tab().meta_filter.search(), "alder");
                         assert_eq!(search.window.loupe.search_edit, "alder");
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     #[test]
@@ -48314,7 +48387,7 @@ mod tests {
                             path: &Path,
                         ) -> Vec<egui::epaint::ClippedShape> {
                             let tab = self.window.loupe.tabs.active_mut().unwrap();
-                            tab.current = tab.files.iter().position(|file| file == path).unwrap();
+                            tab.current = tab.files.position_of(path).unwrap();
                             assert_eq!(
                                 crate::inspector_subject(self.window.loupe.tabs.active(), None)
                                     .as_deref(),
@@ -48402,7 +48475,7 @@ mod tests {
                             return;
                         }
                         search.show_location();
-                        let files = search.tab().files.clone();
+                        let files = search.tab().files.to_vec();
                         assert_eq!(files.len(), 3);
                         let Window { ctx, loupe, .. } = &mut search.window;
                         let mut reads = Vec::new();
@@ -48545,7 +48618,7 @@ mod tests {
                         else {
                             return;
                         };
-                        let current = search.tab().files[search.tab().current].clone();
+                        let current = search.tab().files.path(search.tab().current).unwrap();
                         write_tags(&mut ExifTool::start().unwrap(), &current, &CAMERA_GPS);
                         search.show_location();
                         let shapes = search.location_frame(&current);
@@ -48611,14 +48684,13 @@ mod tests {
                                 longitude: 151.2093,
                             }
                         );
-                        let index = search
-                            .tab()
-                            .files
-                            .iter()
-                            .position(|file| *file == path)
-                            .unwrap();
+                        let index = search.tab().files.position_of(&path).unwrap();
                         let other = usize::from(index == 0);
-                        assert!(search.search().is_offline(&search.tab().files[other]));
+                        assert!(
+                            search
+                                .search()
+                                .is_offline(&search.tab().files.path(other).unwrap())
+                        );
                         search.show_location();
                         // The section, drawn without following the inspector, so no read is sent
                         // and no answer is taken by the frame's poll before it is counted below.
@@ -48669,7 +48741,7 @@ mod tests {
                         search.write_changes(vec![Change::Upsert(record)]);
                         search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
                         let tab = search.window.loupe.tabs.active_mut().unwrap();
-                        tab.current = tab.files.iter().position(|file| file == &path).unwrap();
+                        tab.current = tab.files.position_of(&path).unwrap();
                         assert!(search.search().is_offline(&path));
                         search.command(Command::ToggleView);
                         let shell = &mut search.window.loupe.settings.shell;
@@ -48728,7 +48800,7 @@ mod tests {
                         search.click_label("Show on Map");
                         assert_eq!(search.tab().mode, ViewMode::Grid);
                         assert!(search.tab().map.shown);
-                        assert_eq!(search.tab().files[search.tab().current], path);
+                        assert_eq!(search.tab().files.path(search.tab().current).unwrap(), path);
                     }
 
                     #[test]
@@ -48764,7 +48836,7 @@ mod tests {
                         search.finish_delay();
                         assert!(search.search().request > old);
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[1].clone()]);
                     }
 
                     #[test]
@@ -48792,7 +48864,7 @@ mod tests {
                         assert!(search.tab().files.is_empty());
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[1].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[1].clone()]);
                     }
 
                     #[test]
@@ -48801,12 +48873,12 @@ mod tests {
                             return;
                         };
                         search.open_from_folder("alder");
-                        let before = search.window.loupe.tabs.tabs()[0].files.clone();
+                        let before = search.window.loupe.tabs.tabs()[0].files.to_vec();
                         search.command(Command::CloseTab);
                         search.wait_for_reply();
                         assert_eq!(search.window.loupe.tabs.tabs().len(), 1);
                         assert!(search.tab().catalog.is_none());
-                        assert_eq!(search.tab().files, before);
+                        assert_eq!(search.tab().files.to_vec(), before);
                     }
 
                     #[test]
@@ -48820,7 +48892,7 @@ mod tests {
                         assert!(search.window.loupe.catalog.turn_off().is_empty());
                         search.press(egui::Key::F5, egui::Modifiers::NONE);
                         search.draw_frame(Vec::new());
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         assert!(
                             search
                                 .window
@@ -48838,7 +48910,7 @@ mod tests {
                             return;
                         };
                         search.open_hits("alder");
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
 
                         assert!(search.window.loupe.catalog.turn_off().is_empty());
                         search.press(egui::Key::F5, egui::Modifiers::NONE);
@@ -48853,7 +48925,7 @@ mod tests {
                         assert!(!search.window.loupe.next_status.line.contains(off_text));
                         search.wait_for_reply();
                         assert_eq!(search.search().answered, request + 1);
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     #[test]
@@ -48881,7 +48953,7 @@ mod tests {
                         for (index, request) in [(first, first_request), (second, second_request)] {
                             let tab = &tabs.tabs()[index];
                             assert_eq!(tab.catalog.as_ref().unwrap().answered, request + 1);
-                            assert_eq!(tab.files, [search.paths[0].clone()]);
+                            assert_eq!(tab.files.to_vec(), [search.paths[0].clone()]);
                         }
                     }
 
@@ -48965,7 +49037,7 @@ mod tests {
                         search.window.finish();
                         search.open_from_folder("alder");
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
 
                         let ctx = search.window.ctx.clone();
                         search.window.loupe.open_filter_window(&ctx);
@@ -49195,7 +49267,7 @@ mod tests {
                         };
                         search.open_from_folder("sample");
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, search.paths[..2]);
+                        assert_eq!(search.tab().files.to_vec(), search.paths[..2]);
                         let request = search.search().request;
                         search.command(Command::Sort(SortKey::Capture));
                         search.draw_frame(Vec::new());
@@ -49207,16 +49279,16 @@ mod tests {
                         search.draw_frame(Vec::new());
                         assert!(search.search().request > older_sort);
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, search.paths[..2]);
+                        assert_eq!(search.tab().files.to_vec(), search.paths[..2]);
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
-                        assert_eq!(search.tab().files, search.paths[..2]);
+                        assert_eq!(search.tab().files.to_vec(), search.paths[..2]);
 
                         search.command(Command::Sort(SortKey::Capture));
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
                         assert_eq!(
-                            search.tab().files,
+                            search.tab().files.to_vec(),
                             [search.paths[1].clone(), search.paths[0].clone()]
                         );
                         assert!(
@@ -49231,8 +49303,8 @@ mod tests {
                             search
                                 .tab()
                                 .files
-                                .iter()
-                                .all(|path| !search.tab().capture.embedded_read(path))
+                                .paths()
+                                .all(|path| !search.tab().capture.embedded_read(&path))
                         );
                     }
 
@@ -49321,7 +49393,7 @@ mod tests {
                         assert_ne!(search.search().request, search.search().answered);
                         search.window.loupe.delete_idle();
                         search.window.loupe.poll_catalog_queries();
-                        assert_eq!(search.tab().files, [search.paths[0].clone()]);
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     #[test]
@@ -49366,7 +49438,7 @@ mod tests {
                         {
                             let tab = &search.window.loupe.tabs.tabs()[index];
                             let state = tab.catalog.as_ref().unwrap();
-                            assert_eq!(&tab.files, std::slice::from_ref(path));
+                            assert_eq!(tab.files.to_vec(), std::slice::from_ref(path));
                             assert_eq!(state.request, state.answered);
                         }
                     }
@@ -50752,9 +50824,8 @@ mod tests {
 
         fn names(tab: &Tab) -> Vec<String> {
             tab.files
-                .iter()
-                .filter_map(|path| path.file_name())
-                .map(|name| name.to_string_lossy().into_owned())
+                .paths()
+                .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
                 .collect()
         }
 
@@ -50895,12 +50966,12 @@ mod tests {
             };
             let with_images = Tab {
                 folder: Some(PathBuf::from("D:/x/shoot")),
-                files: vec![PathBuf::from("D:/x/shoot/a.jpg")],
+                files: TabFiles::from_paths(vec![PathBuf::from("D:/x/shoot/a.jpg")]).unwrap(),
                 visible: vec![0],
                 ..Tab::default()
             };
             let without_folder = Tab {
-                files: vec![PathBuf::from("D:/x/shoot/a.jpg")],
+                files: TabFiles::from_paths(vec![PathBuf::from("D:/x/shoot/a.jpg")]).unwrap(),
                 visible: vec![0],
                 ..Tab::default()
             };
@@ -50999,7 +51070,7 @@ mod tests {
         fn filter_reads_start_at_current_and_wrap_over_star_label_candidates() {
             let files = ["a", "b", "c", "d"].map(PathBuf::from);
             let mut tab = Tab {
-                files: files.to_vec(),
+                files: TabFiles::from_paths(files.to_vec()).unwrap(),
                 visible: vec![1, 3],
                 current: 3,
                 ..Default::default()
@@ -51044,7 +51115,7 @@ mod tests {
             ]
             .map(PathBuf::from);
             let mut tab = Tab {
-                files: files.to_vec(),
+                files: TabFiles::from_paths(files.to_vec()).unwrap(),
                 visible: vec![3],
                 current: 3,
                 ..Default::default()
@@ -51065,7 +51136,7 @@ mod tests {
         #[test]
         fn select_all_with_nothing_visible_keeps_marks() {
             let mut tab = Tab {
-                files: vec!["a.jpg".into(), "b.jpg".into()],
+                files: TabFiles::from_paths(vec!["a.jpg".into(), "b.jpg".into()]).unwrap(),
                 ..Default::default()
             };
             tab.selection.all(&[0, 1]);
@@ -51082,7 +51153,7 @@ mod tests {
         fn search_waits_for_unread_star_label_candidates_only() {
             let files = ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from);
             let mut tab = Tab {
-                files: files.to_vec(),
+                files: TabFiles::from_paths(files.to_vec()).unwrap(),
                 ..Default::default()
             };
             tab.filter.stars = rawstride::StarFilter::Stars(3);
@@ -51161,7 +51232,8 @@ mod tests {
             let path = |name: &str| PathBuf::from(format!("D:/x/{name}"));
             let mut tab = Tab {
                 folder: Some(PathBuf::from("D:/x")),
-                files: vec![path("a.jpg"), path("b.jpg"), path("c.jpg")],
+                files: TabFiles::from_paths(vec![path("a.jpg"), path("b.jpg"), path("c.jpg")])
+                    .unwrap(),
                 visible: vec![0, 1, 2],
                 sorted: Some(CAPTURE),
                 unplaced: vec![path("c.jpg")],
@@ -51188,7 +51260,7 @@ mod tests {
         fn capture_requests_skip_embedded_reads_while_xmp_is_pending() {
             let path = PathBuf::from("a.jpg");
             let mut tab = Tab {
-                files: vec![path.clone()],
+                files: TabFiles::from_paths(vec![path.clone()]).unwrap(),
                 visible: vec![0],
                 ..Tab::default()
             };
@@ -51210,7 +51282,7 @@ mod tests {
         fn capture_sort_waits_for_unplaced_files_once_the_tab_is_sorted() {
             let path = PathBuf::from("a.jpg");
             let mut tab = Tab {
-                files: vec![path.clone()],
+                files: TabFiles::from_paths(vec![path.clone()]).unwrap(),
                 sorted: Some(CAPTURE),
                 ..Tab::default()
             };
@@ -51224,7 +51296,7 @@ mod tests {
 
             tab.sorted = None;
             tab.unplaced.clear();
-            tab.files.push(PathBuf::from("b.jpg"));
+            tab.files.append_path(PathBuf::from("b.jpg")).unwrap();
             assert!(capture_sort_waiting(&tab, CAPTURE));
             assert!(!capture_sort_waiting(&tab, NAME));
         }
@@ -51235,7 +51307,7 @@ mod tests {
             let jpg = PathBuf::from("a.jpg");
             let raw = PathBuf::from("b.arw");
             let tab = Tab {
-                files: vec![jpg.clone(), raw.clone()],
+                files: TabFiles::from_paths(vec![jpg.clone(), raw.clone()]).unwrap(),
                 ..Tab::default()
             };
             let paths = |new: Option<&str>, file| CaptureAnswer {
@@ -51394,14 +51466,14 @@ mod tests {
                 if order == CAPTURE {
                     assert_eq!(active_change, SortFollow::Reordered { moved: true });
                     for tab in tabs.tabs() {
-                        assert_eq!(tab.files, [second.clone(), first.clone()]);
+                        assert_eq!(tab.files.to_vec(), [second.clone(), first.clone()]);
                     }
                 } else {
                     assert_eq!(active_change, SortFollow::Sorted);
-                    assert_eq!(tabs.active().unwrap().files, files);
+                    assert_eq!(tabs.active().unwrap().files.to_vec(), files);
                 }
                 let tab = tabs.active().unwrap();
-                assert_eq!(tab.files[tab.current], first);
+                assert_eq!(tab.files.path(tab.current).unwrap(), first);
                 assert_eq!(kept.as_ref().unwrap().total, 1);
                 finish_capture_sort(&mut tabs, order, &mut kept, &mut sort_due, None, false);
                 assert_eq!(tabs.active().unwrap().sorted, Some(order));
@@ -51429,8 +51501,8 @@ mod tests {
             tabs.follow_sort(CAPTURE, true, &|_| None, &|_| None);
             let tab = tabs.active().unwrap();
             assert_eq!(tab.sorted, Some(CAPTURE));
-            assert_eq!(tab.files, files);
-            assert_eq!(tab.files[tab.current], first);
+            assert_eq!(tab.files.to_vec(), files);
+            assert_eq!(tab.files.path(tab.current).unwrap(), first);
 
             let mut metadata = MetadataCache::default();
             let mut worker = FakeSubmit::new([Ok(41), Ok(42)]);
@@ -51477,7 +51549,10 @@ mod tests {
             );
             assert!(sort_due);
             assert_eq!(kept.as_ref().unwrap().total, 1);
-            assert_eq!(tabs.tabs()[0].files, [first.clone(), second.clone()]);
+            assert_eq!(
+                tabs.tabs()[0].files.to_vec(),
+                [first.clone(), second.clone()]
+            );
 
             assert!(reads.accept(&first));
             tabs.record_capture(&first, CaptureTime::parse("2026:11:29 11:00:00"), None);
@@ -51495,8 +51570,8 @@ mod tests {
             assert_eq!(tabs.active().unwrap().folder.as_ref(), Some(&other));
             let tab = &tabs.tabs()[0];
             assert_eq!(tab.sorted, Some(CAPTURE));
-            assert_eq!(tab.files, [second, first.clone()]);
-            assert_eq!(tab.files[tab.current], first);
+            assert_eq!(tab.files.to_vec(), [second, first.clone()]);
+            assert_eq!(tab.files.path(tab.current).unwrap(), first);
         }
 
         #[test]
@@ -51575,7 +51650,7 @@ mod tests {
                     .unwrap()
                     .is_read(Group::Exif)
             );
-            let resolved = resolve_paths(&tab.files).unwrap();
+            let resolved = resolve_paths(tab.files.paths()).unwrap();
             assert!(
                 metadata
                     .add_files(resolved, &mut worker)
@@ -51595,7 +51670,7 @@ mod tests {
             let path = |name: &str| PathBuf::from(format!("D:/x/{name}"));
             let preview = |files: Vec<PathBuf>, visible: Vec<usize>| Tab {
                 folder: Some(PathBuf::from("D:/x")),
-                files,
+                files: TabFiles::from_paths(files).unwrap(),
                 visible,
                 mode: ViewMode::Loupe,
                 ..Tab::default()
@@ -51622,7 +51697,7 @@ mod tests {
         #[test]
         fn the_empty_preview_leaves_only_after_the_search_finishes() {
             let tab = Tab {
-                files: vec!["a.jpg".into()],
+                files: TabFiles::from_paths(vec!["a.jpg".into()]).unwrap(),
                 mode: ViewMode::Loupe,
                 ..Default::default()
             };
@@ -51639,7 +51714,7 @@ mod tests {
             let tab_of = |names: Vec<String>| Tab {
                 folder: Some(PathBuf::from("D:/x")),
                 visible: (0..names.len()).collect(),
-                files: names.into_iter().map(path).collect(),
+                files: TabFiles::from_paths(names.into_iter().map(path).collect()).unwrap(),
                 ..Tab::default()
             };
             let old: Vec<String> = (0..20).map(|i| format!("f{i:02}")).collect();

@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use egui::ColorImage;
 use rawstride_thumbcache::{Rgb8, ThumbError, ThumbnailEvent};
 
+use crate::TabFiles;
 use crate::histogram::FileStamp;
 
 /// The bookkeeping state of one thumbnail cell.
@@ -200,26 +201,26 @@ impl ThumbGrid {
     pub fn carried(
         &self,
         generation: u64,
-        old: &[PathBuf],
-        new: &[PathBuf],
+        old: &TabFiles,
+        new: &TabFiles,
     ) -> (ThumbGrid, Vec<(usize, usize)>) {
         let mut grid = ThumbGrid::new(generation, new.len());
         if self.entries.len() != old.len() {
             return (grid, Vec::new());
         }
-        let mut old_places: HashMap<&PathBuf, usize> = HashMap::with_capacity(old.len());
+        let mut old_places: HashMap<PathBuf, usize> = HashMap::with_capacity(old.len());
         for (index, path) in old.iter().enumerate() {
             old_places.entry(path).or_insert(index);
         }
-        let mut seen: HashSet<&PathBuf> = HashSet::with_capacity(new.len());
+        let mut seen = HashSet::with_capacity(new.len());
         let mut moves = Vec::new();
         for (to, path) in new.iter().enumerate() {
+            let Some(&from) = old_places.get(&path) else {
+                continue;
+            };
             if !seen.insert(path) {
                 continue;
             }
-            let Some(&from) = old_places.get(path) else {
-                continue;
-            };
             moves.push((from, to));
             let carried = match self.entries.get(from) {
                 Some(entry @ (Entry::Ready(_) | Entry::NoPreview | Entry::Failed(_))) => {
@@ -247,12 +248,11 @@ pub fn carried_map<T>(mut map: HashMap<usize, T>, moves: &[(usize, usize)]) -> H
 
 /// The files of `old` that are not in `new` (compared exactly, as `PathBuf`s), each once, in
 /// `old`'s order (T257: gone from the folder, so they are forgotten in the kept thumbnail cache).
-pub fn files_gone(old: &[PathBuf], new: &[PathBuf]) -> Vec<PathBuf> {
-    let new: HashSet<&PathBuf> = new.iter().collect();
-    let mut seen: HashSet<&PathBuf> = HashSet::new();
+pub fn files_gone(old: &TabFiles, new: &TabFiles) -> Vec<PathBuf> {
+    let new: HashSet<_> = new.iter().collect();
+    let mut seen = HashSet::new();
     old.iter()
-        .filter(|path| !new.contains(path) && seen.insert(path))
-        .cloned()
+        .filter(|path| !new.contains(path) && seen.insert(path.clone()))
         .collect()
 }
 
@@ -800,6 +800,10 @@ mod tests {
         assert_eq!(added.paths(), vec![PathBuf::from("b.jpg")]);
     }
 
+    fn tab_files(paths: &[PathBuf]) -> TabFiles {
+        TabFiles::from_paths(paths.to_vec()).unwrap()
+    }
+
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
     }
@@ -827,7 +831,7 @@ mod tests {
         ready_at(&mut grid, 2, 256);
         let new = paths(&["c.jpg", "a.jpg", "b.jpg"]);
 
-        let (carried, moves) = grid.carried(2, &old, &new);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&new));
 
         assert_eq!(moves, vec![(2, 0), (0, 1), (1, 2)]);
         for index in 0..3 {
@@ -846,7 +850,7 @@ mod tests {
         ready_at(&mut grid, 1, 256);
         let new = paths(&["a.jpg", "new.jpg", "b.jpg"]);
 
-        let (carried, moves) = grid.carried(2, &old, &new);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&new));
 
         assert_eq!(moves, vec![(0, 0), (1, 2)]);
         assert_eq!(carried.state(0), CellState::Ready);
@@ -864,7 +868,7 @@ mod tests {
         ready_at(&mut grid, 2, 256);
         let new = paths(&["a.jpg", "b.jpg"]);
 
-        let (carried, moves) = grid.carried(2, &old, &new);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&new));
 
         assert_eq!(moves, vec![(0, 0), (2, 1)]);
         assert_eq!(carried.state(0), CellState::Ready);
@@ -879,7 +883,7 @@ mod tests {
         grid.mark_requested(0, 256);
         let new = paths(&["b.jpg", "a.jpg"]);
 
-        let (carried, moves) = grid.carried(2, &old, &new);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&new));
 
         assert_eq!(moves, vec![(1, 0), (0, 1)]);
         assert_eq!(carried.state(0), CellState::Missing);
@@ -901,7 +905,7 @@ mod tests {
         assert!(grid.apply(&event(1, 1, Err(ThumbError::NoPreview))));
         let new = paths(&["plain.raw", "broken.jpg"]);
 
-        let (carried, moves) = grid.carried(2, &old, &new);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&new));
 
         assert_eq!(moves, vec![(1, 0), (0, 1)]);
         assert_eq!(carried.state(0), CellState::NoPreview);
@@ -920,7 +924,7 @@ mod tests {
         ready_at(&mut grid, 1, 256);
         let new = paths(&["b.jpg", "a.jpg", "a.jpg"]);
 
-        let (carried, moves) = grid.carried(2, &old, &new);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&new));
 
         // a.jpg is matched by its first place in `old` (0) and in `new` (1); its later copy in
         // `new` is missing.
@@ -937,7 +941,7 @@ mod tests {
         ready_at(&mut grid, 0, 256);
         ready_at(&mut grid, 1, 256);
 
-        let (carried, moves) = grid.carried(2, &old, &old);
+        let (carried, moves) = grid.carried(2, &tab_files(&old), &tab_files(&old));
 
         assert!(moves.is_empty());
         assert_eq!(carried.state(0), CellState::Missing);
@@ -951,7 +955,7 @@ mod tests {
         let mut grid = ThumbGrid::new(1, 2);
         grid.mark_requested(1, 256);
 
-        let (mut carried, _) = grid.carried(2, &old, &old);
+        let (mut carried, _) = grid.carried(2, &tab_files(&old), &tab_files(&old));
 
         assert!(!carried.apply(&event(1, 1, pixel())));
         assert_eq!(carried.state(1), CellState::Missing);
@@ -993,15 +997,24 @@ mod tests {
         let old = paths(&["c.jpg", "a.jpg", "b.jpg", "c.jpg"]);
         let new = paths(&["a.jpg", "d.jpg"]);
 
-        assert_eq!(files_gone(&old, &new), paths(&["c.jpg", "b.jpg"]));
+        assert_eq!(
+            files_gone(&tab_files(&old), &tab_files(&new)),
+            paths(&["c.jpg", "b.jpg"])
+        );
     }
 
     #[test]
     fn files_gone_is_empty_when_every_old_file_stays_or_old_is_empty() {
         let old = paths(&["a.jpg", "b.jpg"]);
 
-        assert!(files_gone(&old, &paths(&["b.jpg", "new.jpg", "a.jpg"])).is_empty());
-        assert!(files_gone(&[], &old).is_empty());
+        assert!(
+            files_gone(
+                &tab_files(&old),
+                &tab_files(&paths(&["b.jpg", "new.jpg", "a.jpg"]))
+            )
+            .is_empty()
+        );
+        assert!(files_gone(&TabFiles::new(), &tab_files(&old)).is_empty());
     }
 
     #[test]
@@ -1009,7 +1022,7 @@ mod tests {
         let old = paths(&["dir/a.jpg"]);
 
         assert_eq!(
-            files_gone(&old, &paths(&["dir/A.jpg"])),
+            files_gone(&tab_files(&old), &tab_files(&paths(&["dir/A.jpg"]))),
             paths(&["dir/a.jpg"])
         );
     }

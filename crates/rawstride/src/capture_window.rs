@@ -79,7 +79,7 @@ impl CaptureWindow {
     /// Once every image is read, keep the full snapshot for the lifetime of the window.
     pub fn refresh(
         &mut self,
-        tab_files: &[PathBuf],
+        tab_files: &impl crate::FileList,
         mut lookup: impl FnMut(&Path) -> Option<ShiftImage>,
     ) {
         if self.fixed.is_some() {
@@ -89,29 +89,40 @@ impl CaptureWindow {
             .paths
             .iter()
             .map(|path| {
-                lookup(path).unwrap_or_else(|| ShiftImage {
-                    path: path.clone(),
-                    read: true,
-                    time: None,
-                    make: None,
-                    model: None,
-                    serial_number: None,
-                })
+                tab_files
+                    .holds(path)
+                    .then(|| lookup(path))
+                    .flatten()
+                    .unwrap_or_else(|| ShiftImage {
+                        path: path.clone(),
+                        read: true,
+                        time: None,
+                        make: None,
+                        model: None,
+                        serial_number: None,
+                    })
             })
             .collect();
-        let preview = match plan_shift(&images, tab_files, &[], 0, None) {
-            ShiftPlan::Reading { read, total } => {
-                self.reading = (read, total);
-                return;
-            }
-            ShiftPlan::Ready(preview) => preview,
-        };
+        let (read, total) = images
+            .iter()
+            .filter(|image| rawstride_metadata::supports_rating(&image.path))
+            .fold((0, 0), |(read, total), image| {
+                (read + usize::from(image.read), total + 1)
+            });
+        if read < total {
+            self.reading = (read, total);
+            return;
+        }
         // The plan waits only for the files it can write; the cameras need every image's read.
         let read = images.iter().filter(|image| image.read).count();
         if read < images.len() {
             self.reading = (read, images.len());
             return;
         }
+        let tab_files = tab_files.to_vec();
+        let ShiftPlan::Ready(preview) = plan_shift(&images, &tab_files, &[], 0, None) else {
+            return;
+        };
         if let Some(time) = images
             .iter()
             .find(|image| image.path == self.reference)
@@ -122,7 +133,7 @@ impl CaptureWindow {
         self.fixed = Some(FixedCapture {
             groups: camera_groups(&images),
             images,
-            tab_files: tab_files.to_vec(),
+            tab_files,
             preview: Some(preview),
             shift: Some(0),
             reference_block: None,
@@ -258,7 +269,7 @@ mod tests {
     }
 
     fn deliver(window: &mut CaptureWindow, files: &[PathBuf], images: &[ShiftImage]) {
-        window.refresh(files, |path| {
+        window.refresh(&files.to_vec(), |path| {
             images.iter().find(|image| image.path == path).cloned()
         });
     }

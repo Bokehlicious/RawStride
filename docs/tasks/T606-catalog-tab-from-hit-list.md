@@ -1,4 +1,4 @@
-# T606. ADR 0030 K9: a catalog tab built from the compact hit list, the cap still on — Blocked: waits for T605
+# T606. ADR 0030 K9: a catalog tab built from the compact hit list, the cap still on — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-18): a catalog tab identifies its images by path, stored
   compactly, each folder once with its disk's volume key, and per image its folder and file name.
@@ -83,3 +83,4 @@
 |---|---|---|
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, §5.8's paths stored compactly, K-Q126); waits for T605 |
 | 2026-12-18 | Blocked | Cold read: `catalog_tab_measure.rs` added; `details` defined (no values held twice); the `known` users named; moves and `note_*` writes placed; the map stays on `filter_values` so a written position still moves its pin; a hit without details left out; the catalog part's rules for each change, `drop_from_catalog_tabs` by `keep`; new signatures of `catalog_files`, `catalog_hidden_exports`, `folder_labels` and a test helper; the drive-letter point corrected (no rerun exists); how existing tests may change and the load run |
+| 2026-12-18 | Open | T605 Done |

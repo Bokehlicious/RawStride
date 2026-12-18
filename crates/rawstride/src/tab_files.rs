@@ -229,10 +229,6 @@ impl TabFiles {
         self.images.is_empty()
     }
 
-    pub fn path(&self, index: usize) -> Option<PathBuf> {
-        Some(join(self.folder(index)?, self.file_name(index)?))
-    }
-
     pub fn file_name(&self, index: usize) -> Option<&OsStr> {
         Some(&self.images.get(index)?.name)
     }
@@ -477,7 +473,7 @@ impl FileList for TabFiles {
     }
 
     fn path(&self, index: usize) -> Option<PathBuf> {
-        self.path(index)
+        Some(join(self.folder(index)?, self.file_name(index)?))
     }
 
     fn file_name(&self, index: usize) -> Option<&OsStr> {

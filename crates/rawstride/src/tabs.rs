@@ -13,7 +13,7 @@ use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
 use crate::sort::{CaptureTime, CaptureTimes, SortOrder, SortPlan, plan};
-use crate::{FileList, TooManyFiles};
+use crate::{FileList, TabFiles, TooManyFiles};
 
 /// The per-tab view shown for a folder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub enum ViewMode {
 pub struct Tab {
     pub folder: Option<PathBuf>,
     pub catalog: Option<CatalogSearch>,
-    pub files: Vec<PathBuf>,
+    pub files: TabFiles,
     pub current: usize,
     pub mode: ViewMode,
     pub map: TabMap,
@@ -83,7 +83,7 @@ impl Tab {
         files: Vec<PathBuf>,
         pos: usize,
     ) -> Result<(), TooManyFiles> {
-        self.files.replace_all(files)?;
+        self.files = TabFiles::from_paths(files)?;
         // Listed now, and its watch is tried again (T248).
         self.changed_on_disk = false;
         self.unwatched = false;
@@ -151,7 +151,7 @@ impl Tab {
                 }
             })
             .unwrap_or_default();
-        self.files.replace_all(files.paths)?;
+        self.files = TabFiles::from_paths(files.paths)?;
         self.current = current;
         self.sorted = Some(order);
         self.selection = Selection::default();

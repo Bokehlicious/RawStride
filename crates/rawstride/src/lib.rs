@@ -1088,7 +1088,7 @@ mod tests {
         // Home in the grid, then Enter opens the loupe on the current image.
         tab.grid_move(Navigation::Home, false, 4, 3, true, &rating_of);
         tab.mode = ViewMode::Loupe;
-        let shown = |tab: &Tab| tab.files.get(tab.current).cloned();
+        let shown = |tab: &Tab| tab.files.path(tab.current);
         assert_eq!(shown(tab), Some(name(2)));
         assert_eq!(tab.position(), Some(0));
         // A step right skips IMG_003 (hidden) and shows IMG_004.

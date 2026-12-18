@@ -106,20 +106,24 @@ impl Compare {
     /// moves to (the held image's) and the path that would become held (the current image's).
     /// `None` in the same cases as `swap`. The caller steps first and holds the new path only
     /// when the step happened.
-    pub fn swap_target(&self, list: &[(usize, &Path)], current: usize) -> Option<(usize, PathBuf)> {
+    pub fn swap_target(
+        &self,
+        list: &[(usize, impl AsRef<Path>)],
+        current: usize,
+    ) -> Option<(usize, PathBuf)> {
         let (_, current_path) = list.iter().find(|(index, _)| *index == current)?;
-        let (held_index, _) = list.iter().find(|(_, path)| *path == self.held)?;
+        let (held_index, _) = list.iter().find(|(_, path)| path.as_ref() == self.held)?;
         if *held_index == current {
             return None;
         }
-        Some((*held_index, current_path.to_path_buf()))
+        Some((*held_index, current_path.as_ref().to_path_buf()))
     }
 
     /// Whether the compare stays open after the tab's list of files changed (U6-Q11): `files` is
     /// every file of the tab, not only the shown ones, so a held image that the filter leaves out
     /// stays held; the compare closes when the held image is no longer among them.
-    pub fn still_valid<P: AsRef<Path>>(&self, files: &[P]) -> bool {
-        files.iter().any(|file| file.as_ref() == self.held)
+    pub fn still_valid(&self, files: &impl crate::FileList) -> bool {
+        files.holds(&self.held)
     }
 }
 
@@ -400,10 +404,10 @@ mod tests {
     fn the_compare_closes_when_the_held_file_left_the_tab() {
         let files = paths();
         let compare = Compare::new(files[0].clone());
-        assert!(!compare.still_valid(&files[1..]));
-        assert!(!compare.still_valid::<PathBuf>(&[]));
+        assert!(!compare.still_valid(&files[1..].to_vec()));
+        assert!(!compare.still_valid(&Vec::new()));
         // the same file name in another folder is another file
-        assert!(!compare.still_valid(&[Path::new("D:/Other/a.ARW")]));
+        assert!(!compare.still_valid(&vec![PathBuf::from("D:/Other/a.ARW")]));
     }
 
     const CENTRE: [f64; 2] = [0.5, 0.5];
