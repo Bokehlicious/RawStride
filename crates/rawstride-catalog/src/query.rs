@@ -630,7 +630,7 @@ impl HitsSql {
             params: Vec::new(),
         };
         conditions.push_scope(query.scope);
-        conditions.push_filter(query.filter);
+        conditions.push_filter(query.filter, false);
         conditions.push_rating(query.rating);
         let filter = conditions.clauses.join(" AND ");
         let filter = if filter.is_empty() { "1" } else { &filter };
@@ -678,7 +678,7 @@ impl HitsSql {
             .filter(|&limit| (limit as u64) < total);
         Ok(Self {
             hits_cte,
-            order: order_by(query.sort, query.descending),
+            order: order_by(query.sort, query.descending, "normalized_name"),
             newest_first: query.sort == SortBy::Capture && query.descending,
             cut,
             params: hits_connected_params
@@ -706,7 +706,7 @@ impl HitsSql {
                 format!("{hits_cte} {select_hits} ORDER BY {order} LIMIT ?")
             }
             Some(_) => {
-                let newest = order_by(SortBy::Capture, true);
+                let newest = order_by(SortBy::Capture, true, "normalized_name");
                 format!(
                     "{hits_cte}, kept AS (SELECT h.*, {normalized_name} FROM hits AS h
                      ORDER BY {newest} LIMIT ?)
@@ -866,6 +866,54 @@ fn read_text_values(
 const HIT_LIST_COLUMNS: &str = "h.id, h.folder_id, h.volume_id, h.volume_key, h.path, \
      h.file_name, h.missing, h.unreadable, h.stars, h.latitude, h.longitude";
 
+// The writer and schema backfill store the trimmed, lowercased file name. For ASCII,
+// SQLite can compute that key directly. Use the stored key for Unicode normalization.
+const COMPACT_NAME_KEY: &str = "CASE WHEN length(h.file_name) = length(CAST(h.file_name AS BLOB))
+          THEN NULLIF(lower(trim(h.file_name, char(9, 10, 11, 12, 13, 32))), '')
+          ELSE (SELECT normalized FROM image_values WHERE image_id = h.id
+                AND field = 'file_name' AND position = 0) END";
+
+/// Streams matching rows for both the counts and the list. A text search drives the
+/// join by rowid so SQLite can read the search results once, directly from FTS.
+pub(crate) fn uncut_hit_list_sql(query: &Query<'_>) -> (String, Vec<SqlValue>) {
+    let connected = if query.connected.is_empty() {
+        "0".to_owned()
+    } else {
+        format!("v.volume_key IN ({})", placeholders(query.connected.len()))
+    };
+    let mut conditions = Conditions {
+        clauses: Vec::new(),
+        params: query
+            .connected
+            .iter()
+            .cloned()
+            .map(SqlValue::Text)
+            .collect(),
+    };
+    conditions.push_scope(query.scope);
+    let search = conditions.push_filter(query.filter, true);
+    conditions.push_rating(query.rating);
+    let source = if search {
+        "search CROSS JOIN images AS i ON i.id = search.rowid"
+    } else {
+        "images AS i"
+    };
+    let filter = if conditions.clauses.is_empty() {
+        "1".into()
+    } else {
+        conditions.clauses.join(" AND ")
+    };
+    let order = order_by(query.sort, query.descending, COMPACT_NAME_KEY);
+    let sql = format!(
+        "WITH hits AS (
+            SELECT i.*, v.volume_key, f.path, f.volume_id, {connected} AS connected
+            FROM {source} {FOLDER_JOINS} WHERE {filter}
+         )
+         SELECT {HIT_LIST_COLUMNS}, h.connected FROM hits AS h ORDER BY {order}"
+    );
+    (sql, conditions.params)
+}
+
 enum ListError {
     Sqlite(rusqlite::Error),
     /// More than `u32::MAX` hits or folders.
@@ -887,25 +935,49 @@ fn read_hit_list(
     query: &Query<'_>,
     offline: bool,
 ) -> Result<HitList, ListError> {
-    let sql = HitsSql::read(connection, query, offline)?;
-    let count = sql
-        .cut
-        .and_then(|cut| u64::try_from(cut).ok())
-        .unwrap_or(sql.total);
-    let capacity = usize::try_from(count).unwrap_or(0);
-    let mut list = HitList {
-        hits: Vec::with_capacity(capacity),
-        total: sql.total,
-        not_connected: sql.not_connected,
-        missing: sql.missing,
-        ..HitList::default()
+    let offline = offline && !matches!(query.scope, Scope::Missing | Scope::Unreadable);
+    let uncut = query.limit.is_none() && (offline || !query.connected.is_empty());
+    let (sql, params, capacity, mut list) = if uncut {
+        let (sql, params) = uncut_hit_list_sql(query);
+        (sql, params, 0, HitList::default())
+    } else {
+        let sql = HitsSql::read(connection, query, offline)?;
+        let count = sql
+            .cut
+            .and_then(|cut| u64::try_from(cut).ok())
+            .unwrap_or(sql.total);
+        let capacity = usize::try_from(count).unwrap_or(0);
+        let list = HitList {
+            hits: Vec::with_capacity(capacity),
+            total: sql.total,
+            not_connected: sql.not_connected,
+            missing: sql.missing,
+            ..HitList::default()
+        };
+        (
+            sql.ordered(HIT_LIST_COLUMNS, HIT_LIST_COLUMNS),
+            sql.ordered_params(),
+            capacity,
+            list,
+        )
     };
     let mut ids = Vec::with_capacity(capacity);
     let mut volume_indexes = HashMap::<i64, u32>::new();
     let mut folder_indexes = HashMap::<i64, u32>::new();
-    let mut statement = connection.prepare(&sql.ordered(HIT_LIST_COLUMNS, HIT_LIST_COLUMNS))?;
-    let mut rows = statement.query(params_from_iter(sql.ordered_params()))?;
+    let mut statement = connection.prepare(&sql)?;
+    let mut rows = statement.query(params_from_iter(params))?;
     while let Some(row) = rows.next()? {
+        let missing: bool = row.get(6)?;
+        if uncut {
+            let connected: bool = row.get(11)?;
+            let eligible = !missing || query.scope == Scope::Missing;
+            list.not_connected += u64::from(!connected && eligible);
+            list.missing += u64::from(connected && !eligible);
+            if !eligible || !(connected || offline) {
+                continue;
+            }
+            list.total += 1;
+        }
         let folder_id: i64 = row.get(1)?;
         let folder = if let Some(&folder) = folder_indexes.get(&folder_id) {
             folder
@@ -936,7 +1008,7 @@ fn read_hit_list(
         list.hits.push(HitEntry {
             folder,
             file_name: row.get(5)?,
-            flags: HitFlags::new(row.get(6)?, row.get(7)?, stars == Some(-1)),
+            flags: HitFlags::new(missing, row.get(7)?, stars == Some(-1)),
             position: row.get::<_, Option<f64>>(9)?.zip(row.get(10)?),
         });
         ids.push(row.get::<_, i64>(0)?);
@@ -945,27 +1017,28 @@ fn read_hit_list(
     list.volumes.shrink_to_fit();
     list.folders.shrink_to_fit();
     list.hits.shrink_to_fit();
-    list.links = read_hit_list_links(connection, &sql, &ids)?;
+    list.links = read_hit_list_links(connection, &ids)?;
     Ok(list)
 }
 
-/// Reads the links of the hits whose ids are given in hit order, in one statement over
-/// the hits joined to `editor_links`. Missing hits have no links.
+pub(crate) const HIT_LIST_LINKS: &str =
+    "SELECT e.image_id, f.volume_id, f.path, e.position, e.program, e.edit_file,
+            e.edit_mtime, e.export_file, e.export_mtime
+     FROM editor_links AS e CROSS JOIN images AS i ON i.id = e.image_id
+     CROSS JOIN folders AS f ON f.id = i.folder_id
+     WHERE i.missing = 0
+     ORDER BY e.image_id, e.position";
+
+/// Walks the links in their primary key order and keeps those belonging to the list.
 fn read_hit_list_links(
     connection: &Connection,
-    sql: &HitsSql,
     ids: &[i64],
 ) -> rusqlite::Result<Vec<(u32, Vec<HitLink>)>> {
-    let hits_cte = &sql.hits_cte;
-    let mut statement = connection.prepare(&format!(
-        "{hits_cte}
-         SELECT e.image_id, h.volume_id, h.path, e.position, e.program, e.edit_file,
-                e.edit_mtime, e.export_file, e.export_mtime
-         FROM editor_links AS e CROSS JOIN hits AS h ON h.id = e.image_id
-         WHERE h.missing = 0
-         ORDER BY e.image_id, e.position"
-    ))?;
-    let mut rows = statement.query(params_from_iter(&sql.params))?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(HIT_LIST_LINKS)?;
+    let mut rows = statement.query([])?;
     let mut exports = connection.prepare(EXPORT_BY_PATH)?;
     // Built at the first link: most hit lists have none.
     let mut indexes: Option<HashMap<i64, u32>> = None;
@@ -978,7 +1051,7 @@ fn read_hit_list_links(
                 .filter_map(|(index, &id)| Some((id, u32::try_from(index).ok()?)))
                 .collect()
         });
-        // A hit the limit cut has no entry.
+        // Only ids in the ordered list have an entry.
         let Some(&index) = indexes.get(&id) else {
             continue;
         };
@@ -1150,11 +1223,15 @@ impl Conditions {
         self.clauses.push(clause.into());
     }
 
-    fn push_filter(&mut self, filter: &Filter) {
+    fn push_filter(&mut self, filter: &Filter, join_search: bool) -> bool {
         let (search, params) = search_condition(filter.search());
-        if !search.is_empty() {
-            self.clauses
-                .push(format!("i.id IN (SELECT rowid FROM search WHERE {search})"));
+        let has_search = !search.is_empty();
+        if has_search {
+            self.clauses.push(if join_search {
+                search
+            } else {
+                format!("i.id IN (SELECT rowid FROM search WHERE {search})")
+            });
             self.params.extend(params.into_iter().map(SqlValue::Text));
             // An unreadable record may still carry metadata from a direct catalog write.
             for word in filter.search().split_whitespace() {
@@ -1170,6 +1247,7 @@ impl Conditions {
         for row in filter.rows() {
             self.push_row(row);
         }
+        has_search
     }
 
     fn push_row(&mut self, row: &Row) {
@@ -1284,10 +1362,10 @@ impl Conditions {
     }
 }
 
-fn order_by(sort: SortBy, descending: bool) -> String {
+fn order_by(sort: SortBy, descending: bool, normalized_name: &str) -> String {
     let direction = if descending { "DESC" } else { "ASC" };
     let primary = match sort {
-        SortBy::Name => format!("normalized_name {direction}"),
+        SortBy::Name => format!("{normalized_name} {direction}"),
         // SQLite already sorts NULL last for DESC, which also lets it use the capture index.
         SortBy::Capture if descending => "h.capture_time DESC".into(),
         SortBy::Capture => "h.capture_time IS NULL, h.capture_time ASC".into(),
@@ -1305,9 +1383,9 @@ fn order_by(sort: SortBy, descending: bool) -> String {
         ),
     };
     let ties = if sort == SortBy::Type {
-        "normalized_name ASC, h.path COLLATE BINARY"
+        format!("{normalized_name} ASC, h.path COLLATE BINARY")
     } else {
-        "h.path COLLATE BINARY, normalized_name ASC"
+        format!("h.path COLLATE BINARY, {normalized_name} ASC")
     };
     format!("{primary}, {ties}, h.file_name COLLATE BINARY, h.volume_key")
 }

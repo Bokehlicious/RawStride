@@ -10,7 +10,10 @@ use crate::{
     Change, EditorLink, HitFlags, HitKey, HitLink, HitList, HitVolume, Hits, ImageRecord,
     LanguageField, LibrarySummary, Query, Reader, Scope, SortBy, Writer, export_location,
     image_values,
-    query::{DETAILS_BY_PATH, EXPORT_BY_PATH, LINKS_BY_ID, VALUE_COUNT_ROWS, VALUES_BY_ID},
+    query::{
+        DETAILS_BY_PATH, EXPORT_BY_PATH, HIT_LIST_LINKS, LINKS_BY_ID, VALUE_COUNT_ROWS,
+        VALUES_BY_ID, uncut_hit_list_sql,
+    },
 };
 
 const VOLUME: &str = "test-volume";
@@ -2742,6 +2745,57 @@ fn hit_list_gives_the_same_hits_order_counts_and_links_as_query() {
 }
 
 #[test]
+fn hit_list_matches_query_for_search_words_disconnected_volumes_and_capture_ties() {
+    let directory = TestDir::new("hit-list-search-and-ties");
+    let reader = directory.write(
+        [
+            full_image("Zebra.raw", "coastal heron", 10.0, 100),
+            full_image("a-Heron.raw", "coastal", 10.0, 100),
+            full_image("tern.raw", "coastal tern", 10.0, 100),
+            ImageRecord {
+                unreadable: true,
+                ..full_image("kingfisher.raw", "coastal heron", 10.0, 100)
+            },
+        ]
+        .into_iter()
+        .map(Change::Upsert)
+        .collect(),
+    );
+    let rating = rating_filter::Filter::default();
+    let connected = [VOLUME.to_owned()];
+    for (text, expected) in [
+        ("heron", &["a-Heron.raw", "Zebra.raw"][..]),
+        ("coastal heron", &["a-Heron.raw", "Zebra.raw"][..]),
+        ("kingfisher", &["kingfisher.raw"][..]),
+    ] {
+        let mut filter = Filter::default();
+        filter.set_search(text);
+        for connected in [connected.as_slice(), &[]] {
+            let query = Query {
+                scope: Scope::Search,
+                filter: &filter,
+                rating: &rating,
+                sort: SortBy::Capture,
+                descending: true,
+                connected,
+                limit: None,
+            };
+            let hits = reader.query_with_offline(&query).unwrap();
+            let names: Vec<_> = hits.hits.iter().map(|hit| hit.file_name.as_str()).collect();
+            assert_eq!(names, expected, "{text}");
+            let list = reader.hit_list_with_offline(&query).unwrap();
+            assert_same_hits(&list, &hits, false, text);
+            assert_same_hits(
+                &reader.hit_list(&query).unwrap(),
+                &reader.query(&query).unwrap(),
+                false,
+                text,
+            );
+        }
+    }
+}
+
+#[test]
 fn hit_list_flags_and_positions_match_the_stored_rows() {
     let directory = TestDir::new("hit-list-flags");
     let gone = ImageRecord {
@@ -2993,6 +3047,99 @@ fn hit_details_give_the_query_hits_values_in_the_keys_order() {
         position += 1;
     }
     assert_eq!(found.next(), None);
+}
+
+#[test]
+fn uncut_hit_list_uses_the_capture_index_or_drives_a_search_from_fts() {
+    let directory = TestDir::new("hit-list-plan");
+    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
+    let rating = rating_filter::Filter::default();
+    let connected = [VOLUME.to_owned()];
+    for (sort, search, expected) in [
+        (
+            SortBy::Capture,
+            "",
+            "SCAN i USING INDEX images_capture_time",
+        ),
+        (SortBy::Name, "", "USE TEMP B-TREE FOR ORDER BY"),
+        (SortBy::Capture, "a", "SCAN search VIRTUAL TABLE INDEX"),
+        (SortBy::Capture, "plan", "SCAN search VIRTUAL TABLE INDEX"),
+    ] {
+        let mut filter = Filter::default();
+        filter.set_search(search);
+        let (sql, params) = uncut_hit_list_sql(&Query {
+            scope: Scope::Search,
+            filter: &filter,
+            rating: &rating,
+            sort,
+            descending: sort == SortBy::Capture,
+            connected: &connected,
+            limit: None,
+        });
+        let mut statement = reader
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let plan = statement
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        println!("{sort:?} {search:?} {plan:?}");
+        assert!(
+            plan.iter().any(|line| line.starts_with(expected)),
+            "{plan:?}"
+        );
+        if search.is_empty() && sort == SortBy::Capture {
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("LAST") && line.contains("ORDER BY")),
+                "{plan:?}"
+            );
+        }
+        if !search.is_empty() {
+            let scans = plan
+                .iter()
+                .filter(|line| line.starts_with("SCAN search VIRTUAL TABLE INDEX"))
+                .count();
+            assert_eq!(scans, 1, "{plan:?}");
+            assert!(
+                plan.iter()
+                    .any(|line| line.starts_with("SEARCH i USING INTEGER PRIMARY KEY")),
+                "{plan:?}"
+            );
+            assert!(
+                plan.iter().all(|line| !line.contains("LIST SUBQUERY")),
+                "{plan:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hit_list_links_scan_the_link_primary_key_without_a_sort_or_search() {
+    let directory = TestDir::new("hit-list-links-plan");
+    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
+    let mut statement = reader
+        .connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {HIT_LIST_LINKS}"))
+        .unwrap();
+    let plan = statement
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    println!("{plan:?}");
+    assert_eq!(
+        plan,
+        [
+            "SCAN e",
+            "SEARCH i USING INTEGER PRIMARY KEY (rowid=?)",
+            "SEARCH f USING INTEGER PRIMARY KEY (rowid=?)",
+        ]
+    );
 }
 
 #[test]

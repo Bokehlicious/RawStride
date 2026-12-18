@@ -1,4 +1,4 @@
-# T604. ADR 0030 K9: the tab modules read the image list through `FileList` — Blocked: waits for T603
+# T604. ADR 0030 K9: the tab modules read the image list through `FileList` — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-18): a tab's list of images is stored compactly (T603's
   `TabFiles`). Changing `Tab::files` from `Vec<PathBuf>` to `TabFiles` touches several hundred
@@ -78,3 +78,4 @@
 |---|---|---|
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, §5.8's paths stored compactly); waits for T603 |
 | 2026-12-18 | Blocked | Cold read: the trait's names made different from `Vec`'s so the compiler enforces it; signatures and `TooManyFiles` handling given; `replace_all`, `same_paths`, `ends_with_paths` and `reorder` added; the borrowed-path sites named; `sort.rs` and `filter_values.rs` added (per-frame callers take the trait, no `to_vec()`); tests' setup may change, not their assertions |
+| 2026-12-18 | Open | T603 Done; the chain review is in T602's log |

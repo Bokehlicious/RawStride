@@ -74,6 +74,7 @@ mod shell;
 mod shell_text;
 mod sort;
 mod style_lab;
+mod tab_files;
 mod tabs;
 mod tasks;
 mod tasks_text;
@@ -336,6 +337,7 @@ pub use sort::{
 pub use style_lab::{LabValues, apply_shapes, current, image_area_from, palette_from};
 #[cfg(debug_assertions)]
 pub use style_lab::{set, values_text};
+pub use tab_files::{TabFiles, TooManyFiles};
 pub use tabs::{
     SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder, same_folder,
 };

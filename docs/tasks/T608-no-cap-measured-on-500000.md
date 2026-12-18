@@ -1,4 +1,4 @@
-# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T612 and T614
+# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T612
 
 - **Why:** ADR 0030 K-Q126 (owner, 2026-12-13, and 2026-12-18): the cap of 10,000 hits is removed.
   Measured on 500,000 made-up images: a tab with every hit opens in at most 2 s, its memory stays
