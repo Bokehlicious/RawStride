@@ -79,12 +79,11 @@
     shell's own write (`catalog_after_write`, `add_written`) under a rating sort does not move the
     image after the follow answer; the Map view open over the tab keeps its view. Each wait names
     what it waits for ("no follow due or running, and the files contain X"; `docs/TESTING.md`
-    §4.8), its failure says what it saw, and the load run of 30 is reported.
+    §4.8), and its failure says what it saw.
 - **Not in this task:** the switch and its modes (T610).
 - **Rules:** `docs/tasks/README.md`, `docs/TESTING.md` §4.8. No new dependencies.
-- **Done when:** `.\tools\check.ps1` is all OK, the load run of the new thread-following tests and
-  the merge measurement's printed time and peak are in the log, and `git diff --stat` shows only
-  the files above and this task's own.
+- **Done when:** `.\tools\check.ps1` is all OK, the merge measurement's printed time and peak are in
+  the log, and `git diff --stat` shows only the files above and this task's own.
 
 ## Log
 

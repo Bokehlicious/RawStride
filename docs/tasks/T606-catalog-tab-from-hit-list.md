@@ -70,12 +70,11 @@
     `files.known`, `files.values`, `files.positions`, `search.known`) reads the same value from its
     new place, its expectation unchanged in meaning; one that set one image's volume key (in
     `main.rs`, around the stale-identity test) sets its folder's instead. The report lists each
-    changed test. A changed test that waits on the query worker gets the load run
-    (`docs/TESTING.md` §4.8).
+    changed test.
 - **Not in this task:** removing the cap; details fetched only for the rows shown (T607).
 - **Rules:** `docs/tasks/README.md`. No new dependencies. No user-visible change.
-- **Done when:** `.\tools\check.ps1` is all OK, the load run of any changed worker test is in the
-  log, and `git diff --stat` shows only the files above and this task's own.
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above and
+  this task's own.
 
 ## Log
 

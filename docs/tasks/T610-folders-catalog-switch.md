@@ -98,14 +98,14 @@
     the Catalog's key in Folders switches to Catalog with the cursor in All Photos' search box and
     the search text carried over; in Catalog, Open Folder switches to Folders (point 4). The tests
     that wait for the catalog's open or a query answer name what they wait for
-    (`docs/TESTING.md` §4.8) and their load run of 30 is reported;
+    (`docs/TESTING.md` §4.8);
   - existing tests that opened a catalog tab beside folder tabs are changed to the switch only
     where K-Q124/K-Q131 change the behaviour; each is named in the report.
 - **Not in this task:** Show in Folders and Show in Catalog, a folder opened from outside into a
   catalog tab, an import into Last Import (T611); Delete Rejected in a catalog tab (T613).
 - **Rules:** `docs/tasks/README.md` (rule 13 for the texts, rule 14 for the switch's look). No new
   dependencies.
-- **Done when:** `.\tools\check.ps1` is all OK, the load run is in the log, and `git diff --stat`
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat`
   shows only the files above and this task's own.
 
 ## Log

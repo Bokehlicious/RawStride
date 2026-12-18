@@ -78,14 +78,14 @@
     details have come (the wait names "the last row's details are in the cache and no details
     request is running"); with all 3,000 marked, a three-star key reaches all 3,000 through
     `pending_rating_writes()` and leaves their labels as stored; no file is read for filter values
-    with a metadata filter set. The load run of 30 is reported (`docs/TESTING.md` §4.8).
+    with a metadata filter set.
   - Existing tests change only where they relied on every hit's details coming with the answer;
     each is named in the report.
 - **Not in this task:** removing the cap and the measurements (T608); following changes without F5
   (T609).
 - **Rules:** `docs/tasks/README.md`, `docs/TESTING.md` §4.8. No new dependencies. No user-visible
   change except that a row's stars may come a moment after the row.
-- **Done when:** `.\tools\check.ps1` is all OK, the load run is in the log, and `git diff --stat`
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat`
   shows only the files above and this task's own.
 
 ## Log

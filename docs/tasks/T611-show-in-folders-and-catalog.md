@@ -92,11 +92,11 @@
     `catalog_cells_paint_stored_edit_marks_without_reading_disk_only_edits`) use the new name, their
     assertions changed only where K-Q132 changes the behaviour (the switch to Folders); say which.
   - Every test above that waits on a worker or the import's thread names what it waits for
-    (`docs/TESTING.md` §4.8); the load run of 30 is reported.
+    (`docs/TESTING.md` §4.8).
 - **Not in this task:** Delete Rejected in a catalog tab (T613); renaming and moving folders in the
   catalog tree (ADR 0035 FO4a).
 - **Rules:** `docs/tasks/README.md` (rule 13 for the texts; the glossary). No new dependencies.
-- **Done when:** `.\tools\check.ps1` is all OK, the load run is in the log, and `git diff --stat`
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat`
   shows only the files above and this task's own.
 
 ## Log

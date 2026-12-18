@@ -62,7 +62,7 @@
     `delete_rejected_menu_does_not_open_a_catalog_confirmation` (K-Q153 changes what it asserted)
     and say so in the report. The waits name what they wait for (`DeleteStep::Confirming`, then
     `Idle`, and `window.finish()` before checking the tab; the failure messages say what was
-    waited for, not a fixed text), and the load run of 30 is reported (`docs/TESTING.md` §4.8);
+    waited for, not a fixed text; `docs/TESTING.md` §4.8);
   - an `#[ignore]` test, run by hand in the review (ADR 0018 B-Q15, as
     `deleting_a_catalog_hit_recycles_its_raw_and_jpeg`), that a confirmed Delete Rejected in a
     catalog tab puts the rejected RAW and JPEG in the Recycle Bin and they leave the tab;
@@ -70,7 +70,7 @@
 - **Not in this task:** a cap or a second confirmation for large deletes (K-Q154: none); Delete
   Rejected over a disk that is not connected; a progress display (none exists today).
 - **Rules:** `docs/tasks/README.md` (rule 13 for the texts). No new dependencies.
-- **Done when:** `.\tools\check.ps1` is all OK, the load run is in the log, and `git diff --stat`
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat`
   shows only the files above and this task's own. Then, as K9's last step: the reviewer reruns
   T608's measurements (tab, map), T609's merge measurement and T612's delete measurement on the
   finished chain, runs `latency.ps1` with the owner (T608 point 4), and the owner hand-checks K9

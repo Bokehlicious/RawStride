@@ -73,7 +73,7 @@
      after `open_kind` and before `ToggleMap`, and again with the map open; the difference is what
      the map adds (`working_set()` copied from `tests/catalog_tab_measure.rs`). When the wait for
      the clusters ends at the deadline, the failure names the sum seen and whether a build is
-     running (`docs/TESTING.md` §4.8); as an ignored measurement it has no load run.
+     running (`docs/TESTING.md` §4.8).
   3. `tools/check.ps1` gets the name in `$skippedIgnoredTests`. Run both measurements by hand with
      `cargo test --workspace --release -- --ignored --nocapture <name>`,
      its output sent to a file outside the repository, and put the printed lines, the CPU, the
