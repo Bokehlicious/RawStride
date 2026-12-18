@@ -314,6 +314,7 @@ try {
             'catalog_size_and_search_time_with_250000_images'
             'catalog_schema_3_migration_with_250000_images'
             'catalog_tab_with_250000_hits'
+            'hit_list_with_500000_images'
             'delete_group_puts_the_three_files_in_the_recycle_bin'
             'a_held_file_stops_the_windows_call_and_left_holds_what_still_exists'
             'delete_to_recycle_bin_sends_the_image_and_its_dop_and_releases_the_image'

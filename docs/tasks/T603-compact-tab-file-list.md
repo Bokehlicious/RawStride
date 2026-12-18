@@ -1,4 +1,4 @@
-# T603. ADR 0030 K9: `TabFiles`, a tab's image list stored compactly — Blocked: waits for T602
+# T603. ADR 0030 K9: `TabFiles`, a tab's image list stored compactly — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-18): a catalog tab identifies its images by path, stored
   compactly: each folder's path once, and per image its folder and file name, so 500,000 hits stay
@@ -76,3 +76,4 @@
 |---|---|---|
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, §5.8's paths stored compactly); waits for T602 |
 | 2026-12-18 | Blocked | Cold read: `TooManyFiles` defined; every changing method's result and out-of-range answer given; `PartialEq` by hand; `set_folder` onto an existing folder merges; a path without a file name; duplicates give the smallest index; slashes only outside `\\?\`; `heap_bytes` a lower bound; Sonnet kept now that no design choice is left |
+| 2026-12-18 | Open | T602 Done; the chain review is in T602's log |

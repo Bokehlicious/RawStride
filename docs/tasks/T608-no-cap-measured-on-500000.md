@@ -1,4 +1,4 @@
-# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T612
+# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T612 and T614
 
 - **Why:** ADR 0030 K-Q126 (owner, 2026-12-13, and 2026-12-18): the cap of 10,000 hits is removed.
   Measured on 500,000 made-up images: a tab with every hit opens in at most 2 s, its memory stays
@@ -7,7 +7,7 @@
   2026-12-13 and 2026-12-14), named in `docs/tasks/plans/adr-0018-0025-steps.md`, "Taken up when a
   step is written": the Map view over All Photos with 500,000 made-up positions opens in at most
   1 s; T580 measured a full tab of 10,000 (33 ms). A limit not met is the owner's choice. Chain:
-  T602 → … → T607 → T612 → T608 (this task) → T609 → T610 → T611 → T613.
+  T602 → … → T607 → T612 → T614 → T608 (this task) → T609 → T610 → T611 → T613.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/catalog_query.rs`,
   `crates/rawstride/src/catalog_tab.rs`, `crates/rawstride/src/catalog_text.rs`,
   `crates/rawstride/src/main.rs` (the cap's uses, one ignored test and `map_timing_records`
@@ -98,3 +98,4 @@
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, ADR 0028 L-Q22, L3-Q15); waits for T607. Cold read of T607: the cap's removal and the tab's measurement moved here from T607 (its uses and tests named, the status line in every view, made-up drives, what the memory figure covers) |
 | 2026-12-18 | Blocked | Cold read: the map's costs at 450,000 pins (per-frame `map_images` and comparisons, copies of the pins, the style's hashing) named as expected; the conditional pin change taken out, a change to the map is a new task after the owner's choice; records made batch by batch; memory before and after the map in one window; no click; the 10 s query wait; the wait's failure text |
 | 2026-12-18 | Blocked | Chain review: waits for T612 (moved before this task); the peak of the marked images' paths with Ctrl+A; the made-up catalog left for `latency.ps1` (`RAWSTRIDE_K9_CATALOG`); `latency.ps1` the reviewer's run with the owner (point 4) |
+| 2026-12-18 | Blocked | Also waits for T614: T602 measured the hit list alone at 1.6–2.5 s; the owner gave it at most 1.5 s of the 2 s (ADR 0030 §5.8), so the tab's figure here is measured on the faster list |

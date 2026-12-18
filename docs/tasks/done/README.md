@@ -608,3 +608,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T599](T599-forgotten-thumbnail-in-flight-not-cached.md) | A thumbnail being made when its file is forgotten is neither cached nor sent |
 | [T600](T600-rust-1-100-1.md) | The Rust toolchain moved to 1.100.1 |
 | [T601](T601-egui-0-38-1.md) | egui and eframe moved to 0.38.1 with the same look |
+| [T602](T602-catalog-hit-list.md) | ADR 0030 K9: the catalog's whole hit list in compact form, and details for some rows |

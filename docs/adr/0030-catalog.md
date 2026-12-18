@@ -687,6 +687,12 @@ of 100 MB holds for that too, and a limit not met is the owner's choice. Weighed
 ids (never reused, and the catalog's own identity): about 2 MB instead of an estimated 25–40 MB,
 but a migration rebuilding `images` and a translation from id to path in every command.
 
+**The hit list's share of the 2 s (decided by the owner, 2026-12-18, after T602's measurement).**
+Reading the compact hit list from the catalog (`Reader::hit_list`) takes at most 1.5 s as the
+median of five on 500,000 made-up images, so the tab keeps 0.5 s of K-Q126's 2 s. T602 measured
+1.6–2.5 s (the search text `a` the slowest); T614 makes it faster before T608 measures the whole
+tab.
+
 | # | Question | Answer |
 |---|---|---|
 | K-Q152 | Changes while a catalog tab is open (**changes K-Q56**, from K-Q124's "the same") | The tab follows the catalog without F5: newly indexed images appear in their place in the sort order and removed ones leave; the marking, the current image and the scroll position stay, as in a folder tab when the folder watch sees new files (owner, 2026-12-18) |

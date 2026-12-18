@@ -3,7 +3,7 @@
 - **Why:** ADR 0030 K-Q126 (owner, 2026-12-13; paths stored compactly, owner, 2026-12-18): a
   catalog tab holds every hit and fetches values and thumbnails only for the rows shown. This task
   makes the fetch, with the cap of 10,000 still on, so a user sees no change; T608 removes the cap
-  and measures. Chain: T602 → … → T606 → T607 (this task) → T612 → T608 → … → T613.
+  and measures. Chain: T602 → … → T606 → T607 (this task) → T612 → T614 → T608 → … → T613.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/catalog_query.rs`,
   `crates/rawstride/src/catalog_tab.rs`, `crates/rawstride/src/tabs.rs`,
   `crates/rawstride/src/browse.rs`, `crates/rawstride/src/filter_values.rs`,

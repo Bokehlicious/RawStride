@@ -6,7 +6,9 @@ use std::{
     time::Instant,
 };
 
-use rawstride_catalog::{Change, ImageRecord, Query, Reader, Scope, SortBy, Writer};
+use rawstride_catalog::{
+    Change, HitKey, HitList, ImageRecord, Query, Reader, Scope, SortBy, Writer,
+};
 use rawstride_core::{filter::Filter, rating_filter};
 use rusqlite::Connection;
 
@@ -186,11 +188,12 @@ fn write_catalog(
     random: &mut Generator,
     turns: &mut Generator,
     vocabulary: &[String],
+    folder_count: i64,
 ) {
     const EPOCH_TO_2005: i64 = 12_784;
     let start = Instant::now();
     let writer = Writer::start(path).expect("start the catalog writer");
-    for batch in 0..FOLDER_COUNT / FOLDERS_PER_BATCH {
+    for batch in 0..folder_count / FOLDERS_PER_BATCH {
         let mut changes = Vec::with_capacity((FOLDERS_PER_BATCH * IMAGES_PER_FOLDER) as usize);
         let first_folder = batch * FOLDERS_PER_BATCH;
         for k in first_folder..first_folder + FOLDERS_PER_BATCH {
@@ -221,7 +224,7 @@ fn write_catalog(
     let seconds = start.elapsed().as_secs_f64();
     println!(
         "Catalog write: {seconds:.3} s, {:.3} images/s",
-        IMAGE_COUNT as f64 / seconds
+        (folder_count * IMAGES_PER_FOLDER) as f64 / seconds
     );
 }
 
@@ -303,9 +306,12 @@ fn fresh_folder(name: &str) -> PathBuf {
     folder
 }
 
-/// Writes T454's 250,000 made-up images, with T472's orientation from a second generator, and
-/// returns the vocabulary. `crates/rawstride/tests/catalog_tab_measure.rs` holds a copy.
-fn write_made_up_catalog(path: &Path) -> Vec<String> {
+/// Writes T454's made-up images, 100 in each of `folder_count` folders (2,500 for 250,000
+/// images), with T472's orientation from a second generator, and returns the vocabulary.
+/// `crates/rawstride/tests/catalog_tab_measure.rs` holds a copy of this function and
+/// `write_catalog` as they were before the folder count was added (T602), always 2,500
+/// folders; T608 updates that copy.
+fn write_made_up_catalog(path: &Path, folder_count: i64) -> Vec<String> {
     let mut random = Generator(0x5253_5443);
     let vocabulary = vocabulary(&mut random);
     let accented = vocabulary
@@ -315,7 +321,7 @@ fn write_made_up_catalog(path: &Path) -> Vec<String> {
     println!("Vocabulary: {accented} of 1000 words contain å, ä or ö");
 
     let mut turns = Generator(0x5253_5444);
-    write_catalog(path, &mut random, &mut turns, &vocabulary);
+    write_catalog(path, &mut random, &mut turns, &vocabulary, folder_count);
     vocabulary
 }
 
@@ -323,7 +329,7 @@ fn write_made_up_catalog(path: &Path) -> Vec<String> {
 #[ignore = "a time measurement, run by hand with --release"]
 fn catalog_size_and_search_time_with_250000_images() {
     let path = fresh_folder("catalog-measure").join("catalog.sqlite");
-    let vocabulary = write_made_up_catalog(&path);
+    let vocabulary = write_made_up_catalog(&path, FOLDER_COUNT);
     let bytes = measure_size(&path);
     let reader = Reader::open(&path).expect("open the catalog for searching");
     assert_eq!(
@@ -416,6 +422,138 @@ fn measure_library_and_scopes(path: &Path) {
     }
 }
 
+/// Times five runs of `read` and prints the median and the slowest, with `report`'s line
+/// for the last run's result, which it returns.
+fn measure_five<T>(name: &str, mut read: impl FnMut() -> T, report: impl Fn(&T) -> String) -> T {
+    let mut times = [0.0; 5];
+    let mut last = None;
+    for seconds in &mut times {
+        drop(last.take());
+        let start = Instant::now();
+        let result = read();
+        *seconds = start.elapsed().as_secs_f64();
+        last = Some(result);
+    }
+    let last = last.expect("five runs");
+    times.sort_by(f64::total_cmp);
+    let (median, slowest) = (times[2], times[4]);
+    println!(
+        "{name}: {}, median {median:.3} s, slowest {slowest:.3} s ({})",
+        report(&last),
+        if median > 1.5 {
+            "over 1.500 s, reported"
+        } else {
+            "within 1.500 s"
+        }
+    );
+    last
+}
+
+#[test]
+#[ignore = "a time measurement, run by hand with --release"]
+fn hit_list_with_500000_images() {
+    const FOLDERS: i64 = 5000;
+    let path = fresh_folder("hit-list-measure").join("catalog.sqlite");
+    write_made_up_catalog(&path, FOLDERS);
+    let reader = Reader::open(&path).expect("open the catalog for the hit lists");
+    println!(
+        "Images: {}",
+        reader.image_count().expect("count catalog images")
+    );
+
+    let connected = ["volume-1".to_owned(), "volume-2".to_owned()];
+    let no_filter = Filter::default();
+    let mut search_a = Filter::default();
+    search_a.set_search("a");
+    let rating = rating_filter::Filter::default();
+    let query = |scope, filter, sort| Query {
+        scope,
+        filter,
+        rating: &rating,
+        sort,
+        descending: sort == SortBy::Capture,
+        connected: &connected,
+        limit: None,
+    };
+    let report = |list: &HitList| {
+        format!(
+            "{} hits, total {}, {} folders",
+            list.hits.len(),
+            list.total,
+            list.folders.len()
+        )
+    };
+    let all = query(Scope::Search, &no_filter, SortBy::Capture);
+    let first = measure_five(
+        "hit_list, Search, capture time descending",
+        || reader.hit_list(&all).expect("read the hit list"),
+        report,
+    );
+    for (name, query) in [
+        (
+            "hit_list, Search, name ascending",
+            query(Scope::Search, &no_filter, SortBy::Name),
+        ),
+        (
+            "hit_list, Search text \"a\", capture time descending",
+            query(Scope::Search, &search_a, SortBy::Capture),
+        ),
+        (
+            "hit_list, Folder volume-1 \"\" (the whole volume), capture time descending",
+            query(
+                Scope::Folder {
+                    volume_key: "volume-1",
+                    folder: "",
+                },
+                &no_filter,
+                SortBy::Capture,
+            ),
+        ),
+    ] {
+        measure_five(
+            name,
+            || reader.hit_list(&query).expect("read the hit list"),
+            report,
+        );
+    }
+
+    let step = (first.hits.len() / 200).max(1);
+    let keys: Vec<_> = first
+        .hits
+        .iter()
+        .step_by(step)
+        .take(200)
+        .map(|entry| {
+            let folder = &first.folders[entry.folder as usize];
+            HitKey {
+                volume_key: first.volumes[folder.volume as usize].volume_key.clone(),
+                folder: folder.path.clone(),
+                file_name: entry.file_name.clone(),
+            }
+        })
+        .collect();
+    measure_five(
+        &format!("hit_details, {} keys spread over the list", keys.len()),
+        || reader.hit_details(&keys).expect("read the hit details"),
+        |details| {
+            format!(
+                "{} found",
+                details.iter().filter(|details| details.is_some()).count()
+            )
+        },
+    );
+
+    let bytes = first.heap_bytes();
+    println!(
+        "HitList::heap_bytes() of the first list: {bytes} bytes ({:.1} MB)",
+        bytes as f64 / 1_000_000.0
+    );
+    println!(
+        "Links are not measured: the made-up images have no links, and none is Missing or \
+         unreadable."
+    );
+}
+
 fn measure_read(name: &str, mut read: impl FnMut()) {
     let mut times = [0.0; 5];
     for seconds in &mut times {
@@ -437,7 +575,7 @@ fn measure_read(name: &str, mut read: impl FnMut()) {
 #[ignore = "a time measurement, run by hand with --release"]
 fn catalog_schema_3_migration_with_250000_images() {
     let path = fresh_folder("catalog-migration-measure").join("catalog.sqlite");
-    write_made_up_catalog(&path);
+    write_made_up_catalog(&path, FOLDER_COUNT);
 
     // Turn the catalog back into schema 2: what an existing catalog holds before the update.
     let connection = Connection::open(&path).expect("open the catalog to make it schema 2");

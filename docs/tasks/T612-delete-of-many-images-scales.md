@@ -6,7 +6,7 @@
   worker (`relocate::companions` reads the image's whole folder each time) and several lookups on
   the window thread that grow with the square of the count. This task makes the delete scale,
   with **no change a user can see** in a folder tab, and measures it, so T613 can offer Delete
-  Rejected over the archive. Chain: T602 → … → T607 → T612 (this task) → T608 → … → T613.
+  Rejected over the archive. Chain: T602 → … → T607 → T612 (this task) → T614 → T608 → … → T613.
 - **Crates:** `rawstride-metadata`, `rawstride`. **Files:**
   `crates/rawstride-metadata/src/relocate.rs`, `crates/rawstride-metadata/src/worker.rs`,
   `crates/rawstride/src/deletes.rs`, `crates/rawstride/src/deletes_text.rs`,

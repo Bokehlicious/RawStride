@@ -84,6 +84,145 @@ pub struct Hits {
     pub missing: u64,
 }
 
+/// Every hit of a query by path, stored compactly: each volume and folder once.
+#[derive(Debug, Default)]
+pub struct HitList {
+    /// Each volume of the hits once, in the order first met.
+    pub volumes: Vec<HitVolume>,
+    /// Each folder of the hits once, in the order first met.
+    pub folders: Vec<HitFolder>,
+    /// The hits in the query's order.
+    pub hits: Vec<HitEntry>,
+    /// The editor links of the hits that have any, by index into `hits`, in hit order.
+    pub links: Vec<(u32, Vec<HitLink>)>,
+    pub total: u64,
+    pub not_connected: u64,
+    pub missing: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitVolume {
+    pub volume_key: String,
+    /// Whether the volume key is in the query's `connected`.
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitFolder {
+    /// The index into `HitList::volumes`.
+    pub volume: u32,
+    /// The folder's path from the volume's root, as stored.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitEntry {
+    /// The index into `HitList::folders`.
+    pub folder: u32,
+    pub file_name: String,
+    pub flags: HitFlags,
+    /// Latitude and longitude in signed decimal degrees.
+    pub position: Option<(f64, f64)>,
+}
+
+/// A hit's Missing, unreadable and rejected (stars −1) flags in one byte.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HitFlags(u8);
+
+impl HitFlags {
+    const MISSING: u8 = 1;
+    const UNREADABLE: u8 = 2;
+    const REJECTED: u8 = 4;
+
+    pub fn new(missing: bool, unreadable: bool, rejected: bool) -> Self {
+        Self(
+            (u8::from(missing) * Self::MISSING)
+                | (u8::from(unreadable) * Self::UNREADABLE)
+                | (u8::from(rejected) * Self::REJECTED),
+        )
+    }
+
+    pub fn missing(self) -> bool {
+        self.0 & Self::MISSING != 0
+    }
+
+    pub fn unreadable(self) -> bool {
+        self.0 & Self::UNREADABLE != 0
+    }
+
+    pub fn rejected(self) -> bool {
+        self.0 & Self::REJECTED != 0
+    }
+}
+
+impl HitList {
+    /// The sum of the capacities, in bytes, of every `String` and `Vec` the list holds.
+    pub fn heap_bytes(&self) -> usize {
+        fn bytes<T>(capacity: usize) -> usize {
+            capacity.saturating_mul(size_of::<T>())
+        }
+        fn text(text: Option<&String>) -> usize {
+            text.map_or(0, String::capacity)
+        }
+        let volumes: usize = self
+            .volumes
+            .iter()
+            .map(|volume| volume.volume_key.capacity())
+            .sum();
+        let folders: usize = self
+            .folders
+            .iter()
+            .map(|folder| folder.path.capacity())
+            .sum();
+        let hits: usize = self.hits.iter().map(|hit| hit.file_name.capacity()).sum();
+        let links: usize = self
+            .links
+            .iter()
+            .map(|(_, links)| {
+                bytes::<HitLink>(links.capacity())
+                    + links
+                        .iter()
+                        .map(|hit_link| {
+                            hit_link.link.program.capacity()
+                                + text(hit_link.link.edit_file.as_ref())
+                                + text(hit_link.link.export_file.as_ref())
+                                + text(hit_link.export_preserved.as_ref())
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        bytes::<HitVolume>(self.volumes.capacity())
+            + volumes
+            + bytes::<HitFolder>(self.folders.capacity())
+            + folders
+            + bytes::<HitEntry>(self.hits.capacity())
+            + hits
+            + bytes::<(u32, Vec<HitLink>)>(self.links.capacity())
+            + links
+    }
+}
+
+/// An image of the catalog by path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HitKey {
+    pub volume_key: String,
+    /// The folder's path from the volume's root, as stored.
+    pub folder: String,
+    pub file_name: String,
+}
+
+/// The values of one image that a hit list leaves out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitDetails {
+    pub stars: Option<i8>,
+    pub label: Option<String>,
+    pub orientation: Option<u16>,
+    pub xmp_capture_time: Option<String>,
+    pub unreadable: bool,
+    pub missing: bool,
+    pub values: ImageValues,
+}
+
 const TEXT_FIELDS: [(Field, &str); 14] = [
     (Field::FileName, "file_name"),
     (Field::FileType, "file_type"),
@@ -240,6 +379,46 @@ impl Reader {
         let hits = read_hits(&transaction, query, offline).map_err(from_sqlite)?;
         transaction.commit().map_err(from_sqlite)?;
         Ok(hits)
+    }
+
+    /// Reads the same hits in the same order as `query`, by path only, with their
+    /// editor links and the counts, in one snapshot.
+    pub fn hit_list(&self, query: &Query<'_>) -> Result<HitList, CatalogError> {
+        self.hit_list_in_snapshot(query, false)
+    }
+
+    /// Reads the same hits in the same order as `query_with_offline`, as `hit_list` does.
+    pub fn hit_list_with_offline(&self, query: &Query<'_>) -> Result<HitList, CatalogError> {
+        self.hit_list_in_snapshot(query, true)
+    }
+
+    fn hit_list_in_snapshot(
+        &self,
+        query: &Query<'_>,
+        offline: bool,
+    ) -> Result<HitList, CatalogError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(from_sqlite)?;
+        let list = read_hit_list(&transaction, query, offline).map_err(|error| match error {
+            ListError::Sqlite(error) => from_sqlite(error),
+            ListError::TooLarge => CatalogError::InvalidRecord("hit list index".into()),
+        })?;
+        transaction.commit().map_err(from_sqlite)?;
+        Ok(list)
+    }
+
+    /// Reads, in one snapshot and in the keys' order, the details of each image, `None`
+    /// for a key with no image in the catalog.
+    pub fn hit_details(&self, keys: &[HitKey]) -> Result<Vec<Option<HitDetails>>, CatalogError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(from_sqlite)?;
+        let details = read_hit_details(&transaction, keys).map_err(from_sqlite)?;
+        transaction.commit().map_err(from_sqlite)?;
+        Ok(details)
     }
 
     /// Counts the images per value of a field with a value list over the whole catalog,
@@ -417,91 +596,141 @@ struct HitRow {
     unreadable: bool,
 }
 
-fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusqlite::Result<Hits> {
-    let offline = offline && !matches!(query.scope, Scope::Missing | Scope::Unreadable);
-    let connected = if query.connected.is_empty() {
-        "0".to_owned()
-    } else {
-        format!("v.volume_key IN ({})", placeholders(query.connected.len()))
-    };
-    let connected_params: Vec<_> = query
-        .connected
-        .iter()
-        .cloned()
-        .map(SqlValue::Text)
-        .collect();
-    let mut conditions = Conditions {
-        clauses: Vec::new(),
-        params: Vec::new(),
-    };
-    conditions.push_scope(query.scope);
-    conditions.push_filter(query.filter);
-    conditions.push_rating(query.rating);
-    let filter = conditions.clauses.join(" AND ");
-    let filter = if filter.is_empty() { "1" } else { &filter };
-    let eligible = if query.scope == Scope::Missing {
-        "1"
-    } else {
-        "i.missing = 0"
-    };
-    let total_condition = if offline {
-        "eligible"
-    } else {
-        "connected AND eligible"
-    };
-    let (not_connected, missing, total) = connection.query_row(
-        &format!(
-            "SELECT COUNT(CASE WHEN NOT connected AND eligible THEN 1 END),
+/// The counts and the SQL a query's hits are read with, shared by `query` and `hit_list`.
+struct HitsSql {
+    /// The `WITH hits AS (…)` clause.
+    hits_cte: String,
+    order: String,
+    newest_first: bool,
+    /// The limit when it cuts the hits.
+    cut: Option<i64>,
+    /// The parameters of `hits_cte`.
+    params: Vec<SqlValue>,
+    total: u64,
+    not_connected: u64,
+    missing: u64,
+}
+
+impl HitsSql {
+    fn read(connection: &Connection, query: &Query<'_>, offline: bool) -> rusqlite::Result<Self> {
+        let offline = offline && !matches!(query.scope, Scope::Missing | Scope::Unreadable);
+        let connected = if query.connected.is_empty() {
+            "0".to_owned()
+        } else {
+            format!("v.volume_key IN ({})", placeholders(query.connected.len()))
+        };
+        let connected_params: Vec<_> = query
+            .connected
+            .iter()
+            .cloned()
+            .map(SqlValue::Text)
+            .collect();
+        let mut conditions = Conditions {
+            clauses: Vec::new(),
+            params: Vec::new(),
+        };
+        conditions.push_scope(query.scope);
+        conditions.push_filter(query.filter);
+        conditions.push_rating(query.rating);
+        let filter = conditions.clauses.join(" AND ");
+        let filter = if filter.is_empty() { "1" } else { &filter };
+        let eligible = if query.scope == Scope::Missing {
+            "1"
+        } else {
+            "i.missing = 0"
+        };
+        let total_condition = if offline {
+            "eligible"
+        } else {
+            "connected AND eligible"
+        };
+        let (not_connected, missing, total) = connection.query_row(
+            &format!(
+                "SELECT COUNT(CASE WHEN NOT connected AND eligible THEN 1 END),
                     COUNT(CASE WHEN connected AND NOT eligible THEN 1 END),
                     COUNT(CASE WHEN {total_condition} THEN 1 END)
              FROM (SELECT {connected} AS connected, {eligible} AS eligible
                    FROM images AS i {FOLDER_JOINS} WHERE {filter})"
-        ),
-        params_from_iter(connected_params.iter().chain(&conditions.params)),
-        |row| {
-            Ok((
-                read_count(row, 0)?,
-                read_count(row, 1)?,
-                read_count(row, 2)?,
-            ))
-        },
-    )?;
-    let (connected_clause, hits_connected_params) = if offline {
-        (String::new(), &[][..])
-    } else {
-        (format!("({connected}) AND "), connected_params.as_slice())
-    };
-    let hits_cte = format!(
-        "WITH hits AS (
+            ),
+            params_from_iter(connected_params.iter().chain(&conditions.params)),
+            |row| {
+                Ok((
+                    read_count(row, 0)?,
+                    read_count(row, 1)?,
+                    read_count(row, 2)?,
+                ))
+            },
+        )?;
+        let (connected_clause, hits_connected_params) = if offline {
+            (String::new(), &[][..])
+        } else {
+            (format!("({connected}) AND "), connected_params.as_slice())
+        };
+        let hits_cte = format!(
+            "WITH hits AS (
              SELECT i.*, v.volume_key, f.path, f.volume_id FROM images AS i {FOLDER_JOINS}
              WHERE {connected_clause}{eligible} AND {filter}
          )"
-    );
-    let order = order_by(query.sort, query.descending);
-    let normalized_name = "(SELECT normalized FROM image_values WHERE image_id = h.id
+        );
+        let cut = query
+            .limit
+            .and_then(|limit| i64::try_from(limit).ok())
+            .filter(|&limit| (limit as u64) < total);
+        Ok(Self {
+            hits_cte,
+            order: order_by(query.sort, query.descending),
+            newest_first: query.sort == SortBy::Capture && query.descending,
+            cut,
+            params: hits_connected_params
+                .iter()
+                .cloned()
+                .chain(conditions.params)
+                .collect(),
+            total,
+            not_connected,
+            missing,
+        })
+    }
+
+    /// Selects `columns` from the hits in order, cut to the newest by capture time when the
+    /// limit cuts them. `outer` is selected from the kept rows when they are sorted again.
+    fn ordered(&self, columns: &str, outer: &str) -> String {
+        let Self {
+            hits_cte, order, ..
+        } = self;
+        let normalized_name = "(SELECT normalized FROM image_values WHERE image_id = h.id
                    AND field = 'file_name' AND position = 0) AS normalized_name";
-    let select_hits = format!("SELECT h.*, {normalized_name} FROM hits AS h");
-    let cut = query
-        .limit
-        .and_then(|limit| i64::try_from(limit).ok())
-        .filter(|&limit| (limit as u64) < total);
-    let hits_sql = if let Some(limit) = cut {
-        conditions.params.push(SqlValue::Integer(limit));
-        if query.sort == SortBy::Capture && query.descending {
-            format!("{hits_cte} {select_hits} ORDER BY {order} LIMIT ?")
-        } else {
-            let newest = order_by(SortBy::Capture, true);
-            format!(
-                "{hits_cte}, kept AS ({select_hits} ORDER BY {newest} LIMIT ?)
-                 SELECT h.* FROM kept AS h ORDER BY {order}"
-            )
+        let select_hits = format!("SELECT {columns}, {normalized_name} FROM hits AS h");
+        match self.cut {
+            Some(_) if self.newest_first => {
+                format!("{hits_cte} {select_hits} ORDER BY {order} LIMIT ?")
+            }
+            Some(_) => {
+                let newest = order_by(SortBy::Capture, true);
+                format!(
+                    "{hits_cte}, kept AS (SELECT h.*, {normalized_name} FROM hits AS h
+                     ORDER BY {newest} LIMIT ?)
+                     SELECT {outer} FROM kept AS h ORDER BY {order}"
+                )
+            }
+            None => format!("{hits_cte} {select_hits} ORDER BY {order}"),
         }
-    } else {
-        format!("{hits_cte} {select_hits} ORDER BY {order}")
-    };
-    let mut statement = connection.prepare(&hits_sql)?;
-    let hit_params = || params_from_iter(hits_connected_params.iter().chain(&conditions.params));
-    let mut rows = statement.query(hit_params())?;
+    }
+
+    /// The parameters of `ordered`'s statement.
+    fn ordered_params(&self) -> Vec<SqlValue> {
+        self.params
+            .iter()
+            .cloned()
+            .chain(self.cut.map(SqlValue::Integer))
+            .collect()
+    }
+}
+
+fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusqlite::Result<Hits> {
+    let sql = HitsSql::read(connection, query, offline)?;
+    let mut statement = connection.prepare(&sql.ordered("h.*", "h.*"))?;
+    let mut rows = statement.query(params_from_iter(sql.ordered_params()))?;
     let mut hits = Vec::new();
     let mut hit_rows = Vec::new();
     let mut indexes = HashMap::new();
@@ -557,30 +786,10 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
             if hit_row.unreadable {
                 continue;
             }
-            let mut rows = statement.query([hit_row.id])?;
-            let mut pending: Option<(String, Vec<String>)> = None;
-            let mut merge = |name: &str, texts| {
-                if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name) {
-                    set_texts(&mut hit.values, *field, texts);
-                }
-            };
-            while let Some(row) = rows.next()? {
-                let name: String = row.get(0)?;
-                if pending
-                    .as_ref()
-                    .is_some_and(|(previous, _)| *previous != name)
-                    && let Some((previous, texts)) = pending.take()
-                {
-                    merge(&previous, texts);
-                }
-                let (_, texts) = pending.get_or_insert_with(|| (name, Vec::new()));
-                texts.push(row.get(1)?);
-            }
-            if let Some((name, texts)) = pending {
-                merge(&name, texts);
-            }
+            read_text_values(&mut statement, hit_row.id, &mut hit.values)?;
         }
     } else {
+        let hits_cte = &sql.hits_cte;
         let mut statement = connection.prepare(&format!(
             "{hits_cte}
          SELECT v.image_id, v.field, v.text FROM hits AS h
@@ -588,7 +797,7 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
          WHERE h.unreadable = 0 AND v.field <> 'file_name'
          ORDER BY v.image_id, v.field, v.position"
         ))?;
-        let mut rows = statement.query(hit_params())?;
+        let mut rows = statement.query(params_from_iter(&sql.params))?;
         let mut pending = None;
         let mut merge = |id, name: &str, texts| {
             if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name)
@@ -616,10 +825,264 @@ fn read_hits(connection: &Connection, query: &Query<'_>, offline: bool) -> rusql
     read_hit_links(connection, &hit_rows, &mut hits)?;
     Ok(Hits {
         hits,
-        total,
-        not_connected,
-        missing,
+        total: sql.total,
+        not_connected: sql.not_connected,
+        missing: sql.missing,
     })
+}
+
+/// Merges an image's text values, read with a `VALUES_BY_ID` statement, into `values`.
+fn read_text_values(
+    statement: &mut rusqlite::Statement<'_>,
+    id: i64,
+    values: &mut ImageValues,
+) -> rusqlite::Result<()> {
+    let mut rows = statement.query([id])?;
+    let mut pending: Option<(String, Vec<String>)> = None;
+    let mut merge = |name: &str, texts| {
+        if let Some((field, _)) = TEXT_FIELDS.iter().find(|(_, key)| *key == name) {
+            set_texts(values, *field, texts);
+        }
+    };
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        if pending
+            .as_ref()
+            .is_some_and(|(previous, _)| *previous != name)
+            && let Some((previous, texts)) = pending.take()
+        {
+            merge(&previous, texts);
+        }
+        let (_, texts) = pending.get_or_insert_with(|| (name, Vec::new()));
+        texts.push(row.get(1)?);
+    }
+    if let Some((name, texts)) = pending {
+        merge(&name, texts);
+    }
+    Ok(())
+}
+
+// The hit list's columns, read by index in `read_hit_list`.
+const HIT_LIST_COLUMNS: &str = "h.id, h.folder_id, h.volume_id, h.volume_key, h.path, \
+     h.file_name, h.missing, h.unreadable, h.stars, h.latitude, h.longitude";
+
+enum ListError {
+    Sqlite(rusqlite::Error),
+    /// More than `u32::MAX` hits or folders.
+    TooLarge,
+}
+
+impl From<rusqlite::Error> for ListError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+fn list_index(len: usize) -> Result<u32, ListError> {
+    u32::try_from(len).map_err(|_| ListError::TooLarge)
+}
+
+fn read_hit_list(
+    connection: &Connection,
+    query: &Query<'_>,
+    offline: bool,
+) -> Result<HitList, ListError> {
+    let sql = HitsSql::read(connection, query, offline)?;
+    let count = sql
+        .cut
+        .and_then(|cut| u64::try_from(cut).ok())
+        .unwrap_or(sql.total);
+    let capacity = usize::try_from(count).unwrap_or(0);
+    let mut list = HitList {
+        hits: Vec::with_capacity(capacity),
+        total: sql.total,
+        not_connected: sql.not_connected,
+        missing: sql.missing,
+        ..HitList::default()
+    };
+    let mut ids = Vec::with_capacity(capacity);
+    let mut volume_indexes = HashMap::<i64, u32>::new();
+    let mut folder_indexes = HashMap::<i64, u32>::new();
+    let mut statement = connection.prepare(&sql.ordered(HIT_LIST_COLUMNS, HIT_LIST_COLUMNS))?;
+    let mut rows = statement.query(params_from_iter(sql.ordered_params()))?;
+    while let Some(row) = rows.next()? {
+        let folder_id: i64 = row.get(1)?;
+        let folder = if let Some(&folder) = folder_indexes.get(&folder_id) {
+            folder
+        } else {
+            let volume_id: i64 = row.get(2)?;
+            let volume = if let Some(&volume) = volume_indexes.get(&volume_id) {
+                volume
+            } else {
+                let volume = list_index(list.volumes.len())?;
+                let volume_key: String = row.get(3)?;
+                list.volumes.push(HitVolume {
+                    connected: query.connected.contains(&volume_key),
+                    volume_key,
+                });
+                volume_indexes.insert(volume_id, volume);
+                volume
+            };
+            let folder = list_index(list.folders.len())?;
+            list.folders.push(HitFolder {
+                volume,
+                path: row.get(4)?,
+            });
+            folder_indexes.insert(folder_id, folder);
+            folder
+        };
+        list_index(list.hits.len())?;
+        let stars: Option<i8> = row.get(8)?;
+        list.hits.push(HitEntry {
+            folder,
+            file_name: row.get(5)?,
+            flags: HitFlags::new(row.get(6)?, row.get(7)?, stars == Some(-1)),
+            position: row.get::<_, Option<f64>>(9)?.zip(row.get(10)?),
+        });
+        ids.push(row.get::<_, i64>(0)?);
+    }
+    drop(rows);
+    list.volumes.shrink_to_fit();
+    list.folders.shrink_to_fit();
+    list.hits.shrink_to_fit();
+    list.links = read_hit_list_links(connection, &sql, &ids)?;
+    Ok(list)
+}
+
+/// Reads the links of the hits whose ids are given in hit order, in one statement over
+/// the hits joined to `editor_links`. Missing hits have no links.
+fn read_hit_list_links(
+    connection: &Connection,
+    sql: &HitsSql,
+    ids: &[i64],
+) -> rusqlite::Result<Vec<(u32, Vec<HitLink>)>> {
+    let hits_cte = &sql.hits_cte;
+    let mut statement = connection.prepare(&format!(
+        "{hits_cte}
+         SELECT e.image_id, h.volume_id, h.path, e.position, e.program, e.edit_file,
+                e.edit_mtime, e.export_file, e.export_mtime
+         FROM editor_links AS e CROSS JOIN hits AS h ON h.id = e.image_id
+         WHERE h.missing = 0
+         ORDER BY e.image_id, e.position"
+    ))?;
+    let mut rows = statement.query(params_from_iter(&sql.params))?;
+    let mut exports = connection.prepare(EXPORT_BY_PATH)?;
+    // Built at the first link: most hit lists have none.
+    let mut indexes: Option<HashMap<i64, u32>> = None;
+    let mut links: Vec<(u32, Vec<HitLink>)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let indexes = indexes.get_or_insert_with(|| {
+            ids.iter()
+                .enumerate()
+                .filter_map(|(index, &id)| Some((id, u32::try_from(index).ok()?)))
+                .collect()
+        });
+        // A hit the limit cut has no entry.
+        let Some(&index) = indexes.get(&id) else {
+            continue;
+        };
+        let volume_id: i64 = row.get(1)?;
+        let folder: String = row.get(2)?;
+        let link = EditorLink {
+            position: row.get(3)?,
+            program: row.get(4)?,
+            edit_file: row.get(5)?,
+            edit_mtime_ns: row.get(6)?,
+            export_file: row.get(7)?,
+            export_mtime_ns: row.get(8)?,
+        };
+        let export_preserved = read_export_preserved(&mut exports, volume_id, &folder, &link)?;
+        let hit_link = HitLink {
+            link,
+            export_preserved,
+        };
+        match links.last_mut() {
+            Some((last, hit_links)) if *last == index => hit_links.push(hit_link),
+            _ => links.push((index, vec![hit_link])),
+        }
+    }
+    links.sort_unstable_by_key(|(index, _)| *index);
+    Ok(links)
+}
+
+/// The stored `preserved_name` of a link's export, read with an `EXPORT_BY_PATH` statement,
+/// as `HitLink::export_preserved` describes it.
+fn read_export_preserved(
+    exports: &mut rusqlite::Statement<'_>,
+    volume_id: i64,
+    folder: &str,
+    link: &EditorLink,
+) -> rusqlite::Result<Option<String>> {
+    let Some(export_file) = &link.export_file else {
+        return Ok(None);
+    };
+    let (folder, file_name) = export_location(folder, export_file);
+    Ok(exports
+        .query_row(params![volume_id, folder, file_name], |row| {
+            if row.get::<_, bool>(1)? {
+                Ok(None)
+            } else {
+                row.get(0)
+            }
+        })
+        .optional()?
+        .flatten())
+}
+
+pub(crate) const DETAILS_BY_PATH: &str = "SELECT i.id, i.file_name, i.stars, i.label,
+            i.orientation, i.xmp_capture_time, i.unreadable, i.missing, i.capture_time,
+            i.focal_length, i.aperture, i.exposure_time, i.iso
+     FROM volumes AS v JOIN folders AS f ON f.volume_id = v.id
+     JOIN images AS i ON i.folder_id = f.id
+     WHERE v.volume_key = ? AND f.path = ? AND i.file_name = ?";
+
+fn read_hit_details(
+    connection: &Connection,
+    keys: &[HitKey],
+) -> rusqlite::Result<Vec<Option<HitDetails>>> {
+    let mut details = connection.prepare(DETAILS_BY_PATH)?;
+    let mut texts = connection.prepare(VALUES_BY_ID)?;
+    let mut result = Vec::with_capacity(keys.len());
+    for key in keys {
+        let found = details
+            .query_row(params![key.volume_key, key.folder, key.file_name], |row| {
+                let id: i64 = row.get(0)?;
+                let file_name: String = row.get(1)?;
+                let unreadable: bool = row.get(6)?;
+                let (capture, numbers) = if unreadable {
+                    (None, [None; 4])
+                } else {
+                    (
+                        row.get(8)?,
+                        [row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?],
+                    )
+                };
+                Ok((
+                    id,
+                    HitDetails {
+                        stars: row.get(2)?,
+                        label: row.get(3)?,
+                        orientation: row.get(4)?,
+                        xmp_capture_time: row.get(5)?,
+                        unreadable,
+                        missing: row.get(7)?,
+                        values: values_with_numbers(&file_name, capture, numbers),
+                    },
+                ))
+            })
+            .optional()?;
+        result.push(match found {
+            Some((id, mut hit)) => {
+                if !hit.unreadable {
+                    read_text_values(&mut texts, id, &mut hit.values)?;
+                }
+                Some(hit)
+            }
+            None => None,
+        });
+    }
+    Ok(result)
 }
 
 fn read_hit_links(
@@ -645,21 +1108,8 @@ fn read_hit_links(
         })?;
         for link in links {
             let link = link?;
-            let export_preserved = if let Some(export_file) = &link.export_file {
-                let (folder, file_name) = export_location(&hit.folder, export_file);
-                exports
-                    .query_row(params![hit_row.volume_id, folder, file_name], |row| {
-                        if row.get::<_, bool>(1)? {
-                            Ok(None)
-                        } else {
-                            row.get(0)
-                        }
-                    })
-                    .optional()?
-                    .flatten()
-            } else {
-                None
-            };
+            let export_preserved =
+                read_export_preserved(&mut exports, hit_row.volume_id, &hit.folder, &link)?;
             hit.links.push(HitLink {
                 link,
                 export_preserved,

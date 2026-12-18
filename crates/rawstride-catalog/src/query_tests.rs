@@ -7,9 +7,10 @@ use rawstride_core::{
 };
 
 use crate::{
-    Change, EditorLink, HitLink, Hits, ImageRecord, LanguageField, LibrarySummary, Query, Reader,
-    Scope, SortBy, Writer, export_location, image_values,
-    query::{EXPORT_BY_PATH, LINKS_BY_ID, VALUE_COUNT_ROWS, VALUES_BY_ID},
+    Change, EditorLink, HitFlags, HitKey, HitLink, HitList, HitVolume, Hits, ImageRecord,
+    LanguageField, LibrarySummary, Query, Reader, Scope, SortBy, Writer, export_location,
+    image_values,
+    query::{DETAILS_BY_PATH, EXPORT_BY_PATH, LINKS_BY_ID, VALUE_COUNT_ROWS, VALUES_BY_ID},
 };
 
 const VOLUME: &str = "test-volume";
@@ -2513,4 +2514,513 @@ fn value_counts_read_images_in_id_order_without_a_temporary_sort() {
     connection.execute_batch("ANALYZE").unwrap();
     drop(connection);
     check_plan(Reader::open(&path).unwrap());
+}
+
+/// A hit as (volume key, connected, folder, file name, flags, position).
+type HitRow<'a> = (
+    &'a str,
+    bool,
+    &'a str,
+    &'a str,
+    HitFlags,
+    Option<(f64, f64)>,
+);
+
+fn hit_list_rows(list: &HitList) -> Vec<HitRow<'_>> {
+    list.hits
+        .iter()
+        .map(|entry| {
+            let folder = &list.folders[entry.folder as usize];
+            let volume = &list.volumes[folder.volume as usize];
+            (
+                volume.volume_key.as_str(),
+                volume.connected,
+                folder.path.as_str(),
+                entry.file_name.as_str(),
+                entry.flags,
+                entry.position,
+            )
+        })
+        .collect()
+}
+
+fn assert_same_hits(list: &HitList, hits: &Hits, missing_scope: bool, context: &str) {
+    let expected: Vec<_> = hits
+        .hits
+        .iter()
+        .map(|hit| {
+            (
+                hit.volume_key.as_str(),
+                hit.connected,
+                hit.folder.as_str(),
+                hit.file_name.as_str(),
+                HitFlags::new(missing_scope, hit.unreadable, hit.stars == Some(-1)),
+                hit.position,
+            )
+        })
+        .collect();
+    assert_eq!(hit_list_rows(list), expected, "{context}");
+    assert_eq!(
+        (list.total, list.not_connected, list.missing),
+        (hits.total, hits.not_connected, hits.missing),
+        "{context}"
+    );
+    let links: Vec<_> = hits
+        .hits
+        .iter()
+        .enumerate()
+        .filter(|(_, hit)| !hit.links.is_empty())
+        .map(|(index, hit)| (u32::try_from(index).unwrap(), hit.links.clone()))
+        .collect();
+    assert_eq!(list.links, links, "{context}");
+}
+
+/// Two volumes, nested folders, ties in every sort key, Missing, unreadable, undated and
+/// rejected images, positions, a last import and editor links.
+fn hit_list_catalog(directory: &TestDir) -> Reader {
+    let common = common_images();
+    let mut records = common.clone();
+    for record in common.iter().take(6) {
+        records.push(ImageRecord {
+            volume_key: OTHER_VOLUME.into(),
+            folder: r"photos\child".into(),
+            latitude: Some(1.5),
+            longitude: Some(2.5),
+            ..record.clone()
+        });
+    }
+    let child = ImageRecord {
+        folder: r"photos\child".into(),
+        latitude: Some(-33.5),
+        longitude: Some(151.25),
+        ..full_image("child.raw", "Child", 10.0, 101)
+    };
+    let gone = ImageRecord {
+        capture_time: Some(104),
+        stars: Some(-1),
+        ..image("gone.raw")
+    };
+    let offline_gone = ImageRecord {
+        volume_key: OTHER_VOLUME.into(),
+        ..image("offline-gone.raw")
+    };
+    let export = ImageRecord {
+        folder: r"photos\Exports".into(),
+        ..image("ÅSA.jpg")
+    };
+    records.extend([
+        child.clone(),
+        ImageRecord {
+            folder: String::new(),
+            ..full_image("root.jpg", "asa", 11.0, 100)
+        },
+        gone.clone(),
+        offline_gone.clone(),
+        export.clone(),
+    ]);
+    let other_asa = &records[common.len() + 2];
+    let mut changes: Vec<_> = records.iter().cloned().map(Change::Upsert).collect();
+    changes.extend([
+        set_links(
+            &common[0],
+            vec![
+                export_link(0, r"Exports\ÅSA.jpg"),
+                EditorLink {
+                    position: 3,
+                    program: "editor-b".into(),
+                    edit_file: Some("ÅSA.edit".into()),
+                    edit_mtime_ns: Some(7),
+                    export_file: None,
+                    export_mtime_ns: None,
+                },
+            ],
+        ),
+        set_preserved_name(&export, "ÅSA.RAW"),
+        set_links(other_asa, vec![export_link(1, "asa.tif")]),
+        set_links(&common[10], vec![export_link(0, "unreadable.jpg")]),
+        set_links(&gone, vec![export_link(0, "gone.jpg")]),
+        mark_missing(&gone),
+        mark_missing(&offline_gone),
+        Change::BeginImport { number: 1 },
+    ]);
+    for record in [&common[0], &gone, &child, other_asa] {
+        changes.push(Change::AddToLastImport {
+            number: 1,
+            volume_key: record.volume_key.clone(),
+            folder: record.folder.clone(),
+            file_name: record.file_name.clone(),
+        });
+    }
+    directory.write(changes)
+}
+
+#[test]
+fn hit_list_gives_the_same_hits_order_counts_and_links_as_query() {
+    let directory = TestDir::new("hit-list-same-hits");
+    let reader = hit_list_catalog(&directory);
+    let no_filter = Filter::default();
+    let mut search_text = Filter::default();
+    search_text.set_search("a");
+    let mut metadata = Filter::default();
+    metadata.push(Row::new(Field::Camera, Condition::Contains("a".into())).unwrap());
+    let any_rating = rating_filter::Filter::default();
+    let rated = rating_filter::Filter {
+        stars: StarFilter::Stars(1),
+        ..rating_filter::Filter::default()
+    };
+    let filters = [
+        ("no filter", &no_filter, &any_rating),
+        ("search text", &search_text, &any_rating),
+        ("metadata filter", &metadata, &any_rating),
+        ("rating filter", &no_filter, &rated),
+    ];
+    let scopes = [
+        Scope::Search,
+        Scope::Folder {
+            volume_key: VOLUME,
+            folder: "photos",
+        },
+        Scope::Folder {
+            volume_key: OTHER_VOLUME,
+            folder: "",
+        },
+        Scope::LastImport,
+        Scope::Undated,
+        Scope::Missing,
+        Scope::Unreadable,
+    ];
+    let connected = [VOLUME.to_owned()];
+    let (mut cut, mut linked, mut offline_hits) = (0, 0, 0);
+    for sort in [
+        SortBy::Name,
+        SortBy::Capture,
+        SortBy::Modified,
+        SortBy::Type,
+        SortBy::Rating,
+    ] {
+        for descending in [false, true] {
+            for scope in scopes {
+                for (name, filter, rating) in filters {
+                    for limit in [None, Some(3)] {
+                        let query = Query {
+                            scope,
+                            filter,
+                            rating,
+                            sort,
+                            descending,
+                            connected: &connected,
+                            limit,
+                        };
+                        for offline in [false, true] {
+                            let context = format!(
+                                "{sort:?} descending {descending} {scope:?} {name} limit \
+                                 {limit:?} offline {offline}"
+                            );
+                            let (hits, list) = if offline {
+                                (
+                                    reader.query_with_offline(&query).unwrap(),
+                                    reader.hit_list_with_offline(&query).unwrap(),
+                                )
+                            } else {
+                                (
+                                    reader.query(&query).unwrap(),
+                                    reader.hit_list(&query).unwrap(),
+                                )
+                            };
+                            assert_same_hits(&list, &hits, scope == Scope::Missing, &context);
+                            cut += usize::from((list.hits.len() as u64) < list.total);
+                            linked += usize::from(!list.links.is_empty());
+                            offline_hits +=
+                                usize::from(list.volumes.iter().any(|volume| !volume.connected));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(cut > 0 && linked > 0 && offline_hits > 0);
+}
+
+#[test]
+fn hit_list_flags_and_positions_match_the_stored_rows() {
+    let directory = TestDir::new("hit-list-flags");
+    let gone = ImageRecord {
+        stars: Some(-1),
+        latitude: Some(10.0),
+        longitude: Some(20.0),
+        ..image("d-gone.jpg")
+    };
+    let reader = directory.write(vec![
+        Change::Upsert(ImageRecord {
+            stars: Some(-1),
+            latitude: Some(-33.5),
+            longitude: Some(151.25),
+            ..image("a-rejected.jpg")
+        }),
+        Change::Upsert(ImageRecord {
+            stars: Some(2),
+            unreadable: true,
+            latitude: Some(-33.5),
+            ..image("b-unreadable.jpg")
+        }),
+        Change::Upsert(ImageRecord {
+            unreadable: true,
+            latitude: Some(0.0),
+            longitude: Some(0.0),
+            ..image("c-unreadable-position.jpg")
+        }),
+        Change::Upsert(gone.clone()),
+        mark_missing(&gone),
+    ]);
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let list = reader.hit_list(&query).unwrap();
+    let rows: Vec<_> = hit_list_rows(&list)
+        .into_iter()
+        .map(|(_, _, _, name, flags, position)| (name, flags, position))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "a-rejected.jpg",
+                HitFlags::new(false, false, true),
+                Some((-33.5, 151.25))
+            ),
+            ("b-unreadable.jpg", HitFlags::new(false, true, false), None),
+            (
+                "c-unreadable-position.jpg",
+                HitFlags::new(false, true, false),
+                Some((0.0, 0.0))
+            ),
+        ]
+    );
+    let rejected = list.hits[0].flags;
+    assert!(rejected.rejected() && !rejected.missing() && !rejected.unreadable());
+    let unreadable = list.hits[1].flags;
+    assert!(unreadable.unreadable() && !unreadable.missing() && !unreadable.rejected());
+
+    let missing = reader
+        .hit_list(&Query {
+            scope: Scope::Missing,
+            ..query
+        })
+        .unwrap();
+    assert_eq!(missing.hits.len(), 1);
+    let entry = &missing.hits[0];
+    assert_eq!(
+        (entry.file_name.as_str(), entry.position),
+        ("d-gone.jpg", Some((10.0, 20.0)))
+    );
+    assert!(entry.flags.missing() && entry.flags.rejected() && !entry.flags.unreadable());
+    assert!(missing.links.is_empty());
+}
+
+#[test]
+fn a_hit_lists_folders_and_volumes_are_each_listed_once() {
+    let directory = TestDir::new("hit-list-folders-once");
+    let reader = directory.write(
+        [
+            (VOLUME, "photos", "a.raw"),
+            (OTHER_VOLUME, "photos", "b.raw"),
+            (VOLUME, r"photos\child", "c.raw"),
+            (VOLUME, "photos", "d.raw"),
+            (OTHER_VOLUME, "", "e.raw"),
+            (OTHER_VOLUME, "photos", "f.raw"),
+            (VOLUME, "", "g.raw"),
+            (VOLUME, r"photos\child", "h.raw"),
+        ]
+        .into_iter()
+        .map(|(volume_key, folder, name)| {
+            Change::Upsert(ImageRecord {
+                volume_key: volume_key.into(),
+                folder: folder.into(),
+                ..image(name)
+            })
+        })
+        .collect(),
+    );
+    let list = reader
+        .hit_list_with_offline(&Query {
+            scope: Scope::Search,
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(
+        list.volumes,
+        [
+            HitVolume {
+                volume_key: VOLUME.into(),
+                connected: true,
+            },
+            HitVolume {
+                volume_key: OTHER_VOLUME.into(),
+                connected: false,
+            },
+        ]
+    );
+    let folders: Vec<_> = list
+        .folders
+        .iter()
+        .map(|folder| (folder.volume, folder.path.as_str()))
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            (0, "photos"),
+            (1, "photos"),
+            (0, r"photos\child"),
+            (1, ""),
+            (0, ""),
+        ]
+    );
+    let entries: Vec<_> = list
+        .hits
+        .iter()
+        .map(|entry| (entry.folder, entry.file_name.as_str()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (0, "a.raw"),
+            (1, "b.raw"),
+            (2, "c.raw"),
+            (0, "d.raw"),
+            (3, "e.raw"),
+            (1, "f.raw"),
+            (4, "g.raw"),
+            (2, "h.raw"),
+        ]
+    );
+    assert!(list.heap_bytes() > 0);
+}
+
+#[test]
+fn hit_details_give_the_query_hits_values_in_the_keys_order() {
+    let directory = TestDir::new("hit-details");
+    let gone = ImageRecord {
+        stars: Some(4),
+        label: Some("Green".into()),
+        ..full_image("gone.raw", "Gone", 8.0, 98)
+    };
+    let mut changes: Vec<_> = common_images().into_iter().map(Change::Upsert).collect();
+    changes.extend([Change::Upsert(gone.clone()), mark_missing(&gone)]);
+    let reader = directory.write(changes);
+    assert_eq!(reader.hit_details(&[]).unwrap(), []);
+
+    let query = Query {
+        scope: Scope::Search,
+        filter: &Filter::default(),
+        rating: &rating_filter::Filter::default(),
+        sort: SortBy::Name,
+        descending: false,
+        connected: &[VOLUME.into()],
+        limit: None,
+    };
+    let mut hits = reader.query(&query).unwrap().hits;
+    hits.extend(
+        reader
+            .query(&Query {
+                scope: Scope::Missing,
+                ..query
+            })
+            .unwrap()
+            .hits,
+    );
+    hits.reverse();
+    let key = |volume_key: &str, folder: &str, file_name: &str| HitKey {
+        volume_key: volume_key.into(),
+        folder: folder.into(),
+        file_name: file_name.into(),
+    };
+    let mut keys: Vec<_> = hits
+        .iter()
+        .map(|hit| key(&hit.volume_key, &hit.folder, &hit.file_name))
+        .collect();
+    let absent = [
+        (1, key(VOLUME, "photos", "absent.raw")),
+        (3, key(VOLUME, "Photos", "ÅSA.RAW")),
+        (5, key(OTHER_VOLUME, "photos", "ÅSA.RAW")),
+    ];
+    for (index, key) in absent.clone() {
+        keys.insert(index, key);
+    }
+    let details = reader.hit_details(&keys).unwrap();
+    assert_eq!(details.len(), keys.len());
+
+    let mut found = details.into_iter();
+    let mut position = 0;
+    for hit in &hits {
+        while absent.iter().any(|(index, _)| *index == position) {
+            assert_eq!(found.next(), Some(None), "{position}");
+            position += 1;
+        }
+        let details = found.next().flatten().unwrap();
+        assert_eq!(
+            (
+                details.stars,
+                &details.label,
+                details.orientation,
+                &details.xmp_capture_time,
+                details.unreadable,
+                details.missing,
+                &details.values,
+            ),
+            (
+                hit.stars,
+                &hit.label,
+                hit.orientation,
+                &hit.xmp_capture_time,
+                hit.unreadable,
+                hit.file_name == gone.file_name,
+                &hit.values,
+            ),
+            "{}",
+            hit.file_name
+        );
+        position += 1;
+    }
+    assert_eq!(found.next(), None);
+}
+
+#[test]
+fn hit_details_use_the_unique_indexes_without_a_scan() {
+    let directory = TestDir::new("hit-details-plan");
+    let reader = directory.write(vec![Change::Upsert(image("plan.raw"))]);
+    let mut statement = reader
+        .connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {DETAILS_BY_PATH}"))
+        .unwrap();
+    let plan = statement
+        .query_map(rusqlite::params![VOLUME, "photos", "plan.raw"], |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for line in &plan {
+        println!("{line}");
+    }
+    for expected in [
+        "SEARCH f USING COVERING INDEX sqlite_autoindex_folders_1 (volume_id=? AND path=?)",
+        "SEARCH i USING INDEX sqlite_autoindex_images_1 (folder_id=? AND file_name=?)",
+    ] {
+        assert!(
+            plan.iter().any(|line| line.starts_with(expected)),
+            "{plan:?}"
+        );
+    }
+    assert!(plan.iter().all(|line| !line.contains("SCAN")), "{plan:?}");
 }
