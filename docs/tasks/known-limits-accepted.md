@@ -744,7 +744,13 @@ under the headings below; not asked about again unless seen in use.
   Image Again… puts it right. *Details:* as for any changed image (ADR 0030 K-Q35), but here once
   for unchanged images too. (T548's independent review; accepted by the owner, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
 
-## The Map view (ADR 0028 L3)
+## The Map view (ADR 0028 L3, L5)
+
+- **The pointer is a four-arrow cross while images are dragged onto the map.** *You notice:*
+  while you drag images from the filmstrip under the map, the pointer is Windows' move pointer
+  (four arrows), not a grabbing hand. *Details:* RawStride asks for a grabbing hand, which Windows
+  does not have, and the window library shows its move pointer instead (T596). Accepted for good,
+  2026-12-18 (owner, in L5's hand check).
 
 - **A click on a very large cluster can take one frame too long.** *You notice:* clicking a
   cluster of several thousand images may make the map stutter for a moment as they are marked.

@@ -45,6 +45,10 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
 - **A catalog across folders:** turned on in Settings, it lists and searches the images of all the
   folders you choose, by year and month, by folder or by a search, also on drives that are not
   connected. It is an index only: your metadata stays in the image files and sidecars.
+- **Positions and a map:** see a folder's or the catalog's images as pins on a built-in world
+  map, or on OpenStreetMap's street map if you turn it on, and give images a position by dragging
+  them from the filmstrip onto the map, by a right-click on the map or with Set on Map…; edit or
+  remove a position in the metadata window and the Location section.
 - **Correcting the capture time:** shift the capture time for one camera or several, or set it
   from one image's known time, for example when a camera's clock was wrong, with an optional
   time zone.
@@ -81,7 +85,6 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **Positions and a map:** edit GPS coordinates and see images on a map.
 - **Rename and move folders** within a drive, also by dragging, with the catalog and the open
   tabs following.
 - **Smart collections:** saved searches over the whole catalog.
