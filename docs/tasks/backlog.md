@@ -267,7 +267,7 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 - **`cargo audit` warns of unmaintained crates** (`tools/check.ps1`; updated 2026-11-19, seen in
   T213's run): `zbus_names` 4.3.5, `zvariant` 5.15.1 and `zvariant_derive` 5.15.1 are marked
   unmaintained (RUSTSEC-2026-0370, -0371, -0372). Warnings, not vulnerabilities, so the check
-  passes. They come only through `eframe` 0.37 → `egui-winit` → `accesskit_winit` →
+  passes. They come only through `eframe` (still in 0.38.1, T601) → `egui-winit` → `accesskit_winit` →
   `accesskit_unix` (the Linux screen-reader bridge, D-Bus): in `Cargo.lock` but not built on
   Windows (`cargo tree --offline -i zvariant` finds nothing without `--target all`). Nothing to
   do on our side but wait for an `eframe` / `accesskit` release that moves off them, and take it

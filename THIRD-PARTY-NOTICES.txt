@@ -3353,7 +3353,39 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  fearless_simd 0.4.1 (https://github.com/linebender/fearless_simd)
+  stable_deref_trait 1.2.1 (https://github.com/storyyeller/stable_deref_trait)
+
+Copyright (c) 2017 Robert Grosse
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
+  fearless_simd 1.3.0 (https://github.com/linebender/fearless_simd)
   kurbo 0.13.1 (https://github.com/linebender/kurbo)
   peniko 0.6.1 (https://github.com/linebender/peniko)
   polycool 0.4.0 (https://github.com/linebender/kurbo)
@@ -3456,8 +3488,8 @@ MIT License (MIT)
 
 Used by:
   font-types 0.12.7 (https://github.com/googlefonts/fontations)
-  read-fonts 0.41.0 (https://github.com/googlefonts/fontations)
-  skrifa 0.44.0 (https://github.com/googlefonts/fontations)
+  read-fonts 0.46.0 (https://github.com/googlefonts/fontations)
+  skrifa 0.49.0 (https://github.com/googlefonts/fontations)
 
 Copyright (c) 2019 Fontations Developers
 
@@ -3611,6 +3643,39 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
+  fearless_simd_macros 0.1.0 (https://github.com/linebender/fearless_simd)
+
+Copyright (c) 2026 The Fearless SIMD authors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
   arrayvec 0.7.8 (https://github.com/bluss/arrayvec)
 
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -3644,6 +3709,21 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
+  synstructure 0.14.0 (https://github.com/mystor/synstructure)
+
+Copyright 2016 Nika Layzell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
   nohash-hasher 0.2.0 (https://github.com/paritytech/nohash-hasher)
 
 Copyright 2018 Parity Technologies (UK) Ltd.
@@ -3670,8 +3750,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  vello_common 0.2.0 (https://github.com/linebender/vello)
-  vello_cpu 0.2.0 (https://github.com/linebender/vello)
+  vello_common 0.4.0 (https://github.com/linebender/vello)
+  vello_cpu 0.4.0 (https://github.com/linebender/vello)
 
 Copyright 2020 the Vello Authors
 
@@ -3765,7 +3845,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  epaint_default_fonts 0.37.0 (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts)
+  epaint_default_fonts 0.38.1 (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts)
     Copyright (c) Emil Ernerfeldt
 
 MIT License
@@ -4068,19 +4148,19 @@ Used by:
     Copyright (c) The AccessKit contributors
   accesskit_windows 0.35.2 (https://github.com/AccessKit/accesskit)
     Copyright (c) The AccessKit contributors
-  ecolor 0.37.0 (https://github.com/emilk/egui)
+  ecolor 0.38.1 (https://github.com/emilk/egui)
     Copyright (c) Emil Ernerfeldt, Andreas Reich
-  eframe 0.37.0 (https://github.com/emilk/egui/tree/main/crates/eframe)
+  eframe 0.38.1 (https://github.com/emilk/egui/tree/main/crates/eframe)
     Copyright (c) Emil Ernerfeldt
-  egui-winit 0.37.0 (https://github.com/emilk/egui/tree/main/crates/egui-winit)
+  egui-winit 0.38.1 (https://github.com/emilk/egui/tree/main/crates/egui-winit)
     Copyright (c) Emil Ernerfeldt
-  egui 0.37.0 (https://github.com/emilk/egui)
+  egui 0.38.1 (https://github.com/emilk/egui)
     Copyright (c) Emil Ernerfeldt
-  egui_glow 0.37.0 (https://github.com/emilk/egui/tree/main/crates/egui_glow)
+  egui_glow 0.38.1 (https://github.com/emilk/egui/tree/main/crates/egui_glow)
     Copyright (c) Emil Ernerfeldt
-  emath 0.37.0 (https://github.com/emilk/egui/tree/main/crates/emath)
+  emath 0.38.1 (https://github.com/emilk/egui/tree/main/crates/emath)
     Copyright (c) Emil Ernerfeldt
-  epaint 0.37.0 (https://github.com/emilk/egui/tree/main/crates/epaint)
+  epaint 0.38.1 (https://github.com/emilk/egui/tree/main/crates/epaint)
     Copyright (c) Emil Ernerfeldt
   profiling 1.0.18 (https://github.com/aclysma/profiling)
     Copyright (c) Philip Degarmo
@@ -4429,7 +4509,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  harfrust 0.12.0 (https://github.com/harfbuzz/harfrust)
+  harfrust 0.15.0 (https://github.com/harfbuzz/harfrust)
 
 The MIT License (MIT)
 
@@ -4548,7 +4628,7 @@ have been licensed under extremely permissive terms.
 SIL Open Font License 1.1 (OFL-1.1)
 
 Used by:
-  epaint_default_fonts 0.37.0 (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts)
+  epaint_default_fonts 0.38.1 (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts)
     Copyright (c) Emil Ernerfeldt
 
 This Font Software is licensed under the SIL Open Font License,
@@ -4649,7 +4729,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 Ubuntu Font Licence v1.0 (Ubuntu-font-1.0)
 
 Used by:
-  epaint_default_fonts 0.37.0 (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts)
+  epaint_default_fonts 0.38.1 (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts)
     Copyright (c) Emil Ernerfeldt
 
 -------------------------------
@@ -4842,6 +4922,63 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+
+--------------------------------------------------------------------------------
+Unicode License v3 (Unicode-3.0)
+
+Used by:
+  yoke-derive 0.8.4 (https://github.com/unicode-org/icu4x)
+  yoke 0.8.4 (https://github.com/unicode-org/icu4x)
+  zerofrom-derive 0.1.8 (https://github.com/unicode-org/icu4x)
+  zerofrom 0.1.8 (https://github.com/unicode-org/icu4x)
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2020-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+—
+
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 
 --------------------------------------------------------------------------------

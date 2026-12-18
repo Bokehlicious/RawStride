@@ -11465,10 +11465,11 @@ impl Loupe {
             let image_area = self.image_area.unwrap_or(screen);
             let position = metadata_window_position(image_area, size, screen);
             metadata_window = metadata_window.current_pos(position);
-            // egui 0.37 puts a window that is moved by its title bar back at the position it
-            // remembers after `current_pos` was applied (`Window::show_dyn`,
+            // egui 0.37 put a window that is moved by its title bar back at the position it
+            // remembered after `current_pos` was applied (`Window::show_dyn`,
             // `pivot_pos_before_begin`), so the remembered position is replaced too (reviewer's
-            // fix after the owner's hand check).
+            // fix after the owner's hand check). egui 0.38.0 fixed this (egui #8955); the
+            // workaround is kept until the owner's hand check shows it can go.
             if let Some(mut state) = egui::AreaState::load(ctx, window_id) {
                 state.set_left_top_pos(position);
                 ctx.memory_mut(|memory| {
@@ -22759,7 +22760,7 @@ fn paint_fitted_thumbnail(
     rect: egui::Rect,
     texture: &egui::TextureHandle,
 ) {
-    let size = texture.size_vec2();
+    let size = texture.resolution_vec2();
     let scale = (rect.width() / size.x.max(1.0)).min(rect.height() / size.y.max(1.0));
     painter.image(
         texture.id(),
@@ -50488,6 +50489,19 @@ mod tests {
             let dir = folder("mode-context-menu", &[]);
             let ctx = egui::Context::default();
             let (mut loupe, _) = previewing(&ctx, &dir);
+            // A window tall enough for the whole View submenu with egui's default spacing
+            // (8 × 4 since egui 0.38, T601); the short window is tested below.
+            draw_frame_with_input(
+                &ctx,
+                &mut loupe,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+            );
 
             open_preview_context_view(&ctx, &mut loupe);
             let mode = loupe.display_mode;

@@ -20,7 +20,7 @@
 ### 1.1 What RawStride does today
 
 - Every image ends as 8-bit RGB in an egui texture, and those values reach the screen **unchanged**:
-  `egui_glow` 0.37.0 uploads `RGBA8` (not `SRGB8_ALPHA8`, `srgb_textures = false`), disables
+  `egui_glow` 0.37.0 (and 0.38.1, its upload and shaders unchanged, T601) uploads `RGBA8` (not `SRGB8_ALPHA8`, `srgb_textures = false`), disables
   `FRAMEBUFFER_SRGB`, and its fragment shader passes the texture value through (with optional
   dithering of ±½ step). **Confirmed on screen (2026-11-11, reviewer):** a generated 8-bit TIFF
   with eight flat patches (pure R, G, B, white, grey 128, (200,100,50), (30,160,220), (10,20,30))

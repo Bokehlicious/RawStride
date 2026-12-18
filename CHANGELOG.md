@@ -84,6 +84,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   can be dragged when the images do not fit; the wheel scrolls the strip as before.
 - The import window's Folder Template and File Name Template fields are wider, so a longer
   template fits.
+- The interface is built on a newer version of egui (0.38.1) and looks as before; the highlight
+  of a panel's resize line now fades in briefly instead of appearing at once.
 
 ### Fixed
 

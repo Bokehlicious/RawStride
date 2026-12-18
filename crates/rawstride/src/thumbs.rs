@@ -1071,9 +1071,9 @@ mod tests {
             data: vec![255, 0, 0, 0, 255, 0],
         };
         let converted = color_image(&image).expect("valid RGB image");
-        assert_eq!(converted.size, [2, 1]);
+        assert_eq!(converted.resolution(), [2, 1]);
         assert_eq!(
-            converted.pixels,
+            converted.pixels(),
             vec![
                 egui::Color32::from_rgb(255, 0, 0),
                 egui::Color32::from_rgb(0, 255, 0)

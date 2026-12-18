@@ -78,6 +78,9 @@ pub fn apply_shapes(style: &mut egui::Style, lab: &LabValues) {
     widgets.noninteractive.bg_stroke.width = lab.border_width;
     style.spacing.item_spacing = lab.item_spacing;
     style.spacing.button_padding = lab.button_padding;
+    // egui 0.38 can delay the hover highlight of resize lines and scroll bars (egui #8902);
+    // without a delay it starts at once, as in 0.37.
+    style.hover_highlight.delay = 0.0;
 }
 
 /// Every value on its own line as Rust, in the order of the struct, named by its path.
@@ -221,6 +224,14 @@ mod tests {
         assert_eq!(widgets.noninteractive.corner_radius, noninteractive_radius);
         assert_eq!(style.spacing.item_spacing, vec2(12.0, 6.0));
         assert_eq!(style.spacing.button_padding, vec2(10.0, 5.0));
+    }
+
+    #[test]
+    fn apply_shapes_leaves_no_hover_highlight_delay() {
+        let mut style = egui::Style::default();
+        style.hover_highlight.delay = 0.5;
+        apply_shapes(&mut style, &LabValues::default());
+        assert_eq!(style.hover_highlight.delay, 0.0);
     }
 
     /// The shapes and spacing the program ships, in a release build too (U19-Q4, T395).

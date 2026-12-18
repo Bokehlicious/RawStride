@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T601](T601-egui-0-38-1.md) | egui and eframe moved to 0.38.1 with the same look | Open | Opus |
+| — | No open task | | |
 
 ## Writing a task (owner and reviewer)
 

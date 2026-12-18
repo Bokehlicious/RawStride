@@ -650,7 +650,7 @@ pub fn visuals(theme: Theme) -> egui::Visuals {
     v.faint_bg_color = p.extreme;
     v.extreme_bg_color = p.extreme;
     v.text_edit_bg_color = Some(p.extreme);
-    v.code_bg_color = p.extreme;
+    v.code.bg_color = p.extreme;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.error;
     v.selection.bg_fill = p.selection;
@@ -1928,6 +1928,13 @@ mod tests {
             assert_eq!(v.selection.bg_fill, p.selection);
             assert_eq!(v.warn_fg_color, p.warning);
             assert_eq!(v.error_fg_color, p.error);
+        }
+    }
+
+    #[test]
+    fn visuals_have_no_striped_grids() {
+        for theme in [Theme::Dark, Theme::Light] {
+            assert!(!visuals(theme).grid.striped);
         }
     }
 

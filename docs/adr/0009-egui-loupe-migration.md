@@ -289,6 +289,7 @@ These parts were measured in P7. They are rewritten to production quality, not c
   `clipboard`**. `wgpu` is removed (decision 2).
 - **egui `=0.37.0`**, the same version that eframe uses. It is used in `pw-render` with default features
   off, and only what `pw-render` needs. It brings no new crate into the tree beyond eframe's.
+- **2026-12-18 (owner, T601):** eframe and egui moved to `=0.38.1`, with the same features.
 - **GUI_REQUIREMENTS §6** is amended in step S0: `wgpu` is removed from the feature list.
 - **The licence review is checked again** for the smaller tree, without wgpu and its dependencies.
   - Expected: a subset of the 162 crates reviewed, with no new licence [T].
