@@ -809,6 +809,14 @@ Items a user cannot notice. Read when a task in the area is written.
   `worker.rs`'s tests name what they waited for but not the state they saw, as `docs/TESTING.md`
   §4.8 asks. Corrected the next time those tests are changed. (T599's review, 2026-12-18.)
 
+### The interface (egui)
+
+- *The metadata window's position workaround may be needless:* `main.rs` still replaces the
+  remembered `AreaState` after `current_pos` for egui 0.37's fault, which egui 0.38.0 fixed
+  (#8955). T601's hand check (owner, 2026-12-18) passed with the workaround in place, so it does
+  not show that it can go. Removed, with a hand check of the window moved by its title bar, the
+  next time that code is changed.
+
 ### Documents
 
 - *The tested ExifTool version:* `docs/distribution.md` ("Making a release") says that
