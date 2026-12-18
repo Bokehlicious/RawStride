@@ -13,7 +13,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-rawstride-core.workspace = true
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]

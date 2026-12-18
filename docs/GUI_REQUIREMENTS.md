@@ -81,7 +81,7 @@ ADR 0003) and the presenter decision B2-res (WebView2 shared buffer into WebGL2,
 
 - **eframe 0.37.0** and **egui 0.37.0**, released 2026-10-15.
 - Licence MIT OR Apache-2.0.
-- They need Rust 1.95; the project toolchain is 1.99.1.
+- They need Rust 1.95; the project toolchain is 1.100.1.
 - The version is pinned exactly, as `=0.37.0`.
 
 **Features:** `default-features = false`, plus only these:

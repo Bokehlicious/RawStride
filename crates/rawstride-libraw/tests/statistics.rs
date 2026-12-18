@@ -214,8 +214,8 @@ fn an_overexposed_and_a_dark_scene_show_in_the_shares() {
     }
     // An ordinary exposure has neither.
     let plain = statistics_of(&named("TN006331.ARW"));
-    for c in 0..3 {
-        assert_eq!(plain.clipped[c], 0, "TN006331.ARW: channel {c}");
+    for (c, &clipped) in plain.clipped.iter().enumerate() {
+        assert_eq!(clipped, 0, "TN006331.ARW: channel {c}");
     }
     assert!(plain.deep_shadow_share() < 0.001);
 }
@@ -335,19 +335,17 @@ fn the_clipping_map_covers_the_image_and_agrees_with_the_statistics() {
         assert_eq!(deep * 4, stats.deep_shadows, "{name}: deep shadows");
         // the clipped bits: a cell has one only if it holds a clipped photosite of that colour,
         // and every clipped photosite is in a cell with the bit
-        for c in 0..3 {
+        for (c, &clipped) in stats.clipped.iter().enumerate() {
             let bit = ClippingMap::CLIPPED[c];
             let cells = cells_with(&map, bit, width, height, false);
             assert!(
-                cells <= stats.clipped[c],
-                "{name}: channel {c}: {cells} cells, {} clipped photosites",
-                stats.clipped[c]
+                cells <= clipped,
+                "{name}: channel {c}: {cells} cells, {clipped} clipped photosites"
             );
             assert_eq!(
                 cells > 0,
-                stats.clipped[c] > 0,
-                "{name}: channel {c}: {cells} cells, {} clipped photosites",
-                stats.clipped[c]
+                clipped > 0,
+                "{name}: channel {c}: {cells} cells, {clipped} clipped photosites"
             );
         }
     }

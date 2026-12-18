@@ -606,3 +606,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T598](T598-map-tiles-test-waits-for-its-fetches.md) | The Map view's failing-tiles test waits for its fetches |
 | [T596](T596-drag-images-from-the-map-strip.md) | ADR 0028 L5: drag images from the filmstrip onto the map |
 | [T599](T599-forgotten-thumbnail-in-flight-not-cached.md) | A thumbnail being made when its file is forgotten is neither cached nor sent |
+| [T600](T600-rust-1-100-1.md) | The Rust toolchain moved to 1.100.1 |

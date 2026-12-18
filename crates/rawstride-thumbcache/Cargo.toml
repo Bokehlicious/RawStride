@@ -13,7 +13,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-rawstride-core.workspace = true
 rawstride-libjpeg.workspace = true
 rawstride-raw.workspace = true
 rawstride-tiff.workspace = true

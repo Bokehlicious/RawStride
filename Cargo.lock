@@ -2794,7 +2794,6 @@ version = "0.11.0"
 name = "rawstride-metadata"
 version = "0.11.0"
 dependencies = [
- "rawstride-core",
  "serde_json",
  "windows-sys 0.61.2",
 ]
@@ -2802,9 +2801,6 @@ dependencies = [
 [[package]]
 name = "rawstride-raw"
 version = "0.11.0"
-dependencies = [
- "rawstride-core",
-]
 
 [[package]]
 name = "rawstride-render"
@@ -2824,7 +2820,6 @@ version = "0.11.0"
 dependencies = [
  "moxcms",
  "rawstride-colour",
- "rawstride-core",
  "rawstride-libjpeg",
  "rawstride-raw",
  "rawstride-tiff",

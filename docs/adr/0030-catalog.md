@@ -413,6 +413,9 @@ Explorer raises the number of Missing images) OK. K4 is done.
   `rawstride-raw`, which depend on `rawstride-core`, so it cannot move there. The catalog's index
   already stores what the same function gives a folder tab, so both tabs get the same values; the
   common test cases stay.
+  2026-12-18 (owner, T600): the unused `rawstride-core` dependency was removed from
+  `rawstride-metadata`, `rawstride-raw` and `rawstride-thumbcache`. The decision above still
+  holds: `rawstride-core` has no I/O and must not depend on them.
 - **The turn in a catalog tab:** the catalog keeps each image's XMP turn (schema 3), so a catalog
   tab shows a turned image turned without reading the file (K-Q54). Images read from now on get
   it (the change check, Read Every Image Again…, the read after RawStride's own turn, K4); images

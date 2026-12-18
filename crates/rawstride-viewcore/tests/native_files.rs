@@ -923,8 +923,8 @@ fn a_camera_raw_gets_its_statistics_in_both_modes() {
     };
     assert_eq!(stats.origin, StatisticsOrigin::RawData);
     assert_eq!(stats.histogram, raw.histogram);
-    for c in 0..3 {
-        assert_eq!(stats.clipped[c], raw.clipped_share(c));
+    for (c, &clipped) in stats.clipped.iter().enumerate() {
+        assert_eq!(clipped, raw.clipped_share(c));
     }
     assert_eq!(stats.deep_shadows, raw.deep_shadow_share());
     // the blown-out sky clips the green channel

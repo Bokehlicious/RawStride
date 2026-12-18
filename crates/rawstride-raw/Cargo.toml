@@ -13,4 +13,3 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-rawstride-core.workspace = true

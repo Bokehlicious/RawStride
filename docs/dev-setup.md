@@ -8,7 +8,7 @@ settings, and the setup of the Git worktrees.
 
 | Tool | Version | Notes |
 |---|---|---|
-| Rust | 1.99.1, MSVC | pinned in `rust-toolchain.toml` |
+| Rust | 1.100.1, MSVC | pinned in `rust-toolchain.toml` |
 | VS Build Tools 2026 | 18.11 | C++ workload, Windows SDK 10.0.26100 |
 | LLVM/Clang | 23.1.4 | `LIBCLANG_PATH=C:\Program Files\LLVM\bin` (bindgen) |
 | CMake / Ninja | 4.4.5 / 1.13.2 | |
