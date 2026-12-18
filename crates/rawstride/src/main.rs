@@ -108,12 +108,11 @@ use rawstride::{
 };
 use rawstride::{
     CATALOG_HIT_LIMIT, CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch,
-    QueryAnswer, QueryRequest, catalog_files, catalog_folder_not_connected_text,
-    catalog_hidden_exports, catalog_missing_hits_text, catalog_offline_listed_text,
-    catalog_search_capped_text, catalog_search_error_text, catalog_search_failed_text,
-    catalog_search_hint_text, catalog_search_no_hits_text, catalog_search_not_connected_text,
-    catalog_search_off_text, catalog_search_updating_text, catalog_searching_text,
-    month_capture_row, sort_by,
+    QueryAnswer, QueryRequest, catalog_folder_not_connected_text, catalog_hidden_exports,
+    catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_capped_text,
+    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
+    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
+    catalog_search_updating_text, catalog_searching_text, month_capture_row, sort_by,
 };
 use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
@@ -142,7 +141,7 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, FileList, SavedLibrary, TabFiles, TooManyFiles};
-use rawstride::{CatalogFileMetadata, offline_folder_text};
+use rawstride::{CatalogDetails, offline_folder_text};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -393,9 +392,7 @@ fn metadata_subject(tab: Option<&Tab>, cwd: Option<&Path>) -> Option<PathBuf> {
 
 /// Whether `path`, as `tab` names it, is an offline image of a catalog tab (ADR 0030 K-Q90).
 fn offline_in(tab: &Tab, path: &Path) -> bool {
-    tab.catalog
-        .as_ref()
-        .is_some_and(|search| search.is_offline(path))
+    tab.files.is_offline(path)
 }
 
 /// The status line's text for a command that left out `skipped` offline images and has
@@ -4966,8 +4963,9 @@ impl Loupe {
         self.catalog_places = None;
         self.library_catalog
             .catalog_folder_moved(&volume_key, &from, &place.path);
+        self.tabs
+            .catalog_folder_moved(&volume_key, &from, &place.path);
         for (_, search) in self.tabs.catalog_tabs_mut() {
-            search.catalog_folder_moved(&volume_key, &from, &place.path);
             Self::queue_catalog_query(
                 search,
                 &mut self.catalog_query_deferred,
@@ -5246,8 +5244,9 @@ impl Loupe {
         self.library_catalog
             .catalog_volume_moved(&volume_key, &place.volume_key);
         let name = new_volume_name(&place);
+        self.tabs
+            .catalog_volume_moved(&volume_key, &place.volume_key, &name);
         for (_, search) in self.tabs.catalog_tabs_mut() {
-            search.catalog_volume_moved(&volume_key, &place.volume_key, &name);
             Self::queue_catalog_query(
                 search,
                 &mut self.catalog_query_deferred,
@@ -5363,7 +5362,7 @@ impl Loupe {
                 .or_else(|| {
                     tab.files
                         .paths()
-                        .find(|file| !search.is_offline(file) && matches(file))
+                        .find(|file| !tab.files.is_offline(file) && matches(file))
                 })
             else {
                 continue;
@@ -5375,11 +5374,11 @@ impl Loupe {
             if file != path && tab_pending(&self.metadata, cwd.as_deref())(&file) {
                 return None;
             }
-            let Some(known) = search.known.get(&file) else {
+            let Some(known) = tab.files.catalog_identity_of(&file) else {
                 continue;
             };
             if self.locate_pending.as_ref().is_some_and(|moving| {
-                moving.volume_key == known.volume_key && lies_under(&known.folder, &moving.from)
+                moving.volume_key == known.volume_key && lies_under(known.folder, &moving.from)
             }) {
                 return None;
             }
@@ -5387,7 +5386,7 @@ impl Loupe {
                 continue;
             };
             let root = IndexRoot {
-                volume_key: known.volume_key.clone(),
+                volume_key: known.volume_key.to_owned(),
                 label: None,
                 letter,
                 path: String::new(),
@@ -5396,12 +5395,12 @@ impl Loupe {
             {
                 self.catalog_missing_checks += 1;
             }
-            if let Some(change) = missing_change(&root, &known.folder, &known.file_name, |root| {
+            if let Some(change) = missing_change(&root, known.folder, known.file_name, |root| {
                 *volumes
                     .entry((root.letter, root.volume_key.clone()))
                     .or_insert_with(|| volume_matches(root))
             }) {
-                found = Some((root.volume_key, known.file_name.clone(), change));
+                found = Some((root.volume_key, known.file_name.to_owned(), change));
                 break;
             }
         }
@@ -5412,7 +5411,7 @@ impl Loupe {
         for (files, search) in self.tabs.catalog_tabs_mut() {
             // A stale tab can list another volume or an older spelling on the same letter.
             for file in files.paths().filter(|file| {
-                search.known.get(file).is_some_and(|known| {
+                files.catalog_identity_of(file).is_some_and(|known| {
                     known.volume_key == volume_key && known.file_name == file_name
                 }) && matches(file)
             }) {
@@ -5446,11 +5445,10 @@ impl Loupe {
     }
 
     fn is_catalog_offline(&self, path: &Path) -> bool {
-        self.tabs.tabs().iter().any(|tab| {
-            tab.catalog
-                .as_ref()
-                .is_some_and(|search| search.is_offline(path))
-        })
+        self.tabs
+            .tabs()
+            .iter()
+            .any(|tab| tab.files.is_offline(path))
     }
 
     fn offline_current(&self) -> Option<OfflineKind> {
@@ -5458,7 +5456,7 @@ impl Loupe {
         tab.position()?;
         tab.catalog
             .as_ref()?
-            .offline_kind(&tab.files.path(tab.current)?)
+            .offline_kind(&tab.files, &tab.files.path(tab.current)?)
     }
 
     fn clear_missing(&mut self, path: &Path, file: &Path) {
@@ -5471,8 +5469,14 @@ impl Loupe {
             {
                 self.tabs
                     .active()
-                    .and_then(|tab| tab.catalog.as_ref())
-                    .and_then(|search| search.known.get(file).cloned())
+                    .and_then(|tab| tab.files.catalog_identity_of(file))
+                    .map(|file| {
+                        (
+                            file.volume_key.to_owned(),
+                            file.folder.to_owned(),
+                            file.file_name.to_owned(),
+                        )
+                    })
             } else {
                 None
             }
@@ -5483,11 +5487,11 @@ impl Loupe {
             search.missing.retain(|other| !matches(other));
             self.exports_stale |= search.missing.len() != missing_count;
         }
-        if let Some(known) = known
+        if let Some((volume_key, folder, file_name)) = known
             && let Some(letter) = window_disk(Some(file), cwd.as_deref(), true)
         {
             let root = IndexRoot {
-                volume_key: known.volume_key,
+                volume_key,
                 label: None,
                 letter,
                 path: String::new(),
@@ -5495,8 +5499,8 @@ impl Loupe {
             if volume_matches(&root)
                 && let Err(error) = self.catalog.write(vec![CatalogChange::SetMissing {
                     volume_key: root.volume_key,
-                    folder: known.folder,
-                    file_name: known.file_name,
+                    folder,
+                    file_name,
                     missing: false,
                 }])
             {
@@ -5736,11 +5740,11 @@ impl Loupe {
         };
         let changes: Vec<_> = indexes
             .into_iter()
-            .filter_map(|index| search.known.get(&tab.files.path(index)?))
+            .filter_map(|index| tab.files.catalog_identity(index))
             .map(|known| CatalogChange::RemoveMissing {
-                volume_key: known.volume_key.clone(),
-                folder: known.folder.clone(),
-                file_name: known.file_name.clone(),
+                volume_key: known.volume_key.to_owned(),
+                folder: known.folder.to_owned(),
+                file_name: known.file_name.to_owned(),
             })
             .collect();
         if !changes.is_empty() {
@@ -5791,7 +5795,7 @@ impl Loupe {
                 Filter::default(),
                 filter,
                 self.settings.shell.sort,
-                catalog_files(vec![], &HashMap::new()),
+                rawstride::CatalogFiles::default(),
                 (0, 0),
             )
             .is_err()
@@ -6032,7 +6036,7 @@ impl Loupe {
             {
                 if self
                     .tabs
-                    .set_catalog_files(index, order, catalog_files(vec![], &HashMap::new()), (0, 0))
+                    .set_catalog_files(index, order, rawstride::CatalogFiles::default(), (0, 0))
                     .is_err()
                 {
                     self.message = Some(too_many_files_text().into());
@@ -6135,25 +6139,26 @@ impl Loupe {
         else {
             return CatalogAnswerAction::Defer;
         };
-        let Some(search) = tab
+        if !tab
             .catalog
             .as_ref()
-            .filter(|search| search.id == answer.tab && open.catalog_id == Some(search.id))
-        else {
+            .is_some_and(|search| search.id == answer.tab && open.catalog_id == Some(search.id))
+        {
             return CatalogAnswerAction::Defer;
         };
         let current = tab.files.path(tab.current);
         let paths = [current.as_deref(), Some(open.compare.held())];
-        let was_offline = paths.map(|path| path.is_some_and(|path| search.is_offline(path)));
+        let was_offline = paths.map(|path| path.is_some_and(|path| tab.files.is_offline(path)));
         if !was_offline.contains(&true) {
             return CatalogAnswerAction::Defer;
         }
-        let originals = paths.map(|path| search.known.get(path?));
+        let originals = paths.map(|path| tab.files.catalog_identity_of(path?));
         let mut found = [None, None];
-        for (path, file) in &files.known {
+        for index in 0..files.files.len() {
+            let file = files.files.catalog_identity(index);
             for (matched, original) in found.iter_mut().zip(originals) {
-                if matched.is_none() && original.is_some_and(|old| file.same_image(old)) {
-                    *matched = Some(path);
+                if matched.is_none() && original.is_some() && file == original {
+                    *matched = Some(index);
                 }
             }
             if found.iter().all(Option::is_some) {
@@ -6161,7 +6166,7 @@ impl Loupe {
             }
         }
         let reconnects = was_offline.into_iter().zip(found).any(|(offline, path)| {
-            offline && path.is_some_and(|path| !files.offline.contains(path))
+            offline && path.is_some_and(|index| !files.files.is_offline_at(index))
         });
         if !reconnects {
             return CatalogAnswerAction::Defer;
@@ -6169,8 +6174,8 @@ impl Loupe {
         let [_, held] = found;
         CatalogAnswerAction::Apply {
             held_path: held
-                .filter(|path| path.as_path() != open.compare.held())
-                .cloned(),
+                .and_then(|index| files.files.path(index))
+                .filter(|path| path.as_path() != open.compare.held()),
         }
     }
 
@@ -6399,14 +6404,13 @@ impl Loupe {
     fn metadata_window_goes_offline(&self, files: &rawstride::CatalogFiles) -> bool {
         self.metadata_window
             .as_ref()
-            .zip(self.tabs.active().and_then(|tab| tab.catalog.as_ref()))
-            .and_then(|(window, search)| search.known.get(&window.path))
+            .zip(self.tabs.active())
+            .and_then(|(window, tab)| tab.files.catalog_identity_of(&window.path))
             .is_some_and(|old| {
-                files
-                    .offline
-                    .iter()
-                    .filter_map(|path| files.known.get(path))
-                    .any(|new| new.same_image(old))
+                (0..files.files.len()).any(|index| {
+                    files.files.is_offline_at(index)
+                        && files.files.catalog_identity(index) == Some(old)
+                })
             })
     }
 
@@ -7064,10 +7068,8 @@ impl Loupe {
                     });
             let mut folder_order =
                 folder_needed.then(|| folder_read_order(tab, ratings_ready, &rating_of));
-            if let Some(search) = &tab.catalog {
-                for paths in filter_order.iter_mut().chain(folder_order.iter_mut()) {
-                    paths.retain(|path| !search.is_offline(path));
-                }
+            for paths in filter_order.iter_mut().chain(folder_order.iter_mut()) {
+                paths.retain(|path| !tab.files.is_offline(path));
             }
             (filter_order, folder_order)
         };
@@ -7287,9 +7289,10 @@ impl Loupe {
     }
 
     fn add_catalog_search_status(&self, parts: &mut Vec<String>) {
-        let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) else {
+        let Some(tab) = self.tabs.active() else {
             return;
         };
+        let Some(search) = &tab.catalog else { return };
         if search.request != search.answered {
             parts.push(catalog_searching_text().to_owned());
         }
@@ -7297,8 +7300,9 @@ impl Loupe {
             // Until K9 removes the cap, these counts include hidden export hits.
             parts.push(catalog_search_capped_text(search.listed, search.found));
         }
-        if !search.offline.is_empty() {
-            parts.push(catalog_offline_listed_text(search.offline.len()));
+        let offline = tab.files.offline_count();
+        if offline != 0 {
+            parts.push(catalog_offline_listed_text(offline));
         }
         if search.not_connected > 0 {
             parts.push(catalog_search_not_connected_text(search.not_connected));
@@ -7722,7 +7726,6 @@ impl Loupe {
             let hidden = if profiles_active && !self.settings.shell.exports_as_images {
                 catalog_hidden_exports(
                     &tab.files,
-                    &search.known,
                     &search.links,
                     &search.missing,
                     &self.settings.external_programs,
@@ -7854,11 +7857,11 @@ impl Loupe {
                         !tab.exports_hidden.contains(path) && !search.missing.contains(path)
                     })
                     .filter_map(|(index, path)| {
-                        let known = search.known.get(&path)?;
+                        let known = tab.files.catalog_identity(index)?;
                         let mut picture = catalog_thumbnail_export(
-                            &known.folder,
-                            &known.volume_key,
-                            &known.file_name,
+                            known.folder,
+                            known.volume_key,
+                            known.file_name,
                             search.links.get(&path)?,
                             &self.settings.external_programs,
                         )?;
@@ -9113,7 +9116,7 @@ impl Loupe {
     fn begin_tab_metadata(&mut self, tab: Tab) -> Result<Vec<PathBuf>, String> {
         if let Some(catalog) = tab.catalog {
             let known = catalog
-                .known
+                .details
                 .into_iter()
                 .map(|(path, known)| (path, known.rating, known.turn, known.xmp_capture_time))
                 .collect();
@@ -9615,7 +9618,7 @@ impl Loupe {
         };
         cell_picture(
             &self.thumb_grid.state(index),
-            CellMark::for_path(tab.catalog.as_ref(), &path),
+            CellMark::for_file(tab, index, &path),
             self.thumb_textures.get(&index),
             self.stored_textures.get(&index),
             self.export_cell(index),
@@ -9651,7 +9654,9 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let Some(catalog) = &tab.catalog else { return };
+        if tab.catalog.is_none() {
+            return;
+        }
         let requests = indexes
             .iter()
             .filter_map(|&index| {
@@ -9661,15 +9666,15 @@ impl Loupe {
                 {
                     return None;
                 }
-                let known = catalog.known.get(&tab.files.path(index)?)?;
+                let known = tab.files.catalog_identity(index)?;
                 self.stored_thumbnails_asked
                     .insert(index)
                     .then(|| CatalogThumbnailRequest {
                         index,
                         export: false,
-                        volume_key: known.volume_key.clone(),
-                        folder: known.folder.clone(),
-                        file_name: known.file_name.clone(),
+                        volume_key: known.volume_key.to_owned(),
+                        folder: known.folder.to_owned(),
+                        file_name: known.file_name.to_owned(),
                     })
             })
             .collect();
@@ -9712,7 +9717,7 @@ impl Loupe {
         let current = self.offline_current().map(|kind| (tab.current, kind));
         let held = self.compare.as_ref().and_then(|open| {
             let path = open.compare.held();
-            let kind = tab.catalog.as_ref()?.offline_kind(path)?;
+            let kind = tab.catalog.as_ref()?.offline_kind(&tab.files, path)?;
             let index = tab.files.position_of(path)?;
             Some((index, kind))
         });
@@ -9892,10 +9897,7 @@ impl Loupe {
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
                 for index in self.thumb_grid.to_request_indexes(visible_files, cell) {
                     if let Some(path) = tab.files.path(index)
-                        && !tab
-                            .catalog
-                            .as_ref()
-                            .is_some_and(|search| search.is_offline(&path))
+                        && !tab.files.is_offline_at(index)
                     {
                         if self.added_files.contains(&path) {
                             self.added_files.note_requested(&path, file_stamp(&path));
@@ -9915,12 +9917,7 @@ impl Loupe {
                     .iter()
                     .copied()
                     .filter(|index| {
-                        self.export_pictures.contains_key(index)
-                            && tab.files.path(*index).is_some_and(|path| {
-                                !tab.catalog
-                                    .as_ref()
-                                    .is_some_and(|search| search.is_offline(&path))
-                            })
+                        self.export_pictures.contains_key(index) && !tab.files.is_offline_at(*index)
                     })
                     .collect();
                 self.request_export_thumbnails(&exported, cell, cwd.as_deref());
@@ -10004,7 +10001,7 @@ impl Loupe {
                         tab.selection.is_marked(index),
                         index == tab.current,
                         hovered,
-                        CellMark::for_path(tab.catalog.as_ref(), &path),
+                        CellMark::for_file(&tab, index, &path),
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         self.stored_textures.get(&index),
@@ -10364,7 +10361,7 @@ impl Loupe {
             .and_then(|tab| {
                 tab.files
                     .path(index)
-                    .map(|path| CellMark::for_path(tab.catalog.as_ref(), &path))
+                    .map(|path| CellMark::for_file(tab, index, &path))
             })
             .unwrap_or(CellMark::None);
         let (picture, ..) = cell_picture(
@@ -13363,8 +13360,7 @@ impl Loupe {
         if self
             .tabs
             .active()
-            .and_then(|tab| tab.catalog.as_ref())
-            .is_some_and(|search| search.is_offline(held))
+            .is_some_and(|tab| tab.files.is_offline(held))
         {
             if let Some(open) = &mut self.compare {
                 self.second_core.set_files(Vec::new(), 0);
@@ -13970,7 +13966,7 @@ impl Loupe {
                         .iter()
                         .filter_map(|&index| {
                             let path = tab.files.path(index)?;
-                            let mark = CellMark::for_path(tab.catalog.as_ref(), &path);
+                            let mark = CellMark::for_file(tab, index, &path);
                             Some((index, path, tab.selection.is_marked(index), mark))
                         })
                         .collect()
@@ -15421,7 +15417,6 @@ impl Loupe {
         {
             return catalog_hidden_exports(
                 &tab.files,
-                &search.known,
                 &search.links,
                 &search.missing,
                 &self.settings.external_programs,
@@ -17969,12 +17964,9 @@ impl Loupe {
         let mut matches = Tabs::matching_file(cwd, &written.path);
         let shown = if matches!(written.value, None | Some(WrittenValue::Position)) {
             let Some(active_file) = self.tabs.active().and_then(|tab| {
-                tab.files.paths().find(|file| {
-                    !tab.catalog
-                        .as_ref()
-                        .is_some_and(|search| search.is_offline(file))
-                        && matches(file)
-                })
+                tab.files
+                    .paths()
+                    .find(|file| !tab.files.is_offline(file) && matches(file))
             }) else {
                 return;
             };
@@ -17987,7 +17979,7 @@ impl Loupe {
         };
         for (files, catalog) in self.tabs.catalog_tabs_mut() {
             for file in files.paths() {
-                if !catalog.is_offline(&file) && matches(&file) {
+                if !files.is_offline(&file) && matches(&file) {
                     match &written.value {
                         Some(WrittenValue::Rating(rating)) => {
                             catalog.note_rating(&file, rating.clone())
@@ -22783,9 +22775,9 @@ enum CellMark {
 }
 
 impl CellMark {
-    fn for_path(search: Option<&CatalogSearch>, path: &Path) -> Self {
-        match search {
-            Some(search) if search.is_offline(path) => Self::Offline,
+    fn for_file(tab: &Tab, index: usize, path: &Path) -> Self {
+        match &tab.catalog {
+            Some(_) if tab.files.is_offline_at(index) => Self::Offline,
             Some(search) if search.missing.contains(path) => Self::Missing,
             _ => Self::None,
         }
@@ -24273,11 +24265,7 @@ fn draw_inspector(
 
 fn image_location(metadata: &MetadataCache, tab: Option<&Tab>, path: &Path) -> LocationState {
     let catalog = tab
-        .filter(|tab| {
-            tab.catalog
-                .as_ref()
-                .is_some_and(|search| search.is_offline(path))
-        })
+        .filter(|tab| tab.files.is_offline(path))
         .map(|tab| tab.filter_values.position(path));
     location_state(metadata.inspector_state(path), catalog)
 }
@@ -24495,29 +24483,29 @@ fn draw_location_section(
     set || show || map_clicked || copy || removed
 }
 
-fn catalog_folder<'a>(
-    search: &CatalogSearch,
-    image: &'a Path,
-) -> Option<std::borrow::Cow<'a, str>> {
-    if search.is_offline(image) {
-        let file = search.known.get(image)?;
-        let disk = search
+fn catalog_folder<'a>(tab: &Tab, image: &'a Path) -> Option<std::borrow::Cow<'a, str>> {
+    if tab.files.is_offline(image) {
+        let file = tab.files.catalog_identity_of(image)?;
+        let disk = tab
+            .catalog
+            .as_ref()?
             .disk_names
-            .get(&file.volume_key)
-            .unwrap_or(&file.volume_key);
-        return Some(offline_folder_text(disk, &file.folder).into());
+            .get(file.volume_key)
+            .map_or(file.volume_key, String::as_str);
+        return Some(offline_folder_text(disk, file.folder).into());
     }
     image.parent().map(Path::to_string_lossy)
 }
 
 fn catalog_image_missing(tab: Option<&Tab>, cwd: Option<&Path>, path: &Path) -> bool {
-    let Some(search) = tab.and_then(|tab| tab.catalog.as_ref()) else {
+    let Some(tab) = tab else { return false };
+    let Some(search) = &tab.catalog else {
         return false;
     };
-    if search.is_offline(path) {
+    if tab.files.is_offline(path) {
         return false;
     }
-    if search.missing.is_empty() || search.known.contains_key(path) {
+    if search.missing.is_empty() || tab.files.contains(path) {
         return search.missing.contains(path);
     }
     let mut matches = Tabs::matching_file(cwd, path);
@@ -24532,22 +24520,25 @@ fn draw_image_column_heading(
     path: &Path,
     cwd: Option<&Path>,
 ) -> bool {
-    let search = tab.and_then(|tab| tab.catalog.as_ref());
-    let folder = search.and_then(|search| catalog_folder(search, path));
+    let folder = tab
+        .filter(|tab| tab.catalog.is_some())
+        .and_then(|tab| catalog_folder(tab, path));
     let missing = catalog_image_missing(tab, cwd, path);
     draw_inspector_heading(ui, path, folder.as_deref(), missing);
-    let Some((search, kind)) = search.and_then(|search| Some((search, search.offline_kind(path)?)))
-    else {
+    let Some((search, kind)) = tab.and_then(|tab| {
+        let search = tab.catalog.as_ref()?;
+        Some((search, search.offline_kind(&tab.files, path)?))
+    }) else {
         return false;
     };
     column_note(ui, offline_image_text(kind));
-    if let Some(file) = search.known.get(path) {
+    if let Some(file) = search.details.get(path) {
         draw_offline_catalog_rows(ui, file);
     }
     true
 }
 
-fn draw_offline_catalog_rows(ui: &mut egui::Ui, file: &CatalogFileMetadata) {
+fn draw_offline_catalog_rows(ui: &mut egui::Ui, file: &CatalogDetails) {
     let rating = file.rating.stars.map(|stars| stars.to_string());
     let rating_label = property_label("xmp:Rating", Language::En);
     let label_label = property_label("xmp:Label", Language::En);
@@ -32474,9 +32465,7 @@ mod tests {
             use rawstride::ColumnState::{Collapsed, Open};
             use rawstride::filter_values::ImagePosition;
             use rawstride::map_draw::{LOCATION_STREET_ZOOM, map_colours, view_tiles};
-            use rawstride::{
-                CatalogFileMetadata, CatalogFiles, CellState, Filter, StarFilter, Theme,
-            };
+            use rawstride::{CatalogFiles, CellState, Filter, StarFilter, Theme};
             use rawstride::{MapTiles, TileStatus, TileUse};
             use rawstride_map::{MapView, SOURCE_A_MAX_ZOOM, TileId, TileSource, TileTheme};
             use rawstride_metadata::FilterValues;
@@ -34510,48 +34499,50 @@ mod tests {
             }
 
             fn catalog_hits(paths: &[PathBuf; 2], lon: f64) -> CatalogFiles {
-                CatalogFiles {
-                    paths: paths.to_vec(),
-                    values: paths
+                use rawstride::meta_filter::{Field, ImageValues, Value};
+
+                let files = rawstride::catalog_files_at_for_test(
+                    paths
                         .iter()
-                        .map(|path| {
-                            use rawstride::meta_filter::{Field, ImageValues, Value};
-                            let mut values =
-                                ImageValues::new(path.file_name().unwrap().to_str().unwrap());
-                            values.set_iptc(vec![(Field::Title, Value::Text("elsewhere".into()))]);
-                            values.set_exif(Vec::new());
-                            (path.clone(), values)
-                        })
-                        .collect(),
-                    positions: paths
-                        .iter()
+                        .zip(["disk-a", "disk-b"])
                         .zip([lon, lon + 20.0])
-                        .map(|(path, longitude)| {
+                        .enumerate()
+                        .map(|(index, ((path, disk), longitude))| {
                             (
                                 path.clone(),
-                                ImagePosition::At {
-                                    latitude: 20.0,
-                                    longitude,
-                                },
-                            )
-                        })
-                        .collect(),
-                    known: paths
-                        .iter()
-                        .map(|path| {
-                            (
-                                path.clone(),
-                                CatalogFileMetadata {
-                                    rating: rawstride_metadata::Rating {
-                                        stars: Some(3),
-                                        label: None,
+                                disk,
+                                "photos",
+                                index == 0,
+                                rawstride::CatalogEntry {
+                                    position: ImagePosition::At {
+                                        latitude: 20.0,
+                                        longitude,
                                     },
                                     ..Default::default()
                                 },
                             )
-                        })
-                        .collect(),
-                    offline: [paths[1].clone()].into(),
+                        }),
+                );
+                let details = (0..files.len())
+                    .map(|index| {
+                        let mut values =
+                            ImageValues::new(files.file_name(index).unwrap().to_str().unwrap());
+                        values.set_iptc(vec![(Field::Title, Value::Text("elsewhere".into()))]);
+                        values.set_exif(Vec::new());
+                        rawstride_catalog::HitDetails {
+                            stars: Some(3),
+                            label: None,
+                            orientation: None,
+                            xmp_capture_time: None,
+                            unreadable: false,
+                            missing: false,
+                            values,
+                        }
+                    })
+                    .collect();
+                CatalogFiles {
+                    files,
+                    details,
                     listed: 2,
                     found: 2,
                     ..Default::default()
@@ -34575,13 +34566,7 @@ mod tests {
                 let online = window.paths.clone();
                 let offline = rawstride::offline_image_path("disk-b", "photos", "b.jpg");
                 let paths = [online[0].clone(), offline.clone()];
-                let hits = |paths: &[PathBuf; 2]| {
-                    let mut files = catalog_hits(paths, 100.0);
-                    for (path, name) in paths.iter().zip(["a.jpg", "b.jpg"]) {
-                        files.known.get_mut(path).unwrap().file_name = name.into();
-                    }
-                    files
-                };
+                let hits = |paths: &[PathBuf; 2]| catalog_hits(paths, 100.0);
                 let order = window.loupe.settings.shell.sort;
                 window
                     .loupe
@@ -34627,14 +34612,14 @@ mod tests {
                     window.frame(vec![]);
                 };
                 let mut connected = hits(&online);
-                connected.offline.clear();
+                connected.files.catalog_folder_mut(1).unwrap().connected = true;
                 apply_hits(&mut window, connected);
                 assert_eq!(window.tab().map.followed.as_ref(), Some(&online[1]));
                 assert_eq!(window.tab().map.view, Some(origin));
 
                 let mut different_hits = hits(&online);
-                different_hits.paths.truncate(1);
-                different_hits.offline.clear();
+                different_hits.files.take(1);
+                different_hits.details.truncate(1);
                 different_hits.found = 1;
                 different_hits.listed = 1;
                 apply_hits(&mut window, different_hits);
@@ -34663,14 +34648,7 @@ mod tests {
                 window.key(egui::Key::T, false);
                 let shapes = window.until_kept();
                 assert_eq!(pin_centres(&shapes).len(), 2);
-                assert!(
-                    window
-                        .tab()
-                        .catalog
-                        .as_ref()
-                        .unwrap()
-                        .is_offline(&window.paths[1])
-                );
+                assert!(window.tab().files.is_offline(&window.paths[1]));
                 assert!(window.loupe.filter_read_paths.is_empty());
                 assert!(!window.loupe.metadata.filter_read_in_flight());
                 assert_ne!(window.loupe.thumb_grid.state(0), CellState::Missing);
@@ -36245,8 +36223,7 @@ mod tests {
 
                 // An offline catalog image without a position: greyed, with its hover text.
                 let mut hits = catalog_hits(&window.paths, 100.0);
-                hits.positions
-                    .insert(window.paths[1].clone(), ImagePosition::None);
+                hits.files.catalog_entry_mut(1).unwrap().position = ImagePosition::None;
                 let order = window.loupe.settings.shell.sort;
                 window
                     .loupe
@@ -37128,7 +37105,7 @@ mod tests {
             fn open_offline_catalog(window: &mut MapWindow, lon: f64, both_offline: bool) {
                 let mut hits = catalog_hits(&window.paths, lon);
                 if both_offline {
-                    hits.offline.insert(window.paths[0].clone());
+                    hits.files.catalog_folder_mut(0).unwrap().connected = false;
                 }
                 let order = window.loupe.settings.shell.sort;
                 window
@@ -38173,7 +38150,7 @@ mod tests {
 
             #[test]
             fn the_catalog_filmstrip_only_requests_stored_thumbnails_after_a_step() {
-                use rawstride::{CatalogFileMetadata, CatalogFiles, Filter, SortOrder, ThumbGrid};
+                use rawstride::{CatalogFiles, Filter, SortOrder, ThumbGrid};
 
                 let mut window = Window::new("catalog-filmstrip-requests");
                 window.open();
@@ -38188,17 +38165,13 @@ mod tests {
                         crate::MetaFilter::default(),
                         SortOrder::default(),
                         CatalogFiles {
-                            paths: vec![path.clone()],
-                            known: [(
+                            files: rawstride::catalog_files_at_for_test([(
                                 path,
-                                CatalogFileMetadata {
-                                    volume_key: "test-volume".into(),
-                                    folder: "photos".into(),
-                                    file_name: "picture.jpg".into(),
-                                    ..CatalogFileMetadata::default()
-                                },
-                            )]
-                            .into(),
+                                "test-volume",
+                                "photos",
+                                true,
+                                rawstride::CatalogEntry::default(),
+                            )]),
                             ..CatalogFiles::default()
                         },
                         (0, 0),
@@ -39885,7 +39858,8 @@ mod tests {
                             assert_eq!(search.tab().files.len(), 1);
                             assert!(
                                 search
-                                    .search()
+                                    .tab()
+                                    .files
                                     .is_offline(&search.tab().files.path(0).unwrap())
                             );
                             assert_eq!(search.search().not_connected, 0);
@@ -39913,7 +39887,7 @@ mod tests {
                             search.open_catalog_with_offline(kind, &[drive]);
                             assert_eq!(search.search().id, id);
                             assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
-                            assert!(search.search().offline.is_empty());
+                            assert!(search.tab().files.offline_paths().next().is_none());
                             assert!(!search.search().folder_disconnected);
                         }
                         search.open_catalog_with_offline(
@@ -39983,7 +39957,7 @@ mod tests {
                         );
                         search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
                         let path = rawstride::offline_image_path(&key, &folder, &name);
-                        assert!(search.search().is_offline(&path));
+                        assert!(search.tab().files.is_offline(&path));
                         assert!(!search.draws_missing_cell());
 
                         let loupe = &mut search.window.loupe;
@@ -40078,7 +40052,7 @@ mod tests {
                                 .map(|&index| tab.files.path(index).unwrap())
                                 .collect();
                             assert_eq!(shown, expected);
-                            assert!(search.search().is_offline(&offline));
+                            assert!(search.tab().files.is_offline(&offline));
                             assert!(
                                 search
                                     .window
@@ -40282,7 +40256,7 @@ mod tests {
                         };
                         search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
                         let current = search.tab().files.path(search.tab().current).unwrap();
-                        assert!(search.search().is_offline(&current));
+                        assert!(search.tab().files.is_offline(&current));
                         search.window.loupe.switch_mode(ViewMode::Loupe).unwrap();
                         until(|| {
                             search.draw_frame(Vec::new());
@@ -40897,7 +40871,7 @@ mod tests {
                             .path(search.tab().files.len() - 1)
                             .unwrap();
                         let connected = search.tab().files.path(1).unwrap();
-                        assert!(!search.search().is_offline(&connected));
+                        assert!(!search.tab().files.is_offline(&connected));
                         assert_eq!(first.file_name().unwrap(), "a-offline.jpg");
                         assert_eq!(second.file_name().unwrap(), "z-offline.jpg");
                         let loupe = &mut search.window.loupe;
@@ -41229,7 +41203,7 @@ mod tests {
                         search.window.loupe.refresh_catalog_tab();
                         search.answer_catalog_with_offline(&[drive]);
                         assert!(search.search().disk_names.is_empty());
-                        assert!(search.search().offline.is_empty());
+                        assert!(search.tab().files.offline_paths().next().is_none());
                         assert_eq!(
                             search.tab().files.path(search.tab().current).unwrap(),
                             current
@@ -41312,7 +41286,7 @@ mod tests {
                         let initial_held = images[0].clone();
                         let initial_current =
                             search.tab().files.path(search.tab().current).unwrap();
-                        assert!(search.search().is_offline(&initial_current));
+                        assert!(search.tab().files.is_offline(&initial_current));
                         for connected in [1, 0] {
                             search.window.loupe.refresh_catalog_tab();
                             search.answer_catalog_with_offline(&drives[connected..=connected]);
@@ -41322,7 +41296,7 @@ mod tests {
                             let current = &search.tab().files.path(search.tab().current).unwrap();
                             if connected == 1 {
                                 assert_eq!(current, &images[1]);
-                                assert!(search.search().is_offline(open.compare.held()));
+                                assert!(search.tab().files.is_offline(open.compare.held()));
                                 assert_eq!(open.held_shown_path, None);
                                 assert_eq!(
                                     loupe.second_core.frame([400, 300]).status,
@@ -42262,8 +42236,12 @@ mod tests {
                                 MetaFilter::default(),
                                 SortOrder::default(),
                                 rawstride::CatalogFiles {
-                                    paths: vec![path.clone()],
-                                    offline: [path.clone()].into(),
+                                    files: rawstride::catalog_files_for_test(&[(
+                                        "offline",
+                                        "photos",
+                                        "a.jpg",
+                                        rawstride::CatalogEntry::default(),
+                                    )]),
                                     listed: 1,
                                     found: 1,
                                     ..Default::default()
@@ -42535,11 +42513,8 @@ mod tests {
                         let tab = search.window.loupe.tabs.active_mut().unwrap();
                         tab.current = tab.files.position_of(&present).unwrap();
                         // Simulate a stale tab after its former volume's letter was reused.
-                        tab.catalog
-                            .as_mut()
-                            .unwrap()
-                            .known
-                            .get_mut(&present)
+                        tab.files
+                            .catalog_folder_mut(tab.current)
                             .unwrap()
                             .volume_key = other_volume.into();
 
@@ -42868,15 +42843,16 @@ mod tests {
                         // Put a rejected change after a valid one to exercise transaction rollback.
                         let loupe = &mut search.window.loupe;
                         let tab = loupe.tabs.active_mut().unwrap();
-                        let path = &tab.files.path(*tab.visible.last().unwrap()).unwrap();
-                        tab.catalog
-                            .as_mut()
-                            .unwrap()
-                            .known
-                            .get_mut(path)
-                            .unwrap()
-                            .volume_key
-                            .clear();
+                        let index = *tab.visible.last().unwrap();
+                        let mut folder = tab.files.catalog_folder(index).unwrap().clone();
+                        folder.volume_key.clear();
+                        let entry = *tab.files.catalog_entry(index).unwrap();
+                        let path = tab.files.take(index).unwrap();
+                        assert!(
+                            tab.files
+                                .insert_catalog(index, &path, folder, entry)
+                                .unwrap()
+                        );
                         let request = search.search().request;
                         ask_remove(&mut search, 2);
                         search.click_label("Remove");
@@ -44501,17 +44477,17 @@ mod tests {
                                         moved.0.search.tab().files.paths().all(|file| moved
                                             .0
                                             .search
-                                            .search()
+                                            .tab()
+                                            .files
                                             .is_offline(&file))
                                     );
                                 }
                                 let active = moved.0.search.tab();
                                 let index = active.visible[1];
-                                let hit = &moved.0.search.search().known
-                                    [&active.files.path(index).unwrap()];
+                                let hit = active.files.catalog_identity(index).unwrap();
                                 let original_image =
-                                    rawstride::folder_on_letter(place.letter, &hit.folder)
-                                        .join(&hit.file_name);
+                                    rawstride::folder_on_letter(place.letter, hit.folder)
+                                        .join(hit.file_name);
                                 moved.loupe().click(index, false, false);
                                 moved.ask();
                                 moved.confirm();
@@ -44531,18 +44507,17 @@ mod tests {
                                                 .is_some_and(|search| search.id == id)
                                         })
                                         .unwrap();
-                                    let search = tab.catalog.as_ref().unwrap();
                                     let ordinary = tab
                                         .files
                                         .paths()
-                                        .filter(|file| !search.is_offline(file))
+                                        .filter(|file| !tab.files.is_offline(file))
                                         .count();
                                     assert_eq!(ordinary, [0, 4, 1, 4][index]);
                                     assert_eq!(tab.files.len() - ordinary, usize::from(index <= 1));
                                     assert!(
                                         tab.files
                                             .paths()
-                                            .filter(|file| !search.is_offline(file))
+                                            .filter(|file| !tab.files.is_offline(file))
                                             .all(|file| file.is_file())
                                     );
                                 }
@@ -44569,9 +44544,6 @@ mod tests {
                                     .loupe()
                                     .tabs
                                     .active_mut()
-                                    .unwrap()
-                                    .catalog
-                                    .as_mut()
                                     .unwrap()
                                     .catalog_volume_moved(&key, OFFLINE, "Offline");
                                 std::fs::remove_file(&gone).unwrap();
@@ -45139,7 +45111,7 @@ mod tests {
                         let loupe = &search.window.loupe;
                         let (picture, mark, export_shown) = crate::cell_picture(
                             &loupe.thumb_grid.state(0),
-                            crate::CellMark::for_path(Some(search.search()), &path),
+                            crate::CellMark::for_file(search.tab(), 0, &path),
                             loupe.thumb_textures.get(&0),
                             None,
                             None,
@@ -46301,7 +46273,7 @@ mod tests {
                         });
                         for index in [first, second] {
                             let tab = &search.window.loupe.tabs.tabs()[index];
-                            let known = &tab.catalog.as_ref().unwrap().known[&path];
+                            let known = &tab.catalog.as_ref().unwrap().details[&path];
                             assert_eq!(known.rating.stars, Some(2));
                             assert_eq!(known.turn, Some(6));
                         }
@@ -46372,7 +46344,7 @@ mod tests {
 
                         for index in [first, second] {
                             let tab = &search.window.loupe.tabs.tabs()[index];
-                            let known = &tab.catalog.as_ref().unwrap().known[&path];
+                            let known = &tab.catalog.as_ref().unwrap().details[&path];
                             assert_eq!(known.rating.stars, Some(stars));
                             assert_eq!(known.turn, Some(turn));
                         }
@@ -46452,7 +46424,7 @@ mod tests {
                         assert!(search.tab().files.holds(&path));
                         let corrected = CaptureTime::parse("2024:04:15 10:00:00").unwrap();
                         assert_eq!(
-                            search.search().known[&path].xmp_capture_time.as_deref(),
+                            search.search().details[&path].xmp_capture_time.as_deref(),
                             Some(corrected.as_str())
                         );
                         search.assert_no_query();
@@ -46780,7 +46752,7 @@ mod tests {
                             search.draw_frame(Vec::new());
                             title(search.tab(), &hit) == Some("Field notes")
                         });
-                        assert_eq!(search.search().known[&hit].rating.stars, Some(2));
+                        assert_eq!(search.search().details[&hit].rating.stars, Some(2));
                         assert_eq!(
                             search.window.loupe.metadata.current_rating(&hit).stars,
                             Some(2)
@@ -47221,10 +47193,8 @@ mod tests {
                         index: usize,
                     ) -> (Option<egui::TextureId>, bool) {
                         let tab = loupe.tabs.active().unwrap();
-                        let mark = crate::CellMark::for_path(
-                            tab.catalog.as_ref(),
-                            &tab.files.path(index).unwrap(),
-                        );
+                        let mark =
+                            crate::CellMark::for_file(tab, index, &tab.files.path(index).unwrap());
                         let (picture, _, export) = crate::cell_picture(
                             &loupe.thumb_grid.state(index),
                             mark,
@@ -47717,7 +47687,11 @@ mod tests {
                                 let export =
                                     rawstride::offline_image_path(&key, &place.path, names[2]);
                                 assert_eq!(
-                                    search.search().offline,
+                                    search
+                                        .tab()
+                                        .files
+                                        .offline_paths()
+                                        .collect::<std::collections::HashSet<_>>(),
                                     [original.clone(), export.clone()].into()
                                 );
                                 assert_eq!(search.tab().exports_hidden, [export].into());
@@ -48676,7 +48650,7 @@ mod tests {
                         );
                         search.write_changes(vec![Change::Upsert(record)]);
                         search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
-                        assert!(search.search().is_offline(&path));
+                        assert!(search.tab().files.is_offline(&path));
                         assert_eq!(
                             search.tab().filter_values.position(&path),
                             rawstride::filter_values::ImagePosition::At {
@@ -48688,7 +48662,8 @@ mod tests {
                         let other = usize::from(index == 0);
                         assert!(
                             search
-                                .search()
+                                .tab()
+                                .files
                                 .is_offline(&search.tab().files.path(other).unwrap())
                         );
                         search.show_location();
@@ -48742,7 +48717,7 @@ mod tests {
                         search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
                         let tab = search.window.loupe.tabs.active_mut().unwrap();
                         tab.current = tab.files.position_of(&path).unwrap();
-                        assert!(search.search().is_offline(&path));
+                        assert!(search.tab().files.is_offline(&path));
                         search.command(Command::ToggleView);
                         let shell = &mut search.window.loupe.settings.shell;
                         shell.preview_column = ColumnState::Open;
@@ -48768,7 +48743,7 @@ mod tests {
                             .not_unique
                             .insert("preview-location-archive".into());
                         assert_eq!(
-                            search.search().offline_kind(&path),
+                            search.search().offline_kind(&search.tab().files, &path),
                             Some(rawstride::OfflineKind::NotUnique)
                         );
                         let shapes = search.draw_frame(Vec::new());

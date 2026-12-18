@@ -1,6 +1,6 @@
-//! A catalog tab with 250,000 hits (ADR 0030 K5k, T479): the time of `Reader::query`,
-//! `catalog_files` and `Tabs::open_catalog`, the memory the tab holds, and the time of
-//! value counts over the catalog and over one disk.
+//! A catalog tab with 250,000 hits (ADR 0030 K5k, T479): the time of `Reader::hit_list`
+//! and `Reader::hit_details`, `catalog_files` and `Tabs::open_catalog`, the memory the tab
+//! holds, and the time of value counts over the catalog and over one disk.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,7 +11,7 @@ use std::{
 };
 
 use rawstride::meta_filter::{Condition, Field, Filter as MetaFilter, Row};
-use rawstride::{CatalogKind, Filter, SortKey, SortOrder, Tabs, catalog_files};
+use rawstride::{CatalogKind, Filter, SortKey, SortOrder, Tabs, catalog_files, catalog_hit_keys};
 use rawstride_catalog::{Change, ImageRecord, Query, Reader, Scope, SortBy, Writer};
 
 // From here to `write_made_up_catalog` the made-up images are a copy of
@@ -370,7 +370,9 @@ fn run(
     meta_filter: &MetaFilter,
 ) -> Run {
     let start = Instant::now();
-    let hits = reader.query(query).expect("query the catalog");
+    let hits = reader.hit_list(query).expect("query the catalog");
+    let keys = catalog_hit_keys(&hits).expect("keys for the listed hits");
+    let details = reader.hit_details(&keys).expect("read the listed values");
     let query_seconds = start.elapsed().as_secs_f64();
     assert_eq!(
         hits.not_connected, 0,
@@ -381,10 +383,13 @@ fn run(
     let total = hits.total;
 
     let start = Instant::now();
-    let files = catalog_files(hits.hits, letters);
+    let files = catalog_files(hits, details, letters).expect("build catalog files");
     let files_seconds = start.elapsed().as_secs_f64();
-    assert!(files.offline.is_empty(), "every volume has a letter");
-    let hit_count = files.paths.len();
+    assert!(
+        files.files.offline_paths().next().is_none(),
+        "every volume has a letter"
+    );
+    let hit_count = files.files.len();
 
     let start = Instant::now();
     let mut tabs = Tabs::default();
@@ -515,7 +520,7 @@ fn catalog_tab_with_250000_hits() {
          {tab_longest:.3} s, sum {sum_longest:.3} s"
     );
 
-    // The last run's Hits were moved into its CatalogFiles and then into its Tabs, still held.
+    // Keep the last run's tab alive to measure the memory it holds.
     assert!(held.is_some(), "the last run's tabs are held");
     let after = working_set();
     let difference = match (before, after) {

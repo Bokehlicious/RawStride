@@ -10,7 +10,9 @@ use std::thread::{self, JoinHandle};
 
 use rawstride_catalog::{CatalogError, Query, Reader, Scope, SortBy};
 
-use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files, month_capture_range};
+use crate::catalog_tab::{
+    CatalogFiles, CatalogKind, catalog_files, catalog_hit_keys, month_capture_range,
+};
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
@@ -85,41 +87,41 @@ pub fn run_query_with(
     };
     let list_offline = list_offline && !matches!(scope, Scope::Missing | Scope::Unreadable);
     let hits = if list_offline {
-        reader.query_with_offline(&query)?
+        reader.hit_list_with_offline(&query)?
     } else {
-        reader.query(&query)?
+        reader.hit_list(&query)?
     };
-    let total = hits.total;
-    let mut files = catalog_files(hits.hits, &letters);
+    let not_connected = if list_offline { 0 } else { hits.not_connected };
+    let missing = hits.missing;
+    let details = reader.hit_details(&catalog_hit_keys(&hits)?)?;
+    let mut files = catalog_files(hits, details, &letters)?;
     files.not_unique = not_unique;
-    if !files.offline.is_empty() {
+    let offline_keys: HashSet<_> = files
+        .files
+        .catalog_folders()
+        .filter(|(_, folder)| !folder.connected)
+        .map(|(_, folder)| folder.volume_key.as_str())
+        .collect();
+    if !offline_keys.is_empty() {
         let roots = reader.roots()?;
         let mut roots_by_key = HashMap::new();
         for root in &roots {
             roots_by_key.entry(root.volume_key.as_str()).or_insert(root);
         }
-        for key in files
-            .offline
-            .iter()
-            .filter_map(|path| files.known.get(path).map(|file| &file.volume_key))
-        {
-            files.disk_names.entry(key.clone()).or_insert_with(|| {
-                roots_by_key.get(key.as_str()).map_or_else(
-                    || catalog_library_disk_name(None, None, key),
-                    |root| {
-                        let state = root_state(key, &root.path, drives, |_| true);
-                        disk_name(root, &state, drives).0
-                    },
-                )
-            });
+        for key in offline_keys {
+            let name = roots_by_key.get(key).map_or_else(
+                || catalog_library_disk_name(None, None, key),
+                |root| {
+                    let state = root_state(key, &root.path, drives, |_| true);
+                    disk_name(root, &state, drives).0
+                },
+            );
+            files.disk_names.insert(key.to_owned(), name);
         }
     }
     files.folder_disconnected =
         matches!(scope, Scope::Folder { volume_key, .. } if !letters.contains_key(volume_key));
-    files.listed = files.paths.len() as u64;
-    files.found = total;
-    let not_connected = if list_offline { 0 } else { hits.not_connected };
-    Ok((files, not_connected, hits.missing))
+    Ok((files, not_connected, missing))
 }
 
 /// A request to the catalog worker.
@@ -524,12 +526,12 @@ mod tests {
         let (files, not_connected, missing) =
             run_query_with(&reader, &request, &drives, false).unwrap();
         assert_eq!(
-            files.paths,
+            files.files.to_vec(),
             [folder_on_letter('E', "photos").join("connected.jpg")]
         );
         assert_eq!(not_connected, 2);
         assert_eq!(missing, 1);
-        assert!(files.offline.is_empty());
+        assert!(files.files.offline_paths().next().is_none());
         assert_eq!((files.listed, files.found), (1, 1));
 
         let (files, not_connected, missing) =
@@ -537,14 +539,17 @@ mod tests {
         let conflict = offline_image_path("duplicate", "photos", "conflict.jpg");
         let offline = offline_image_path("absent", "photos", "offline.jpg");
         assert_eq!(
-            files.paths,
+            files.files.to_vec(),
             [
                 conflict.clone(),
                 folder_on_letter('E', "photos").join("connected.jpg"),
                 offline.clone()
             ]
         );
-        assert_eq!(files.offline, [conflict, offline].into());
+        assert_eq!(
+            files.files.offline_paths().collect::<HashSet<_>>(),
+            [conflict, offline].into()
+        );
         assert_eq!(files.not_unique, ["duplicate".to_owned()].into());
         assert_eq!(
             (files.listed, files.found, not_connected, missing),
@@ -610,8 +615,8 @@ mod tests {
                 panic!("expected a query answer");
             };
             let (files, _, _) = answer.result.unwrap();
-            assert_eq!(files.offline.contains(&offline), listed, "{kind:?}");
-            assert_eq!(files.paths.is_empty(), !listed, "{kind:?}");
+            assert_eq!(files.files.is_offline(&offline), listed, "{kind:?}");
+            assert_eq!(files.files.is_empty(), !listed, "{kind:?}");
         }
     }
 
@@ -665,8 +670,8 @@ mod tests {
             drive('G', "duplicate"),
         ];
         let (files, _, _) = run_query_with(&reader, &request, &drives, true).unwrap();
-        assert_eq!(files.paths.len(), 1);
-        assert!(files.offline.is_empty());
+        assert_eq!(files.files.len(), 1);
+        assert!(files.files.offline_paths().next().is_none());
         assert_eq!(files.not_unique, ["duplicate".to_owned()].into());
     }
 
@@ -685,12 +690,15 @@ mod tests {
 
         request.limit = 1;
         let (files, not_connected, _) = run_query_with(&reader, &request, &drives, false).unwrap();
-        assert_eq!(files.paths, [folder.join("b.jpg")]);
+        assert_eq!(files.files.to_vec(), [folder.join("b.jpg")]);
         assert_eq!((files.listed, files.found, not_connected), (1, 2, 1));
 
         request.limit = 2;
         let (files, not_connected, _) = run_query_with(&reader, &request, &drives, false).unwrap();
-        assert_eq!(files.paths, [folder.join("b.jpg"), folder.join("c.jpg")]);
+        assert_eq!(
+            files.files.to_vec(),
+            [folder.join("b.jpg"), folder.join("c.jpg")]
+        );
         assert_eq!((files.listed, files.found, not_connected), (2, 2, 1));
     }
 
@@ -717,7 +725,7 @@ mod tests {
 
         let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
         assert_eq!(
-            files.paths,
+            files.files.to_vec(),
             [
                 offline_image_path("offline", "photos", "a.jpg"),
                 b.clone(),
@@ -728,7 +736,7 @@ mod tests {
 
         request.limit = 2;
         let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
-        assert_eq!(files.paths, [b, newest.clone()]);
+        assert_eq!(files.files.to_vec(), [b, newest.clone()]);
         assert_eq!((files.listed, files.found, not_connected), (2, 3, 0));
 
         request.kind = CatalogKind::Folder {
@@ -738,7 +746,7 @@ mod tests {
         };
         request.limit = 1;
         let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
-        assert_eq!(files.paths, [newest]);
+        assert_eq!(files.files.to_vec(), [newest]);
         assert_eq!((files.listed, files.found, not_connected), (1, 2, 0));
         assert!(files.folder_disconnected);
     }
@@ -776,9 +784,9 @@ mod tests {
                     run_query_with(&reader, &request, &drives, true).unwrap();
                 let (previous, previous_not_connected, _) =
                     run_query_with(&reader, &request, &drives, false).unwrap();
-                assert!(files.offline.is_empty());
+                assert!(files.files.offline_paths().next().is_none());
                 assert_eq!(
-                    files.paths,
+                    files.files.to_vec(),
                     drives
                         .iter()
                         .map(|_| folder_on_letter('E', "photos").join(name))

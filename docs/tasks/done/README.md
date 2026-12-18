@@ -613,3 +613,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T604](T604-file-list-outside-main.md) | ADR 0030 K9: the tab modules read the image list through `FileList` |
 | [T614](T614-faster-hit-list.md) | ADR 0030 K9: the hit list within 1.5 s on 500,000 images |
 | [T605](T605-tab-files-in-main.md) | ADR 0030 K9: `Tab::files` becomes `TabFiles` |
+| [T606](T606-catalog-tab-from-hit-list.md) | ADR 0030 K9: a catalog tab built from the compact hit list |

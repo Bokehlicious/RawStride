@@ -6,6 +6,10 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rawstride_catalog::HitFlags;
+
+use crate::filter_values::ImagePosition;
+
 const LIMIT: usize = u32::MAX as usize;
 
 /// The image or folder count would exceed the capacity of a compact tab.
@@ -184,6 +188,8 @@ impl Borrow<Path> for FolderPath {
 struct Folder {
     path: FolderPath,
     images: Vec<u32>,
+    catalog: Option<Box<CatalogFolder>>,
+    same_path: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -192,23 +198,236 @@ struct Image {
     name: Box<OsStr>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogFolder {
+    pub volume_key: String,
+    pub path: String,
+    pub connected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogEntry {
+    pub flags: HitFlags,
+    pub position: ImagePosition,
+}
+
+impl Default for CatalogEntry {
+    fn default() -> Self {
+        Self {
+            flags: HitFlags::default(),
+            position: ImagePosition::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CatalogIdentity<'a> {
+    pub volume_key: &'a str,
+    pub folder: &'a str,
+    pub file_name: &'a str,
+}
+
 /// An ordered tab image list with interned folder paths (ADR 0030 K9).
 #[derive(Clone, Debug, Default)]
 pub struct TabFiles {
     folders: Vec<Option<Folder>>,
     by_path: HashMap<FolderPath, u32>,
     images: Vec<Image>,
+    catalog: Option<Vec<CatalogEntry>>,
 }
 
 impl PartialEq for TabFiles {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter())
+        self.len() == other.len()
+            && self.iter().eq(other.iter())
+            && self.catalog == other.catalog
+            && (self.catalog.is_none()
+                || (0..self.len())
+                    .all(|index| self.catalog_folder(index) == other.catalog_folder(index)))
     }
 }
 
 impl TabFiles {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn new_catalog(capacity: usize) -> Self {
+        Self {
+            images: Vec::with_capacity(capacity),
+            catalog: Some(Vec::with_capacity(capacity)),
+            ..Self::default()
+        }
+    }
+
+    pub fn catalog_entry(&self, index: usize) -> Option<&CatalogEntry> {
+        self.catalog.as_ref()?.get(index)
+    }
+
+    pub fn catalog_entry_mut(&mut self, index: usize) -> Option<&mut CatalogEntry> {
+        self.catalog.as_mut()?.get_mut(index)
+    }
+
+    pub fn catalog_folder(&self, index: usize) -> Option<&CatalogFolder> {
+        self.folder_entry(self.folder_index(index)?)?
+            .catalog
+            .as_deref()
+    }
+
+    pub fn catalog_folder_mut(&mut self, index: usize) -> Option<&mut CatalogFolder> {
+        self.folder_entry_mut(self.folder_index(index)?)?
+            .catalog
+            .as_deref_mut()
+    }
+
+    pub fn catalog_identity(&self, index: usize) -> Option<CatalogIdentity<'_>> {
+        let folder = self.catalog_folder(index)?;
+        Some(CatalogIdentity {
+            volume_key: &folder.volume_key,
+            folder: &folder.path,
+            file_name: self.file_name(index)?.to_str()?,
+        })
+    }
+
+    pub fn catalog_identity_of(&self, path: &Path) -> Option<CatalogIdentity<'_>> {
+        self.catalog_identity(self.position(path)?)
+    }
+
+    pub fn is_offline_at(&self, index: usize) -> bool {
+        self.catalog_folder(index)
+            .is_some_and(|folder| !folder.connected)
+    }
+
+    pub fn is_offline(&self, path: &Path) -> bool {
+        self.catalog.is_some()
+            && self
+                .position(path)
+                .is_some_and(|index| self.is_offline_at(index))
+    }
+
+    pub fn offline_count(&self) -> usize {
+        self.folders
+            .iter()
+            .flatten()
+            .filter(|folder| {
+                folder
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|catalog| !catalog.connected)
+            })
+            .map(|folder| folder.images.len())
+            .sum()
+    }
+
+    pub fn offline_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        (0..self.len())
+            .filter(|&index| self.is_offline_at(index))
+            .filter_map(|index| self.path(index))
+    }
+
+    pub(crate) fn catalog_folders(&self) -> impl Iterator<Item = (&Path, &CatalogFolder)> {
+        self.folders.iter().flatten().filter_map(|folder| {
+            (!folder.images.is_empty())
+                .then_some((folder.path.0.as_path(), folder.catalog.as_deref()?))
+        })
+    }
+
+    pub(crate) fn catalog_folders_mut(&mut self) -> impl Iterator<Item = &mut CatalogFolder> {
+        self.folders
+            .iter_mut()
+            .flatten()
+            .filter(|folder| !folder.images.is_empty())
+            .filter_map(|folder| folder.catalog.as_deref_mut())
+    }
+
+    pub(crate) fn add_catalog_folder(
+        &mut self,
+        path: &Path,
+        catalog: CatalogFolder,
+    ) -> Result<u32, TooManyFiles> {
+        let mut previous = self.by_path.get(path).copied();
+        while let Some(index) = previous {
+            let Some(folder) = self.folder_entry(index) else {
+                break;
+            };
+            if folder.catalog.as_deref() == Some(&catalog) {
+                return Ok(index);
+            }
+            previous = folder.same_path;
+        }
+        check_count(self.folders.len(), 1)?;
+        let index = self.folders.len() as u32;
+        let path = FolderPath(Arc::new(path.to_path_buf()));
+        let same_path = self.by_path.insert(path.clone(), index);
+        self.folders.push(Some(Folder {
+            path,
+            images: Vec::new(),
+            catalog: Some(Box::new(catalog)),
+            same_path,
+        }));
+        Ok(index)
+    }
+
+    pub(crate) fn append_catalog_name(
+        &mut self,
+        folder: u32,
+        name: &OsStr,
+        entry: CatalogEntry,
+    ) -> Result<(), TooManyFiles> {
+        check_count(self.len(), 1)?;
+        let index = self.len() as u32;
+        let (Some(entries), Some(Some(folder_entry))) =
+            (&mut self.catalog, self.folders.get_mut(folder as usize))
+        else {
+            return Err(TooManyFiles);
+        };
+        folder_entry.images.push(index);
+        self.images.push(Image {
+            folder,
+            name: name.into(),
+        });
+        entries.push(entry);
+        Ok(())
+    }
+
+    pub fn append_catalog(
+        &mut self,
+        path: &Path,
+        folder: CatalogFolder,
+        entry: CatalogEntry,
+    ) -> Result<(), TooManyFiles> {
+        check_count(self.len(), 1)?;
+        if self.catalog.is_none() {
+            return Err(TooManyFiles);
+        }
+        let (parent, name) = split(path);
+        let folder = self.add_catalog_folder(parent, folder)?;
+        self.append_catalog_name(folder, name, entry)
+    }
+
+    pub fn insert_catalog(
+        &mut self,
+        index: usize,
+        path: &Path,
+        folder: CatalogFolder,
+        entry: CatalogEntry,
+    ) -> Result<bool, TooManyFiles> {
+        if index > self.len() || self.catalog.is_none() {
+            return Ok(false);
+        }
+        self.append_catalog(path, folder, entry)?;
+        if let Some(images) = self.images.get_mut(index..) {
+            images.rotate_right(1);
+        }
+        if let Some(entries) = self
+            .catalog
+            .as_mut()
+            .and_then(|entries| entries.get_mut(index..))
+        {
+            entries.rotate_right(1);
+        }
+        self.rebuild_positions();
+        Ok(true)
     }
 
     pub fn from_paths(paths: Vec<PathBuf>) -> Result<Self, TooManyFiles> {
@@ -254,20 +473,34 @@ impl TabFiles {
 
     pub fn position(&self, path: &Path) -> Option<usize> {
         let (parent, name) = split(path);
-        let folder = self.folder_entry(*self.by_path.get(parent)?)?;
-        folder
-            .images
-            .iter()
-            .map(|&index| index as usize)
-            .find(|&index| {
-                self.file_name(index).is_some_and(|stored| {
-                    if parent.as_os_str().is_empty() {
-                        Path::new(stored) == Path::new(name)
-                    } else {
-                        stored == name
-                    }
-                })
-            })
+        let mut folder = self.folder_entry(*self.by_path.get(parent)?)?;
+        let mut matched: Option<usize> = None;
+        loop {
+            let index = folder
+                .images
+                .iter()
+                .map(|&index| index as usize)
+                .find(|&index| {
+                    self.file_name(index).is_some_and(|stored| {
+                        if parent.as_os_str().is_empty() {
+                            Path::new(stored) == Path::new(name)
+                        } else {
+                            stored == name
+                        }
+                    })
+                });
+            matched = match (matched, index) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let Some(other) = folder
+                .same_path
+                .and_then(|folder| self.folder_entry(folder))
+            else {
+                return matched;
+            };
+            folder = other;
+        }
     }
 
     pub fn contains(&self, path: &Path) -> bool {
@@ -292,7 +525,22 @@ impl TabFiles {
             })
             .sum();
         let names: usize = self.images.iter().map(|image| image.name.len()).sum();
+        let catalog = self.catalog.as_ref().map_or(0, |entries| {
+            entries.capacity() * size_of::<CatalogEntry>()
+                + self
+                    .folders
+                    .iter()
+                    .flatten()
+                    .filter_map(|folder| folder.catalog.as_ref())
+                    .map(|folder| {
+                        size_of::<CatalogFolder>()
+                            + folder.volume_key.capacity()
+                            + folder.path.capacity()
+                    })
+                    .sum::<usize>()
+        });
         folders
+            + catalog
             + names
             + self.folders.capacity() * size_of::<Option<Folder>>()
             + self.images.capacity() * size_of::<Image>()
@@ -300,6 +548,9 @@ impl TabFiles {
     }
 
     pub fn push(&mut self, path: PathBuf) -> Result<(), TooManyFiles> {
+        if self.catalog.is_some() {
+            return Err(TooManyFiles);
+        }
         check_count(self.len(), 1)?;
         let index = self.len() as u32;
         let image = self.make_image(&path)?;
@@ -311,6 +562,9 @@ impl TabFiles {
     }
 
     pub fn extend(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> Result<(), TooManyFiles> {
+        if self.catalog.is_some() {
+            return Err(TooManyFiles);
+        }
         // Stage new folders and images so a count error leaves even the existing capacities alone.
         let mut new_folders = Self::new();
         let mut images = Vec::new();
@@ -340,7 +594,7 @@ impl TabFiles {
     }
 
     pub fn insert(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles> {
-        if index > self.len() {
+        if self.catalog.is_some() || index > self.len() {
             return Ok(false);
         }
         check_count(self.len(), 1)?;
@@ -353,29 +607,40 @@ impl TabFiles {
     pub fn remove(&mut self, index: usize) -> Option<PathBuf> {
         let path = self.path(index)?;
         self.images.remove(index);
+        if let Some(entries) = &mut self.catalog {
+            entries.remove(index);
+        }
         self.rebuild_positions();
         Some(path)
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&Path) -> bool) {
         // Evaluate the predicate before changing the list so a caller panic keeps the index valid.
-        let mut kept = self
-            .iter()
-            .map(|path| keep(&path))
-            .collect::<Vec<_>>()
-            .into_iter();
-        self.images.retain(|_| kept.next() == Some(true));
+        let kept = self.iter().map(|path| keep(&path)).collect::<Vec<_>>();
+        let mut keep_images = kept.iter().copied();
+        self.images.retain(|_| keep_images.next() == Some(true));
+        if let Some(entries) = &mut self.catalog {
+            let mut keep_entries = kept.into_iter();
+            entries.retain(|_| keep_entries.next() == Some(true));
+        }
         self.rebuild_positions();
     }
 
     pub fn reverse(&mut self) {
         self.images.reverse();
+        if let Some(entries) = &mut self.catalog {
+            entries.reverse();
+        }
         self.rebuild_positions();
     }
 
     /// Applies a permutation given as the old index of each new entry.
     pub fn reorder(&mut self, order: &[usize]) -> bool {
-        if !reorder_entries(&mut self.images, order) {
+        if !reorder_entries_with(&mut self.images, order, |a, b| {
+            if let Some(entries) = &mut self.catalog {
+                entries.swap(a, b);
+            }
+        }) {
             return false;
         }
         self.rebuild_positions();
@@ -384,12 +649,15 @@ impl TabFiles {
 
     pub fn clear(&mut self) {
         self.images.clear();
+        if let Some(entries) = &mut self.catalog {
+            entries.clear();
+        }
         self.folders.clear();
         self.by_path.clear();
     }
 
     pub fn set(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles> {
-        if index >= self.len() {
+        if self.catalog.is_some() || index >= self.len() {
             return Ok(false);
         }
         let image = self.make_image(&path)?;
@@ -401,6 +669,9 @@ impl TabFiles {
     }
 
     pub fn set_folder(&mut self, index: u32, path: PathBuf) -> bool {
+        if self.catalog.is_some() {
+            return false;
+        }
         let Some(Some(folder)) = self.folders.get_mut(index as usize) else {
             return false;
         };
@@ -443,6 +714,8 @@ impl TabFiles {
         self.folders.push(Some(Folder {
             path,
             images: Vec::new(),
+            catalog: None,
+            same_path: None,
         }));
         Ok(index)
     }
@@ -542,6 +815,14 @@ impl FileList for TabFiles {
 }
 
 fn reorder_entries<T>(entries: &mut [T], order: &[usize]) -> bool {
+    reorder_entries_with(entries, order, |_, _| {})
+}
+
+fn reorder_entries_with<T>(
+    entries: &mut [T],
+    order: &[usize],
+    mut swapped: impl FnMut(usize, usize),
+) -> bool {
     if order.len() != entries.len() {
         return false;
     }
@@ -559,6 +840,7 @@ fn reorder_entries<T>(entries: &mut [T], order: &[usize]) -> bool {
             .filter(|&next| next != index)
         {
             entries.swap(index, next);
+            swapped(index, next);
             destination.swap(index, next);
         }
     }
@@ -573,6 +855,13 @@ pub(crate) fn check_count(existing: usize, added: usize) -> Result<(), TooManyFi
 }
 
 fn split(path: &Path) -> (&Path, &OsStr) {
+    #[cfg(not(windows))]
+    if let Some(path) = path.to_str()
+        && path.starts_with(r"\\?\RawStrideOffline\")
+        && let Some((folder, name)) = path.rsplit_once('\\')
+    {
+        return (Path::new(folder), OsStr::new(name));
+    }
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => (parent, name),
         _ => (Path::new(""), path.as_os_str()),
@@ -581,7 +870,18 @@ fn split(path: &Path) -> (&Path, &OsStr) {
 
 #[cfg(not(windows))]
 fn join(folder: &Path, name: &OsStr) -> PathBuf {
-    folder.join(name)
+    if folder
+        .as_os_str()
+        .as_encoded_bytes()
+        .starts_with(br"\\?\RawStrideOffline\")
+    {
+        let mut path = folder.as_os_str().to_os_string();
+        path.push("\\");
+        path.push(name);
+        path.into()
+    } else {
+        folder.join(name)
+    }
 }
 
 #[cfg(windows)]
@@ -610,6 +910,105 @@ fn join(folder: &Path, name: &OsStr) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_entries_follow_removal_retention_and_order() {
+        let paths =
+            ["first/a.jpg", "second/b.jpg", "first/c.jpg", "second/d.jpg"].map(PathBuf::from);
+        let mut files = TabFiles::new_catalog(paths.len());
+        for (index, path) in paths.iter().enumerate() {
+            let connected = index % 2 == 0;
+            let position = ImagePosition::At {
+                latitude: index as f64,
+                longitude: 18.0,
+            };
+            files
+                .append_catalog(
+                    path,
+                    CatalogFolder {
+                        volume_key: if connected { "one" } else { "two" }.into(),
+                        path: if connected { "first" } else { "second" }.into(),
+                        connected,
+                    },
+                    CatalogEntry {
+                        flags: HitFlags::new(!connected, index == 2, index == 3),
+                        position,
+                    },
+                )
+                .unwrap();
+        }
+        let original = files.clone();
+        let check = |files: &TabFiles, order: &[usize]| {
+            assert_eq!(files.len(), order.len());
+            assert_eq!(
+                files.offline_count(),
+                order.iter().filter(|&&old| old % 2 != 0).count()
+            );
+            for (index, &old) in order.iter().enumerate() {
+                let identity = original.catalog_identity(old).unwrap();
+                assert_eq!(files.path(index).as_ref(), Some(&paths[old]));
+                assert_eq!(files.catalog_identity(index), Some(identity));
+                assert_eq!(files.catalog_identity_of(&paths[old]), Some(identity));
+                assert_eq!(files.catalog_entry(index), original.catalog_entry(old));
+                assert_eq!(files.is_offline_at(index), old % 2 != 0);
+            }
+        };
+        check(&files, &[0, 1, 2, 3]);
+        assert_eq!(files.take(1), Some(paths[1].clone()));
+        check(&files, &[0, 2, 3]);
+        files.keep(|path| path != paths[0]);
+        assert_eq!(files.catalog_identity_of(&paths[0]), None);
+        check(&files, &[2, 3]);
+        files.reverse_order();
+        check(&files, &[3, 2]);
+        assert!(!files.reorder_by(&[1, 1]));
+        check(&files, &[3, 2]);
+        assert!(files.reorder_by(&[1, 0]));
+        check(&files, &[2, 3]);
+        files.clear_all();
+        assert!(files.is_empty());
+        assert_eq!(files.offline_count(), 0);
+        assert_eq!(files.catalog_entry(0), None);
+        assert!(files.append_path(paths[0].clone()).is_err());
+    }
+
+    #[test]
+    fn catalog_paths_require_entries_and_replacement_can_open_a_folder_list() {
+        let a = PathBuf::from("first/a.jpg");
+        let b = PathBuf::from("first/b.jpg");
+        let folder = CatalogFolder {
+            volume_key: "disk".into(),
+            path: "first".into(),
+            connected: true,
+        };
+        let mut files = TabFiles::new_catalog(2);
+        files
+            .append_catalog(&a, folder.clone(), CatalogEntry::default())
+            .unwrap();
+        let before = files.clone();
+        assert!(files.append_path(b.clone()).is_err());
+        assert!(files.append_paths([b.clone()]).is_err());
+        assert_eq!(files.insert_at(0, b.clone()), Ok(false));
+        assert_eq!(files.set_path(0, b.clone()), Ok(false));
+        assert_eq!(files, before);
+
+        let entry = CatalogEntry {
+            flags: HitFlags::new(false, false, true),
+            ..CatalogEntry::default()
+        };
+        assert_eq!(files.insert_catalog(0, &b, folder, entry), Ok(true));
+        assert_eq!(files.catalog_entry(0), Some(&entry));
+        assert_eq!(files.catalog_entry(1), Some(&CatalogEntry::default()));
+        assert_eq!(files.catalog_identity(0).unwrap().file_name, "b.jpg");
+
+        files.replace_all(vec![a.clone()]).unwrap();
+        assert_eq!(files.catalog_identity(0), None);
+        assert_eq!(files.catalog_identity_of(&a), None);
+        assert_eq!(files.catalog_entry(0), None);
+        assert!(!files.is_offline(&a));
+        assert_eq!(files.offline_count(), 0);
+        files.append_path(b).unwrap();
+    }
 
     fn exercise_file_list(mut files: impl FileList) {
         let [a, b, c] = ["one/a.jpg", "two/b.jpg", "one/c.jpg"].map(PathBuf::from);

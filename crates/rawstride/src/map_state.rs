@@ -620,7 +620,13 @@ mod tests {
         .unwrap();
         tabs.active_mut().unwrap().map = kept();
         let files = CatalogFiles {
-            paths: vec!["new.jpg".into()],
+            files: crate::catalog_files_at_for_test([(
+                PathBuf::from("new.jpg"),
+                "disk",
+                "",
+                true,
+                crate::CatalogEntry::default(),
+            )]),
             ..CatalogFiles::default()
         };
         tabs.set_catalog_files(tabs.active_index(), order, files, (1, 0))

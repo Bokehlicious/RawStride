@@ -1,4 +1,4 @@
-# T607. ADR 0030 K9: a catalog tab fetches values for the rows shown, the cap still on — Blocked: waits for T606
+# T607. ADR 0030 K9: a catalog tab fetches values for the rows shown, the cap still on — Open
 
 - **Why:** ADR 0030 K-Q126 (owner, 2026-12-13; paths stored compactly, owner, 2026-12-18): a
   catalog tab holds every hit and fetches values and thumbnails only for the rows shown. This task
@@ -95,3 +95,4 @@
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, K-Q126, K-Q154, §5.8's paths stored compactly); waits for T606 |
 | 2026-12-18 | Blocked | Cold read: the task split; the cap's removal and the measurement moved to T608. Details answers go into `MetadataCache` too (`metadata.rs`, `filter_values.rs` added); the request and answer defined with their queue rules; the star filter, the "Reading metadata" counts and file reads for a catalog tab settled; a thumbnail's turn; commands over more marked images than the cache holds; the test moved to `mod catalog_window` with a rating key instead of Apply to All Marked |
 | 2026-12-18 | Blocked | Chain review: answers applied by `HitKey`; an error answer retried after 2 s; a row without details stays listed until the next answer; the cache never drops a shown row; a waiting command holds paths, Undo by path; the two status texts written out |
+| 2026-12-18 | Open | T606 Done |

@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use rawstride_metadata::Rating;
 
-use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
+use crate::catalog_tab::{CatalogDetails, CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
 use crate::catalog_text::catalog_tab_title_text;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, ImagePosition, TabValues};
@@ -133,15 +133,14 @@ impl Tab {
             .files
             .path(self.current)
             .and_then(|current| {
-                let equal_path = || files.paths.iter().position(|path| path == &current);
+                let equal_path = || files.files.position(&current);
                 let same_image = || {
-                    // A move or a disk connection change can give the same image another path.
-                    let old = catalog.known.get(&current)?;
-                    files.paths.iter().position(|path| {
+                    let old = self.files.catalog_identity(self.current)?;
+                    (0..files.files.len()).position(|index| {
                         (catalog.moved
-                            || catalog.is_offline(&current)
-                            || files.offline.contains(path))
-                            && files.known.get(path).is_some_and(|new| new.same_image(old))
+                            || self.files.is_offline_at(self.current)
+                            || files.files.is_offline_at(index))
+                            && files.files.catalog_identity(index) == Some(old)
                     })
                 };
                 if catalog.moved {
@@ -151,7 +150,7 @@ impl Tab {
                 }
             })
             .unwrap_or_default();
-        self.files = TabFiles::from_paths(files.paths)?;
+        self.files = files.files;
         self.current = current;
         self.sorted = Some(order);
         self.selection = Selection::default();
@@ -160,38 +159,48 @@ impl Tab {
         self.unread.clear();
         self.exports_hidden.clear();
         self.filter_values.clear();
-        for (path, values) in files.values {
-            self.filter_values.record_known(&path, values);
-        }
-        for (path, position) in files.positions {
-            self.filter_values.set_known_position(&path, position);
-        }
+        let details = files
+            .details
+            .into_iter()
+            .zip(self.files.paths())
+            .enumerate()
+            .map(|(index, (details, path))| {
+                self.filter_values.record_known(&path, details.values);
+                if let Some(entry) = self.files.catalog_entry(index) {
+                    self.filter_values.set_known_position(&path, entry.position);
+                }
+                (
+                    path,
+                    CatalogDetails {
+                        rating: Rating {
+                            stars: details.stars,
+                            label: details.label,
+                        },
+                        turn: details.orientation,
+                        xmp_capture_time: details.xmp_capture_time,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
         catalog.error = None;
         catalog.listed = files.listed;
         catalog.found = files.found;
         (catalog.not_connected, catalog.missing_hits) = counts;
         catalog.folder_disconnected = files.folder_disconnected;
         catalog.missing.clear();
-        catalog.offline.clear();
-        catalog.offline.extend(files.offline);
         catalog.not_unique = files.not_unique;
         catalog.disk_names = files.disk_names;
         if catalog.kind == CatalogKind::Missing {
             catalog.missing.extend(self.files.paths());
         }
-        let offline_folders = catalog
-            .offline
-            .iter()
-            .filter_map(|path| Some((path.clone(), files.known.get(path)?.folder.clone())))
-            .collect();
-        catalog.labels = folder_labels(&self.files, &offline_folders);
+        catalog.labels = folder_labels(&self.files);
         self.refilter(
             true,
-            &|path| files.known.get(path).map(|file| file.rating.clone()),
+            &|path| details.get(path).map(|file| file.rating.clone()),
             None,
         );
         if let Some(catalog) = &mut self.catalog {
-            catalog.known = files.known;
+            catalog.details = details;
             catalog.links = files.links;
             catalog.moved = false;
         }
@@ -417,14 +426,12 @@ impl Tabs {
 
         let mut active_changed = false;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let Some(catalog) = &mut tab.catalog else {
+            if tab.catalog.is_none() {
                 continue;
-            };
-            let mut kept = Vec::new();
-            let mut gone = Vec::new();
+            }
+            let mut gone = HashSet::new();
             for (file_index, file) in tab.files.paths().enumerate() {
-                if catalog.is_offline(&file) {
-                    kept.push(file);
+                if tab.files.is_offline_at(file_index) {
                     continue;
                 }
                 let removed = exact.contains(file.as_path())
@@ -441,17 +448,54 @@ impl Tabs {
                             })
                         });
                 if removed {
-                    gone.push(file);
-                } else {
-                    kept.push(file);
+                    gone.insert(file);
                 }
             }
             if !gone.is_empty() {
-                tab.replace_files(kept, None, ratings_ready, rating_of)?;
+                let mut next = 0;
+                let positions: Vec<_> = tab
+                    .files
+                    .paths()
+                    .map(|file| {
+                        (!gone.contains(&file)).then(|| {
+                            let index = next;
+                            next += 1;
+                            index
+                        })
+                    })
+                    .collect();
+                let new_index = |old: usize| positions.get(old).copied().flatten();
+                let mut selection = Selection::default();
+                if let Some(anchor) = tab.selection.anchor().and_then(new_index) {
+                    selection.click(anchor);
+                }
+                let marked: Vec<_> = (0..tab.files.len())
+                    .filter(|&index| tab.selection.is_marked(index))
+                    .filter_map(new_index)
+                    .collect();
+                selection.all(&marked);
+                let current = new_index(tab.current);
+                let keep = current.filter(|_| tab.position().is_some());
+                tab.current = current
+                    .or_else(|| {
+                        positions
+                            .iter()
+                            .skip(tab.current.saturating_add(1))
+                            .find_map(|index| *index)
+                    })
+                    .or_else(|| next.checked_sub(1))
+                    .unwrap_or_default();
+
+                tab.files.keep(|file| !gone.contains(file));
+                tab.unread.retain(|file| tab.files.contains(file));
+                tab.filter_values.retain(&tab.files);
+                tab.selection = selection;
+                tab.refilter(ratings_ready, rating_of, keep);
                 if let Some(catalog) = &mut tab.catalog {
-                    for file in gone {
-                        catalog.known.remove(&file);
-                    }
+                    catalog.details.retain(|path, _| !gone.contains(path));
+                    catalog.links.retain(|path, _| !gone.contains(path));
+                    catalog.missing.retain(|path| !gone.contains(path));
+                    catalog.labels = folder_labels(&tab.files);
                 }
                 active_changed |= index == self.active;
             }
@@ -668,8 +712,8 @@ impl Tabs {
             };
             let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
             for file in tab.files.paths() {
-                if !catalog.is_offline(&file) && matches(&file) {
-                    if let Some(known) = catalog.known.get_mut(&file) {
+                if !tab.files.is_offline(&file) && matches(&file) {
+                    if let Some(known) = catalog.details.get_mut(&file) {
                         known.xmp_capture_time = Some(time.as_str().to_owned());
                     }
                     tab.filter_values.set_known_capture(&file, time);
@@ -684,18 +728,16 @@ impl Tabs {
         &mut self,
         cwd: Option<&Path>,
         path: &Path,
-        mut apply: impl FnMut(&mut TabValues, &Path),
+        mut apply: impl FnMut(&mut Tab, usize, &Path),
     ) {
         let mut matches = Self::matching_file(cwd, path);
         for tab in &mut self.tabs {
-            for file in tab.files.paths() {
-                if !tab
-                    .catalog
-                    .as_ref()
-                    .is_some_and(|search| search.is_offline(&file))
+            for index in 0..tab.files.len() {
+                if !tab.files.is_offline_at(index)
+                    && let Some(file) = tab.files.path(index)
                     && matches(&file)
                 {
-                    apply(&mut tab.filter_values, &file);
+                    apply(tab, index, &file);
                 }
             }
         }
@@ -708,12 +750,16 @@ impl Tabs {
         path: &Path,
         result: Result<&rawstride_metadata::FilterValues, &str>,
     ) {
-        self.for_filter_path(cwd, path, |values, file| values.record_iptc(file, result));
+        self.for_filter_path(cwd, path, |tab, _, file| {
+            tab.filter_values.record_iptc(file, result)
+        });
     }
 
     /// Invalidates the written image in every tab listing it.
     pub fn forget_iptc(&mut self, cwd: Option<&Path>, path: &Path) {
-        self.for_filter_path(cwd, path, |values, file| values.forget_iptc(file));
+        self.for_filter_path(cwd, path, |tab, _, file| {
+            tab.filter_values.forget_iptc(file)
+        });
     }
 
     /// Sets the position RawStride's own write gave `path` in every tab listing it, under each
@@ -728,8 +774,11 @@ impl Tabs {
     ) {
         let strips: Vec<Option<Vec<usize>>> =
             self.tabs.iter().map(Tab::strip_before_write).collect();
-        self.for_filter_path(cwd, path, |values, file| {
-            values.set_written_position(file, position);
+        self.for_filter_path(cwd, path, |tab, index, file| {
+            tab.filter_values.set_written_position(file, position);
+            if let Some(entry) = tab.files.catalog_entry_mut(index) {
+                entry.position = position;
+            }
         });
         for (tab, strip) in self.tabs.iter_mut().zip(strips) {
             if let Some(strip) = strip {
@@ -769,9 +818,19 @@ impl Tabs {
 
     /// Every catalog tab's list of files and its search, active or not, so a write reaches each
     /// tab listing the path (T481 point 4).
-    pub fn catalog_tabs_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&impl FileList, &mut CatalogSearch)> {
+    pub fn catalog_folder_moved(&mut self, volume: &str, from: &str, to: &str) {
+        for tab in &mut self.tabs {
+            tab.catalog_folder_moved(volume, from, to);
+        }
+    }
+
+    pub fn catalog_volume_moved(&mut self, from: &str, to: &str, name: &str) {
+        for tab in &mut self.tabs {
+            tab.catalog_volume_moved(from, to, name);
+        }
+    }
+
+    pub fn catalog_tabs_mut(&mut self) -> impl Iterator<Item = (&TabFiles, &mut CatalogSearch)> {
         self.tabs
             .iter_mut()
             .filter_map(|tab| Some((&tab.files, tab.catalog.as_mut()?)))
@@ -1015,10 +1074,12 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::catalog_tab::{CatalogFileMetadata, month_capture_row};
+    use crate::catalog_tab::{catalog_files_at_for_test, month_capture_row};
     use crate::meta_filter::{Field, ImageValues, Value};
     use crate::shell_text::sorting_text;
     use crate::sort::SortKey;
+    use crate::tab_files::CatalogEntry;
+    use rawstride_catalog::HitDetails;
 
     #[test]
     fn the_month_tab_title_follows_its_applied_capture_date_and_search() {
@@ -1056,27 +1117,33 @@ mod tests {
     }
 
     fn catalog_hits(paths: &[PathBuf]) -> CatalogFiles {
-        let mut files = CatalogFiles {
-            paths: paths.to_vec(),
+        let files = catalog_files_at_for_test(
+            paths
+                .iter()
+                .map(|path| (path.clone(), "disk", "", true, CatalogEntry::default())),
+        );
+        let details = (0..files.len())
+            .map(|index| {
+                let mut values =
+                    ImageValues::new(files.file_name(index).unwrap().to_str().unwrap());
+                values.set_exif(vec![(Field::Camera, Value::Text("Catalog camera".into()))]);
+                values.set_iptc(vec![(Field::Title, Value::Text("fiskgjuse".into()))]);
+                HitDetails {
+                    stars: Some(4),
+                    label: Some("Green".into()),
+                    orientation: None,
+                    xmp_capture_time: None,
+                    unreadable: false,
+                    missing: false,
+                    values,
+                }
+            })
+            .collect();
+        CatalogFiles {
+            files,
+            details,
             ..CatalogFiles::default()
-        };
-        for path in paths {
-            let mut values = ImageValues::new(&path.file_name().unwrap().to_string_lossy());
-            values.set_exif(vec![(Field::Camera, Value::Text("Catalog camera".into()))]);
-            values.set_iptc(vec![(Field::Title, Value::Text("fiskgjuse".into()))]);
-            files.values.insert(path.clone(), values);
-            files.known.insert(
-                path.clone(),
-                CatalogFileMetadata {
-                    rating: Rating {
-                        stars: Some(4),
-                        label: Some("Green".into()),
-                    },
-                    ..CatalogFileMetadata::default()
-                },
-            );
         }
-        files
     }
 
     #[test]
@@ -1098,8 +1165,10 @@ mod tests {
             ImagePosition::Unreadable,
         ];
         let mut hits = catalog_hits(&paths);
-        hits.offline.extend(paths[1..].iter().cloned());
-        hits.positions.extend(paths.iter().cloned().zip(positions));
+        hits.files.catalog_folder_mut(1).unwrap().connected = false;
+        for (index, position) in positions.into_iter().enumerate() {
+            hits.files.catalog_entry_mut(index).unwrap().position = position;
+        }
         let mut tabs = Tabs::default();
         tabs.open_catalog(
             CatalogKind::Search,
@@ -1126,11 +1195,8 @@ mod tests {
         let hits = |folders: [&str; 2]| {
             let paths = folders.map(|folder| crate::folder_on_letter('E', folder).join("x.jpg"));
             let mut hits = catalog_hits(&paths);
-            for (path, folder) in paths.iter().zip(folders) {
-                let file = hits.known.get_mut(path).unwrap();
-                file.volume_key = "disk".into();
-                file.folder = folder.into();
-                file.file_name = "x.jpg".into();
+            for (index, folder) in folders.into_iter().enumerate() {
+                hits.files.catalog_folder_mut(index).unwrap().path = folder.into();
             }
             hits
         };
@@ -1148,9 +1214,8 @@ mod tests {
             .unwrap();
             let tab = tabs.active_mut().unwrap();
             tab.current = 1;
-            let catalog = tab.catalog.as_mut().unwrap();
-            catalog.catalog_folder_moved("disk", r"P\2024", to);
-            assert!(catalog.moved);
+            tab.catalog_folder_moved("disk", r"P\2024", to);
+            assert!(tab.catalog.as_ref().unwrap().moved);
             tabs.set_catalog_files(0, order, hits(new_folders), (0, 0))
                 .unwrap();
             let tab = tabs.active().unwrap();
@@ -1260,7 +1325,13 @@ mod tests {
             .unwrap();
         let tab = tabs.active().unwrap();
         assert_eq!(tab.current, 0);
-        assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
+        assert!(
+            !tab.catalog
+                .as_ref()
+                .unwrap()
+                .details
+                .contains_key(&paths[1])
+        );
         assert!(tab.filter_values.values(&paths[1]).is_none());
     }
 
@@ -1380,7 +1451,7 @@ mod tests {
         ] {
             let mut hits = catalog_hits(std::slice::from_ref(path));
             if offline {
-                hits.offline.insert(path.clone());
+                hits.files.catalog_folder_mut(0).unwrap().connected = false;
             }
             tabs.open_catalog(
                 CatalogKind::AllPhotos,
@@ -1396,7 +1467,7 @@ mod tests {
         assert!(!tabs.note_capture_written(Some(&cwd), &absolute, &time));
         for (index, path) in [(1, &relative), (2, &absolute), (3, &absolute)] {
             let tab = &tabs.tabs()[index];
-            let known = &tab.catalog.as_ref().unwrap().known[path];
+            let known = &tab.catalog.as_ref().unwrap().details[path];
             let image = tab.filter_values.values(path).unwrap();
             let online = index != 3;
             assert_eq!(
@@ -1534,7 +1605,13 @@ mod tests {
         assert_eq!(tabs.tabs()[0].files.to_vec(), paths);
         for tab in &tabs.tabs()[1..] {
             assert_eq!(tab.files.to_vec(), [paths[0].clone(), paths[2].clone()]);
-            assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
+            assert!(
+                !tab.catalog
+                    .as_ref()
+                    .unwrap()
+                    .details
+                    .contains_key(&paths[1])
+            );
             assert!(tab.filter_values.values(&paths[1]).is_none());
         }
         let tab = tabs.active().unwrap();

@@ -122,8 +122,9 @@ pub use catalog_shell::{
     catalog_place_conflict, local_date_text,
 };
 pub use catalog_tab::{
-    CatalogFileMetadata, CatalogFiles, CatalogKind, CatalogSearch, OfflineKind, catalog_files,
-    catalog_hidden_exports, folder_labels, month_capture_row, offline_image_path, sort_by,
+    CatalogDetails, CatalogFiles, CatalogKind, CatalogSearch, OfflineKind, catalog_files,
+    catalog_files_at_for_test, catalog_files_for_test, catalog_hidden_exports, catalog_hit_keys,
+    folder_labels, month_capture_row, offline_image_path, sort_by,
 };
 pub use catalog_text::{
     CatalogText, catalog_being_updated_text, catalog_conflict_text, catalog_counts_text,
@@ -337,7 +338,9 @@ pub use sort::{
 pub use style_lab::{LabValues, apply_shapes, current, image_area_from, palette_from};
 #[cfg(debug_assertions)]
 pub use style_lab::{set, values_text};
-pub use tab_files::{FileList, TabFiles, TooManyFiles};
+pub use tab_files::{
+    CatalogEntry, CatalogFolder, CatalogIdentity, FileList, TabFiles, TooManyFiles,
+};
 pub use tabs::{
     SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder, same_folder,
 };

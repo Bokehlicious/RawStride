@@ -2,18 +2,21 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use rawstride_catalog::{Hit, HitLink, Scope, SortBy, export_location};
+use rawstride_catalog::{
+    CatalogError, HitDetails, HitKey, HitLink, HitList, Scope, SortBy, export_location,
+};
 use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
 use rawstride_metadata::Rating;
 
-use crate::FileList;
 use crate::catalog_volumes::{folder_on_letter, moved_path};
 use crate::editor_files::{ExportLink, active_program_names, catalog_export_link};
 use crate::filter_values::ImagePosition;
 use crate::library::list_names;
-use crate::meta_filter::{Condition, Field, ImageValues, Row};
+use crate::meta_filter::{Condition, Field, Row};
 use crate::settings::ExternalProgram;
 use crate::sort::SortKey;
+use crate::tab_files::{CatalogEntry, CatalogFolder, TabFiles};
+use crate::{FileList, Tab};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum CatalogKind {
@@ -100,23 +103,25 @@ pub struct CatalogSearch {
     pub folder_disconnected: bool,
     /// Missing images noticed while showing this tab's current query answer.
     pub missing: HashSet<PathBuf>,
-    pub offline: HashSet<PathBuf>,
     pub not_unique: HashSet<String>,
     pub disk_names: HashMap<String, String>,
     pub labels: HashMap<PathBuf, String>,
-    pub known: HashMap<PathBuf, CatalogFileMetadata>,
+    pub details: HashMap<PathBuf, CatalogDetails>,
     pub links: HashMap<PathBuf, Vec<HitLink>>,
     /// The next query answer should match the current image by its updated identity.
     pub moved: bool,
 }
 
-impl CatalogSearch {
+impl Tab {
     pub fn catalog_folder_moved(&mut self, volume: &str, from: &str, to: &str) {
+        let Some(search) = &mut self.catalog else {
+            return;
+        };
         if let CatalogKind::Folder {
             volume_key,
             folder,
             name,
-        } = &mut self.kind
+        } = &mut search.kind
             && volume_key == volume
             && let Some(moved) = moved_path(folder, from, to)
             && moved != *folder
@@ -128,20 +133,25 @@ impl CatalogSearch {
                 *name = last.to_owned();
             }
             *folder = moved;
-            self.moved = true;
+            search.moved = true;
         }
-        for file in self.known.values_mut() {
-            if file.volume_key == volume
-                && let Some(moved) = moved_path(&file.folder, from, to)
-                && moved != file.folder
+        // Keep the displayed paths from the last answer until the queued query comes back.
+        // Match that answer using the updated catalog paths.
+        for folder in self.files.catalog_folders_mut() {
+            if folder.volume_key == volume
+                && let Some(moved) = moved_path(&folder.path, from, to)
+                && moved != folder.path
             {
-                file.folder = moved;
-                self.moved = true;
+                folder.path = moved;
+                search.moved = true;
             }
         }
     }
 
     pub fn catalog_volume_moved(&mut self, from: &str, to: &str, name: &str) {
+        let Some(search) = &mut self.catalog else {
+            return;
+        };
         if from == to {
             return;
         }
@@ -149,40 +159,35 @@ impl CatalogSearch {
             volume_key,
             folder,
             name: folder_name,
-        } = &mut self.kind
+        } = &mut search.kind
             && volume_key == from
         {
             to.clone_into(volume_key);
             if folder.is_empty() {
                 name.clone_into(folder_name);
             }
-            self.moved = true;
+            search.moved = true;
         }
-        for file in self
-            .known
-            .values_mut()
-            .filter(|file| file.volume_key == from)
+        if search.disk_names.remove(from).is_some() {
+            search.disk_names.insert(to.to_owned(), name.to_owned());
+        }
+        search.not_unique.remove(from);
+        for folder in self
+            .files
+            .catalog_folders_mut()
+            .filter(|folder| folder.volume_key == from)
         {
-            to.clone_into(&mut file.volume_key);
-            self.moved = true;
+            to.clone_into(&mut folder.volume_key);
+            search.moved = true;
         }
-        if self.disk_names.remove(from).is_some() {
-            self.disk_names.insert(to.to_owned(), name.to_owned());
-        }
-        self.not_unique.remove(from);
     }
+}
 
-    pub fn is_offline(&self, path: &Path) -> bool {
-        self.offline.contains(path)
-    }
-
-    pub fn offline_kind(&self, path: &Path) -> Option<OfflineKind> {
-        self.is_offline(path).then(|| {
-            if self
-                .known
-                .get(path)
-                .is_some_and(|file| self.not_unique.contains(&file.volume_key))
-            {
+impl CatalogSearch {
+    pub fn offline_kind(&self, files: &TabFiles, path: &Path) -> Option<OfflineKind> {
+        let folder = files.catalog_folder(files.position(path)?)?;
+        (!folder.connected).then(|| {
+            if self.not_unique.contains(&folder.volume_key) {
                 OfflineKind::NotUnique
             } else {
                 OfflineKind::NotConnected
@@ -192,63 +197,71 @@ impl CatalogSearch {
 
     /// Keeps the rating and turn to use when the tab is loaded again after a write.
     pub fn note_written(&mut self, path: &Path, rating: Rating, turn: Option<u16>) {
-        if let Some(known) = self.known.get_mut(path) {
-            known.rating = rating;
-            known.turn = turn;
+        if let Some(details) = self.details.get_mut(path) {
+            details.rating = rating;
+            details.turn = turn;
         }
     }
 
     /// Keeps the rating confirmed by the write for this hit.
     pub fn note_rating(&mut self, path: &Path, rating: Rating) {
-        if let Some(known) = self.known.get_mut(path) {
-            known.rating = rating;
+        if let Some(details) = self.details.get_mut(path) {
+            details.rating = rating;
         }
     }
 
     /// Keeps the turn confirmed by the write for this hit.
     pub fn note_turn(&mut self, path: &Path, turn: u16) {
-        if let Some(known) = self.known.get_mut(path) {
-            known.turn = Some(turn);
+        if let Some(details) = self.details.get_mut(path) {
+            details.turn = Some(turn);
         }
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CatalogFileMetadata {
-    pub volume_key: String,
-    pub folder: String,
-    pub file_name: String,
+pub struct CatalogDetails {
     pub rating: Rating,
     pub turn: Option<u16>,
     pub xmp_capture_time: Option<String>,
 }
 
-impl CatalogFileMetadata {
-    pub fn same_image(&self, other: &Self) -> bool {
-        self.volume_key == other.volume_key
-            && self.folder == other.folder
-            && self.file_name == other.file_name
-    }
-}
-
-/// The paths in query order and the values supplied for each path.
-#[derive(Debug, Default)]
+/// The listed hits in query order, with the details at the same indexes.
+#[derive(Debug)]
 pub struct CatalogFiles {
-    pub paths: Vec<PathBuf>,
-    pub values: HashMap<PathBuf, ImageValues>,
-    pub positions: HashMap<PathBuf, ImagePosition>,
-    pub known: HashMap<PathBuf, CatalogFileMetadata>,
+    pub files: TabFiles,
+    pub details: Vec<HitDetails>,
     pub links: HashMap<PathBuf, Vec<HitLink>>,
     pub listed: u64,
     pub found: u64,
-    pub offline: HashSet<PathBuf>,
     pub not_unique: HashSet<String>,
     pub disk_names: HashMap<String, String>,
     /// The folder's volume was disconnected, independently of its hit count.
     pub folder_disconnected: bool,
 }
 
+impl Default for CatalogFiles {
+    fn default() -> Self {
+        Self {
+            files: TabFiles::new_catalog(0),
+            details: Vec::new(),
+            links: HashMap::new(),
+            listed: 0,
+            found: 0,
+            not_unique: HashSet::new(),
+            disk_names: HashMap::new(),
+            folder_disconnected: false,
+        }
+    }
+}
+
 pub fn offline_image_path(volume_key: &str, folder: &str, file_name: &str) -> PathBuf {
+    let mut path = offline_folder_path(volume_key, folder).into_os_string();
+    path.push("\\");
+    path.push(file_name);
+    path.into()
+}
+
+fn offline_folder_path(volume_key: &str, folder: &str) -> PathBuf {
     let mut path = String::from(r"\\?\RawStrideOffline\");
     for byte in volume_key.bytes() {
         let _ = write!(path, "{byte:02x}");
@@ -257,52 +270,147 @@ pub fn offline_image_path(volume_key: &str, folder: &str, file_name: &str) -> Pa
         path.push('\\');
         path.push_str(folder);
     }
-    path.push('\\');
-    path.push_str(file_name);
     PathBuf::from(path)
 }
 
-pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> CatalogFiles {
-    let mut files = CatalogFiles::default();
-    for hit in hits {
-        let path = match letters.get(&hit.volume_key) {
-            Some(&letter) if hit.connected => {
-                folder_on_letter(letter, &hit.folder).join(&hit.file_name)
-            }
-            _ => {
-                let path = offline_image_path(&hit.volume_key, &hit.folder, &hit.file_name);
-                files.offline.insert(path.clone());
-                path
-            }
+/// Returns keys in hit order for the details read that follows the hit-list read.
+pub fn catalog_hit_keys(list: &HitList) -> Result<Vec<HitKey>, CatalogError> {
+    list.hits
+        .iter()
+        .map(|hit| {
+            let (folder, volume) = list
+                .folders
+                .get(hit.folder as usize)
+                .and_then(|folder| Some((folder, list.volumes.get(folder.volume as usize)?)))
+                .ok_or_else(|| CatalogError::InvalidRecord("hit folder".into()))?;
+            Ok(HitKey {
+                volume_key: volume.volume_key.clone(),
+                folder: folder.path.clone(),
+                file_name: hit.file_name.clone(),
+            })
+        })
+        .collect()
+}
+
+pub fn catalog_files(
+    list: HitList,
+    details: Vec<Option<HitDetails>>,
+    letters: &HashMap<String, char>,
+) -> Result<CatalogFiles, CatalogError> {
+    let count = list.hits.len();
+    if details.len() != count {
+        return Err(CatalogError::InvalidRecord("hit details count".into()));
+    }
+    let mut answer = CatalogFiles {
+        files: TabFiles::new_catalog(count),
+        details: Vec::with_capacity(count),
+        ..CatalogFiles::default()
+    };
+    let mut folders = vec![None; list.folders.len()];
+    let mut links = list.links.into_iter().peekable();
+    let capacity_error = |_| CatalogError::InvalidRecord("hit list index".into());
+    for (index, (hit, details)) in list.hits.into_iter().zip(details).enumerate() {
+        let hit_links = links
+            .next_if(|(hit_index, _)| *hit_index as usize == index)
+            .map(|(_, links)| links);
+        let Some(details) = details else { continue };
+        let folder_index = hit.folder as usize;
+        let slot = folders
+            .get_mut(folder_index)
+            .ok_or_else(|| CatalogError::InvalidRecord("hit folder".into()))?;
+        let folder = if let Some(folder) = *slot {
+            folder
+        } else {
+            let folder = list
+                .folders
+                .get(folder_index)
+                .ok_or_else(|| CatalogError::InvalidRecord("hit folder".into()))?;
+            let volume = list
+                .volumes
+                .get(folder.volume as usize)
+                .ok_or_else(|| CatalogError::InvalidRecord("hit volume".into()))?;
+            let letter = letters.get(&volume.volume_key).filter(|_| volume.connected);
+            let path = letter.map_or_else(
+                || offline_folder_path(&volume.volume_key, &folder.path),
+                |&letter| folder_on_letter(letter, &folder.path),
+            );
+            let folder = answer
+                .files
+                .add_catalog_folder(
+                    &path,
+                    CatalogFolder {
+                        volume_key: volume.volume_key.clone(),
+                        path: folder.path.clone(),
+                        connected: letter.is_some(),
+                    },
+                )
+                .map_err(capacity_error)?;
+            *slot = Some(folder);
+            folder
         };
-        files.values.insert(path.clone(), hit.values);
         let position = match hit.position {
             Some((latitude, longitude)) => ImagePosition::At {
                 latitude,
                 longitude,
             },
-            None if hit.unreadable => ImagePosition::Unreadable,
+            None if hit.flags.unreadable() => ImagePosition::Unreadable,
             None => ImagePosition::None,
         };
-        files.positions.insert(path.clone(), position);
-        files.known.insert(
-            path.clone(),
-            CatalogFileMetadata {
-                volume_key: hit.volume_key,
-                folder: hit.folder,
-                file_name: hit.file_name,
-                rating: Rating {
-                    stars: hit.stars,
-                    label: hit.label,
+        let file_index = answer.files.len();
+        answer
+            .files
+            .append_catalog_name(
+                folder,
+                hit.file_name.as_ref(),
+                CatalogEntry {
+                    flags: hit.flags,
+                    position,
                 },
-                turn: hit.orientation,
-                xmp_capture_time: hit.xmp_capture_time,
-            },
-        );
-        if !hit.links.is_empty() {
-            files.links.insert(path.clone(), hit.links);
+            )
+            .map_err(capacity_error)?;
+        answer.details.push(details);
+        if let Some(links) = hit_links.filter(|links| !links.is_empty())
+            && let Some(path) = answer.files.path(file_index)
+        {
+            answer.links.insert(path, links);
         }
-        files.paths.push(path);
+    }
+    answer.listed = answer.files.len() as u64;
+    answer.found = list
+        .total
+        .saturating_sub((count - answer.files.len()) as u64);
+    Ok(answer)
+}
+
+/// Makes a catalog list with offline paths for synthetic hits.
+#[doc(hidden)]
+pub fn catalog_files_for_test(rows: &[(&str, &str, &str, CatalogEntry)]) -> TabFiles {
+    catalog_files_at_for_test(rows.iter().map(|&(volume, folder, name, entry)| {
+        (
+            offline_image_path(volume, folder, name),
+            volume,
+            folder,
+            false,
+            entry,
+        )
+    }))
+}
+
+#[doc(hidden)]
+pub fn catalog_files_at_for_test<'a>(
+    rows: impl IntoIterator<Item = (PathBuf, &'a str, &'a str, bool, CatalogEntry)>,
+) -> TabFiles {
+    let mut files = TabFiles::new_catalog(0);
+    for (path, volume_key, folder, connected, entry) in rows {
+        let _ = files.append_catalog(
+            &path,
+            CatalogFolder {
+                volume_key: volume_key.into(),
+                path: folder.into(),
+                connected,
+            },
+            entry,
+        );
     }
     files
 }
@@ -313,8 +421,7 @@ pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> Catalog
 /// exports count too (K-Q148), and only confirmed links hide an export, never unread values
 /// (K-Q135). Compare exact catalog identities because offline paths come from `offline_image_path`.
 pub fn catalog_hidden_exports(
-    files: &impl FileList,
-    known: &HashMap<PathBuf, CatalogFileMetadata>,
+    files: &TabFiles,
     links: &HashMap<PathBuf, Vec<HitLink>>,
     missing: &HashSet<PathBuf>,
     programs: &[ExternalProgram],
@@ -324,21 +431,16 @@ pub fn catalog_hidden_exports(
         return HashMap::new();
     }
 
-    let images: HashMap<_, _> = files
-        .paths()
-        .filter_map(|path| {
-            let file = known.get(&path)?;
-            let identity = (
-                file.volume_key.as_str(),
-                file.folder.as_str(),
-                file.file_name.as_str(),
-            );
-            Some((identity, path))
-        })
+    let images: HashMap<_, _> = (0..files.len())
+        .filter_map(|index| Some((files.catalog_identity(index)?, files.path(index)?)))
         .collect();
     let mut candidates: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-    for original in files.paths().filter(|path| !missing.contains(path)) {
-        let (Some(file), Some(links)) = (known.get(&original), links.get(&original)) else {
+    for index in 0..files.len() {
+        let Some(original) = files.path(index).filter(|path| !missing.contains(path)) else {
+            continue;
+        };
+        let (Some(file), Some(links)) = (files.catalog_identity(index), links.get(&original))
+        else {
             continue;
         };
         for hit in links {
@@ -346,12 +448,16 @@ pub fn catalog_hidden_exports(
                 continue;
             };
             if !active.contains(hit.link.program.as_str())
-                || catalog_export_link(hit, &file.file_name) != ExportLink::Confirmed
+                || catalog_export_link(hit, file.file_name) != ExportLink::Confirmed
             {
                 continue;
             }
-            let (folder, name) = export_location(&file.folder, export);
-            let identity = (file.volume_key.as_str(), folder.as_str(), name);
+            let (folder, name) = export_location(file.folder, export);
+            let identity = crate::tab_files::CatalogIdentity {
+                volume_key: file.volume_key,
+                folder: &folder,
+                file_name: name,
+            };
             if let Some(path) = images.get(&identity) {
                 candidates
                     .entry(path.clone())
@@ -374,42 +480,30 @@ pub fn catalog_hidden_exports(
 
 /// Names the distinct parent folders using the same disambiguation as the Recent list.
 /// For offline images, the labels come from the catalog's relative folders.
-pub fn folder_labels(
-    paths: &impl FileList,
-    offline_folders: &HashMap<PathBuf, String>,
-) -> HashMap<PathBuf, String> {
-    let mut seen = HashSet::new();
-    let folders: Vec<_> = (0..paths.len())
-        .filter(|&index| {
-            offline_folders.is_empty()
-                || paths
-                    .path(index)
-                    .is_some_and(|path| !offline_folders.contains_key(&path))
-        })
-        .filter_map(|index| {
-            let folder = paths.folder(index)?;
-            if folder.as_os_str().is_empty() {
-                Path::new(paths.file_name(index)?).parent()?;
-            }
-            Some(folder)
-        })
-        .filter(|&folder| seen.insert(folder))
-        .map(Path::to_path_buf)
+pub fn folder_labels(files: &TabFiles) -> HashMap<PathBuf, String> {
+    let connected: Vec<_> = files
+        .catalog_folders()
+        .filter(|(path, folder)| folder.connected && !path.as_os_str().is_empty())
+        .map(|(path, _)| path.to_path_buf())
         .collect();
-    let names = list_names(&folders);
-    let mut labels: HashMap<_, _> = folders.into_iter().zip(names).collect();
+    let names = list_names(&connected);
+    let mut labels: HashMap<_, _> = connected.into_iter().zip(names).collect();
 
     let mut seen = HashSet::new();
-    let folders: Vec<PathBuf> = offline_folders
-        .values()
-        .filter(|folder| !folder.is_empty() && seen.insert(*folder))
-        .map(PathBuf::from)
+    let offline: Vec<_> = files
+        .catalog_folders()
+        .filter(|(_, folder)| {
+            !folder.connected && !folder.path.is_empty() && seen.insert(&folder.path)
+        })
+        .map(|(_, folder)| PathBuf::from(&folder.path))
         .collect();
-    let names = list_names(&folders);
-    let names: HashMap<_, _> = folders.into_iter().zip(names).collect();
-    labels.extend(offline_folders.iter().filter_map(|(path, folder)| {
-        let label = names.get(Path::new(folder))?;
-        Some((path.parent()?.to_path_buf(), label.clone()))
+    let names = list_names(&offline);
+    let names: HashMap<_, _> = offline.into_iter().zip(names).collect();
+    labels.extend(files.catalog_folders().filter_map(|(path, folder)| {
+        let label = names
+            .get(Path::new(&folder.path))
+            .filter(|_| !folder.connected)?;
+        Some((path.to_owned(), label.clone()))
     }));
     labels
 }
@@ -427,6 +521,103 @@ pub fn sort_by(key: SortKey) -> SortBy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meta_filter::ImageValues;
+    use rawstride_catalog::{Hit, HitEntry, HitFlags, HitFolder, HitVolume};
+
+    fn hit_list_for_test(hits: Vec<Hit>) -> (HitList, Vec<Option<HitDetails>>) {
+        let mut list = HitList {
+            total: hits.len() as u64,
+            ..HitList::default()
+        };
+        let details = hits
+            .into_iter()
+            .map(|hit| {
+                let volume = HitVolume {
+                    volume_key: hit.volume_key,
+                    connected: hit.connected,
+                };
+                let volume = list
+                    .volumes
+                    .iter()
+                    .position(|v| v == &volume)
+                    .unwrap_or_else(|| {
+                        list.volumes.push(volume);
+                        list.volumes.len() - 1
+                    });
+                let folder = HitFolder {
+                    volume: volume as u32,
+                    path: hit.folder,
+                };
+                let folder = list
+                    .folders
+                    .iter()
+                    .position(|f| f == &folder)
+                    .unwrap_or_else(|| {
+                        list.folders.push(folder);
+                        list.folders.len() - 1
+                    });
+                let flags = HitFlags::new(false, hit.unreadable, hit.stars == Some(-1));
+                if !hit.links.is_empty() {
+                    list.links.push((list.hits.len() as u32, hit.links));
+                }
+                list.hits.push(HitEntry {
+                    folder: folder as u32,
+                    file_name: hit.file_name,
+                    flags,
+                    position: hit.position,
+                });
+                Some(HitDetails {
+                    stars: hit.stars,
+                    label: hit.label,
+                    orientation: hit.orientation,
+                    xmp_capture_time: hit.xmp_capture_time,
+                    unreadable: hit.unreadable,
+                    missing: false,
+                    values: hit.values,
+                })
+            })
+            .collect();
+        (list, details)
+    }
+
+    fn from_hits(hits: Vec<Hit>, letters: &HashMap<String, char>) -> CatalogFiles {
+        let (list, details) = hit_list_for_test(hits);
+        catalog_files(list, details, letters).unwrap()
+    }
+
+    fn exports_for_test(hits: Vec<Hit>) -> CatalogFiles {
+        let files = catalog_files_for_test(
+            &hits
+                .iter()
+                .map(|hit| {
+                    (
+                        hit.volume_key.as_str(),
+                        hit.folder.as_str(),
+                        hit.file_name.as_str(),
+                        CatalogEntry::default(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        let links = files
+            .paths()
+            .zip(hits.into_iter().map(|hit| hit.links))
+            .filter(|(_, links)| !links.is_empty())
+            .collect();
+        CatalogFiles {
+            files,
+            links,
+            ..CatalogFiles::default()
+        }
+    }
+
+    fn test_tab(search: CatalogSearch, files: TabFiles) -> Tab {
+        Tab {
+            catalog: Some(search),
+            files,
+            ..Tab::default()
+        }
+    }
 
     #[test]
     fn a_month_is_shown_only_with_its_own_capture_date_row() {
@@ -473,14 +664,19 @@ mod tests {
             (kind("other", "", "Other"), kind("other", "", "Other")),
             (CatalogKind::AllPhotos, CatalogKind::AllPhotos),
         ] {
-            let mut search = CatalogSearch {
-                kind: before.clone(),
-                ..CatalogSearch::default()
-            };
-            search.catalog_volume_moved("old", "old", "Ignored");
+            let mut tab = test_tab(
+                CatalogSearch {
+                    kind: before.clone(),
+                    ..CatalogSearch::default()
+                },
+                TabFiles::default(),
+            );
+            tab.catalog_volume_moved("old", "old", "Ignored");
+            let search = tab.catalog.as_ref().unwrap();
             assert_eq!(search.kind, before);
             assert!(!search.moved);
-            search.catalog_volume_moved("old", "new", "New Disk");
+            tab.catalog_volume_moved("old", "new", "New Disk");
+            let search = tab.catalog.as_ref().unwrap();
             assert_eq!(search.kind, after);
             assert_eq!(search.moved, before != after);
             assert!(search.disk_names.is_empty());
@@ -489,58 +685,55 @@ mod tests {
 
     #[test]
     fn moving_a_volume_changes_known_keys_and_disk_names_in_all_photos() {
-        let offline = offline_image_path("old", "Photos", "a.jpg");
-        let other = offline_image_path("other", "Photos", "a.jpg");
-        let known = |key: &str| CatalogFileMetadata {
-            volume_key: key.into(),
-            folder: "Photos".into(),
-            file_name: "a.jpg".into(),
-            ..CatalogFileMetadata::default()
-        };
-        let mut search = CatalogSearch {
+        let files = catalog_files_for_test(&[
+            ("old", "Photos", "a.jpg", CatalogEntry::default()),
+            ("other", "Photos", "a.jpg", CatalogEntry::default()),
+        ]);
+        let original = CatalogSearch {
             kind: CatalogKind::AllPhotos,
             folder_disconnected: true,
-            offline: HashSet::from([offline.clone(), other.clone()]),
             not_unique: HashSet::from(["old".into(), "other".into()]),
             disk_names: HashMap::from([
                 ("old".into(), "Old Disk".into()),
                 ("other".into(), "Other Disk".into()),
             ]),
-            known: HashMap::from([
-                (offline.clone(), known("old")),
-                (other.clone(), known("other")),
-            ]),
             ..CatalogSearch::default()
         };
+        let mut tab = test_tab(original.clone(), files);
+        let before = tab.clone();
+        tab.catalog_volume_moved("old", "old", "Ignored");
+        assert_eq!(tab, before);
 
-        let before = search.clone();
-        search.catalog_volume_moved("old", "old", "Ignored");
-        assert_eq!(search, before);
-
-        search.catalog_volume_moved("old", "new", "New Disk");
+        tab.catalog_volume_moved("old", "new", "New Disk");
         assert_eq!(
-            search,
+            tab.catalog.unwrap(),
             CatalogSearch {
-                known: HashMap::from([(offline, known("new")), (other, known("other"))]),
+                not_unique: HashSet::from(["other".into()]),
                 disk_names: HashMap::from([
                     ("new".into(), "New Disk".into()),
                     ("other".into(), "Other Disk".into()),
                 ]),
-                not_unique: HashSet::from(["other".into()]),
                 moved: true,
-                ..before
+                ..original
             }
         );
+        assert_eq!(tab.files.to_vec(), before.files.to_vec());
+        assert_eq!(tab.files.catalog_identity(0).unwrap().volume_key, "new");
+        assert_eq!(tab.files.catalog_identity(1).unwrap().volume_key, "other");
     }
 
     #[test]
     fn moving_a_volume_retires_its_conflict_key_even_without_a_disk_name() {
-        let mut search = CatalogSearch {
-            not_unique: HashSet::from(["old".into(), "other".into()]),
-            disk_names: HashMap::from([("new".into(), "Existing Name".into())]),
-            ..CatalogSearch::default()
-        };
-        search.catalog_volume_moved("old", "new", "New Disk");
+        let mut tab = test_tab(
+            CatalogSearch {
+                not_unique: HashSet::from(["old".into(), "other".into()]),
+                disk_names: HashMap::from([("new".into(), "Existing Name".into())]),
+                ..CatalogSearch::default()
+            },
+            TabFiles::default(),
+        );
+        tab.catalog_volume_moved("old", "new", "New Disk");
+        let search = tab.catalog.unwrap();
         assert_eq!(search.not_unique, HashSet::from(["other".into()]));
         assert_eq!(
             search.disk_names,
@@ -560,7 +753,7 @@ mod tests {
             descending: false,
         };
         let files = |key: &str, letter: char, connected| {
-            catalog_files(
+            from_hits(
                 ["a.jpg", "b.jpg"]
                     .into_iter()
                     .map(|file_name| Hit {
@@ -601,14 +794,8 @@ mod tests {
             let tab = tabs.active_mut().unwrap();
             tab.current = 1;
             let old_path = tab.files.path(tab.current).unwrap();
-            assert_eq!(
-                tab.catalog.as_ref().unwrap().is_offline(&old_path),
-                !connected
-            );
-            tab.catalog
-                .as_mut()
-                .unwrap()
-                .catalog_volume_moved("old", "new", "New Disk");
+            assert_eq!(tab.files.is_offline(&old_path), !connected);
+            tab.catalog_volume_moved("old", "new", "New Disk");
 
             tabs.set_catalog_files(0, order, files("new", 'F', true), (0, 0))
                 .unwrap();
@@ -622,7 +809,7 @@ mod tests {
             let search = tab.catalog.as_ref().unwrap();
             assert!(!search.moved);
             assert!(!search.folder_disconnected);
-            assert!(search.offline.is_empty());
+            assert!(tab.files.offline_paths().next().is_none());
         }
     }
 
@@ -656,11 +843,15 @@ mod tests {
                 folder: folder.into(),
                 name: name.into(),
             };
-            let mut search = CatalogSearch {
-                kind: kind(folder, "Kept"),
-                ..CatalogSearch::default()
-            };
-            search.catalog_folder_moved("one", "Old", to);
+            let mut tab = test_tab(
+                CatalogSearch {
+                    kind: kind(folder, "Kept"),
+                    ..CatalogSearch::default()
+                },
+                TabFiles::default(),
+            );
+            tab.catalog_folder_moved("one", "Old", to);
+            let search = tab.catalog.unwrap();
             assert_eq!(search.kind, kind(expected_folder, expected_name));
             assert_eq!(search.moved, moved);
         }
@@ -674,29 +865,17 @@ mod tests {
             ("similar.jpg", "one", "Old2", "Old2"),
             ("other.jpg", "two", "Old", "Old"),
         ];
-        let mut search = CatalogSearch {
-            known: cases
-                .into_iter()
-                .map(|(name, disk, folder, _)| {
-                    (
-                        PathBuf::from(name),
-                        CatalogFileMetadata {
-                            volume_key: disk.into(),
-                            folder: folder.into(),
-                            file_name: name.into(),
-                            ..CatalogFileMetadata::default()
-                        },
-                    )
-                })
-                .collect(),
-            ..CatalogSearch::default()
-        };
-        search.catalog_folder_moved("one", "Old", "New");
+        let rows =
+            cases.map(|(name, disk, folder, _)| (disk, folder, name, CatalogEntry::default()));
+        let mut tab = test_tab(CatalogSearch::default(), catalog_files_for_test(&rows));
+        tab.catalog_folder_moved("one", "Old", "New");
+        let search = tab.catalog.unwrap();
         assert!(search.moved);
         assert_eq!(search.kind, CatalogKind::Search);
-        assert_eq!(search.known.len(), cases.len());
-        for (name, disk, _, expected_folder) in cases {
-            let file = &search.known[Path::new(name)];
+        assert_eq!(tab.files.len(), cases.len());
+        for (name, disk, folder, expected_folder) in cases {
+            let path = offline_image_path(disk, folder, name);
+            let file = tab.files.catalog_identity_of(&path).unwrap();
             assert_eq!(file.folder, expected_folder);
             assert_eq!(file.volume_key, disk);
             assert_eq!(file.file_name, name);
@@ -788,22 +967,26 @@ mod tests {
             offline,
             hit("lost", "", "Hawk", 3, "Blue", 8, "2019:02:03 04:05:06"),
         ];
-        let files = catalog_files(
+        let files = from_hits(
             hits,
             &HashMap::from([("first".into(), 'E'), ("offline".into(), 'G')]),
         );
         let offline = offline_image_path("offline", "b", "x.arw");
         let lost = offline_image_path("lost", "", "x.arw");
+        let paths = files.files.to_vec();
         assert_eq!(
-            files.paths,
+            paths,
             [PathBuf::from(r"E:\a\x.arw"), offline.clone(), lost.clone()]
         );
-        assert_eq!(files.offline, HashSet::from([offline, lost]));
-        assert_eq!(files.values.len(), 3);
-        assert_eq!(files.known.len(), 3);
+        assert_eq!(
+            files.files.offline_paths().collect::<HashSet<_>>(),
+            HashSet::from([offline, lost])
+        );
+        assert_eq!(files.details.len(), 3);
+        assert_eq!(files.files.len(), 3);
         for (path, disk, folder, title, stars, label, turn, time) in [
             (
-                &files.paths[0],
+                &paths[0],
                 "first",
                 "a",
                 "Osprey",
@@ -813,7 +996,7 @@ mod tests {
                 "2024:02:03 04:05:06",
             ),
             (
-                &files.paths[1],
+                &paths[1],
                 "offline",
                 "b",
                 "Eagle",
@@ -823,7 +1006,7 @@ mod tests {
                 "2023:02:03 04:05:06",
             ),
             (
-                &files.paths[2],
+                &paths[2],
                 "lost",
                 "",
                 "Hawk",
@@ -833,25 +1016,51 @@ mod tests {
                 "2019:02:03 04:05:06",
             ),
         ] {
+            let index = files.files.position(path).unwrap();
+            let details = &files.details[index];
+            let identity = files.files.catalog_identity(index).unwrap();
             assert_eq!(
-                files.values[path].value(Field::Title),
+                details.values.value(Field::Title),
                 Some(&Value::Text(title.into()))
             );
             assert_eq!(
-                files.known[path],
-                CatalogFileMetadata {
-                    volume_key: disk.into(),
-                    folder: folder.into(),
-                    file_name: "x.arw".into(),
-                    rating: Rating {
-                        stars: Some(stars),
-                        label: Some(label.into())
-                    },
-                    turn: Some(turn),
-                    xmp_capture_time: Some(time.into()),
-                }
+                (identity.volume_key, identity.folder, identity.file_name),
+                (disk, folder, "x.arw")
             );
+            assert_eq!(details.stars, Some(stars));
+            assert_eq!(details.label.as_deref(), Some(label));
+            assert_eq!(details.orientation, Some(turn));
+            assert_eq!(details.xmp_capture_time.as_deref(), Some(time));
         }
+    }
+
+    #[test]
+    fn catalog_files_skip_a_removed_hit_and_its_links() {
+        let (list, mut details) = hit_list_for_test(vec![
+            catalog_hit(
+                "photos",
+                "removed.arw",
+                vec![editor_export("Editor", "out.jpg", None)],
+            ),
+            catalog_hit(
+                "photos",
+                "kept.arw",
+                vec![editor_export("Editor", "kept.jpg", None)],
+            ),
+        ]);
+        details[0] = None;
+        let answer = catalog_files(list, details, &HashMap::new()).unwrap();
+        let path = offline_image_path("disk", "photos", "kept.arw");
+        assert_eq!(
+            answer.files.to_vec().as_slice(),
+            std::slice::from_ref(&path)
+        );
+        assert_eq!(answer.details.len(), 1);
+        assert_eq!(
+            answer.links,
+            HashMap::from([(path, vec![editor_export("Editor", "kept.jpg", None)])])
+        );
+        assert_eq!((answer.listed, answer.found), (1, 1));
     }
 
     fn editor_export(program: &str, file: &str, preserved: Option<&str>) -> HitLink {
@@ -896,12 +1105,17 @@ mod tests {
         let absent = catalog_hit("photos", "c.arw", vec![]);
         let mut unreadable = catalog_hit("photos", "d.arw", vec![]);
         unreadable.unreadable = true;
-        let files = catalog_files(
+        let files = from_hits(
             vec![connected, offline, absent, unreadable],
             &HashMap::from([("disk".into(), 'E')]),
         );
         assert_eq!(
-            files.positions,
+            files
+                .files
+                .paths()
+                .enumerate()
+                .map(|(index, path)| { (path, files.files.catalog_entry(index).unwrap().position) })
+                .collect::<HashMap<_, _>>(),
             HashMap::from([
                 (
                     folder_on_letter('E', "photos").join("a.arw"),
@@ -944,7 +1158,7 @@ mod tests {
         let offline_link = editor_export("Editor", "b-out.jpg", None);
         let mut connected = catalog_hit("photos", "a.arw", vec![connected_link.clone()]);
         connected.connected = true;
-        let files = catalog_files(
+        let files = from_hits(
             vec![
                 connected,
                 catalog_hit("photos", "b.arw", vec![offline_link.clone()]),
@@ -968,29 +1182,25 @@ mod tests {
     fn catalog_hides_confirmed_offline_exports_next_to_the_original_and_in_subfolders() {
         let mut other_disk = catalog_hit("Exports", "out.jpg", vec![]);
         other_disk.volume_key = "other".into();
-        let answer = catalog_files(
-            vec![
-                catalog_hit(
-                    "",
-                    "original.arw",
-                    vec![
-                        editor_export("Editor", "out.jpg", Some("ORIGINAL.ARW")),
-                        editor_export("Editor", r"Exports\out.jpg", Some("original.arw")),
-                    ],
-                ),
-                catalog_hit("", "out.jpg", vec![]),
-                catalog_hit("Exports", "out.jpg", vec![]),
-                catalog_hit("exports", "out.jpg", vec![]),
-                catalog_hit("Exports", "OUT.jpg", vec![]),
-                other_disk,
-            ],
-            &HashMap::new(),
-        );
+        let answer = exports_for_test(vec![
+            catalog_hit(
+                "",
+                "original.arw",
+                vec![
+                    editor_export("Editor", "out.jpg", Some("ORIGINAL.ARW")),
+                    editor_export("Editor", r"Exports\out.jpg", Some("original.arw")),
+                ],
+            ),
+            catalog_hit("", "out.jpg", vec![]),
+            catalog_hit("Exports", "out.jpg", vec![]),
+            catalog_hit("exports", "out.jpg", vec![]),
+            catalog_hit("Exports", "OUT.jpg", vec![]),
+            other_disk,
+        ]);
         let original = offline_image_path("disk", "", "original.arw");
         assert_eq!(
             catalog_hidden_exports(
-                &answer.paths,
-                &answer.known,
+                &answer.files,
                 &answer.links,
                 &HashSet::new(),
                 &[editor_program("Editor")],
@@ -1004,116 +1214,105 @@ mod tests {
 
     #[test]
     fn catalog_hides_shared_exports_only_under_the_confirmed_raw_in_the_tab() {
-        let answer = catalog_files(
-            vec![
-                catalog_hit(
-                    "photos",
-                    "IMG_1.JPG",
-                    vec![editor_export("Editor", "IMG_1_DxO.jpg", Some("IMG_1.ARW"))],
-                ),
-                catalog_hit(
-                    "photos",
-                    "IMG_1.ARW",
-                    vec![
-                        editor_export("Editor", "IMG_1_DxO.jpg", Some("IMG_1.ARW")),
-                        editor_export("Editor", "unread.jpg", None),
-                        editor_export("Editor", "absent.jpg", Some("")),
-                        editor_export("Editor", "unlisted.jpg", Some("IMG_1.ARW")),
-                    ],
-                ),
-                catalog_hit("photos", "IMG_1_DxO.jpg", vec![]),
-                catalog_hit("photos", "unread.jpg", vec![]),
-                catalog_hit("photos", "absent.jpg", vec![]),
-                catalog_hit("photos", "unlisted.jpg", vec![]),
-            ],
-            &HashMap::new(),
-        );
+        let answer = exports_for_test(vec![
+            catalog_hit(
+                "photos",
+                "IMG_1.JPG",
+                vec![editor_export("Editor", "IMG_1_DxO.jpg", Some("IMG_1.ARW"))],
+            ),
+            catalog_hit(
+                "photos",
+                "IMG_1.ARW",
+                vec![
+                    editor_export("Editor", "IMG_1_DxO.jpg", Some("IMG_1.ARW")),
+                    editor_export("Editor", "unread.jpg", None),
+                    editor_export("Editor", "absent.jpg", Some("")),
+                    editor_export("Editor", "unlisted.jpg", Some("IMG_1.ARW")),
+                ],
+            ),
+            catalog_hit("photos", "IMG_1_DxO.jpg", vec![]),
+            catalog_hit("photos", "unread.jpg", vec![]),
+            catalog_hit("photos", "absent.jpg", vec![]),
+            catalog_hit("photos", "unlisted.jpg", vec![]),
+        ]);
         let programs = [editor_program("Editor")];
-        let hidden = |files: &Vec<PathBuf>, missing: &HashSet<PathBuf>| {
-            catalog_hidden_exports(files, &answer.known, &answer.links, missing, &programs)
+        let hidden = |files: &TabFiles, missing: &HashSet<PathBuf>| {
+            catalog_hidden_exports(files, &answer.links, missing, &programs)
         };
-        let files = &answer.paths[..5].to_vec();
-        let raw = &files[1];
+        let paths = answer.files.to_vec();
+        let mut files = answer.files.clone();
+        files.take(5);
+        let raw = &paths[1];
         assert_eq!(
-            hidden(files, &HashSet::new()),
-            HashMap::from([(files[2].clone(), raw.clone())])
+            hidden(&files, &HashSet::new()),
+            HashMap::from([(paths[2].clone(), raw.clone())])
         );
-        let without_raw: Vec<_> = files.iter().filter(|path| *path != raw).cloned().collect();
+        let mut without_raw = files.clone();
+        without_raw.keep(|path| path != raw);
         assert!(hidden(&without_raw, &HashSet::new()).is_empty());
-        assert!(hidden(files, &HashSet::from([raw.clone()])).is_empty());
+        assert!(hidden(&files, &HashSet::from([raw.clone()])).is_empty());
     }
 
     #[test]
     fn catalog_candidate_exports_cannot_hide_other_exports() {
-        let answer = catalog_files(
-            vec![
-                catalog_hit(
-                    "photos",
-                    "a.jpg",
-                    vec![editor_export("Editor", "b.jpg", Some("a.jpg"))],
-                ),
-                catalog_hit(
-                    "photos",
-                    "b.jpg",
-                    vec![editor_export("Editor", "c.jpg", Some("b.jpg"))],
-                ),
-                catalog_hit("photos", "c.jpg", vec![]),
-            ],
-            &HashMap::new(),
-        );
+        let answer = exports_for_test(vec![
+            catalog_hit(
+                "photos",
+                "a.jpg",
+                vec![editor_export("Editor", "b.jpg", Some("a.jpg"))],
+            ),
+            catalog_hit(
+                "photos",
+                "b.jpg",
+                vec![editor_export("Editor", "c.jpg", Some("b.jpg"))],
+            ),
+            catalog_hit("photos", "c.jpg", vec![]),
+        ]);
+        let paths = answer.files.to_vec();
         assert_eq!(
             catalog_hidden_exports(
-                &answer.paths,
-                &answer.known,
+                &answer.files,
                 &answer.links,
                 &HashSet::new(),
                 &[editor_program("Editor")],
             ),
-            HashMap::from([(answer.paths[1].clone(), answer.paths[0].clone())])
+            HashMap::from([(paths[1].clone(), paths[0].clone())])
         );
     }
 
     #[test]
     fn catalog_uses_the_first_eligible_original_with_an_active_profile() {
-        let answer = catalog_files(
-            vec![
-                catalog_hit(
-                    "photos",
-                    "original.arw",
-                    vec![editor_export(
-                        "First",
-                        r"Exports\out.jpg",
-                        Some("original.arw"),
-                    )],
-                ),
-                catalog_hit(
-                    r"photos\Exports",
-                    "original.arw",
-                    vec![editor_export("Second", "out.jpg", Some("original.arw"))],
-                ),
-                catalog_hit(r"photos\Exports", "out.jpg", vec![]),
-            ],
-            &HashMap::new(),
-        );
+        let answer = exports_for_test(vec![
+            catalog_hit(
+                "photos",
+                "original.arw",
+                vec![editor_export(
+                    "First",
+                    r"Exports\out.jpg",
+                    Some("original.arw"),
+                )],
+            ),
+            catalog_hit(
+                r"photos\Exports",
+                "original.arw",
+                vec![editor_export("Second", "out.jpg", Some("original.arw"))],
+            ),
+            catalog_hit(r"photos\Exports", "out.jpg", vec![]),
+        ]);
         let mut programs = [editor_program("First"), editor_program("Second")];
         let hidden = |programs: &[ExternalProgram]| {
-            catalog_hidden_exports(
-                &answer.paths,
-                &answer.known,
-                &answer.links,
-                &HashSet::new(),
-                programs,
-            )
+            catalog_hidden_exports(&answer.files, &answer.links, &HashSet::new(), programs)
         };
-        let export = &answer.paths[2];
+        let paths = answer.files.to_vec();
+        let export = &paths[2];
         assert_eq!(
             hidden(&programs),
-            HashMap::from([(export.clone(), answer.paths[0].clone())])
+            HashMap::from([(export.clone(), paths[0].clone())])
         );
         programs[0].profile = Default::default();
         assert_eq!(
             hidden(&programs),
-            HashMap::from([(export.clone(), answer.paths[1].clone())])
+            HashMap::from([(export.clone(), paths[1].clone())])
         );
         assert!(hidden(&programs[..1]).is_empty());
     }
@@ -1123,22 +1322,23 @@ mod tests {
     fn folder_labels_disambiguate_only_distinct_folders_with_the_same_name() {
         let first = PathBuf::from(r"E:\2024\fåglar");
         let second = PathBuf::from(r"G:\2019\fåglar");
+        let name = |files: Vec<PathBuf>| {
+            folder_labels(&catalog_files_at_for_test(
+                files
+                    .into_iter()
+                    .map(|path| (path, "disk", "", true, CatalogEntry::default())),
+            ))
+        };
         assert_eq!(
-            folder_labels(
-                &vec![first.join("x.arw"), first.join("y.arw")],
-                &HashMap::new()
-            ),
+            name(vec![first.join("x.arw"), first.join("y.arw")]),
             HashMap::from([(first.clone(), "fåglar".into())])
         );
         assert_eq!(
-            folder_labels(
-                &vec![
-                    first.join("x.arw"),
-                    second.join("x.arw"),
-                    first.join("y.arw"),
-                ],
-                &HashMap::new(),
-            ),
+            name(vec![
+                first.join("x.arw"),
+                second.join("x.arw"),
+                first.join("y.arw")
+            ]),
             HashMap::from([
                 (first, "fåglar (2024)".into()),
                 (second, "fåglar (2019)".into())
@@ -1154,28 +1354,31 @@ mod tests {
         let archive_on_another_disk = offline_image_path("third", "synthetic-c", "x.arw");
         let top = offline_image_path("first", "", "x.arw");
         let connected = PathBuf::from(r"E:\Photos\2019\x.arw");
-        let mut offline_folders = HashMap::from([
-            (archive.clone(), r"Archive\2019".into()),
-            (top.clone(), String::new()),
-        ]);
-        let labels = folder_labels(&vec![archive.clone(), top.clone()], &offline_folders);
+        let row = |path: &Path, folder: &'static str, connected| {
+            (
+                path.to_path_buf(),
+                "disk",
+                folder,
+                connected,
+                CatalogEntry::default(),
+            )
+        };
+        let labels = folder_labels(&catalog_files_at_for_test([
+            row(&archive, r"Archive\2019", false),
+            row(&top, "", false),
+        ]));
         assert_eq!(
             labels,
             HashMap::from([(archive.parent().unwrap().into(), "2019".into())])
         );
-        offline_folders.insert(backup.clone(), r"Backup\2019".into());
-        offline_folders.insert(archive_on_another_disk.clone(), r"Archive\2019".into());
         assert_eq!(
-            folder_labels(
-                &vec![
-                    archive.clone(),
-                    backup.clone(),
-                    archive_on_another_disk.clone(),
-                    top,
-                    connected.clone()
-                ],
-                &offline_folders,
-            ),
+            folder_labels(&catalog_files_at_for_test([
+                row(&archive, r"Archive\2019", false),
+                row(&backup, r"Backup\2019", false),
+                row(&archive_on_another_disk, r"Archive\2019", false),
+                row(&top, "", false),
+                row(&connected, r"Photos\2019", true),
+            ])),
             HashMap::from([
                 (archive.parent().unwrap().into(), "2019 (Archive)".into()),
                 (backup.parent().unwrap().into(), "2019 (Backup)".into()),
@@ -1192,12 +1395,12 @@ mod tests {
     fn note_written_changes_only_the_written_paths_rating_and_turn() {
         let first = PathBuf::from("first.arw");
         let second = PathBuf::from("second.arw");
-        let original = CatalogFileMetadata {
+        let original = CatalogDetails {
             xmp_capture_time: Some("2024:02:03 04:05:06".into()),
-            ..CatalogFileMetadata::default()
+            ..CatalogDetails::default()
         };
         let mut search = CatalogSearch {
-            known: HashMap::from([
+            details: HashMap::from([
                 (first.clone(), original.clone()),
                 (second.clone(), original.clone()),
             ]),
@@ -1210,11 +1413,11 @@ mod tests {
         search.note_written(&first, rating.clone(), Some(8));
         search.note_written(Path::new("absent.arw"), Rating::default(), None);
         assert_eq!(
-            search.known,
+            search.details,
             HashMap::from([
                 (
                     first,
-                    CatalogFileMetadata {
+                    CatalogDetails {
                         rating,
                         turn: Some(8),
                         ..original.clone()
@@ -1228,13 +1431,13 @@ mod tests {
     #[test]
     fn note_rating_and_note_turn_each_change_only_the_written_value() {
         let path = PathBuf::from("online.arw");
-        let original = CatalogFileMetadata {
+        let original = CatalogDetails {
             turn: Some(6),
             xmp_capture_time: Some("2024:02:03 04:05:06".into()),
-            ..CatalogFileMetadata::default()
+            ..CatalogDetails::default()
         };
         let mut search = CatalogSearch {
-            known: HashMap::from([(path.clone(), original.clone())]),
+            details: HashMap::from([(path.clone(), original.clone())]),
             ..CatalogSearch::default()
         };
         let rating = Rating {
@@ -1242,15 +1445,15 @@ mod tests {
             label: Some("Green".into()),
         };
         search.note_rating(&path, rating.clone());
-        let mut expected = CatalogFileMetadata { rating, ..original };
-        assert_eq!(search.known[&path], expected);
+        let mut expected = CatalogDetails { rating, ..original };
+        assert_eq!(search.details[&path], expected);
 
         search.note_turn(&path, 3);
         expected.turn = Some(3);
         let absent = Path::new("absent.arw");
         search.note_rating(absent, Rating::default());
         search.note_turn(absent, 8);
-        assert_eq!(search.known, HashMap::from([(path, expected)]));
+        assert_eq!(search.details, HashMap::from([(path, expected)]));
     }
 
     #[test]
