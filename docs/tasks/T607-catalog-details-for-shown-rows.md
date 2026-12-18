@@ -74,11 +74,15 @@
   - in `metadata.rs`: the incremental method seeds rating, label, turn and capture time; the cap of
     5,000 drops the oldest, not a shown one;
   - in `main.rs`, `mod catalog_window` (where `wait_for_answer` is): a catalog tab of 3,000 made-up
-    hits on a volume not connected shows a row's stars only after scrolling to it, once its
-    details have come (the wait names "the last row's details are in the cache and no details
-    request is running"); with all 3,000 marked, a three-star key reaches all 3,000 through
-    `pending_rating_writes()` and leaves their labels as stored; no file is read for filter values
-    with a metadata filter set.
+    hits, in three steps: (1) with their volume not connected, a row's stars show only after
+    scrolling to it, once its details have come (the wait names "the last row's details are in
+    the cache and no details request is running"), and no file is read for filter values with a
+    metadata filter set; (2) the volume is connected and the query runs again, as the catalog
+    tests do (`refresh_catalog_tab()`, then `answer_catalog_with_offline(&[])`; K-Q111), and none
+    of the 3,000 is offline any more; (3) with all 3,000 marked, a three-star key reaches all
+    3,000 through `pending_rating_writes()` and leaves their labels as stored, also for rows whose
+    details were never fetched. (A write to an image on a volume not connected is skipped, K-Q90,
+    K-Q108, so the write is tested only after step 2.)
   - Existing tests change only where they relied on every hit's details coming with the answer;
     each is named in the report.
 - **Not in this task:** removing the cap and the measurements (T608); following changes without F5
@@ -96,3 +100,4 @@
 | 2026-12-18 | Blocked | Cold read: the task split; the cap's removal and the measurement moved to T608. Details answers go into `MetadataCache` too (`metadata.rs`, `filter_values.rs` added); the request and answer defined with their queue rules; the star filter, the "Reading metadata" counts and file reads for a catalog tab settled; a thumbnail's turn; commands over more marked images than the cache holds; the test moved to `mod catalog_window` with a rating key instead of Apply to All Marked |
 | 2026-12-18 | Blocked | Chain review: answers applied by `HitKey`; an error answer retried after 2 s; a row without details stays listed until the next answer; the cache never drops a shown row; a waiting command holds paths, Undo by path; the two status texts written out |
 | 2026-12-18 | Open | T606 Done |
+| 2026-12-18 | Open | From the agent's question: the `mod catalog_window` test had the three-star write reach 3,000 images on a volume not connected, against K-Q90 and K-Q108 (such writes are skipped). The test now runs in three steps: stars after scrolling while not connected, the volume connected and the query run again, then the write |
