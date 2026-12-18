@@ -91,10 +91,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
+| [T600](T600-rust-1-100-1.md) | The Rust toolchain moved to 1.100.1 | Open | Sonnet |
+| [T601](T601-egui-0-38-1.md) | egui and eframe moved to 0.38.1 with the same look | Blocked: waits for T600 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T600 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T602 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
