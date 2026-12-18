@@ -173,9 +173,6 @@ menu by the owner's choice, ADR 0019 §2.9.)
 - *The first frame:* in the frame of the right-click the menu is greyed by the image that was
   current before (the click is applied after the contact sheet is drawn); nothing can be chosen
   in that frame.
-- **Remove Position is grey for a moment.** *You notice:* right after a right-click on the map
-  or its filmstrip that changes the current image, Remove Position cannot be chosen until the
-  image's position has been read; it then becomes available in the open menu. From T594.
 
 ## Rotating images
 
@@ -771,7 +768,8 @@ Items a user cannot notice. Read when a task in the area is written.
   level, another tolerance or a higher limit). From T557.
 - *Set Position for Marked with a Missing image is not tested:* the code leaves it out, counts it
   in the question's line and clears the Missing status text when the question is asked
-  (`ask_set_position`), but no test covers it. From T593.
+  (`ask_set_position`), but no test covers it. From T593. Kept at the sort after L5 (owner,
+  2026-12-18): the test is added the next time `ask_set_position` is changed.
 
 ### The catalog (ADR 0030 K1–K5)
 

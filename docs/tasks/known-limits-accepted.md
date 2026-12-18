@@ -751,6 +751,10 @@ under the headings below; not asked about again unless seen in use.
   (four arrows), not a grabbing hand. *Details:* RawStride asks for a grabbing hand, which Windows
   does not have, and the window library shows its move pointer instead (T596). Accepted for good,
   2026-12-18 (owner, in L5's hand check).
+- **Remove Position is grey for a moment.** *You notice:* right after a right-click on the map
+  or its filmstrip that changes the current image, Remove Position cannot be chosen until the
+  image's position has been read; it then becomes available in the open menu. From T594.
+  Accepted for good, 2026-12-18 (owner, at the sort after ADR 0028 L5).
 
 - **A click on a very large cluster can take one frame too long.** *You notice:* clicking a
   cluster of several thousand images may make the map stutter for a moment as they are marked.
