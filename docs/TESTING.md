@@ -126,6 +126,18 @@ Manual tests must document:
 - Pass/fail status.
 - Relevant screenshots, logs, or measurements.
 
+### 4.8 Tests That Follow Threads
+
+A test that waits for a worker thread, a channel or another thread (owner, 2026-12-18, after T591,
+T597 and T598):
+- **Waits for what the code guarantees:** an answer, a recorded event or a counter. It never relies
+  on a sleep, on a time limit being long enough, or on one thread finishing before another unless
+  the code makes it so; the time limit only stops a test that would otherwise hang.
+- **Says what ran out:** each wait's failure names what it waited for and the state it saw.
+- **Load run:** a task that adds or changes such a test runs it 30 times while the rest of its test
+  binary runs (for example `cargo test --workspace <test name>` in a loop), with nothing else
+  compiling, and reports how many runs failed and with what message. Every run must pass.
+
 ## 5. Test Execution Profiles
 
 There are two runs of `.\tools\check.ps1` (`AGENTS.md` §5, `docs/building.md`):

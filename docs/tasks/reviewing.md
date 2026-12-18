@@ -126,7 +126,8 @@ take up the owner's request.
      or a chain review.
 4. **Limits and interface tests**: a comparison with a limit
    says how exact it is (e.g. a tolerance and its value). A test of behaviour in the interface goes
-   through the key, the menu or the drawing, not the inner function.
+   through the key, the menu or the drawing, not the inner function. A test that follows threads
+   names what it waits for, and its "Done when" holds the load run (`docs/TESTING.md` §4.8).
 5. **The interface's own style**: a task that adds or changes a
    view, panel or row has a **Looks like** line naming the existing part it must look and behave
    like, and its points name that part's drawing functions (`README.md` rule 14). The cold read
@@ -167,7 +168,8 @@ Fields that do not apply are left out.
    `AGENTS.md`, `README.md` and the task's file, changes nothing, and answers: can it be done with
    only the named files and points; what is missing, unclear or contradicts the code; which other
    files would have to change; how the user reaches each new command and text in every view where it
-   should work, checked against the code.
+   should work, checked against the code; and, for a test that follows threads, whether what it
+   waits for is guaranteed by the code (`docs/TESTING.md` §4.8).
 2. **A chain review**: a chain whose tasks work together across layers or in time (the
    metadata worker and the shell, moving or deleting files, the safe write, anything running while
    the user works) is read whole by a fresh agent (asked for, §4) after the cold reads, before its
@@ -184,7 +186,9 @@ Fields that do not apply are left out.
 
 ## 8. Reviewing a Run
 1. The reviewer runs the checks of §5 and reviews the diff against the task's file, `README.md` and
-   `AGENTS.md`.
+   `AGENTS.md`. A new or changed test that follows threads is read against `docs/TESTING.md` §4.8
+   (a sleep, a time limit or another thread's order taken as given is sent back), and its load
+   run must be reported.
 2. **Codex's sandbox**: there ExifTool does not start and `cargo audit` cannot take its
    lock, so Codex runs `check.ps1` outside it with `LC_ALL`, `LC_CTYPE` and `LANG` set to `C` for
    the process, and says so in its log row.
