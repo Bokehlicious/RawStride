@@ -77,7 +77,8 @@ is still searchable; its images are shown as offline (§3.7).
 - A capped page cache (16–64 MB). A hit list holds image ids only; the rows are fetched page by
   page as the contact sheet scrolls, so 100,000 hits cost little memory. [Not built: a catalog tab
   lists at most the 10,000 newest hits, K-Q59, K-Q94 (owner, 2026-12-08 and 2026-12-10); the
-  page-by-page fetch comes back with K9, K-Q126 (owner, 2026-12-13).]
+  page-by-page fetch comes back with K9, K-Q126 (owner, 2026-12-13), the hit list holding
+  paths, stored compactly, rather than ids (owner, 2026-12-18, §5.8).]
 - Estimated size for 250,000 images: 0.3–0.5 GB (unmeasured; K0). Measured 2026-12-05 (T454,
   250,000 made-up images, `--release`, warm disk cache): `catalog.sqlite` 0.20 GB, of which the
   search table 0.10 GB; every search's median at most 0.082 s (`a`, a scan of all images, 0.075 s).
@@ -391,7 +392,7 @@ Explorer raises the number of Missing images) OK. K4 is done.
 | K-Q53 | A new catalog tab without a condition | **Changed by the owner, 2026-12-09 (K-Q80):** the library's All Photos shows every image. Before, and still for Search the Catalog: It shows no images until the search box, the star and label filter or "Filter…" has a condition; the contact sheet says to type in the search box or open "Filter…" to search the catalog. Every image is K6's All Photos. The tab is named "Catalog", followed by the search text when the box is not empty. Several catalog tabs may be open; like folder tabs they are not restored at start |
 | K-Q54 | Where a catalog tab's values come from | The hit list and every filter value (stars, label, keywords, Exif, IPTC) come from the catalog in one SQL query, not from ExifTool per file. The contact sheet shows the catalog's rating and label. The inspector, the metadata window and the preview read the file as today, one image at a time |
 | K-Q55 | RawStride's own writes in a catalog tab | As in a folder tab (S-Q8, S3-Q8): a rating shows at once, the texts are read again from the file (S2-Q5) before the image may leave the list, and an image that stops matching leaves it. The catalog follows by K4 on its own. So the filter has two evaluations, SQL for the hit list and Rust after a write, and common test cases must give the same hits in both |
-| K-Q56 | Changes while the tab is open | **Changed by K-Q126 (owner, 2026-12-13): the tab holds ids while it is open.** The tab does not follow the catalog live and is not watched (ADR 0026 watches folders). F5 runs the search again, which finds newly indexed and moved images. The tab holds paths, not catalog ids (ids are not stable), each built from the volume key and the drive letter the disk has now (K-Q20) |
+| K-Q56 | Changes while the tab is open | **Changed by K-Q152 (owner, 2026-12-18): the tab follows the catalog without F5, and holds paths, stored compactly (§5.8; K-Q126's ids withdrawn the same day).** The tab does not follow the catalog live and is not watched (ADR 0026 watches folders). F5 runs the search again, which finds newly indexed and moved images. The tab holds paths, not catalog ids (ids are not stable), each built from the volume key and the drive letter the disk has now (K-Q20) |
 | K-Q57 | Hits on a disk not connected, and Missing images, until K6 | **Replaced by K-Q90 and K-Q83 when K6d and K6c are built (owner, 2026-12-09).** Until then: Both are left out of the list; the status line says how many, for example "12 images not shown: their disk is not connected" and the same for missing files, only when the number is not 0. K6's offline mark replaces this |
 | K-Q58 | Sorting, and the folder in each cell | The same sort choice as a folder tab (U14), descending included, done in SQL; equal keys by folder, then file name; an own write moves no image (U14-Q5); images without a capture time last, as in a folder tab. Each cell shows the folder's name under the file name (§3.7), with its parents added only when two hit folders have the same name (as the list Recent, T164); the inspector shows the whole path |
 | K-Q59 | Large hit lists | **The cap removed by K-Q126 (owner, 2026-12-13).** **Which hits the cap keeps changed by the owner, 2026-12-10 (K-Q94).** K5 keeps the tab model (every path and value in memory), not §3.2's page-by-page fetch. Measured on about 250,000 made-up images, all of them hits: if the query and building the tab take over 1 s, or the memory over 300 MB, the owner chooses between a cap (for example "Showing 10,000 of 48,213 images") and fetching page by page |
@@ -659,7 +660,7 @@ disks; the tab is All Photos; a search for `fiskgjuse` lists hits from many fold
 |---|---|---|
 | K-Q124 | The switch | With the catalog off nothing changes. With it on, the library has a switch **Folders \| Catalog** at its top. Folders: the program looks and works exactly as with the catalog off. Catalog: the Folders section is gone and only the Catalog section is shown, and the search box searches the catalog without a command of its own. Apart from where the images come from, a catalog tab and a folder tab behave the same (owner, 2026-12-13) |
 | K-Q125 | The tabs | Each mode has its own tabs; switching back shows the mode's tabs as they were left (owner, 2026-12-13) |
-| K-Q126 | The cap of 10,000 hits (**changes K-Q59 and K-Q94**) | Removed: a catalog tab holds the ids of every hit in its sort order, and fetches values and thumbnails for the rows shown (§3.2's original idea). Measured on 500,000 made-up images, as the map (ADR 0028 L-Q22): a tab with every hit opens in at most 2 s, its memory stays under 100 MB, and scrolling is as quick as in a folder tab (`latency.ps1`); a limit not met is the owner's choice (owner, 2026-12-13) |
+| K-Q126 | The cap of 10,000 hits (**changes K-Q59 and K-Q94**) | **Ids changed to paths, stored compactly, by the owner, 2026-12-18 (below the table); the memory limit also holds with every image marked.** Removed: a catalog tab holds the ids of every hit in its sort order, and fetches values and thumbnails for the rows shown (§3.2's original idea). Measured on 500,000 made-up images, as the map (ADR 0028 L-Q22): a tab with every hit opens in at most 2 s, its memory stays under 100 MB, and scrolling is as quick as in a folder tab (`latency.ps1`); a limit not met is the owner's choice (owner, 2026-12-13) |
 | K-Q127 | What the search box searches in Catalog | What the tab shows: All Photos the whole archive, a folder's tab that folder and every folder below it, a month's tab that month (owner, 2026-12-13) |
 | K-Q128 | Images outside the catalog folders | Reached only in Folders. A folder opened from outside (File ▸ Open Folder…, File Explorer, a drop) opens as a catalog tab when it lies in a catalog folder; otherwise the program switches to Folders and opens it there (owner, 2026-12-13) |
 | K-Q129 | An import | In Catalog, an import into a catalog folder opens Last Import; an import outside the catalog folders opens in Folders, as today. In Folders everything is as today (owner, 2026-12-13) |
@@ -669,17 +670,31 @@ disks; the tab is All Photos; a search for `fiskgjuse` lists hits from many fold
 | K-Q133 | The catalog cannot be used (another window, a migration, damage) | The switch is shown but held on Folders, with the reason as a tooltip, in today's texts (K-Q85, K-Q27) (owner, 2026-12-13) |
 
 "The same" (K-Q124) also needs, taken up when K9's tasks are written: Delete Rejected in a catalog
-tab; a catalog tab that follows changes without F5 (K-Q56); renaming and moving folders in the
+tab (K-Q153); a catalog tab that follows changes without F5 (K-Q56, K-Q152); renaming and moving folders in the
 catalog tree (ADR 0035); and K8's original and export as one image.
 
-**Open, to be settled with the owner before K9's tasks are written: ids or paths in a catalog tab**
-(raised 2026-12-13). K-Q126 says the tab holds ids, while K-Q56 chose paths because ids are not
-stable. A read of an image again keeps its id, but `images.id` is an `INTEGER PRIMARY KEY` without
-`AUTOINCREMENT`, so a removed image's id can be given to another one, and Start a New Catalog…
-starts the ids again. A command in an open tab could then reach the wrong file. Proposal, not
-decided: the tab identifies its images by path, stored compactly (each folder's path once, and per
-image its folder and file name), and still fetches values and thumbnails only for the rows shown;
-that this stays within K-Q126's 100 MB is an estimate, not measured.
+**Ids or paths in a catalog tab: paths, stored compactly (decided by the owner, 2026-12-18;
+raised 2026-12-13; changes K-Q126).** K-Q126 said the tab holds ids, while K-Q56 chose paths
+because ids are not stable: `images.id` is an `INTEGER PRIMARY KEY` without `AUTOINCREMENT`, so a
+removed image's id can be given to another one, and Start a New Catalog… starts the ids again; a
+command in an open tab could then reach the wrong file. The tab therefore identifies its images by
+path, stored compactly: each folder once (its disk by the volume key, not the drive letter, so a
+disk that gets another letter is followed as K-Q20 says), and per image its folder and file name.
+It fetches values and thumbnails only for the rows shown. At worst a command reaches a file that is
+no longer there and is refused, as today. K9 measures the memory with every image of All Photos
+marked (Ctrl+A) as well, since the marking and the commands work with whole paths; K-Q126's limit
+of 100 MB holds for that too, and a limit not met is the owner's choice. Weighed against stable
+ids (never reused, and the catalog's own identity): about 2 MB instead of an estimated 25–40 MB,
+but a migration rebuilding `images` and a translation from id to path in every command.
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q152 | Changes while a catalog tab is open (**changes K-Q56**, from K-Q124's "the same") | The tab follows the catalog without F5: newly indexed images appear in their place in the sort order and removed ones leave; the marking, the current image and the scroll position stay, as in a folder tab when the folder watch sees new files (owner, 2026-12-18) |
+| K-Q153 | Delete Rejected in a catalog tab | Acts on the tab's images; in All Photos that is the whole archive. The confirmation says how many images in how many folders. Images on a disk that is not connected are not counted (owner, 2026-12-18) |
+| K-Q154 | Ctrl+A and Apply to All Marked over very many images | As in a folder tab: the confirmations and progress that exist, no new cap (owner, 2026-12-18) |
+| K-Q155 | A Missing image in a tab that follows the catalog (raised by the cold reads of K9's tasks) | It stays in the tab with its mark until F5 or a new search, as today (K-Q83); only images removed from the catalog leave (owner, 2026-12-18) |
+| K-Q156 | The Map view while the tab follows new images (raised by the cold reads) | When the map shows all places, it does not fit itself again as images come in: it stays where it is until the user steps, clicks or uses Show All, as L3-Q17 (owner, 2026-12-18) |
+| K-Q157 | Back to Folders with the library column hidden or collapsed (raised by the cold reads) | The View menu has two items, "Folders" and "Catalog", the shown mode ticked, held as the switch is (K-Q133), with no default key (owner, 2026-12-18) |
 
 ### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
 
