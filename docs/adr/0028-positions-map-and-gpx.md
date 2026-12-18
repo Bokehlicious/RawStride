@@ -651,6 +651,11 @@ halfway, for one image and in a batch, is L5-Q9; a value read from the camera co
 position (L5-Q3) and is shown again when an added one is removed (L5-Q6); a file that changes or
 disappears is L5-Q9; what the user sees when it goes wrong is L5-Q9 and L5-Q10.
 
+The map's own surface while dragging (owner, 2026-12-18, T596): the wheel and a drop from the
+filmstrip act only on the map itself, never over its zoom buttons or its attribution link. In
+egui 0.37 the map's `contains_pointer()` is also true over those controls, so the map's surface is
+`contains_pointer()` less the controls' column and the link's rectangle as drawn in the last frame.
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also

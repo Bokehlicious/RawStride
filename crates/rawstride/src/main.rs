@@ -42,8 +42,9 @@ use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
 use rawstride::map_draw::{
     MapBackground, PinSelection, StreetMap, TileTextures, hit_pin, location_map_height,
     location_map_point, map_attribution, map_colours, map_controls, map_pointer,
-    open_copyright_page, paint_map_text, paint_pins, paint_placing_line, paint_position_mark,
-    paint_tiles, paint_tiles_failed, tile_ids, tile_theme, view_tiles,
+    open_copyright_page, paint_drag_pins, paint_map_text, paint_pins, paint_placing_line,
+    paint_position_mark, paint_tiles, paint_tiles_failed, pointer_on_map, tile_ids, tile_theme,
+    view_tiles,
 };
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
@@ -2729,6 +2730,25 @@ struct SetOnMapButton {
     enabled: bool,
 }
 
+/// Images dragged from the map strip onto the map (ADR 0028 L5-Q1, L5-Q2, T596), from the
+/// grabbed cell's `drag_started` until the primary button's release or a cancel.
+#[derive(Clone, Debug, PartialEq)]
+struct MapDrag {
+    /// The carried images in the tab's own form, not indexes, which a relisting can move.
+    images: Vec<PathBuf>,
+    /// The grabbed cell's file index, for the pile's picture.
+    grabbed: usize,
+    /// The tab the drag started in (`Tab` has no id): a drag never acts on another tab.
+    tab: usize,
+    /// The pointer on the map's own surface this frame (set by `draw_map`): the point's pin.
+    point: Option<egui::Pos2>,
+}
+
+/// The width of the pile beside the pointer while images are dragged from the map strip (T596).
+const MAP_DRAG_PILE_WIDTH: f32 = 56.0;
+/// How far below and right of the pointer the pile is drawn, so it does not hide the point.
+const MAP_DRAG_PILE_OFFSET: f32 = 16.0;
+
 struct MoveVolumeWrite {
     number: u64,
     volume_key: String,
@@ -3103,6 +3123,11 @@ struct Loupe {
     /// The last primary click on the map placed an image (ADR 0028 L5-Q5, T595): the second
     /// click of a double click in the same gesture does nothing. Cleared by the next click.
     map_placed_click: bool,
+    /// Images dragged from the map strip while the button is held (ADR 0028 L5-Q1, T596).
+    map_drag: Option<MapDrag>,
+    /// The Map view's own widgets over it in the last drawn frame, its controls' column and the
+    /// attribution's link (T596): the pointer over them is not on the map's surface.
+    map_covers: Vec<egui::Rect>,
     /// The question of Set Position for Marked while it is asked (L5-Q3, T593).
     position_question: Option<PositionQuestion>,
     /// The question of Remove Position while its read runs and while it is asked (L5-Q6, T594).
@@ -10238,6 +10263,103 @@ impl Loupe {
         }
     }
 
+    /// Starts a drag from the map strip's cell of file `index` (ADR 0028 L5-Q1, T596): the marked
+    /// images in the shown order when that image is marked, otherwise that image alone, in the
+    /// tab's own form. The marking and the current image stay; placing ends (point 5).
+    fn start_map_drag(&mut self, index: usize) {
+        let tab_index = self.tabs.active_index();
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let images: Vec<PathBuf> = if tab.selection.is_marked(index) {
+            tab.selection
+                .marked_in(&tab.visible)
+                .into_iter()
+                .filter_map(|file| tab.files.get(file).cloned())
+                .collect()
+        } else {
+            tab.files.get(index).cloned().into_iter().collect()
+        };
+        if images.is_empty() {
+            return;
+        }
+        tab.map.placing = None;
+        self.map_drag = Some(MapDrag {
+            images,
+            grabbed: index,
+            tab: tab_index,
+            point: None,
+        });
+    }
+
+    /// The once-a-frame check of a drag from the map strip (T596), after the frame's keys, beside
+    /// placing's: a dialog open, another tab active, or the map no longer shown in the contact
+    /// sheet (T, the preview) cancels it, and the release then does nothing.
+    fn check_map_drag(&mut self) {
+        let Some(drag) = &self.map_drag else {
+            return;
+        };
+        let shown = self.tabs.active_index() == drag.tab
+            && self
+                .tabs
+                .active()
+                .is_some_and(|tab| tab.mode == ViewMode::Grid && tab.map.shown);
+        if !shown || self.dialog_open() {
+            self.map_drag = None;
+        }
+    }
+
+    /// The pile beside the pointer while images are dragged from the map strip (ADR 0028 L5-Q1,
+    /// L5-Q2, T596), on a foreground layer: below and right of the pointer the grabbed cell's
+    /// picture as `paint_cell` chooses it (its textures are in the strip's kept range), otherwise
+    /// the cell's empty look, about 56 points wide; with more than one image the count pin on its
+    /// corner, and over the map the point's pin centred on the pointer. The pointer is a grabbing
+    /// hand.
+    fn paint_map_drag(&self, ctx: &egui::Context) {
+        let Some(drag) = &self.map_drag else {
+            return;
+        };
+        let Some(pointer) = ctx.pointer_latest_pos() else {
+            return;
+        };
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("map-drag"),
+        ));
+        let pile = egui::Rect::from_min_size(
+            pointer + egui::vec2(MAP_DRAG_PILE_OFFSET, MAP_DRAG_PILE_OFFSET),
+            egui::vec2(
+                MAP_DRAG_PILE_WIDTH,
+                MAP_DRAG_PILE_WIDTH * FILMSTRIP_IMAGE_HEIGHT / FILMSTRIP_CELL_WIDTH,
+            ),
+        );
+        let colours = image_area_from(style_lab_current().as_ref());
+        painter.rect_filled(pile, 0.0, colours.cell);
+        let index = drag.grabbed;
+        let mark = self
+            .tabs
+            .active()
+            .and_then(|tab| {
+                tab.files
+                    .get(index)
+                    .map(|path| CellMark::for_path(tab.catalog.as_ref(), path))
+            })
+            .unwrap_or(CellMark::None);
+        let (picture, ..) = cell_picture(
+            &self.thumb_grid.state(index),
+            mark,
+            self.thumb_textures.get(&index),
+            self.stored_textures.get(&index),
+            self.export_cell(index),
+        );
+        if let Some(texture) = picture {
+            paint_fitted_thumbnail(&painter, pile, texture);
+        }
+        let count = u32::try_from(drag.images.len()).unwrap_or(u32::MAX);
+        paint_drag_pins(&painter, pile, count, drag.point, self.settings.shell.theme);
+    }
+
     fn draw_map_strip(&mut self, ui: &mut egui::Ui, rect: egui::Rect, commands: &mut Vec<Command>) {
         let blocked = self.dialog_open();
         let mut strip = ui.new_child(
@@ -10248,6 +10370,11 @@ impl Loupe {
         );
         strip.set_clip_rect(strip.clip_rect().intersect(rect));
         self.draw_filmstrip(&mut strip, blocked, StripUse::Map, commands);
+        // The release was `draw_map`'s, which runs first; the drag ends at every release (T596).
+        if ui.input(|input| input.pointer.primary_released()) {
+            self.map_drag = None;
+        }
+        self.paint_map_drag(ui.ctx());
         if let Some(tab) = self.tabs.active_mut() {
             let response = strip
                 .add_enabled_ui(!blocked, |ui| {
@@ -10315,7 +10442,34 @@ impl Loupe {
                 }
             }
         }
-        let response = map_pointer(ui, rect, enabled, &mut changed);
+        let response = map_pointer(ui, rect, enabled, &self.map_covers, &mut changed);
+        // A drag from the map strip (ADR 0028 L5-Q1, L5-Q2, T596): the frame of the primary
+        // button's release with the pointer on the map's own surface sets the carried images'
+        // position at the exact point under it, never a cluster's centre, and no pin is
+        // hit-tested; a point outside the world, a release elsewhere or a drag of another tab
+        // does nothing. Before the release the point's pin follows the pointer.
+        let on_map = pointer_on_map(&response, &self.map_covers)
+            .filter(|pointer| enabled && rect.contains(*pointer));
+        let tab_index = self.tabs.active_index();
+        if ui.input(|input| input.pointer.primary_released()) {
+            if let Some(drag) = self.map_drag.take()
+                && drag.tab == tab_index
+                && let Some(pointer) = on_map
+            {
+                let at = pointer - rect.min;
+                let point = changed.to_world_point([f64::from(at.x), f64::from(at.y)]);
+                if (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y) {
+                    let place = to_lat_lon(point);
+                    self.ask_set_position(drag.images, place.lat, place.lon);
+                    if let Some(tab) = self.tabs.active() {
+                        images = map_images(tab);
+                    }
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else if let Some(drag) = &mut self.map_drag {
+            drag.point = on_map;
+        }
         // Keep the same cluster build for hit testing and painting this frame.
         let mut worker = self.map_clusters.take();
         let built = worker.as_mut().and_then(MapClusters::built);
@@ -10468,6 +10622,7 @@ impl Loupe {
         }
         self.map_clusters = worker;
         let (show_all, column) = map_controls(ui, rect, enabled, &mut changed);
+        let mut covers = vec![column];
         if let Some(placing) = self.placing_image() {
             paint_placing_line(&painter, rect, column, &image_name(placing), theme);
         }
@@ -10493,10 +10648,14 @@ impl Loupe {
                 paint_tiles_failed(&painter, rect, theme);
             }
             let source = self.settings.tile_source();
-            if map_attribution(ui, rect, &source, theme, enabled, "map-attribution") {
+            let (clicked, link) =
+                map_attribution(ui, rect, &source, theme, enabled, "map-attribution");
+            if clicked {
                 open_copyright_page(self.open_web_page);
             }
+            covers.extend(link);
         }
+        self.map_covers = covers;
         if let Some(tab) = self.tabs.active_mut() {
             tab.map.followed = tab
                 .position()
@@ -13730,6 +13889,7 @@ impl Loupe {
         let mut toggle = false;
         let mut clicked = None;
         let mut map_click = None;
+        let mut drag_start = None;
         let mut open_preview = false;
         ui.horizontal(|ui| {
             if !map {
@@ -13900,6 +14060,8 @@ impl Loupe {
                     &image,
                     marked_width,
                 );
+                // A map strip cell is also dragged onto the map (ADR 0028 L5-Q1, T596); a click
+                // without movement and a double click stay as they are.
                 let cell_response = if map {
                     ui.interact(
                         cell_rect.intersect(rect),
@@ -13907,7 +14069,7 @@ impl Loupe {
                         if blocked {
                             egui::Sense::hover()
                         } else {
-                            egui::Sense::click()
+                            egui::Sense::click_and_drag()
                         },
                     )
                 } else {
@@ -13929,6 +14091,9 @@ impl Loupe {
                         paint_position_mark(&painter, image_rect, &cell_response, has_position);
                     }
                     if !blocked {
+                        if cell_response.drag_started_by(egui::PointerButton::Primary) {
+                            drag_start = Some(index);
+                        }
                         if cell_response.double_clicked() {
                             open_preview = true;
                         } else if cell_response.clicked() {
@@ -13994,6 +14159,10 @@ impl Loupe {
         });
         if let Some((index, ctrl, shift)) = map_click {
             self.click_cell(index, ctrl, shift, true);
+            ctx.request_repaint();
+        }
+        if let Some(index) = drag_start {
+            self.start_map_drag(index);
             ctx.request_repaint();
         }
         if open_preview {
@@ -18120,6 +18289,13 @@ impl Loupe {
                 ctx.request_repaint();
                 continue;
             }
+            // Escape cancels a drag from the map strip in the same way, so the marking stays and
+            // the release does nothing (T596).
+            if key == egui::Key::Escape && !keyboard_taken && self.map_drag.is_some() {
+                self.map_drag = None;
+                ctx.request_repaint();
+                continue;
+            }
             // The key map first (ADR 0017 §2.4, U8-Q1–U8-Q13, T280): every changeable key is
             // looked up in it, so a key moved away from an action no longer does it. The Catalog
             // shortcut from the search box was handled above. A key moved to a letter must not
@@ -18187,6 +18363,8 @@ impl Loupe {
         self.follow_hidden_exports();
         // Placing on the map ends once a frame, after the keys, where it no longer applies (T595).
         self.check_placing();
+        // A drag from the map strip is cancelled likewise (T596).
+        self.check_map_drag();
         // The compare closes by itself when its preview, tab or held image is gone (T153); checked
         // here every frame, before anything of it is drawn.
         self.follow_compare();
@@ -18282,12 +18460,17 @@ impl Loupe {
                     let mut map_rect = rect;
                     map_rect.max.y = top;
                     self.draw_map(ui, map_rect, map_rect, commands);
-                    if !self.in_preview() {
+                    if self.in_preview() {
+                        // The strip is not drawn: a drag from it is cancelled (T596).
+                        self.map_drag = None;
+                    } else {
                         let mut strip_rect = rect;
                         strip_rect.min.y = top;
                         self.draw_map_strip(ui, strip_rect, commands);
                     }
                 } else {
+                    // A window too low for the strip cancels a drag from it (T596).
+                    self.map_drag = None;
                     self.draw_map(ui, full, rect, commands);
                 }
             } else {
@@ -25675,6 +25858,8 @@ fn prepare_loupe(
             map_menu_point: None,
             map_pin_menu: false,
             map_placed_click: false,
+            map_drag: None,
+            map_covers: Vec::new(),
             position_question: None,
             remove_question: None,
             pins_after_write: HashMap::new(),
@@ -36157,6 +36342,266 @@ mod tests {
                 until_written(&mut window);
                 assert_written_at(&files[0], place);
                 assert_eq!(xmp_gps(&files[1]), (None, None, false));
+            }
+
+            // --- Drag images from the map strip (ADR 0028 L5, T596) ---
+
+            /// A window with a journal and `count` photos without a position, the Map view shown
+            /// at a kept view centred at 0° N 10° E, zoom 4; returns the files and the shapes.
+            fn drag_window(
+                name: &str,
+                count: usize,
+            ) -> (MapWindow, Vec<PathBuf>, Vec<egui::epaint::ClippedShape>) {
+                let mut window = MapWindow::with_journal(name);
+                let files = window.photos(count);
+                window.fill_positions(&vec![None; count]);
+                window.key(egui::Key::T, false);
+                assert!(window.tab().map.shown);
+                window.set_view(10.0, 4.0);
+                let shapes = window.frame(vec![]);
+                (window, files, shapes)
+            }
+
+            /// Presses the map strip's cell at `from` (above the scroll bar band), moves past the
+            /// click distance and on to `to`, the button still held; returns the shapes there.
+            fn drag_from_strip(
+                window: &mut MapWindow,
+                from: egui::Pos2,
+                to: egui::Pos2,
+            ) -> Vec<egui::epaint::ClippedShape> {
+                window.time += 1.0;
+                window.frame(vec![egui::Event::PointerMoved(from)]);
+                window.frame(vec![pointer_button(from, true)]);
+                window.frame(vec![egui::Event::PointerMoved(
+                    from + egui::vec2(0.0, -20.0),
+                )]);
+                assert!(window.loupe.map_drag.is_some(), "the drag started");
+                window.frame(vec![egui::Event::PointerMoved(to)]);
+                window.frame(vec![])
+            }
+
+            /// Releases the held button at `at`.
+            fn release(window: &mut MapWindow, at: egui::Pos2) {
+                window.frame(vec![pointer_button(at, false)]);
+                assert_eq!(window.loupe.map_drag, None);
+            }
+
+            #[test]
+            fn a_drag_carries_the_marked_from_a_marked_cell_and_only_its_image_from_an_unmarked_one()
+             {
+                let (mut window, files, shapes) = drag_window("map-drag-marked", 4);
+                let rect = map_rect(&shapes);
+                mark_only(&mut window, &[0, 1, 2]);
+                let to = rect.center() + egui::vec2(60.0, -40.0);
+                drag_from_strip(&mut window, strip_cell(&shapes, 1), to);
+                let carried = &window.loupe.map_drag.as_ref().unwrap().images;
+                assert_eq!(carried, &files[..3]);
+                release(&mut window, to);
+                window.wait_for_text("Set the position of 3 images?");
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [0, 1, 2]);
+                let question = window.loupe.position_question.take().unwrap();
+                assert_eq!(question.targets.len(), 3);
+
+                // From the unmarked cell, only its image: written at once, the marking kept.
+                let to = rect.center() + egui::vec2(-70.0, 30.0);
+                let place = place_at(&window, rect, to);
+                drag_from_strip(&mut window, strip_cell(&shapes, 3), to);
+                assert_eq!(
+                    window.loupe.map_drag.as_ref().unwrap().images,
+                    [files[3].clone()]
+                );
+                release(&mut window, to);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_eq!(marked(&window), [0, 1, 2]);
+                assert_eq!(window.tab().current, 0);
+                assert_written_at(&files[3], place);
+                for file in &files[..3] {
+                    assert_eq!(xmp_gps(file), (None, None, false), "{file:?}");
+                }
+            }
+
+            #[test]
+            fn one_image_without_a_position_dropped_on_the_map_is_written_at_once_at_the_point() {
+                let (mut window, files, shapes) = drag_window("map-drag-one", 2);
+                let rect = map_rect(&shapes);
+                let to = rect.center() + egui::vec2(45.0, 35.0);
+                let place = place_at(&window, rect, to);
+                drag_from_strip(&mut window, strip_cell(&shapes, 0), to);
+                release(&mut window, to);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+            }
+
+            #[test]
+            fn dropped_on_a_cluster_the_position_is_the_pointers_point_not_the_clusters() {
+                let (mut window, files, shapes) = drag_window("map-drag-cluster", 3);
+                let rect = map_rect(&shapes);
+                window.fill_positions(&[None, Some((0.0, 10.0)), Some((0.0001, 10.0001))]);
+                let shapes = frames_until(&mut window, "one cluster of two", |_, shapes| {
+                    pin_centres(shapes).len() == 1 && visible_menu_label(shapes, "2").is_some()
+                });
+                let cluster = pin_centres(&shapes)[0];
+                let to = cluster + egui::vec2(5.0, 4.0);
+                let place = place_at(&window, rect, to);
+                let centre = place_at(&window, rect, cluster);
+                assert!((place.0 - centre.0).abs() > 1e-3 && (place.1 - centre.1).abs() > 1e-3);
+                drag_from_strip(&mut window, strip_cell(&shapes, 0), to);
+                release(&mut window, to);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+            }
+
+            #[test]
+            fn released_over_the_strip_the_buttons_or_outside_the_map_or_after_escape_nothing_happens()
+             {
+                let (mut window, files, shapes) = drag_window("map-drag-elsewhere", 3);
+                let rect = map_rect(&shapes);
+                let zoom_in = visible_menu_label(&shapes, "+").expect("the zoom button");
+                mark_only(&mut window, &[1]);
+                let zoom = window.tab().map.view.unwrap().zoom;
+                for (what, at) in [
+                    ("the strip", strip_cell(&shapes, 2)),
+                    ("the zoom button", zoom_in),
+                    (
+                        "outside the map",
+                        egui::pos2(rect.center().x, rect.min.y - 30.0),
+                    ),
+                ] {
+                    drag_from_strip(&mut window, strip_cell(&shapes, 0), at);
+                    assert!(
+                        window.loupe.map_drag.as_ref().unwrap().point.is_none(),
+                        "{what}"
+                    );
+                    release(&mut window, at);
+                    no_question_or_write(&mut window);
+                    assert_eq!(window.tab().map.view.unwrap().zoom, zoom, "{what}");
+                }
+
+                // Escape while dragging: the release on the map does nothing, the marking stays.
+                let to = rect.center();
+                drag_from_strip(&mut window, strip_cell(&shapes, 0), to);
+                window.key(egui::Key::Escape, false);
+                assert_eq!(window.loupe.map_drag, None);
+                window.frame(vec![pointer_button(to, false)]);
+                no_question_or_write(&mut window);
+                assert_eq!(marked(&window), [1]);
+                assert!(window.tab().map.shown);
+                for file in &files {
+                    assert_eq!(xmp_gps(file), (None, None, false), "{file:?}");
+                }
+            }
+
+            #[test]
+            fn the_wheel_over_the_map_while_dragging_zooms_it() {
+                let (mut window, _, shapes) = drag_window("map-drag-wheel", 2);
+                let rect = map_rect(&shapes);
+                let zoom = window.tab().map.view.unwrap().zoom;
+                let to = rect.center() + egui::vec2(30.0, 20.0);
+                drag_from_strip(&mut window, strip_cell(&shapes, 0), to);
+                window.frame(vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 80.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }]);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.map_drag.is_some());
+                let zoomed = window.tab().map.view.unwrap().zoom;
+                assert!(zoomed > zoom, "{zoomed} {zoom}");
+                release(&mut window, strip_cell(&shapes, 1));
+                no_question_or_write(&mut window);
+            }
+
+            #[test]
+            fn while_dragging_three_images_the_pile_shows_three_and_a_pin_is_at_the_pointer() {
+                let (mut window, _, shapes) = drag_window("map-drag-pile", 3);
+                let rect = map_rect(&shapes);
+                mark_only(&mut window, &[0, 1, 2]);
+                let to = rect.center() + egui::vec2(-40.0, 25.0);
+                let dragging = drag_from_strip(&mut window, strip_cell(&shapes, 2), to);
+                assert!(visible_menu_label(&dragging, "3").is_some());
+                assert!(
+                    pin_centres(&dragging)
+                        .iter()
+                        .any(|centre| centre.distance(to) < 0.5),
+                    "{:?}",
+                    pin_centres(&dragging)
+                );
+                // Over the strip there is no point, the count stays.
+                let over_strip = strip_cell(&shapes, 1);
+                window.frame(vec![egui::Event::PointerMoved(over_strip)]);
+                let shapes = window.frame(vec![]);
+                assert!(visible_menu_label(&shapes, "3").is_some());
+                assert!(
+                    !pin_centres(&shapes)
+                        .iter()
+                        .any(|centre| centre.distance(over_strip) < 0.5)
+                );
+                release(&mut window, over_strip);
+                no_question_or_write(&mut window);
+            }
+
+            #[test]
+            fn no_drag_moves_a_pin() {
+                let (mut window, files, shapes) = drag_window("map-drag-pin", 2);
+                window.fill_positions(&[None, Some((0.0, 10.0))]);
+                let shapes_with_pin =
+                    frames_until(&mut window, "the second image's pin", |_, s| {
+                        pin_centres(s).len() == 1
+                    });
+                let pin = pin_centres(&shapes_with_pin)[0];
+                let position = window.tab().filter_values.position(&files[1]);
+                // A drag from the strip over the pin, released over the strip.
+                drag_from_strip(&mut window, strip_cell(&shapes, 0), pin);
+                window.frame(vec![egui::Event::PointerMoved(
+                    pin + egui::vec2(40.0, 10.0),
+                )]);
+                release(&mut window, strip_cell(&shapes, 1));
+                no_question_or_write(&mut window);
+                let after = window.frame(vec![]);
+                assert_eq!(pin_centres(&after), [pin]);
+                // A drag of the map that starts on the pin pans the map, never the pin alone.
+                let to = pin + egui::vec2(50.0, 30.0);
+                window.frame(vec![egui::Event::PointerMoved(pin)]);
+                window.frame(vec![pointer_button(pin, true)]);
+                window.frame(vec![egui::Event::PointerMoved(to)]);
+                window.frame(vec![pointer_button(to, false)]);
+                no_question_or_write(&mut window);
+                assert_eq!(window.tab().filter_values.position(&files[1]), position);
+                let after = window.frame(vec![]);
+                assert!(
+                    pin_centres(&after)
+                        .iter()
+                        .any(|centre| centre.distance(to) < 1.5),
+                    "{:?}",
+                    pin_centres(&after)
+                );
+                assert_eq!(xmp_gps(&files[1]), (None, None, false));
+            }
+
+            #[test]
+            fn a_drag_started_while_placing_ends_placing_and_its_drop_writes_the_carried_images() {
+                let (mut window, files, shapes) = drag_window("map-drag-placing", 2);
+                let rect = map_rect(&shapes);
+                window.loupe.tabs.active_mut().unwrap().map.placing = Some(files[0].clone());
+                window.frame(vec![]);
+                assert!(window.tab().map.placing.is_some());
+                let to = rect.center() + egui::vec2(20.0, -50.0);
+                let place = place_at(&window, rect, to);
+                drag_from_strip(&mut window, strip_cell(&shapes, 1), to);
+                assert_eq!(window.tab().map.placing, None);
+                release(&mut window, to);
+                until_written(&mut window);
+                assert_written_at(&files[1], place);
+                assert_eq!(xmp_gps(&files[0]), (None, None, false));
             }
 
             #[test]

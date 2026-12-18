@@ -593,7 +593,8 @@ pub fn tile_ids(tiles: &[(TileId, [f64; 4])]) -> Vec<TileId> {
 
 /// Paints the street map's attribution in `rect`'s bottom right corner (L9-Q9). While the tile
 /// address is OpenStreetMap's and `enabled`, it is a link with a hand pointer, registered after
-/// the map's own response so a click on it is not the map's. Returns whether it was clicked.
+/// the map's own response so a click on it is not the map's. Returns whether it was clicked, and
+/// the link's rectangle while it is a link (T596: one of the Map view's own widgets over it).
 pub fn map_attribution(
     ui: &mut Ui,
     rect: Rect,
@@ -601,7 +602,7 @@ pub fn map_attribution(
     theme: Theme,
     enabled: bool,
     id_salt: &str,
-) -> bool {
+) -> (bool, Option<Rect>) {
     let text = paint_map_text(
         &ui.painter_at(rect),
         rect.right_bottom() - vec2(CORNER_INSET, CORNER_INSET),
@@ -611,12 +612,14 @@ pub fn map_attribution(
         &map_colours(theme),
     );
     if !enabled || source.template() != TileSource::openstreetmap().template() {
-        return false;
+        return (false, None);
     }
-    ui.interact(text, ui.make_persistent_id(id_salt), egui::Sense::click())
+    let clicked = ui
+        .interact(text, ui.make_persistent_id(id_salt), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(copyright_page_hover())
-        .clicked()
+        .clicked();
+    (clicked, Some(text))
 }
 
 /// Opens OpenStreetMap's copyright page through `open_web_page`; a failure is written to the log.
@@ -699,7 +702,9 @@ impl StreetMap<'_> {
                 theme,
                 enabled,
                 "location-attribution",
-            ) {
+            )
+            .0
+            {
                 open_copyright_page(self.open_web_page);
             }
         }
@@ -840,12 +845,34 @@ pub fn paint_location_map(
     );
 }
 
-/// Updates the view for a wheel or drag and returns the map surface's click response.
-pub fn map_pointer(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> Response {
+/// The pointer over the map's own surface (T596): the map's `response` contains it, also while
+/// another widget is dragged (which takes `hover_pos` away), and it is in none of `covers`, the
+/// Map view's own widgets over it (its controls' column and the attribution's link), which egui
+/// counts as within the map's response too.
+pub fn pointer_on_map(response: &Response, covers: &[Rect]) -> Option<Pos2> {
+    if !response.contains_pointer() {
+        return None;
+    }
+    response
+        .ctx
+        .pointer_hover_pos()
+        .filter(|pointer| !covers.iter().any(|cover| cover.contains(*pointer)))
+}
+
+/// Updates the view for a wheel or drag and returns the map surface's click response. The wheel
+/// zooms at the pointer on the map's own surface (`pointer_on_map` with `covers`), also while
+/// images are dragged from the map strip (T596).
+pub fn map_pointer(
+    ui: &mut Ui,
+    rect: Rect,
+    enabled: bool,
+    covers: &[Rect],
+    view: &mut MapView,
+) -> Response {
     let id = ui.make_persistent_id("map");
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     if enabled {
-        if let Some(pointer) = response.hover_pos() {
+        if let Some(pointer) = pointer_on_map(&response, covers) {
             let zoom = f64::from(ui.input(|input| input.smooth_scroll_delta.y)) / 100.0;
             if zoom != 0.0 {
                 let at = pointer - rect.min;
@@ -858,6 +885,37 @@ pub fn map_pointer(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -
         }
     }
     response
+}
+
+/// While images are dragged from the map strip (ADR 0028 L5-Q1, L5-Q2, T596): the point, a pin
+/// as the Map view's current image (`paint_location_map`'s pin) centred on `point` while the
+/// pointer is over the map, and, when more than one image is carried, a cluster pin of marked
+/// images (the carried ones are) with `count` on the `pile`'s top right corner.
+pub fn paint_drag_pins(
+    painter: &Painter,
+    pile: Rect,
+    count: u32,
+    point: Option<Pos2>,
+    theme: Theme,
+) {
+    let ring = Stroke::new(2.0, map_colours(theme).ring);
+    if count > 1 {
+        let style = MapPinStyle::Marked;
+        let (fill, text) = style.colours();
+        let centre = pile.right_top();
+        painter.circle(centre, style.radius(count), fill, ring);
+        painter.text(
+            centre,
+            Align2::CENTER_CENTER,
+            map_cluster_count_text(count),
+            FontId::proportional(LABEL_SIZE),
+            text,
+        );
+    }
+    if let Some(point) = point {
+        let style = MapPinStyle::Current;
+        painter.circle(point, style.radius(1), style.colours().0, ring);
+    }
 }
 
 /// The size of the Map view's line while an image's position is placed (T595).
@@ -938,6 +996,45 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// ADR 0028 L5-Q1, L5-Q2 (T596): the drag's count pin is on the pile's top right corner only
+    /// with more than one image, and the point's pin, the current image's, is centred on the
+    /// point only while there is one.
+    #[test]
+    fn the_drag_pins_are_the_count_on_the_pile_and_the_point_at_the_pointer() {
+        let ctx = egui::Context::default();
+        let pile = Rect::from_min_size(pos2(100.0, 100.0), vec2(56.0, 37.0));
+        let point = pos2(80.0, 70.0);
+        let drawn = |count, point| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_drag_pins(ui.painter(), pile, count, point, Theme::Dark);
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let circles = |shapes: &[egui::epaint::ClippedShape]| -> Vec<(Pos2, Color32)> {
+            shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Circle(circle) => Some((circle.center, circle.fill)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(circles(&drawn(1, None)).is_empty());
+        let current = MapPinStyle::Current.colours().0;
+        assert_eq!(circles(&drawn(1, Some(point))), [(point, current)]);
+        let shapes = drawn(3, Some(point));
+        let marked = MapPinStyle::Marked.colours().0;
+        assert_eq!(
+            circles(&shapes),
+            [(pile.right_top(), marked), (point, current)]
+        );
+        assert!(shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            Shape::Text(text) if text.galley.text() == "3"
+        )));
     }
 
     /// ADR 0028 L5-Q5 (T595): a long name on a narrow map wraps beside the zoom buttons' column,

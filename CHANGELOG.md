@@ -48,7 +48,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   follows when you step to an image outside it. A filmstrip under the map shows the tab's images,
   each with a mark for whether it has a position; clicks and the arrow keys work in it as in the
   contact sheet, and "Show only images without a position" leaves only those in the strip. The
-  strip has the preview filmstrip's scroll bar. With Settings ▸ Map set to the street map, the
+  strip has the preview filmstrip's scroll bar. Images dragged from that strip and dropped on the
+  map get the position where they are dropped, also on a pin: the marked images when the dragged
+  one is marked, otherwise only that one, as with Set Position for Marked; Esc cancels the drag.
+  With Settings ▸ Map set to the street map, the
   Map view and the Location section's small map show OpenStreetMap's street map over the built-in
   map, and the Map view zooms in to street level. The map is light in both themes, a little
   darker in the dark one. Tiles are kept on disk,
