@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rawstride_map::{CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, WorldPoint, to_world};
 
+use crate::FileList;
 use crate::filter_values::ImagePosition;
 use crate::map_clusters::BuiltClusters;
 use crate::tabs::{Tab, ViewMode};
@@ -110,10 +111,11 @@ enum Position {
     Unknown,
 }
 
-fn visible_positions(tab: &Tab) -> impl Iterator<Item = (usize, &PathBuf, Position)> {
+fn visible_positions(tab: &Tab) -> impl Iterator<Item = (usize, PathBuf, Position)> {
     tab.visible.iter().filter_map(|&index| {
-        let path = tab.files.get(index)?;
-        Some((index, path, position(tab, path)))
+        let path = tab.files.path(index)?;
+        let position = position(tab, &path);
+        Some((index, path, position))
     })
 }
 
@@ -140,8 +142,8 @@ impl Tab {
         self.map.show_point = if self.map.view.is_some() {
             match self
                 .files
-                .get(self.current)
-                .map(|path| position(self, path))
+                .path(self.current)
+                .map(|path| position(self, &path))
             {
                 Some(Position::Pin(point)) => Some(point),
                 _ => to_world(LatLon {
@@ -168,10 +170,7 @@ pub fn map_images(tab: &Tab) -> MapImages {
     let mut images = MapImages::default();
     for (_, path, position) in visible_positions(tab) {
         match position {
-            Position::Pin(point) => images.pins.push(MapPin {
-                path: path.clone(),
-                point,
-            }),
+            Position::Pin(point) => images.pins.push(MapPin { path, point }),
             Position::Without => images.without += 1,
             Position::Unreadable => images.unreadable += 1,
             Position::Unknown => images.unknown += 1,
@@ -208,7 +207,7 @@ pub fn cluster_files(tab: &Tab, built: &BuiltClusters, key: ClusterKey) -> Vec<u
         .copied()
         .filter(|&index| {
             tab.files
-                .get(index)
+                .path(index)
                 .is_some_and(|path| paths.contains(path.as_path()))
         })
         .collect()
@@ -275,16 +274,11 @@ impl Tab {
         let Some(placing) = &self.map.placing else {
             return;
         };
-        let current = self.position().and_then(|_| self.files.get(self.current));
-        let visible = self
-            .visible
-            .iter()
-            .any(|&index| self.files.get(index) == Some(placing));
+        let current = self.position().and_then(|_| self.files.path(self.current));
         if !active
             || self.mode != ViewMode::Grid
             || !self.map.shown
-            || current != Some(placing)
-            || !visible
+            || current.as_ref() != Some(placing)
         {
             self.map.placing = None;
         }
@@ -297,9 +291,8 @@ impl Tab {
         }
         self.map.follow_target = self
             .files
-            .get(self.current)
-            .filter(|path| matches!(self.filter_values.position(path), ImagePosition::At { .. }))
-            .cloned();
+            .path(self.current)
+            .filter(|path| matches!(self.filter_values.position(path), ImagePosition::At { .. }));
     }
 }
 
@@ -438,7 +431,8 @@ mod tests {
         ]);
         let files = ["new.jpg", "last.jpg", "filtered.jpg", "first.jpg"].map(PathBuf::from);
         let mut tabs = Tabs::default();
-        tabs.open_in_active("photos".into(), files.to_vec(), 0);
+        tabs.open_in_active("photos".into(), files.to_vec(), 0)
+            .unwrap();
         let tab = tabs.active_mut().unwrap();
         tab.visible = vec![3, 0, 1];
         assert_eq!(cluster_files(tab, &built, group(&built)), [3, 1]);
@@ -474,7 +468,8 @@ mod tests {
         ]
         .map(PathBuf::from);
         let mut tabs = Tabs::default();
-        tabs.open_in_active("photos".into(), files.to_vec(), 0);
+        tabs.open_in_active("photos".into(), files.to_vec(), 0)
+            .unwrap();
         let tab = tabs.active_mut().unwrap();
         tab.filter.stars = StarFilter::Unrated;
         tab.exports_hidden.insert(files[7].clone());
@@ -532,7 +527,8 @@ mod tests {
     #[test]
     fn relisting_keeps_the_map_state_and_reopening_resets_it() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active("photos".into(), vec!["a.jpg".into()], 0);
+        tabs.open_in_active("photos".into(), vec!["a.jpg".into()], 0)
+            .unwrap();
         let tab = tabs.active_mut().unwrap();
         tab.map = kept();
         tab.relist(
@@ -543,12 +539,14 @@ mod tests {
             true,
             &|_| None,
             &|_| None,
-        );
+        )
+        .unwrap();
         assert_eq!(tab.map, kept());
         tabs.set_mode(ViewMode::Loupe);
         tabs.set_mode(ViewMode::Grid);
         assert_eq!(tabs.active().unwrap().map, kept());
-        tabs.open_in_active("photos".into(), vec!["a.jpg".into()], 0);
+        tabs.open_in_active("photos".into(), vec!["a.jpg".into()], 0)
+            .unwrap();
         assert_eq!(tabs.active().unwrap().map, TabMap::default());
     }
 
@@ -565,7 +563,8 @@ mod tests {
             tab.map.placing = Some(files[0].clone());
         };
         let mut tabs = Tabs::default();
-        tabs.open_in_active("photos".into(), files.to_vec(), 0);
+        tabs.open_in_active("photos".into(), files.to_vec(), 0)
+            .unwrap();
         let tab = tabs.active_mut().unwrap();
 
         placing(tab);
@@ -592,7 +591,7 @@ mod tests {
                 true
             },
             &|tab| {
-                tab.files.remove(0);
+                tab.files.take(0);
                 tab.visible = vec![0];
                 true
             },
@@ -617,15 +616,17 @@ mod tests {
             order,
             CatalogFiles::default(),
             (0, 0),
-        );
+        )
+        .unwrap();
         tabs.active_mut().unwrap().map = kept();
         let files = CatalogFiles {
             paths: vec!["new.jpg".into()],
             ..CatalogFiles::default()
         };
-        tabs.set_catalog_files(tabs.active_index(), order, files, (1, 0));
+        tabs.set_catalog_files(tabs.active_index(), order, files, (1, 0))
+            .unwrap();
         let tab = tabs.active().unwrap();
-        assert_eq!(tab.files, [PathBuf::from("new.jpg")]);
+        assert_eq!(tab.files.to_vec(), [PathBuf::from("new.jpg")]);
         assert_eq!(tab.map, kept());
     }
 

@@ -6,6 +6,7 @@ use rawstride_catalog::{Hit, HitLink, Scope, SortBy, export_location};
 use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
 use rawstride_metadata::Rating;
 
+use crate::FileList;
 use crate::catalog_volumes::{folder_on_letter, moved_path};
 use crate::editor_files::{ExportLink, active_program_names, catalog_export_link};
 use crate::filter_values::ImagePosition;
@@ -312,7 +313,7 @@ pub fn catalog_files(hits: Vec<Hit>, letters: &HashMap<String, char>) -> Catalog
 /// exports count too (K-Q148), and only confirmed links hide an export, never unread values
 /// (K-Q135). Compare exact catalog identities because offline paths come from `offline_image_path`.
 pub fn catalog_hidden_exports(
-    files: &[PathBuf],
+    files: &impl FileList,
     known: &HashMap<PathBuf, CatalogFileMetadata>,
     links: &HashMap<PathBuf, Vec<HitLink>>,
     missing: &HashSet<PathBuf>,
@@ -324,9 +325,9 @@ pub fn catalog_hidden_exports(
     }
 
     let images: HashMap<_, _> = files
-        .iter()
+        .paths()
         .filter_map(|path| {
-            let file = known.get(path)?;
+            let file = known.get(&path)?;
             let identity = (
                 file.volume_key.as_str(),
                 file.folder.as_str(),
@@ -335,9 +336,9 @@ pub fn catalog_hidden_exports(
             Some((identity, path))
         })
         .collect();
-    let mut candidates: HashMap<&PathBuf, Vec<&PathBuf>> = HashMap::new();
-    for original in files.iter().filter(|path| !missing.contains(*path)) {
-        let (Some(file), Some(links)) = (known.get(original), links.get(original)) else {
+    let mut candidates: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for original in files.paths().filter(|path| !missing.contains(path)) {
+        let (Some(file), Some(links)) = (known.get(&original), links.get(&original)) else {
             continue;
         };
         for hit in links {
@@ -351,16 +352,19 @@ pub fn catalog_hidden_exports(
             }
             let (folder, name) = export_location(&file.folder, export);
             let identity = (file.volume_key.as_str(), folder.as_str(), name);
-            if let Some(&path) = images.get(&identity) {
-                candidates.entry(path).or_default().push(original);
+            if let Some(path) = images.get(&identity) {
+                candidates
+                    .entry(path.clone())
+                    .or_default()
+                    .push(original.clone());
             }
         }
     }
 
     candidates
         .iter()
-        .filter_map(|(&export, originals)| {
-            let &original = originals
+        .filter_map(|(export, originals)| {
+            let original = originals
                 .iter()
                 .find(|original| !candidates.contains_key(*original))?;
             Some((export.clone(), original.clone()))
@@ -371,14 +375,24 @@ pub fn catalog_hidden_exports(
 /// Names the distinct parent folders using the same disambiguation as the Recent list.
 /// For offline images, the labels come from the catalog's relative folders.
 pub fn folder_labels(
-    paths: &[PathBuf],
+    paths: &impl FileList,
     offline_folders: &HashMap<PathBuf, String>,
 ) -> HashMap<PathBuf, String> {
     let mut seen = HashSet::new();
-    let folders: Vec<_> = paths
-        .iter()
-        .filter(|path| !offline_folders.contains_key(*path))
-        .filter_map(|path| path.parent())
+    let folders: Vec<_> = (0..paths.len())
+        .filter(|&index| {
+            offline_folders.is_empty()
+                || paths
+                    .path(index)
+                    .is_some_and(|path| !offline_folders.contains_key(&path))
+        })
+        .filter_map(|index| {
+            let folder = paths.folder(index)?;
+            if folder.as_os_str().is_empty() {
+                Path::new(paths.file_name(index)?).parent()?;
+            }
+            Some(folder)
+        })
         .filter(|&folder| seen.insert(folder))
         .map(Path::to_path_buf)
         .collect();
@@ -582,10 +596,11 @@ mod tests {
                 order,
                 initial,
                 (0, 0),
-            );
+            )
+            .unwrap();
             let tab = tabs.active_mut().unwrap();
             tab.current = 1;
-            let old_path = tab.files[tab.current].clone();
+            let old_path = tab.files.path(tab.current).unwrap();
             assert_eq!(
                 tab.catalog.as_ref().unwrap().is_offline(&old_path),
                 !connected
@@ -595,11 +610,15 @@ mod tests {
                 .unwrap()
                 .catalog_volume_moved("old", "new", "New Disk");
 
-            tabs.set_catalog_files(0, order, files("new", 'F', true), (0, 0));
+            tabs.set_catalog_files(0, order, files("new", 'F', true), (0, 0))
+                .unwrap();
 
             let tab = tabs.active().unwrap();
             assert_eq!(tab.current, 1);
-            assert_eq!(tab.files[tab.current], Path::new(r"F:\Photos\b.jpg"));
+            assert_eq!(
+                tab.files.path(tab.current).unwrap(),
+                Path::new(r"F:\Photos\b.jpg")
+            );
             let search = tab.catalog.as_ref().unwrap();
             assert!(!search.moved);
             assert!(!search.folder_disconnected);
@@ -1010,10 +1029,10 @@ mod tests {
             &HashMap::new(),
         );
         let programs = [editor_program("Editor")];
-        let hidden = |files: &[PathBuf], missing: &HashSet<PathBuf>| {
+        let hidden = |files: &Vec<PathBuf>, missing: &HashSet<PathBuf>| {
             catalog_hidden_exports(files, &answer.known, &answer.links, missing, &programs)
         };
-        let files = &answer.paths[..5];
+        let files = &answer.paths[..5].to_vec();
         let raw = &files[1];
         assert_eq!(
             hidden(files, &HashSet::new()),
@@ -1105,12 +1124,15 @@ mod tests {
         let first = PathBuf::from(r"E:\2024\fåglar");
         let second = PathBuf::from(r"G:\2019\fåglar");
         assert_eq!(
-            folder_labels(&[first.join("x.arw"), first.join("y.arw")], &HashMap::new()),
+            folder_labels(
+                &vec![first.join("x.arw"), first.join("y.arw")],
+                &HashMap::new()
+            ),
             HashMap::from([(first.clone(), "fåglar".into())])
         );
         assert_eq!(
             folder_labels(
-                &[
+                &vec![
                     first.join("x.arw"),
                     second.join("x.arw"),
                     first.join("y.arw"),
@@ -1136,7 +1158,7 @@ mod tests {
             (archive.clone(), r"Archive\2019".into()),
             (top.clone(), String::new()),
         ]);
-        let labels = folder_labels(&[archive.clone(), top.clone()], &offline_folders);
+        let labels = folder_labels(&vec![archive.clone(), top.clone()], &offline_folders);
         assert_eq!(
             labels,
             HashMap::from([(archive.parent().unwrap().into(), "2019".into())])
@@ -1145,7 +1167,7 @@ mod tests {
         offline_folders.insert(archive_on_another_disk.clone(), r"Archive\2019".into());
         assert_eq!(
             folder_labels(
-                &[
+                &vec![
                     archive.clone(),
                     backup.clone(),
                     archive_on_another_disk.clone(),

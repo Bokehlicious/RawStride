@@ -1,4 +1,4 @@
-# T605. ADR 0030 K9: `Tab::files` becomes `TabFiles` — Blocked: waits for T604
+# T605. ADR 0030 K9: `Tab::files` becomes `TabFiles` — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-18): a tab's list of images is stored compactly, so a
   catalog tab of 500,000 images stays within K-Q126's 100 MB. T603 made `TabFiles`, T604 moved the
@@ -9,7 +9,7 @@
   `crates/rawstride/src/tabs.rs`, `crates/rawstride/src/tab_files.rs`,
   `crates/rawstride/src/thumbs.rs`, `crates/rawstride/src/capture_window.rs`,
   `crates/rawstride/src/compare.rs`, `crates/rawstride/src/metadata.rs`,
-  `crates/rawstride/src/shell_text.rs` (one text), and the test lines that read a tab's `files` in
+  and the test lines that read a tab's `files` in
   `crates/rawstride/src/lib.rs`, `map_state.rs`, `catalog_tab.rs` and under
   `crates/rawstride/tests/` (named in the report); `docs/test-inventory.md`.
 - **Model:** Opus — a type change through the shell's largest file and the modules it feeds, with
@@ -36,11 +36,15 @@
   3. **`Tab::files` becomes `TabFiles`.** `Tabs::open_in_active`, `open_new`, `open_behind`,
      `load_catalog_files`, `replace_files` and the other constructors take `Vec<PathBuf>` and build
      the list with `TabFiles::from_paths`. On `TooManyFiles` (more than 4,294,967,295 images) the
-     tab is not opened or changed and the status line shows a new text `too_many_files_text()` in
-     `shell_text.rs`: "This folder has too many images to show." No panic path.
+     tab is not opened or changed and the status line shows T604's `too_many_files_text()` (in
+     `shell_text.rs`). No panic path. In `apply_ready_catalog_answer` (T604 moved the line), a
+     refused answer still sets the search's `answered` to the answer's number, so the status line
+     does not show "Searching…" for good; where `main.rs` tells `TooManyFiles` from another error
+     by comparing the status text with `too_many_files_text()` (`batch_done`, `undo_done`,
+     `deletes_done`), it uses the error's type instead.
   4. **`FileList` stays** with its `Vec<PathBuf>` implementation, since T604's tests use it.
   5. Nothing walks a tab's whole list per frame that did not do so before.
-- **Tests to add:** in `shell_text.rs`, `too_many_files_text`. Otherwise none new; **every existing
+- **Tests to add:** none new; **every existing
   test passes with its assertions unchanged in meaning** — a test changes only how it reads a
   tab's files (`assert_eq!(tab.files, [..])` becomes `assert_eq!(tab.files.to_vec(), [..])`,
   `tab.files[0]` becomes `tab.files.path(0).unwrap()`). Such a change in a test that waits on a
@@ -58,3 +62,5 @@
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, §5.8's paths stored compactly); waits for T604 |
 | 2026-12-18 | Blocked | Cold read: `thumbs.rs`, `capture_window.rs`, `compare.rs`, `metadata.rs` and the test lines in `lib.rs`, `map_state.rs`, `catalog_tab.rs` and `tests/` added; per-frame callers take the trait (`sort.rs` and `filter_values.rs` moved to T604); `TooManyFiles` refused with a text; `FileList` kept for T604's tests; the borrow patterns named; how tests may change and that they need no load run |
 | 2026-12-18 | Blocked | Chain review: `docs/test-inventory.md` added to the files |
+| 2026-12-18 | Blocked | `too_many_files_text()` and its test moved to T604 (its agent stopped on point 5); point 3 uses it, `shell_text.rs` taken off the files |
+| 2026-12-18 | Open | T604 Done. From its review: point 3 now also says that a refused catalog answer still sets `answered` (T604 left "Searching…" shown) and that `TooManyFiles` is told by its type, not by comparing the status text |

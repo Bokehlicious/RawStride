@@ -49,6 +49,7 @@ use rawstride::map_draw::{
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
 };
+use rawstride::too_many_files_text;
 use rawstride::update_check::{
     CheckOutcome, UpdateChecks, UpdateWindow, last_check_path, load_last_check, open_release_page,
     save_last_check, start_check, startup_check_time, unix_now,
@@ -140,7 +141,7 @@ use rawstride::{
     read_order, sort_button_text, sort_direction_hover, sort_direction_text, sort_key_text,
     sorting_text,
 };
-use rawstride::{CaptureTime, SavedLibrary};
+use rawstride::{CaptureTime, FileList, SavedLibrary, TooManyFiles};
 use rawstride::{CatalogFileMetadata, offline_folder_text};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
@@ -5414,12 +5415,12 @@ impl Loupe {
         let mut already_marked = false;
         for (files, search) in self.tabs.catalog_tabs_mut() {
             // A stale tab can list another volume or an older spelling on the same letter.
-            for file in files.iter().filter(|file| {
-                search.known.get(*file).is_some_and(|known| {
+            for file in files.paths().filter(|file| {
+                search.known.get(file).is_some_and(|known| {
                     known.volume_key == volume_key && known.file_name == file_name
                 }) && matches(file)
             }) {
-                let inserted = search.missing.insert(file.clone());
+                let inserted = search.missing.insert(file);
                 self.exports_stale |= inserted;
                 already_marked |= !inserted;
             }
@@ -5787,14 +5788,21 @@ impl Loupe {
             self.switch_mode(ViewMode::Grid);
         }
         let search = filter.is_active();
-        self.tabs.open_catalog(
-            CatalogKind::Search,
-            Filter::default(),
-            filter,
-            self.settings.shell.sort,
-            catalog_files(vec![], &HashMap::new()),
-            (0, 0),
-        );
+        if self
+            .tabs
+            .open_catalog(
+                CatalogKind::Search,
+                Filter::default(),
+                filter,
+                self.settings.shell.sort,
+                catalog_files(vec![], &HashMap::new()),
+                (0, 0),
+            )
+            .is_err()
+        {
+            self.message = Some(too_many_files_text().into());
+            return;
+        }
         self.load_active_tab();
         self.focus_search(ctx);
         if search {
@@ -5856,14 +5864,21 @@ impl Loupe {
         if self.in_preview() {
             self.switch_mode(ViewMode::Grid);
         }
-        self.tabs.open_catalog(
-            kind,
-            Filter::default(),
-            filter,
-            self.settings.shell.sort,
-            Default::default(),
-            (0, 0),
-        );
+        if self
+            .tabs
+            .open_catalog(
+                kind,
+                Filter::default(),
+                filter,
+                self.settings.shell.sort,
+                Default::default(),
+                (0, 0),
+            )
+            .is_err()
+        {
+            self.message = Some(too_many_files_text().into());
+            return;
+        }
         self.load_active_tab();
         self.mark_catalog_query();
     }
@@ -6019,12 +6034,14 @@ impl Loupe {
                 && !tab.meta_filter.is_active()
                 && !tab.filter.is_active()
             {
-                self.tabs.set_catalog_files(
-                    index,
-                    order,
-                    catalog_files(vec![], &HashMap::new()),
-                    (0, 0),
-                );
+                if self
+                    .tabs
+                    .set_catalog_files(index, order, catalog_files(vec![], &HashMap::new()), (0, 0))
+                    .is_err()
+                {
+                    self.message = Some(too_many_files_text().into());
+                    continue;
+                }
                 self.update_catalog_search(index, |search| search.answered = number);
                 if index == self.tabs.active_index() {
                     self.load_tab(false);
@@ -6339,12 +6356,18 @@ impl Loupe {
     ) {
         self.catalog_value_lists.clear();
         let active = index == self.tabs.active_index();
-        self.update_catalog_search(index, |search| search.answered = answer.number);
         match answer.result {
             Ok((files, not_connected, missing)) => {
                 let window_offline = active && self.metadata_window_goes_offline(&files);
-                self.tabs
-                    .set_catalog_files(index, order, files, (not_connected, missing));
+                if self
+                    .tabs
+                    .set_catalog_files(index, order, files, (not_connected, missing))
+                    .is_err()
+                {
+                    self.message = Some(too_many_files_text().into());
+                    return;
+                }
+                self.update_catalog_search(index, |search| search.answered = answer.number);
                 if active {
                     self.clear_catalog_unavailable_message();
                     // Keep the status message through a successful refresh of this tab.
@@ -6371,6 +6394,7 @@ impl Loupe {
                     self.catalog_search_error = Some(line);
                 }
                 self.update_catalog_search(index, |search| {
+                    search.answered = answer.number;
                     search.error = Some(catalog_search_error_text(&error));
                 });
             }
@@ -7041,11 +7065,7 @@ impl Loupe {
                     && (!map_needs_folder || {
                         let pending = tab_pending(&self.metadata, cwd);
                         tab.files.iter().any(|path| {
-                            !offline_in(tab, path)
-                                && !tab
-                                    .filter_values
-                                    .iptc_chunk(std::slice::from_ref(path), &pending)
-                                    .is_empty()
+                            !offline_in(tab, path) && tab.filter_values.wants_iptc(path, &pending)
                         })
                     });
             let mut folder_order =
@@ -7059,8 +7079,8 @@ impl Loupe {
         };
         let order = |scope| match scope {
             ReadScope::None => None,
-            ReadScope::Filter => filter_order.as_deref(),
-            ReadScope::Folder => folder_order.as_deref(),
+            ReadScope::Filter => filter_order.as_ref(),
+            ReadScope::Folder => folder_order.as_ref(),
         };
         let chunk = order(iptc).map_or_else(Vec::new, |paths| {
             tab.filter_values
@@ -8520,6 +8540,7 @@ impl Loupe {
             self.anchor_from_note();
         }
         let ready = self.ratings_ready();
+        let mut too_many = false;
         let relisted = {
             let rating_of = tab_rating(&self.metadata, cwd.as_deref());
             let pending = tab_pending(&self.metadata, cwd.as_deref());
@@ -8548,7 +8569,7 @@ impl Loupe {
                     continue;
                 };
                 let listed = with_placed(&folder, &tab.files, &group.images);
-                relist_tab(
+                too_many |= relist_tab(
                     tab,
                     listed,
                     None,
@@ -8557,17 +8578,22 @@ impl Loupe {
                     false,
                     &rating_of,
                     &modified_time,
-                );
+                )
+                .is_err();
             }
             relisted
         };
-        let Some(relisted) = relisted.filter(Relisted::changed) else {
-            return;
-        };
-        let error = self.follow_relisted_active(&relisted);
-        self.follow_sort(ctx);
-        if let Some(error) = error {
-            self.message = Some(error);
+        if let Some(Ok(relisted)) = &relisted
+            && relisted.changed()
+        {
+            let error = self.follow_relisted_active(relisted);
+            self.follow_sort(ctx);
+            if let Some(error) = error {
+                self.message = Some(error);
+            }
+        }
+        if too_many || relisted.is_some_and(|result| result.is_err()) {
+            self.message = Some(too_many_files_text().into());
         }
     }
 
@@ -8593,11 +8619,15 @@ impl Loupe {
             .recent
             .record(std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()));
         if active {
-            self.tabs.open_new(folder, files, 0);
+            if self.tabs.open_new(folder, files, 0).is_err() {
+                self.message = Some(too_many_files_text().into());
+                return;
+            }
             self.tabs.set_mode(ViewMode::Grid);
             self.load_active_tab();
-        } else {
-            self.tabs.open_behind(folder, files);
+        } else if self.tabs.open_behind(folder, files).is_err() {
+            self.message = Some(too_many_files_text().into());
+            return;
         }
         self.save_library();
     }
@@ -9054,10 +9084,14 @@ impl Loupe {
                 self.library
                     .recent
                     .record(std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()));
-                if new_tab {
-                    self.tabs.open_new(folder, files, pos);
+                let opened = if new_tab {
+                    self.tabs.open_new(folder, files, pos)
                 } else {
-                    self.tabs.open_in_active(folder, files, pos);
+                    self.tabs.open_in_active(folder, files, pos)
+                };
+                if opened.is_err() {
+                    self.message = Some(too_many_files_text().into());
+                    return;
                 }
                 self.tabs.set_mode(mode.unwrap_or(if is_folder {
                     ViewMode::Grid
@@ -14583,12 +14617,17 @@ impl Loupe {
             for tab in self.tabs.tabs_of_folder_mut(folder) {
                 match list(tab) {
                     Ok((files, current)) => {
-                        tab.replace_files(
-                            files,
-                            current.as_deref(),
-                            is_active && ready,
-                            &rating_of,
-                        );
+                        if tab
+                            .replace_files(
+                                files,
+                                current.as_deref(),
+                                is_active && ready,
+                                &rating_of,
+                            )
+                            .is_err()
+                        {
+                            errors.push(too_many_files_text().into());
+                        }
                     }
                     Err(error) => errors.push(error),
                 }
@@ -14607,7 +14646,10 @@ impl Loupe {
         let ready = self.ratings_ready();
         let cwd = std::env::current_dir().ok();
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
-        let active = self.tabs.drop_from_catalog_tabs(paths, ready, &rating_of);
+        let Ok(active) = self.tabs.drop_from_catalog_tabs(paths, ready, &rating_of) else {
+            self.message = Some(too_many_files_text().into());
+            return false;
+        };
         self.capture_read_arrived |= active;
         active
     }
@@ -14676,7 +14718,7 @@ impl Loupe {
                     },
                     None => None,
                 };
-                let relisted = relist_tab(
+                match relist_tab(
                     tab,
                     listed,
                     tab_current.as_deref(),
@@ -14685,8 +14727,12 @@ impl Loupe {
                     ready,
                     &rating_of,
                     &modified_time,
-                );
-                self.capture_read_arrived |= is_active(folder) && !relisted.gone.is_empty();
+                ) {
+                    Ok(relisted) => {
+                        self.capture_read_arrived |= is_active(folder) && !relisted.gone.is_empty()
+                    }
+                    Err(TooManyFiles) => errors.push(too_many_files_text().into()),
+                }
             }
         }
         (active, errors)
@@ -14764,6 +14810,10 @@ impl Loupe {
         for (image, reason) in &result.failed {
             self.tasks
                 .add_error(&move_failed_text(&image_name(image), reason), now);
+        }
+        if errors.iter().any(|error| error == too_many_files_text()) {
+            self.message = Some(too_many_files_text().into());
+            return;
         }
         match result.failed.as_slice() {
             [] => {
@@ -14874,6 +14924,9 @@ impl Loupe {
         }
         // A restored rating or a folder listing that failed is shown as `batch_done` does (T178).
         self.message = Some(match (failed.last(), errors.last()) {
+            _ if errors.iter().any(|error| error == too_many_files_text()) => {
+                too_many_files_text().into()
+            }
             (Some((image, reason)), _) => undo_failed_text(&image_name(image), reason),
             (None, Some(error)) => error.clone(),
             (None, None) => undone_text(restored.len()),
@@ -16194,6 +16247,9 @@ impl Loupe {
         }
         // A folder listing that failed is shown as `batch_done` does when nothing failed.
         self.message = Some(match result.failed.as_slice() {
+            _ if errors.iter().any(|error| error == too_many_files_text()) => {
+                too_many_files_text().into()
+            }
             [] => errors
                 .pop()
                 .unwrap_or_else(|| deleted_text(result.images.len())),
@@ -17935,16 +17991,16 @@ impl Loupe {
             None
         };
         for (files, catalog) in self.tabs.catalog_tabs_mut() {
-            for file in files {
-                if !catalog.is_offline(file) && matches(file) {
+            for file in files.paths() {
+                if !catalog.is_offline(&file) && matches(&file) {
                     match &written.value {
                         Some(WrittenValue::Rating(rating)) => {
-                            catalog.note_rating(file, rating.clone())
+                            catalog.note_rating(&file, rating.clone())
                         }
-                        Some(WrittenValue::Turn(turn)) => catalog.note_turn(file, *turn),
+                        Some(WrittenValue::Turn(turn)) => catalog.note_turn(&file, *turn),
                         None | Some(WrittenValue::Position) => {
                             if let Some((rating, turn)) = shown {
-                                catalog.note_written(file, rating.clone(), turn);
+                                catalog.note_written(&file, rating.clone(), turn);
                             }
                         }
                     }
@@ -21880,7 +21936,7 @@ fn relist_tab(
     ratings_ready: bool,
     rating_of: &dyn Fn(&Path) -> Option<Rating>,
     modified_of: &dyn Fn(&Path) -> Option<SystemTime>,
-) -> Relisted {
+) -> Result<Relisted, TooManyFiles> {
     let relisted = tab.relist(
         listed,
         current,
@@ -21889,15 +21945,15 @@ fn relist_tab(
         ratings_ready,
         rating_of,
         modified_of,
-    );
+    )?;
     if !relisted.changed()
         && let Some(current) = current
         && tab.files.iter().any(|file| file == current)
     {
         let files = tab.files.clone();
-        tab.replace_files(files, Some(current), ratings_ready, rating_of);
+        tab.replace_files(files, Some(current), ratings_ready, rating_of)?;
     }
-    relisted
+    Ok(relisted)
 }
 
 /// The decision of "Reload Folder" on the active tab (ADR 0026 §2, §3.1, T242): `listing` is
@@ -21955,7 +22011,7 @@ fn list_into_tab(
     let Ok(listed) = listing else {
         return Err(folder_gone_text(&folder));
     };
-    Ok(relist_tab(
+    relist_tab(
         tab,
         listed,
         None,
@@ -21964,7 +22020,8 @@ fn list_into_tab(
         ratings_ready,
         rating_of,
         modified_of,
-    ))
+    )
+    .map_err(|TooManyFiles| too_many_files_text().into())
 }
 
 /// Whether RawStride's own work holds back a listing of `folder` from disk (ADR 0026 F3, T251):
@@ -26870,14 +26927,14 @@ mod tests {
 
         #[test]
         fn value_list_progress_counts_unreadable_iptc_and_completed_exif_inspections() {
-            let files = ["a.jpg", "b.jpg"].map(PathBuf::from);
+            let files = ["a.jpg", "b.jpg"].map(PathBuf::from).to_vec();
             let mut values = TabValues::default();
             values.mark_unreadable(&files[..1]);
             assert_eq!(
                 value_list_progress_text(values.counts(Group::Iptc, &files)).as_deref(),
                 Some("Reading metadata 1 of 2 …")
             );
-            values.mark_in_flight(&files[1..]);
+            values.mark_in_flight(&files[1..].to_vec());
             values.record_iptc(&files[1], Ok(&Default::default()));
             assert_eq!(
                 value_list_progress_text(values.counts(Group::Iptc, &files)).as_deref(),
@@ -26939,7 +26996,8 @@ mod tests {
 
         fn two_images() -> Tabs {
             let mut tabs = Tabs::default();
-            tabs.open_in_active("first".into(), vec!["a.jpg".into(), "b.jpg".into()], 0);
+            tabs.open_in_active("first".into(), vec!["a.jpg".into(), "b.jpg".into()], 0)
+                .unwrap();
             tabs
         }
 
@@ -26961,7 +27019,8 @@ mod tests {
             ));
             tabs.active_mut().unwrap().refilter(true, &|_| None, None);
             let first = tabs.active().unwrap().clone();
-            tabs.open_new("second".into(), vec!["c.jpg".into(), "d.jpg".into()], 0);
+            tabs.open_new("second".into(), vec!["c.jpg".into(), "d.jpg".into()], 0)
+                .unwrap();
             let tab = tabs.active_mut().unwrap();
             tab.filter_values.mark_in_flight(&tab.files);
             for path in ["c.jpg", "d.jpg"] {
@@ -27057,7 +27116,7 @@ mod tests {
         #[test]
         fn filter_window_matches_only_the_original_tab_index_and_folder() {
             let mut tabs = two_images();
-            tabs.open_new("second".into(), vec![], 0);
+            tabs.open_new("second".into(), vec![], 0).unwrap();
             let window = FilterWindowState {
                 draft: Default::default(),
                 index: tabs.active_index(),
@@ -27070,7 +27129,7 @@ mod tests {
             tabs.close_active();
             assert_eq!(tabs.active().unwrap().folder, window.folder);
             assert!(!filter_window_tab_matches(&window, &tabs));
-            tabs.open_in_active("third".into(), vec![], 0);
+            tabs.open_in_active("third".into(), vec![], 0).unwrap();
             let window = FilterWindowState {
                 index: tabs.active_index(),
                 ..window
@@ -27111,7 +27170,8 @@ mod tests {
             let mut tabs = two_images();
             apply(&mut tabs, "first search");
             let first = tabs.active().unwrap().clone();
-            tabs.open_new("second".into(), vec!["c.jpg".into(), "d.jpg".into()], 0);
+            tabs.open_new("second".into(), vec!["c.jpg".into(), "d.jpg".into()], 0)
+                .unwrap();
             assert_eq!(tabs.active().unwrap().visible, [0, 1]);
 
             apply(&mut tabs, "second search");
@@ -28357,7 +28417,8 @@ mod tests {
                 .map(|index| folder.join(format!("{index}.JPG")))
                 .collect();
             let mut tabs = Tabs::default();
-            tabs.open_in_active(folder.clone(), files.clone(), 0);
+            tabs.open_in_active(folder.clone(), files.clone(), 0)
+                .unwrap();
             for (path, exif) in files.iter().zip(cameras) {
                 record(&mut tabs, path, Some(exif));
             }
@@ -28430,8 +28491,14 @@ mod tests {
             let cameras = [camera("1"), camera("2")];
             let (mut tabs, files, mut dialog) = opened(&cameras);
             let tab = tabs.active_mut().unwrap();
-            assert!(tab.replace_files(vec![files[0].clone()], None, true, &|_| None));
-            assert!(tab.replace_files(files.clone(), None, true, &|_| None));
+            assert!(
+                tab.replace_files(vec![files[0].clone()], None, true, &|_| None)
+                    .unwrap()
+            );
+            assert!(
+                tab.replace_files(files.clone(), None, true, &|_| None)
+                    .unwrap()
+            );
             assert!(tab.capture.is_read(&files[1]));
             assert_eq!(
                 capture_window_requests(tab, &files, &HashSet::new()),
@@ -31249,7 +31316,8 @@ mod tests {
             }
             loupe
                 .tabs
-                .open_in_active(folder.to_owned(), paths.to_vec(), 0);
+                .open_in_active(folder.to_owned(), paths.to_vec(), 0)
+                .unwrap();
             (loupe, paths)
         }
 
@@ -31483,7 +31551,10 @@ mod tests {
                             },
                         ),
                     ];
-                    loupe.tabs.open_in_active(dir.clone(), paths.to_vec(), 0);
+                    loupe
+                        .tabs
+                        .open_in_active(dir.clone(), paths.to_vec(), 0)
+                        .unwrap();
                     loupe.active_changed(false);
                     Self {
                         dir,
@@ -32165,7 +32236,10 @@ mod tests {
 
             let closed = second.join("c.jpg");
             std::fs::copy(&first_paths[0], &closed).unwrap();
-            loupe.tabs.open_new(second.clone(), vec![closed.clone()], 0);
+            loupe
+                .tabs
+                .open_new(second.clone(), vec![closed.clone()], 0)
+                .unwrap();
             loupe.load_active_tab();
             wait_for_ratings(&mut loupe, std::slice::from_ref(&closed));
 
@@ -32779,7 +32853,8 @@ mod tests {
                     }
                     self.loupe
                         .tabs
-                        .open_in_active(self.dir.clone(), files.clone(), 0);
+                        .open_in_active(self.dir.clone(), files.clone(), 0)
+                        .unwrap();
                     files
                 }
 
@@ -32820,7 +32895,8 @@ mod tests {
 
                 fn fill_positions(&mut self, coords: &[Option<(f64, f64)>]) {
                     let tab = self.loupe.tabs.active_mut().unwrap();
-                    tab.filter_values.mark_in_flight(&tab.files[..coords.len()]);
+                    tab.filter_values
+                        .mark_in_flight(&tab.files[..coords.len()].to_vec());
                     for (path, &position) in tab.files.iter().zip(coords) {
                         tab.filter_values.record_iptc(
                             path,
@@ -33117,11 +33193,15 @@ mod tests {
                 let mut window = MapWindow::with_location("location-copy", Collapsed);
                 let [positioned, plain] = window.paths.clone();
                 let missing = window.dir.join("missing.jpg");
-                window.loupe.tabs.open_in_active(
-                    window.dir.clone(),
-                    vec![positioned.clone(), plain, missing],
-                    0,
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(
+                        window.dir.clone(),
+                        vec![positioned.clone(), plain, missing],
+                        0,
+                    )
+                    .unwrap();
                 write_location(&positioned);
                 window.wait_for_text(LOCATION_LINE);
                 window.click_text("Copy");
@@ -33605,7 +33685,7 @@ mod tests {
                         target
                     })
                     .collect();
-                window.loupe.tabs.open_new(other, other_files, 0);
+                window.loupe.tabs.open_new(other, other_files, 0).unwrap();
                 window.loupe.load_activated_tab();
                 window.key(egui::Key::T, false);
                 let shapes = window.frame(vec![]);
@@ -33663,7 +33743,7 @@ mod tests {
                     .active_mut()
                     .unwrap()
                     .filter_values
-                    .mark_in_flight(&files[18..]);
+                    .mark_in_flight(&files[18..].to_vec());
                 window.key(egui::Key::T, false);
                 window.click_text(rawstride::only_without_text());
                 let shapes = window.frame(vec![]);
@@ -33690,7 +33770,7 @@ mod tests {
                 window.fill_positions(&[Some((20.0, 40.0)), None]);
                 let tab = window.loupe.tabs.active_mut().unwrap();
                 tab.filter_values.mark_unreadable(&files[2..3]);
-                tab.filter_values.mark_in_flight(&files[4..]);
+                tab.filter_values.mark_in_flight(&files[4..].to_vec());
                 tab.filter_values
                     .record_iptc(&files[4], Ok(&FilterValues::default()));
                 // This export has no position. Its original, shown at index zero, does.
@@ -33732,14 +33812,18 @@ mod tests {
             fn the_catalog_map_strip_uses_an_offline_thumbnail_and_its_position() {
                 let mut window = MapWindow::new("map-strip-offline");
                 let hits = catalog_hits(&window.paths, -130.0);
-                window.loupe.tabs.open_catalog(
-                    CatalogKind::Search,
-                    Filter::default(),
-                    MetaFilter::default(),
-                    window.loupe.settings.shell.sort,
-                    hits,
-                    (1, 0),
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_catalog(
+                        CatalogKind::Search,
+                        Filter::default(),
+                        MetaFilter::default(),
+                        window.loupe.settings.shell.sort,
+                        hits,
+                        (1, 0),
+                    )
+                    .unwrap();
                 window.loupe.load_active_tab();
                 window.key(egui::Key::T, false);
                 let texture = window.ctx.load_texture(
@@ -34082,7 +34166,11 @@ mod tests {
                 let first_kept = window.tab().map.view;
 
                 let folder = window.dir.join("Other");
-                window.loupe.tabs.open_new(folder, window.paths.to_vec(), 0);
+                window
+                    .loupe
+                    .tabs
+                    .open_new(folder, window.paths.to_vec(), 0)
+                    .unwrap();
                 window.loupe.load_active_tab();
                 assert!(!window.tab().map.shown);
                 window.fill_positions(&[Some((60.0, -100.0)), None]);
@@ -34147,7 +34235,8 @@ mod tests {
                 window
                     .loupe
                     .tabs
-                    .open_in_active(folder.clone(), window.paths[..1].to_vec(), 0);
+                    .open_in_active(folder.clone(), window.paths[..1].to_vec(), 0)
+                    .unwrap();
                 window.fill_positions(&[Some((10.0, 10.0))]);
                 window.loupe.import_tabs = Some(ImportTabs::new(window.paths.to_vec()));
                 window.key(egui::Key::T, false);
@@ -34265,7 +34354,8 @@ mod tests {
                 window
                     .loupe
                     .tabs
-                    .open_in_active(window.dir.clone(), paths.clone(), 0);
+                    .open_in_active(window.dir.clone(), paths.clone(), 0)
+                    .unwrap();
                 window.loupe.set_rows(vec![
                     Row::new(FilterField::City, Condition::Contains("Paris".into())).unwrap(),
                 ]);
@@ -34303,7 +34393,7 @@ mod tests {
                 }
                 // Finish the read with one other place and one failure.
                 let tab = window.loupe.tabs.active_mut().unwrap();
-                tab.filter_values.mark_in_flight(&paths[10..]);
+                tab.filter_values.mark_in_flight(&paths[10..].to_vec());
                 tab.filter_values.record_iptc(
                     &paths[10],
                     Ok(&FilterValues {
@@ -34348,7 +34438,8 @@ mod tests {
                 window
                     .loupe
                     .tabs
-                    .open_in_active(window.dir.clone(), paths.clone(), 0);
+                    .open_in_active(window.dir.clone(), paths.clone(), 0)
+                    .unwrap();
                 window
                     .loupe
                     .metadata
@@ -34464,14 +34555,18 @@ mod tests {
                     files
                 };
                 let order = window.loupe.settings.shell.sort;
-                window.loupe.tabs.open_catalog(
-                    CatalogKind::Search,
-                    Filter::default(),
-                    MetaFilter::default(),
-                    order,
-                    hits(&paths),
-                    (1, 0),
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_catalog(
+                        CatalogKind::Search,
+                        Filter::default(),
+                        MetaFilter::default(),
+                        order,
+                        hits(&paths),
+                        (1, 0),
+                    )
+                    .unwrap();
                 window.loupe.load_active_tab();
                 let index = window
                     .tab()
@@ -34524,14 +34619,18 @@ mod tests {
                 let mut window = MapWindow::new("map-catalog");
                 let initial = catalog_hits(&window.paths, -130.0);
                 let order = window.loupe.settings.shell.sort;
-                window.loupe.tabs.open_catalog(
-                    CatalogKind::Search,
-                    Filter::default(),
-                    MetaFilter::default(),
-                    order,
-                    initial,
-                    (1, 0),
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_catalog(
+                        CatalogKind::Search,
+                        Filter::default(),
+                        MetaFilter::default(),
+                        order,
+                        initial,
+                        (1, 0),
+                    )
+                    .unwrap();
                 window.loupe.load_active_tab();
                 window.key(egui::Key::T, false);
                 let shapes = window.until_kept();
@@ -35042,11 +35141,11 @@ mod tests {
                 let files = window.photos(1);
                 let png = window.dir.join("frame-9.png");
                 std::fs::write(&png, b"not metadata").unwrap();
-                window.loupe.tabs.open_in_active(
-                    window.dir.clone(),
-                    vec![files[0].clone(), png.clone()],
-                    0,
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(window.dir.clone(), vec![files[0].clone(), png.clone()], 0)
+                    .unwrap();
                 window.fill_positions(&[None, None]);
                 let rect = map_with_marked(&mut window, &[0, 1]);
                 let pos = rect.center() + egui::vec2(60.0, -40.0);
@@ -35355,11 +35454,15 @@ mod tests {
                     path: PathBuf::from("editor.exe"),
                     profile: dxo_photolab_profile(),
                 }];
-                window.loupe.tabs.open_in_active(
-                    window.dir.clone(),
-                    vec![original.clone(), export.clone()],
-                    0,
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(
+                        window.dir.clone(),
+                        vec![original.clone(), export.clone()],
+                        0,
+                    )
+                    .unwrap();
                 window.loupe.active_changed(false);
                 // The export's preserved name links it to its original.
                 let mut worker = FakeSubmit::new([Ok(41)]);
@@ -36082,7 +36185,8 @@ mod tests {
                 window
                     .loupe
                     .tabs
-                    .open_in_active(window.dir.clone(), files.to_vec(), 0);
+                    .open_in_active(window.dir.clone(), files.to_vec(), 0)
+                    .unwrap();
                 // The tab sorts its files: each is made current by its path.
                 let show = |window: &mut MapWindow, file: usize| {
                     let tab = window.loupe.tabs.active_mut().unwrap();
@@ -36116,14 +36220,18 @@ mod tests {
                 hits.positions
                     .insert(window.paths[1].clone(), ImagePosition::None);
                 let order = window.loupe.settings.shell.sort;
-                window.loupe.tabs.open_catalog(
-                    CatalogKind::Search,
-                    Filter::default(),
-                    MetaFilter::default(),
-                    order,
-                    hits,
-                    (1, 0),
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_catalog(
+                        CatalogKind::Search,
+                        Filter::default(),
+                        MetaFilter::default(),
+                        order,
+                        hits,
+                        (1, 0),
+                    )
+                    .unwrap();
                 window.loupe.load_active_tab();
                 let offline = image_index(&window, 1);
                 window.loupe.tabs.active_mut().unwrap().current = offline;
@@ -36220,7 +36328,8 @@ mod tests {
                 window
                     .loupe
                     .tabs
-                    .open_behind(other.clone(), vec![other.join("x.jpg")]);
+                    .open_behind(other.clone(), vec![other.join("x.jpg")])
+                    .unwrap();
                 window.set_view(10.0, 4.0);
                 let ctrl = egui::Modifiers::CTRL;
                 /// What ends placing, and how.
@@ -36311,7 +36420,8 @@ mod tests {
                 window
                     .loupe
                     .tabs
-                    .open_in_active(window.dir.clone(), vec![long.clone()], 0);
+                    .open_in_active(window.dir.clone(), vec![long.clone()], 0)
+                    .unwrap();
                 window.fill_positions(&[None]);
                 window.key(egui::Key::T, false);
                 window.loupe.tabs.active_mut().unwrap().map.placing = Some(long);
@@ -36993,14 +37103,18 @@ mod tests {
                     hits.offline.insert(window.paths[0].clone());
                 }
                 let order = window.loupe.settings.shell.sort;
-                window.loupe.tabs.open_catalog(
-                    CatalogKind::Search,
-                    Filter::default(),
-                    MetaFilter::default(),
-                    order,
-                    hits,
-                    (1, 0),
-                );
+                window
+                    .loupe
+                    .tabs
+                    .open_catalog(
+                        CatalogKind::Search,
+                        Filter::default(),
+                        MetaFilter::default(),
+                        order,
+                        hits,
+                        (1, 0),
+                    )
+                    .unwrap();
                 window.loupe.load_active_tab();
                 let second = image_index(window, 1);
                 window.loupe.tabs.active_mut().unwrap().current = second;
@@ -38042,27 +38156,30 @@ mod tests {
                 let loupe = &mut window.loupe;
                 loupe.catalog_opened();
                 let path = window.dir.0.join("picture.jpg");
-                loupe.tabs.open_catalog(
-                    CatalogKind::AllPhotos,
-                    Filter::default(),
-                    crate::MetaFilter::default(),
-                    SortOrder::default(),
-                    CatalogFiles {
-                        paths: vec![path.clone()],
-                        known: [(
-                            path,
-                            CatalogFileMetadata {
-                                volume_key: "test-volume".into(),
-                                folder: "photos".into(),
-                                file_name: "picture.jpg".into(),
-                                ..CatalogFileMetadata::default()
-                            },
-                        )]
-                        .into(),
-                        ..CatalogFiles::default()
-                    },
-                    (0, 0),
-                );
+                loupe
+                    .tabs
+                    .open_catalog(
+                        CatalogKind::AllPhotos,
+                        Filter::default(),
+                        crate::MetaFilter::default(),
+                        SortOrder::default(),
+                        CatalogFiles {
+                            paths: vec![path.clone()],
+                            known: [(
+                                path,
+                                CatalogFileMetadata {
+                                    volume_key: "test-volume".into(),
+                                    folder: "photos".into(),
+                                    file_name: "picture.jpg".into(),
+                                    ..CatalogFileMetadata::default()
+                                },
+                            )]
+                            .into(),
+                            ..CatalogFiles::default()
+                        },
+                        (0, 0),
+                    )
+                    .unwrap();
                 loupe.thumb_grid = ThumbGrid::new(loupe.thumb_generation, 1);
                 let draw_strip = |loupe: &mut Loupe| {
                     let mut frame = window.ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -39299,7 +39416,7 @@ mod tests {
                                 .filter(|path| path.parent() == Some(folder.as_path()))
                                 .cloned()
                                 .collect();
-                            window.loupe.tabs.open_in_active(folder, files, 0);
+                            window.loupe.tabs.open_in_active(folder, files, 0).unwrap();
                             Some(Self { window, paths })
                         }
 
@@ -42090,20 +42207,23 @@ mod tests {
                         let mut window = Window::new("offline-cell-reads");
                         let Window { ctx, loupe, .. } = &mut window;
                         let path = rawstride::offline_image_path("offline", "photos", "a.jpg");
-                        loupe.tabs.open_catalog(
-                            CatalogKind::AllPhotos,
-                            Default::default(),
-                            MetaFilter::default(),
-                            SortOrder::default(),
-                            rawstride::CatalogFiles {
-                                paths: vec![path.clone()],
-                                offline: [path.clone()].into(),
-                                listed: 1,
-                                found: 1,
-                                ..Default::default()
-                            },
-                            (0, 0),
-                        );
+                        loupe
+                            .tabs
+                            .open_catalog(
+                                CatalogKind::AllPhotos,
+                                Default::default(),
+                                MetaFilter::default(),
+                                SortOrder::default(),
+                                rawstride::CatalogFiles {
+                                    paths: vec![path.clone()],
+                                    offline: [path.clone()].into(),
+                                    listed: 1,
+                                    found: 1,
+                                    ..Default::default()
+                                },
+                                (0, 0),
+                            )
+                            .unwrap();
                         loupe.load_active_tab();
                         loupe.last_frame_status = crate::Status::Ready;
                         loupe.added_files.add(std::slice::from_ref(&path));
@@ -48369,7 +48489,12 @@ mod tests {
                             unsupported.clone(),
                             gone.clone(),
                         ];
-                        search.window.loupe.tabs.open_in_active(folder, files, 0);
+                        search
+                            .window
+                            .loupe
+                            .tabs
+                            .open_in_active(folder, files, 0)
+                            .unwrap();
                         search.show_location();
 
                         let shapes = search.location_frame(&camera);
@@ -50617,7 +50742,8 @@ mod tests {
             modified_of: &dyn Fn(&Path) -> Option<SystemTime>,
         ) -> Tab {
             let mut tabs = Tabs::default();
-            tabs.open_in_active(dir.to_path_buf(), listing(dir).unwrap(), current);
+            tabs.open_in_active(dir.to_path_buf(), listing(dir).unwrap(), current)
+                .unwrap();
             tabs.follow_sort(order, true, &|_| None, modified_of);
             let tab = tabs.active().cloned().unwrap();
             assert_eq!(tab.sorted, Some(order));
@@ -50808,7 +50934,8 @@ mod tests {
                 false,
                 &|_| None,
                 &after,
-            );
+            )
+            .unwrap();
 
             assert_eq!(relisted.added, 1);
             assert_eq!(relisted.removed, 0);
@@ -50840,7 +50967,8 @@ mod tests {
                 true,
                 &|_| None,
                 &modified,
-            );
+            )
+            .unwrap();
 
             assert_eq!(relisted.added, 1);
             assert_eq!(names(&tab), ["b.jpg", "c.jpg", "a.jpg"]);
@@ -50859,7 +50987,8 @@ mod tests {
                 true,
                 &|_| None,
                 &modified,
-            );
+            )
+            .unwrap();
             assert!(!relisted.changed());
             assert_eq!(names(&tab), ["b.jpg", "c.jpg", "a.jpg"]);
             assert_eq!(current_name(&tab), "c.jpg");
@@ -50967,7 +51096,7 @@ mod tests {
             tab.meta_filter.set_search("needle");
             assert!(crate::search_waiting(&tab, true, &rating_of));
             assert!(!crate::search_waiting(&tab, false, &rating_of));
-            tab.filter_values.mark_in_flight(&files[..1]);
+            tab.filter_values.mark_in_flight(&files[..1].to_vec());
             tab.filter_values
                 .record_iptc(&files[0], Ok(&rawstride_metadata::FilterValues::default()));
             assert!(crate::search_waiting(&tab, true, &rating_of));
@@ -50979,7 +51108,8 @@ mod tests {
         fn changed_working_directory_releases_relative_paths_for_retry() {
             let files = vec![PathBuf::from("album/a.jpg")];
             let mut tabs = Tabs::default();
-            tabs.open_in_active("album".into(), files.clone(), 0);
+            tabs.open_in_active("album".into(), files.clone(), 0)
+                .unwrap();
             tabs.active_mut()
                 .unwrap()
                 .filter_values
@@ -51004,7 +51134,8 @@ mod tests {
         fn pending_write_discards_filter_answer_and_allows_a_fresh_read() {
             let files = vec![PathBuf::from("a.jpg")];
             let mut tabs = Tabs::default();
-            tabs.open_in_active("folder".into(), files.clone(), 0);
+            tabs.open_in_active("folder".into(), files.clone(), 0)
+                .unwrap();
             tabs.active_mut()
                 .unwrap()
                 .filter_values
@@ -51149,8 +51280,10 @@ mod tests {
             let relative = PathBuf::from("shoot/a.jpg");
             let absolute = cwd.join(&relative);
             let mut tabs = Tabs::default();
-            tabs.open_in_active(cwd.clone(), vec![relative.clone()], 0);
-            tabs.open_new(cwd.join("shoot"), vec![absolute.clone()], 0);
+            tabs.open_in_active(cwd.clone(), vec![relative.clone()], 0)
+                .unwrap();
+            tabs.open_new(cwd.join("shoot"), vec![absolute.clone()], 0)
+                .unwrap();
             let answers = [CaptureAnswer {
                 path: absolute.clone(),
                 new: Some("2026:12:01 10:00:00".into()),
@@ -51166,7 +51299,8 @@ mod tests {
             let path = PathBuf::from("a.jpg");
             let mut reads = EmbeddedCaptureReads::default();
             let mut tabs = Tabs::default();
-            tabs.open_in_active(std::env::temp_dir(), vec![path.clone()], 0);
+            tabs.open_in_active(std::env::temp_dir(), vec![path.clone()], 0)
+                .unwrap();
             assert!(reads.requested(path.clone(), false, true).is_none());
             assert!(reads.requested(path.clone(), true, true).is_none());
             assert_eq!(reads.discard.get(&path), Some(&1));
@@ -51197,8 +51331,8 @@ mod tests {
             for order in [CAPTURE, NAME] {
                 let mut tabs = Tabs::default();
                 let cwd = std::env::temp_dir();
-                tabs.open_in_active(cwd.clone(), files.clone(), 0);
-                tabs.open_behind(cwd.join("other"), files.clone());
+                tabs.open_in_active(cwd.clone(), files.clone(), 0).unwrap();
+                tabs.open_behind(cwd.join("other"), files.clone()).unwrap();
                 for (file, time) in [
                     (&first, "2026:12:01 10:00:00"),
                     (&second, "2026:12:01 11:00:00"),
@@ -51287,7 +51421,7 @@ mod tests {
             let second = folder.join("b.jpg");
             let files = vec![first.clone(), second.clone()];
             let mut tabs = Tabs::default();
-            tabs.open_in_active(folder, files.clone(), 0);
+            tabs.open_in_active(folder, files.clone(), 0).unwrap();
             let change = capture_change();
             tabs.record_capture(&first, CaptureTime::parse(&change.expected), None);
             tabs.record_capture(&second, CaptureTime::parse("2026:11:29 10:30:00"), None);
@@ -51314,7 +51448,8 @@ mod tests {
 
             let other = std::env::temp_dir().join("rawstride-capture-other");
             let other_files = vec![other.join("c.jpg")];
-            tabs.open_new(other.clone(), other_files.clone(), 0);
+            tabs.open_new(other.clone(), other_files.clone(), 0)
+                .unwrap();
             metadata.begin_load(other_files, &mut worker).unwrap();
             assert!(!metadata.has_image(&first));
             queue_capture_answer(&mut worker, 0, Ok(capture_written_report()));
@@ -51369,7 +51504,8 @@ mod tests {
             let path = PathBuf::from("a.jpg");
             let mut reads = EmbeddedCaptureReads::default();
             let mut tabs = Tabs::default();
-            tabs.open_in_active(std::env::temp_dir(), vec![path.clone()], 0);
+            tabs.open_in_active(std::env::temp_dir(), vec![path.clone()], 0)
+                .unwrap();
             tabs.record_capture(&path, CaptureTime::parse("2026:12:01 10:00:00"), None);
             assert!(reads.requested(path.clone(), false, true).is_none());
             assert!(reads.requested(path.clone(), true, true).is_none());
@@ -51396,7 +51532,7 @@ mod tests {
             let path = folder.join("restored.jpg");
             let files = vec![path.clone()];
             let mut tabs = Tabs::default();
-            tabs.open_in_active(folder, files.clone(), 0);
+            tabs.open_in_active(folder, files.clone(), 0).unwrap();
             let exif = ExifSummary {
                 date_time_original: Some("1970:01:01 00:00:00".into()),
                 ..Default::default()
@@ -51421,9 +51557,15 @@ mod tests {
                     .unwrap()
                     .is_read(Group::Exif)
             );
-            assert!(tab.replace_files(Vec::new(), None, true, &|_| None));
+            assert!(
+                tab.replace_files(Vec::new(), None, true, &|_| None)
+                    .unwrap()
+            );
             assert!(tab.filter_values.values(&path).is_none());
-            assert!(tab.replace_files(files.clone(), Some(&path), true, &|_| None));
+            assert!(
+                tab.replace_files(files.clone(), Some(&path), true, &|_| None)
+                    .unwrap()
+            );
 
             tabs.record_capture(&path, None, Some(&exif));
             let tab = tabs.active().unwrap();

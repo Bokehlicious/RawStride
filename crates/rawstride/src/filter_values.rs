@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::slice;
 
+use crate::FileList;
 use crate::filter_text::camera_with_serial_text;
 use crate::meta_filter::{Field, Filter, Group, ImageValues, Value, normalized};
 use crate::sort::CaptureTime;
@@ -279,11 +280,11 @@ impl TabValues {
         self.entries.clear();
     }
     /// Keeps only paths still listed in the tab.
-    pub fn retain(&mut self, files: &[PathBuf]) {
+    pub fn retain(&mut self, files: &impl FileList) {
         if self.entries.is_empty() {
             return;
         }
-        let listed: HashSet<_> = files.iter().collect();
+        let listed: HashSet<_> = files.paths().collect();
         self.entries.retain(|p, _| listed.contains(p));
     }
     /// Returns the groups kept for a listed image.
@@ -349,24 +350,36 @@ impl TabValues {
         }
     }
 
+    fn iptc_read_state(&self, path: &Path) -> Option<ReadState> {
+        let entry = self.entries.get(path);
+        if entry.is_some_and(|e| !e.reread && e.image.is_read(Group::Iptc)) {
+            return None;
+        }
+        Some(entry.map(|e| e.state).unwrap_or_default())
+    }
+
+    /// Whether a single image is eligible for the next IPTC read.
+    pub fn wants_iptc(&self, path: &Path, write_pending: &dyn Fn(&Path) -> bool) -> bool {
+        matches!(
+            self.iptc_read_state(path),
+            Some(ReadState::NotAsked | ReadState::FailedOnce)
+        ) && !write_pending(path)
+    }
+
     /// Selects the next eligible paths in the given order, including rereads with old IPTC
     /// values still present. Pending writes are held back and a retry travels alone.
     pub fn iptc_chunk(
         &self,
-        order: &[PathBuf],
+        order: &impl FileList,
         write_pending: &dyn Fn(&Path) -> bool,
     ) -> Vec<PathBuf> {
         let mut chunk = Vec::new();
-        for path in order {
-            let entry = self.entries.get(path);
-            if entry.is_some_and(|e| !e.reread && e.image.is_read(Group::Iptc)) {
-                continue;
-            }
-            match entry.map(|e| e.state).unwrap_or_default() {
-                ReadState::FailedOnce if chunk.is_empty() && !write_pending(path) => {
-                    return vec![path.clone()];
+        for path in order.paths() {
+            match self.iptc_read_state(&path) {
+                Some(ReadState::FailedOnce) if chunk.is_empty() && !write_pending(&path) => {
+                    return vec![path];
                 }
-                ReadState::NotAsked if !write_pending(path) => chunk.push(path.clone()),
+                Some(ReadState::NotAsked) if !write_pending(&path) => chunk.push(path),
                 _ => continue,
             }
             if chunk.len() == FILTER_READ_CHUNK {
@@ -376,9 +389,9 @@ impl TabValues {
         chunk
     }
     /// Marks a submitted chunk, remembering whether this request is a retry.
-    pub fn mark_in_flight(&mut self, paths: &[PathBuf]) {
-        for path in paths {
-            let e = self.entry(path);
+    pub fn mark_in_flight(&mut self, paths: &impl FileList) {
+        for path in paths.paths() {
+            let e = self.entry(&path);
             e.state = ReadState::InFlight {
                 retry: e.state == ReadState::FailedOnce,
             };
@@ -461,17 +474,22 @@ impl TabValues {
             .collect()
     }
     /// Counts read, listed and unreadable images for one group.
-    pub fn counts(&self, group: Group, files: &[PathBuf]) -> (usize, usize, usize) {
-        let entries = files.iter().filter_map(|p| self.entries.get(p));
-        let read = entries.clone().filter(|e| e.image.is_read(group)).count();
-        let unreadable = entries
-            .filter(|e| group == Group::Iptc && e.state == ReadState::Unreadable)
-            .count();
+    pub fn counts(&self, group: Group, files: &impl FileList) -> (usize, usize, usize) {
+        let (read, unreadable) = files
+            .paths()
+            .filter_map(|path| self.entries.get(&path))
+            .fold((0, 0), |(read, unreadable), entry| {
+                (
+                    read + usize::from(entry.image.is_read(group)),
+                    unreadable
+                        + usize::from(group == Group::Iptc && entry.state == ReadState::Unreadable),
+                )
+            });
         (read, files.len(), unreadable)
     }
 
     /// Counts images with usable IPTC values (including during a reread) or a final read failure.
-    pub fn search_counts(&self, files: &[PathBuf]) -> SearchCounts {
+    pub fn search_counts(&self, files: &impl FileList) -> SearchCounts {
         let (read, total, unreadable) = self.counts(Group::Iptc, files);
         SearchCounts {
             done: read + unreadable,
@@ -481,11 +499,11 @@ impl TabValues {
     }
 
     /// Counts the images with each distinct text value, in case-blind order.
-    pub fn value_counts(&self, field: Field, files: &[PathBuf]) -> Vec<(String, usize)> {
+    pub fn value_counts(&self, field: Field, files: &impl FileList) -> Vec<(String, usize)> {
         let mut counts = BTreeMap::new();
         for value in files
-            .iter()
-            .filter_map(|path| self.values(path)?.value(field))
+            .paths()
+            .filter_map(|path| self.values(&path)?.value(field))
         {
             let texts = match value {
                 Value::Text(text) => slice::from_ref(text),
@@ -544,7 +562,9 @@ mod tests {
 
     #[test]
     fn value_counts_deduplicate_per_image_and_keep_the_first_trimmed_spelling() {
-        let files = ["first.jpg", "second.jpg", "unread.jpg", "blank.jpg"].map(PathBuf::from);
+        let files = ["first.jpg", "second.jpg", "unread.jpg", "blank.jpg"]
+            .map(PathBuf::from)
+            .to_vec();
         let mut tab = TabValues::default();
         for (path, model, keywords) in [
             (&files[0], " Canon ", vec!["Zoo", "Bird", " bird ", ""]),
@@ -560,7 +580,7 @@ mod tests {
                 }),
             );
             tab.record_xmp_capture(path, None);
-            tab.mark_in_flight(std::slice::from_ref(path));
+            tab.mark_in_flight(&vec![path.clone()]);
             tab.record_iptc(
                 path,
                 Ok(&FilterValues {
@@ -638,7 +658,7 @@ mod tests {
         filter.set_search("a title");
         assert_eq!(
             tab.filter_counts(&filter, &files),
-            tab.search_counts(&files)
+            tab.search_counts(&files.to_vec())
         );
     }
 
@@ -821,14 +841,14 @@ mod tests {
             .collect();
         let mut tab = TabValues::default();
         assert_eq!(tab.counts(Group::Iptc, &paths), (0, 18, 0));
-        tab.mark_in_flight(&paths[..3]);
+        tab.mark_in_flight(&paths[..3].to_vec());
         assert!(tab.values(&paths[0]).is_some());
         tab.record_iptc(&paths[1], Ok(&FilterValues::default()));
         tab.record_iptc(&paths[2], Err("failed"));
         tab.mark_unreadable(&paths[3..4]);
         let pending = |path: &Path| path == paths[4];
         assert_eq!(tab.iptc_chunk(&paths, &pending), paths[2..3]);
-        tab.mark_in_flight(&paths[2..3]);
+        tab.mark_in_flight(&paths[2..3].to_vec());
         tab.record_iptc(&paths[2], Err("failed again"));
         assert_eq!(
             tab.iptc_chunk(&paths, &pending),
@@ -837,7 +857,7 @@ mod tests {
         assert_eq!(tab.counts(Group::Iptc, &paths), (1, 18, 2));
         assert_eq!(tab.counts(Group::Exif, &paths), (0, 18, 0));
         tab.end_in_flight(&paths);
-        tab.mark_in_flight(&paths[6..7]);
+        tab.mark_in_flight(&paths[6..7].to_vec());
         tab.record_iptc(&paths[6], Err("failed"));
         let next = tab.iptc_chunk(&paths, &pending);
         assert_eq!(next.first(), paths.first());
@@ -846,7 +866,7 @@ mod tests {
 
     #[test]
     fn positions_keep_the_last_success_until_the_next_read_answers() {
-        let paths = [PathBuf::from("a.jpg")];
+        let paths = [PathBuf::from("a.jpg")].to_vec();
         let path = &paths[0];
         let mut tab = TabValues::default();
         assert_eq!(tab.position(path), ImagePosition::Unknown);
@@ -901,7 +921,7 @@ mod tests {
 
     #[test]
     fn position_becomes_unreadable_on_the_second_failure_and_resets_after_forget() {
-        let paths = [PathBuf::from("a.jpg")];
+        let paths = [PathBuf::from("a.jpg")].to_vec();
         let path = &paths[0];
         let mut tab = TabValues::default();
         tab.mark_in_flight(&paths);
@@ -939,7 +959,7 @@ mod tests {
     }
 
     fn record_title(tab: &mut TabValues, path: &Path, title: &str) {
-        tab.mark_in_flight(&[path.to_path_buf()]);
+        tab.mark_in_flight(&vec![path.to_path_buf()]);
         tab.record_iptc(
             path,
             Ok(&FilterValues {
@@ -951,7 +971,7 @@ mod tests {
 
     #[test]
     fn successful_reread_replaces_the_kept_iptc() {
-        let paths = [PathBuf::from("a.jpg")];
+        let paths = [PathBuf::from("a.jpg")].to_vec();
         let path = &paths[0];
         let mut tab = TabValues::default();
         record_title(&mut tab, path, "old");
@@ -972,15 +992,15 @@ mod tests {
 
     #[test]
     fn failed_reread_keeps_iptc_until_the_retry_fails() {
-        let paths = [PathBuf::from("a.jpg"), PathBuf::from("b.jpg")];
+        let paths = [PathBuf::from("a.jpg"), PathBuf::from("b.jpg")].to_vec();
         let path = &paths[0];
         let mut tab = TabValues::default();
         record_title(&mut tab, path, "old");
         tab.forget_iptc(path);
-        tab.mark_in_flight(&paths[..1]);
+        tab.mark_in_flight(&paths[..1].to_vec());
         tab.end_in_flight(&paths[..1]);
         assert_eq!(tab.iptc_chunk(&paths, &|_| false), paths);
-        tab.mark_in_flight(&paths[..1]);
+        tab.mark_in_flight(&paths[..1].to_vec());
         tab.record_iptc(path, Err("failed"));
         assert_eq!(tab.entries[path].state, ReadState::FailedOnce);
         assert_eq!(
@@ -988,7 +1008,7 @@ mod tests {
             Some(&Value::Text("old".into()))
         );
         assert_eq!(tab.iptc_chunk(&paths, &|_| false), paths[..1]);
-        tab.mark_in_flight(&paths[..1]);
+        tab.mark_in_flight(&paths[..1].to_vec());
         tab.record_iptc(path, Err("failed again"));
         assert!(!tab.values(path).unwrap().is_read(Group::Iptc));
         assert_eq!(tab.values(path).unwrap().value(Field::Title), None);
@@ -999,7 +1019,7 @@ mod tests {
 
     #[test]
     fn stopped_worker_drops_kept_iptc_and_preserves_exif() {
-        let paths = [PathBuf::from("a.jpg")];
+        let paths = [PathBuf::from("a.jpg")].to_vec();
         let path = &paths[0];
         let mut tab = TabValues::default();
         tab.record_exif(path, None);
@@ -1019,7 +1039,7 @@ mod tests {
 
     #[test]
     fn forgetting_unread_iptc_leaves_it_unread_and_eligible() {
-        let paths = [PathBuf::from("a.jpg")];
+        let paths = [PathBuf::from("a.jpg")].to_vec();
         let path = &paths[0];
         let mut tab = TabValues::default();
         tab.mark_in_flight(&paths);
@@ -1031,12 +1051,14 @@ mod tests {
 
     #[test]
     fn search_counts_include_reads_rereads_and_final_failures() {
-        let paths = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"].map(PathBuf::from);
+        let paths = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]
+            .map(PathBuf::from)
+            .to_vec();
         let mut tab = TabValues::default();
         record_title(&mut tab, &paths[0], "read");
         record_title(&mut tab, &paths[2], "reread");
         tab.forget_iptc(&paths[2]);
-        tab.mark_in_flight(&paths[3..4]);
+        tab.mark_in_flight(&paths[3..4].to_vec());
         tab.record_iptc(&paths[3], Err("failed"));
         tab.mark_unreadable(&paths[4..]);
         assert_eq!(
@@ -1051,7 +1073,7 @@ mod tests {
 
     #[test]
     fn stale_answers_and_listing_changes_preserve_group_state() {
-        let paths = [PathBuf::from("first.jpg"), PathBuf::from("second.jpg")];
+        let paths = [PathBuf::from("first.jpg"), PathBuf::from("second.jpg")].to_vec();
         let mut tab = TabValues::default();
         tab.mark_in_flight(&paths);
         tab.clear();
@@ -1078,7 +1100,7 @@ mod tests {
         assert!(image.is_read(Group::Iptc));
         assert_eq!(image.value(Field::Title), Some(&Value::Text("old".into())));
         assert_eq!(tab.exif_wanted(&paths), paths[1..]);
-        tab.retain(&paths[..1]);
+        tab.retain(&paths[..1].to_vec());
         assert!(tab.values(&paths[1]).is_none());
         tab.clear();
         assert_eq!(tab, TabValues::default());

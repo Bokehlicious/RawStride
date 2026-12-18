@@ -327,8 +327,8 @@ pub use shell_text::{
     recovery_text, removed_by_another_program_text, rotated_export_unchanged_text,
     settings_save_error_text, settings_text, shell_text, sort_button_text, sort_direction_hover,
     sort_direction_text, sort_key_text, sorting_text, status_line_text, submenu_text, theme_text,
-    thumb_button_hover_text, update_error_text, update_text, update_window_title, version_text,
-    window_title,
+    thumb_button_hover_text, too_many_files_text, update_error_text, update_text,
+    update_window_title, version_text, window_title,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
@@ -337,7 +337,7 @@ pub use sort::{
 pub use style_lab::{LabValues, apply_shapes, current, image_area_from, palette_from};
 #[cfg(debug_assertions)]
 pub use style_lab::{set, values_text};
-pub use tab_files::{TabFiles, TooManyFiles};
+pub use tab_files::{FileList, TabFiles, TooManyFiles};
 pub use tabs::{
     SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder, same_folder,
 };
@@ -1073,7 +1073,8 @@ mod tests {
         ]);
         let rating_of = |path: &Path| ratings.get(path).cloned();
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("D:/x"), (0..12).map(name).collect(), 7);
+        tabs.open_in_active(PathBuf::from("D:/x"), (0..12).map(name).collect(), 7)
+            .unwrap();
         tabs.set_filter(Filter {
             stars: StarFilter::All,
             condition: StarCondition::AtLeast,

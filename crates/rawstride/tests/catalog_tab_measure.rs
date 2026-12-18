@@ -398,7 +398,8 @@ fn run(
         },
         files,
         counts,
-    );
+    )
+    .unwrap();
     let tab_seconds = start.elapsed().as_secs_f64();
     assert_eq!(
         tabs.active().map(|tab| tab.files.len()),

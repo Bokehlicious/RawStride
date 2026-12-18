@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{
@@ -14,6 +14,7 @@ use rawstride_map::{
     TileSource, TileTheme, WorldPoint, built_in, scene, tile_zoom, tiles_in_view, to_world,
 };
 
+use crate::FileList;
 use crate::map_text::{
     COPYRIGHT_PAGE_ADDRESS, copyright_page_hover, has_position_text, map_tiles_failed_text,
     no_position_text, show_all_places_hover, show_all_places_text, zoom_in_hover, zoom_in_text,
@@ -111,24 +112,21 @@ pub enum MapPinStyle {
 }
 
 #[derive(Debug)]
-pub struct PinSelection<'a> {
-    current: Option<&'a Path>,
-    marked: HashSet<&'a Path>,
+pub struct PinSelection {
+    current: Option<PathBuf>,
+    marked: HashSet<PathBuf>,
 }
 
-impl<'a> PinSelection<'a> {
-    pub fn from_tab(tab: &'a Tab) -> Self {
-        let current = tab.position().and_then(|_| tab.files.get(tab.current));
+impl PinSelection {
+    pub fn from_tab(tab: &Tab) -> Self {
+        let current = tab.position().and_then(|_| tab.files.path(tab.current));
         let marked = tab
             .visible
             .iter()
             .filter(|&&index| tab.selection.is_marked(index))
-            .filter_map(|&index| tab.files.get(index).map(|path| path.as_path()))
+            .filter_map(|&index| tab.files.path(index))
             .collect();
-        Self {
-            current: current.map(|path| path.as_path()),
-            marked,
-        }
+        Self { current, marked }
     }
 
     fn style(&self, built: &BuiltClusters, pin: ClusterItem) -> (MapPinStyle, bool) {
@@ -140,7 +138,7 @@ impl<'a> PinSelection<'a> {
             .into_iter()
             .filter_map(|index| built.pins.get(index as usize).map(|pin| pin.path.as_path()))
         {
-            current |= self.current == Some(path);
+            current |= self.current.as_deref() == Some(path);
             marked |= self.marked.contains(path);
         }
         let style = if current {
@@ -732,7 +730,7 @@ pub fn hit_pin(
     rect: Rect,
     view: MapView,
     built: &BuiltClusters,
-    selection: &PinSelection<'_>,
+    selection: &PinSelection,
     pointer: Pos2,
 ) -> Option<ClusterItem> {
     drawn_pins(rect, view, built).rev().find_map(|(pin, pos)| {
@@ -750,7 +748,7 @@ pub fn paint_pins(
     rect: Rect,
     view: MapView,
     built: &BuiltClusters,
-    selection: &PinSelection<'_>,
+    selection: &PinSelection,
     theme: Theme,
 ) {
     let ring = map_colours(theme).ring;
@@ -1071,7 +1069,7 @@ mod tests {
         points.extend([right; 100]);
         let built = clusters(&points);
         let selection = PinSelection {
-            current: Some(Path::new("0.jpg")),
+            current: Some(PathBuf::from("0.jpg")),
             marked: HashSet::new(),
         };
         let pins: Vec<_> = drawn_pins(rect, view, &built).collect();
@@ -1097,8 +1095,8 @@ mod tests {
         let view = MapView::new(256.0, 256.0, 12.0).unwrap();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(256.0, 256.0));
         let selection = PinSelection {
-            current: Some(Path::new("0.jpg")),
-            marked: [Path::new("1.jpg"), Path::new("2.jpg")].into(),
+            current: Some(PathBuf::from("0.jpg")),
+            marked: [PathBuf::from("1.jpg"), PathBuf::from("2.jpg")].into(),
         };
         let styles: Vec<_> = drawn_pins(rect, view, &built)
             .map(|(pin, _)| selection.style(&built, pin))

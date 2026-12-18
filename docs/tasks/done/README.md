@@ -610,4 +610,5 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T601](T601-egui-0-38-1.md) | egui and eframe moved to 0.38.1 with the same look |
 | [T602](T602-catalog-hit-list.md) | ADR 0030 K9: the catalog's whole hit list in compact form, and details for some rows |
 | [T603](T603-compact-tab-file-list.md) | ADR 0030 K9: `TabFiles`, a tab's image list stored compactly |
+| [T604](T604-file-list-outside-main.md) | ADR 0030 K9: the tab modules read the image list through `FileList` |
 | [T614](T614-faster-hit-list.md) | ADR 0030 K9: the hit list within 1.5 s on 500,000 images |

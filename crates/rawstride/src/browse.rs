@@ -15,7 +15,9 @@ use crate::map_state::strip_list;
 use crate::meta_filter::Outcome;
 use crate::selection::Selection;
 use crate::sort::{CaptureTimes, Keyed, SortKey, SortOrder, key_known, place};
+use crate::tab_files::check_count;
 use crate::tabs::Tab;
+use crate::{FileList, TooManyFiles};
 
 fn extend_range(
     selection: &mut Selection,
@@ -63,7 +65,7 @@ impl Relisted {
 /// placed files taken once for all of them (with `Modified` each value is a disk read). Returns
 /// the placed files and the new ones in their new order.
 fn place_all(
-    placed: &[PathBuf],
+    placed: impl Iterator<Item = PathBuf>,
     new: Vec<PathBuf>,
     order: SortOrder,
     capture: &CaptureTimes,
@@ -71,11 +73,10 @@ fn place_all(
     modified_of: &dyn Fn(&Path) -> Option<SystemTime>,
 ) -> Vec<PathBuf> {
     if new.is_empty() {
-        return placed.to_vec();
+        return placed.collect();
     }
     let mut keyed: Vec<Keyed> = placed
-        .iter()
-        .map(|path| Keyed::new(path.clone(), order, capture, rating_of, modified_of))
+        .map(|path| Keyed::new(path, order, capture, rating_of, modified_of))
         .collect();
     for path in new {
         let file = Keyed::new(path, order, capture, rating_of, modified_of);
@@ -164,7 +165,7 @@ impl Tab {
         }
         let unread: HashSet<_> = self.unread.iter().collect();
         self.files
-            .iter()
+            .paths()
             .enumerate()
             .filter(|(_, path)| {
                 !unread.contains(path) && matches(&self.filter, rating_of(path).as_ref())
@@ -198,10 +199,10 @@ impl Tab {
             if !self.exports_hidden.is_empty() {
                 let keep_marks: Vec<_> = self
                     .files
-                    .iter()
+                    .paths()
                     .enumerate()
                     .filter_map(|(index, path)| {
-                        (!self.exports_hidden.contains(path)).then_some(index)
+                        (!self.exports_hidden.contains(&path)).then_some(index)
                     })
                     .collect();
                 self.selection.retain_visible(&keep_marks);
@@ -211,8 +212,8 @@ impl Tab {
             if !self.exports_hidden.is_empty() {
                 candidates.retain(|&index| {
                     self.files
-                        .get(index)
-                        .is_some_and(|path| !self.exports_hidden.contains(path))
+                        .path(index)
+                        .is_some_and(|path| !self.exports_hidden.contains(&path))
                 });
             }
             self.selection.retain_visible(&candidates);
@@ -222,16 +223,16 @@ impl Tab {
             let unread: HashSet<_> = self.unread.iter().collect();
             let mut shown = Vec::new();
             let mut kept_marks = Vec::new();
-            for (index, path) in self.files.iter().enumerate() {
+            for (index, path) in self.files.paths().enumerate() {
                 let passes_stars = candidates.next_if_eq(&index).is_some();
-                if self.exports_hidden.contains(path) {
+                if self.exports_hidden.contains(&path) {
                     continue;
                 }
                 let outcome = if !passes_stars {
                     Outcome::NoMatch
                 } else if metadata_active {
                     self.filter_values
-                        .values(path)
+                        .values(&path)
                         .map_or(Outcome::Unknown, |values| self.meta_filter.outcome(values))
                 } else {
                     Outcome::Match
@@ -240,7 +241,9 @@ impl Tab {
                 if visible {
                     shown.push(index);
                 }
-                if visible || outcome == Outcome::Unknown || (stars_active && unread.contains(path))
+                if visible
+                    || outcome == Outcome::Unknown
+                    || (stars_active && unread.contains(&path))
                 {
                     kept_marks.push(index);
                 }
@@ -311,11 +314,9 @@ impl Tab {
         }
         selection.all(&marked);
         let was_shown = self.position().is_some();
-        let files: Vec<PathBuf> = order
-            .iter()
-            .filter_map(|&old| self.files.get(old).cloned())
-            .collect();
-        self.files = files;
+        if !self.files.reorder_by(order) {
+            return false;
+        }
         self.selection = selection;
         self.current = moved(self.current).unwrap_or(0);
         self.refilter(ratings_ready, rating_of, was_shown.then_some(self.current));
@@ -338,7 +339,8 @@ impl Tab {
         current: Option<&Path>,
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
-    ) -> bool {
+    ) -> Result<bool, TooManyFiles> {
+        check_count(0, files.len())?;
         // One lookup per file, not a search of the list (review of T172: a large marked folder).
         let positions: HashMap<&PathBuf, usize> = files
             .iter()
@@ -346,8 +348,8 @@ impl Tab {
             .rev()
             .map(|(index, file)| (file, index))
             .collect();
-        let index_of = |path: &PathBuf| positions.get(path).copied();
-        let new_index = |old: usize| self.files.get(old).and_then(index_of);
+        let index_of = |path: PathBuf| positions.get(&path).copied();
+        let new_index = |old: usize| self.files.path(old).and_then(index_of);
 
         let all: Vec<usize> = (0..self.files.len()).collect();
         let marked: Vec<usize> = self
@@ -367,7 +369,7 @@ impl Tab {
         let kept = new_index(self.current);
         let following = || {
             self.files
-                .iter()
+                .paths()
                 .skip(self.current.saturating_add(1))
                 .find_map(index_of)
                 .or_else(|| files.len().checked_sub(1))
@@ -378,14 +380,14 @@ impl Tab {
             (None, None) => (following().unwrap_or(0), None),
         };
 
-        let changed = files != self.files;
-        self.files = files;
+        let changed = !self.files.same_paths(&files);
+        self.files.replace_all(files)?;
         // A file gone leaves `unread` (T250).
         self.keep_unread_listed();
         self.selection = selection;
         self.current = new_current;
         self.refilter(ratings_ready, rating_of, keep);
-        changed
+        Ok(changed)
     }
 
     /// Checks that the files of `unplaced` are the last files of `files` (ADR 0026 §2 point 4,
@@ -393,22 +395,25 @@ impl Tab {
     /// trusted. The waiting files no longer in `files` are dropped; when the rest are not exactly
     /// the last files of `files`, in `unplaced`'s order, `unplaced` is emptied and `sorted` set to
     /// `None`, so the next `follow_sort` applies the whole order (as after an open).
-    fn check_unplaced(&mut self) {
-        if self.unplaced.is_empty() || self.files.ends_with(&self.unplaced) {
+    fn check_unplaced(
+        files: &impl FileList,
+        unplaced: &mut Vec<PathBuf>,
+        sorted: &mut Option<SortOrder>,
+    ) {
+        if unplaced.is_empty() || files.ends_with_paths(unplaced) {
             return;
         }
-        let listed: HashSet<&PathBuf> = self.files.iter().collect();
-        let still: Vec<PathBuf> = self
-            .unplaced
+        let listed: HashSet<PathBuf> = files.paths().collect();
+        let still: Vec<PathBuf> = unplaced
             .iter()
-            .filter(|path| listed.contains(path))
+            .filter(|path| listed.contains(*path))
             .cloned()
             .collect();
-        if self.files.ends_with(&still) {
-            self.unplaced = still;
+        if files.ends_with_paths(&still) {
+            *unplaced = still;
         } else {
-            self.unplaced.clear();
-            self.sorted = None;
+            unplaced.clear();
+            *sorted = None;
         }
     }
 
@@ -436,8 +441,10 @@ impl Tab {
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
         modified_of: &dyn Fn(&Path) -> Option<SystemTime>,
-    ) -> Relisted {
-        self.check_unplaced();
+    ) -> Result<Relisted, TooManyFiles> {
+        let mut unplaced = self.unplaced.clone();
+        let mut sorted = self.sorted;
+        Self::check_unplaced(&self.files, &mut unplaced, &mut sorted);
 
         let mut seen: HashSet<PathBuf> = HashSet::with_capacity(listed.len());
         let listed: Vec<PathBuf> = listed
@@ -449,35 +456,37 @@ impl Tab {
         let mut kept: Vec<PathBuf> = Vec::with_capacity(self.files.len());
         let mut gone: Vec<PathBuf> = Vec::new();
         let mut current_removed = None;
-        for (index, path) in self.files.iter().enumerate() {
-            if still_there(path) {
-                kept.push(path.clone());
+        for (index, path) in self.files.paths().enumerate() {
+            if still_there(&path) {
+                kept.push(path);
             } else {
-                gone.push(path.clone());
                 if index == self.current {
                     current_removed = Some(path.clone());
                 }
+                gone.push(path);
             }
         }
         let removed = gone.len();
-        let old: HashSet<&PathBuf> = self.files.iter().collect();
+        let old: HashSet<&PathBuf> = kept.iter().chain(&gone).collect();
         let new: Vec<PathBuf> = listed
             .into_iter()
             .filter(|path| !old.contains(path))
             .collect();
         if new.is_empty() && removed == 0 {
-            return Relisted::default();
+            self.sorted = sorted;
+            self.unplaced = unplaced;
+            return Ok(Relisted::default());
         }
         let added = new.len();
+        check_count(kept.len(), added)?;
         let new_files = new.clone();
 
-        self.unplaced.retain(|path| still_there(path));
-        let new_list = if self.sorted == Some(order) {
+        unplaced.retain(|path| still_there(path));
+        let new_list = if sorted == Some(order) {
             // The waiting files are the last of `self.files` (checked above), so after the gone
             // files left they are the last of `kept`.
-            let split = kept.len().saturating_sub(self.unplaced.len());
-            let placed = kept.get(..split).unwrap_or(&[]);
-            let mut waiting: Vec<PathBuf> = kept.get(split..).unwrap_or(&[]).to_vec();
+            let split = kept.len().saturating_sub(unplaced.len());
+            let mut waiting = kept.split_off(split);
             let mut to_place = Vec::new();
             for path in new {
                 if order.key != SortKey::Rating
@@ -485,12 +494,12 @@ impl Tab {
                 {
                     to_place.push(path);
                 } else {
-                    self.unplaced.push(path.clone());
+                    unplaced.push(path.clone());
                     waiting.push(path);
                 }
             }
             let mut list = place_all(
-                placed,
+                kept.into_iter(),
                 to_place,
                 order,
                 &self.capture,
@@ -500,20 +509,22 @@ impl Tab {
             list.append(&mut waiting);
             list
         } else {
-            self.unplaced.clear();
-            self.sorted = None;
+            unplaced.clear();
+            sorted = None;
             kept.extend(new);
             kept
         };
 
-        self.replace_files(new_list, current, ratings_ready, rating_of);
-        Relisted {
+        self.replace_files(new_list, current, ratings_ready, rating_of)?;
+        self.sorted = sorted;
+        self.unplaced = unplaced;
+        Ok(Relisted {
             added,
             removed,
             current_removed,
             new: new_files,
             gone,
-        }
+        })
     }
 
     /// Notes that the ratings of `files` (in the tab's form) are being read on their own after a
@@ -522,7 +533,7 @@ impl Tab {
     /// started; it then refilters (`refilter`), so under an active filter they are hidden until
     /// their ratings are known.
     pub fn mark_unread(&mut self, files: &[PathBuf]) {
-        let listed: HashSet<&PathBuf> = self.files.iter().collect();
+        let listed: HashSet<PathBuf> = self.files.paths().collect();
         for file in files {
             if listed.contains(file) && !self.unread.contains(file) {
                 self.unread.push(file.clone());
@@ -546,7 +557,7 @@ impl Tab {
         if self.unread.is_empty() {
             return;
         }
-        let listed: HashSet<&PathBuf> = self.files.iter().collect();
+        let listed: HashSet<PathBuf> = self.files.paths().collect();
         self.unread.retain(|path| listed.contains(path));
     }
 
@@ -581,7 +592,7 @@ impl Tab {
         if self.sorted != Some(order) {
             return None;
         }
-        self.check_unplaced();
+        Self::check_unplaced(&self.files, &mut self.unplaced, &mut self.sorted);
         if self.sorted != Some(order) || self.unplaced.is_empty() {
             return None;
         }
@@ -595,16 +606,13 @@ impl Tab {
             return None;
         }
         let split = self.files.len().saturating_sub(self.unplaced.len());
-        let placed = self.files.get(..split).unwrap_or(&[]);
+        let placed = self.files.paths().take(split);
         let mut list = place_all(placed, known, order, &self.capture, rating_of, modified_of);
         list.extend(still.iter().cloned());
 
-        let positions: HashMap<&PathBuf, usize> = self
-            .files
-            .iter()
-            .enumerate()
+        let positions: HashMap<PathBuf, usize> = (0..self.files.len())
             .rev()
-            .map(|(index, path)| (path, index))
+            .filter_map(|index| Some((self.files.path(index)?, index)))
             .collect();
         let new_order: Vec<usize> = list
             .iter()
@@ -991,7 +999,8 @@ mod tests {
     /// 2: 5 stars Red, 3: rejected, 4: Red only.
     fn setup() -> (Tabs, HashMap<PathBuf, Rating>) {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("D:/x"), (0..12).map(name).collect(), 0);
+        tabs.open_in_active(PathBuf::from("D:/x"), (0..12).map(name).collect(), 0)
+            .unwrap();
         let rating = |stars: Option<i8>, label: Option<&str>| Rating {
             stars,
             label: label.map(str::to_owned),
@@ -1008,10 +1017,10 @@ mod tests {
     fn without_positions(tab: &mut Tab, indexes: &[usize]) {
         tab.map.only_without = true;
         for &index in indexes {
-            let path = &tab.files[index];
-            tab.filter_values.mark_in_flight(std::slice::from_ref(path));
+            let path = tab.files.path(index).unwrap();
+            tab.filter_values.mark_in_flight(&vec![path.clone()]);
             tab.filter_values
-                .record_iptc(path, Ok(&rawstride_metadata::FilterValues::default()));
+                .record_iptc(&path, Ok(&rawstride_metadata::FilterValues::default()));
         }
     }
 
@@ -1188,8 +1197,7 @@ mod tests {
 
     fn read_title(tab: &mut Tab, index: usize, title: &str) {
         let path = name(index);
-        tab.filter_values
-            .mark_in_flight(std::slice::from_ref(&path));
+        tab.filter_values.mark_in_flight(&vec![path.clone()]);
         tab.filter_values.record_iptc(
             &path,
             Ok(&rawstride_metadata::FilterValues {
@@ -1352,7 +1360,7 @@ mod tests {
         let current = tab(&mut tabs).current;
         assert_eq!(current, 5);
         assert_eq!(tab(&mut tabs).visible, [0, 5, 6, 7, 8, 9, 10, 11]);
-        assert_eq!(tab(&mut tabs).files.get(current), Some(&name(5)));
+        assert_eq!(tab(&mut tabs).files.path(current).as_ref(), Some(&name(5)));
 
         // Multi-selection with every image shown.
         set(&mut tabs, &ratings, Filter::default());
@@ -2212,8 +2220,12 @@ mod tests {
         let order: Vec<usize> = (0..12).rev().collect();
         assert!(t.reorder(&order, true, &of(&ratings)));
 
-        assert_eq!(t.files.first(), Some(&name(11)));
-        assert_eq!(t.files.get(t.current), Some(&name(2)), "the same image");
+        assert_eq!(t.files.path(0).as_ref(), Some(&name(11)));
+        assert_eq!(
+            t.files.path(t.current).as_ref(),
+            Some(&name(2)),
+            "the same image"
+        );
         // The filter applied to the new order: IMG_002 now comes before IMG_001.
         assert_eq!(t.visible, [9, 10]);
         assert_eq!(t.position(), Some(0));
@@ -2233,7 +2245,7 @@ mod tests {
         order.extend(0..11);
         assert!(t.reorder(&order, true, &of(&ratings)));
         assert_eq!(t.visible, (0..12).collect::<Vec<_>>());
-        assert_eq!(t.files.get(t.current), Some(&name(7)));
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(7)));
         assert_eq!(t.current, 8);
         // Ctrl+click marked the current image 5 first, then 7.
         assert_eq!(t.selection.marked_in(&t.visible), [6, 8]);
@@ -2262,9 +2274,8 @@ mod tests {
     /// The files of `t` without those named by `gone`.
     fn without(t: &Tab, gone: &[usize]) -> Vec<PathBuf> {
         t.files
-            .iter()
-            .filter(|path| !gone.iter().any(|&index| **path == name(index)))
-            .cloned()
+            .paths()
+            .filter(|path| !gone.iter().any(|&index| *path == name(index)))
             .collect()
     }
 
@@ -2282,11 +2293,11 @@ mod tests {
 
         // 4 and 8 (the current image) were moved.
         let files = without(t, &[4, 8]);
-        assert!(t.replace_files(files, None, true, &of(&ratings)));
+        assert!(t.replace_files(files, None, true, &of(&ratings)).unwrap());
         assert_eq!(t.files.len(), 10);
         assert_eq!(t.visible, (0..10).collect::<Vec<_>>());
         assert_eq!(
-            t.files.get(t.current),
+            t.files.path(t.current).as_ref(),
             Some(&name(9)),
             "the following image"
         );
@@ -2294,7 +2305,7 @@ mod tests {
             .selection
             .marked_in(&t.visible)
             .into_iter()
-            .filter_map(|index| t.files.get(index).cloned())
+            .filter_map(|index| t.files.path(index))
             .collect();
         assert_eq!(marked, [name(3), name(5)]);
         // Ctrl+click on 8 made it the anchor; it is gone, so there is none.
@@ -2303,24 +2314,24 @@ mod tests {
         // The last image removed: the last one left becomes current.
         let last = t.files.len() - 1;
         t.click(last, false, false, true, &of(&ratings));
-        assert_eq!(t.files.get(t.current), Some(&name(11)));
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(11)));
         let files = without(t, &[11]);
-        assert!(t.replace_files(files, None, true, &of(&ratings)));
-        assert_eq!(t.files.get(t.current), Some(&name(10)));
+        assert!(t.replace_files(files, None, true, &of(&ratings)).unwrap());
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(10)));
 
         // The current image still there stays current; the anchor follows its file.
         t.click(2, false, false, true, &of(&ratings));
         let files = without(t, &[0, 1]);
-        assert!(t.replace_files(files, None, true, &of(&ratings)));
-        assert_eq!(t.files.get(t.current), Some(&name(2)));
+        assert!(t.replace_files(files, None, true, &of(&ratings)).unwrap());
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(2)));
         assert_eq!(t.current, 0);
         assert_eq!(t.selection.anchor(), Some(0));
         assert_eq!(t.position(), Some(0));
 
         // The same list changes nothing and says so.
-        let same = t.files.clone();
-        assert!(!t.replace_files(same, None, true, &of(&ratings)));
-        assert_eq!(t.files.get(t.current), Some(&name(2)));
+        let same = t.files.to_vec();
+        assert!(!t.replace_files(same, None, true, &of(&ratings)).unwrap());
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(2)));
     }
 
     /// An undo puts files back: `current` (the image moved back) becomes current and is shown.
@@ -2328,14 +2339,20 @@ mod tests {
     fn replace_files_with_files_added_back_makes_the_given_image_current() {
         let (mut tabs, ratings) = setup();
         let t = tab(&mut tabs);
-        let all = t.files.clone();
+        let all = t.files.to_vec();
         t.click(5, false, false, true, &of(&ratings));
         t.click(6, true, false, true, &of(&ratings));
-        assert!(t.replace_files(without(t, &[7, 9]), None, true, &of(&ratings)));
-        assert_eq!(t.files.get(t.current), Some(&name(6)));
+        assert!(
+            t.replace_files(without(t, &[7, 9]), None, true, &of(&ratings))
+                .unwrap()
+        );
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(6)));
 
         let back = name(9);
-        assert!(t.replace_files(all, Some(&back), true, &of(&ratings)));
+        assert!(
+            t.replace_files(all, Some(&back), true, &of(&ratings))
+                .unwrap()
+        );
         assert_eq!(t.files.len(), 12);
         assert_eq!(t.current, 9);
         assert_eq!(t.position(), Some(9));
@@ -2343,8 +2360,11 @@ mod tests {
 
         // A given image that is not in the list: the old current image stays.
         let missing = PathBuf::from("IMG_099.ARW");
-        let files = t.files.clone();
-        assert!(!t.replace_files(files, Some(&missing), true, &of(&ratings)));
+        let files = t.files.to_vec();
+        assert!(
+            !t.replace_files(files, Some(&missing), true, &of(&ratings))
+                .unwrap()
+        );
         assert_eq!(t.current, 9);
     }
 
@@ -2358,15 +2378,15 @@ mod tests {
             LabelFilter::only(LabelChoice::Label("Red")),
         );
         assert_eq!(set(&mut tabs, &ratings, red), [2, 4]);
-        let all = tab(&mut tabs).files.clone();
+        let all = tab(&mut tabs).files.to_vec();
         let t = tab(&mut tabs);
         t.click(4, false, false, true, &of(&ratings));
 
         // 2 and 4 were moved away: nothing matches; the following file is current but not shown.
         let files = without(t, &[2, 4]);
-        assert!(t.replace_files(files, None, true, &of(&ratings)));
+        assert!(t.replace_files(files, None, true, &of(&ratings)).unwrap());
         assert!(t.visible.is_empty());
-        assert_eq!(t.files.get(t.current), Some(&name(5)));
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(5)));
         assert_eq!(t.position(), None);
         assert_eq!(status(t), no_match_text(10));
 
@@ -2374,8 +2394,11 @@ mod tests {
         ratings.remove(&name(4));
         let back = name(4);
         let files: Vec<PathBuf> = all.into_iter().filter(|path| *path != name(2)).collect();
-        assert!(t.replace_files(files, Some(&back), true, &of(&ratings)));
-        assert_eq!(t.files.get(t.current), Some(&back));
+        assert!(
+            t.replace_files(files, Some(&back), true, &of(&ratings))
+                .unwrap()
+        );
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&back));
         assert_eq!(t.visible, [3]);
         assert_eq!(t.position(), Some(0));
 
@@ -2401,9 +2424,9 @@ mod tests {
         t.refilter(true, &of(&ratings), None);
         assert_eq!(t.visible, [3, 8]);
         let files = without(t, &[4]);
-        assert!(t.replace_files(files, None, true, &of(&ratings)));
+        assert!(t.replace_files(files, None, true, &of(&ratings)).unwrap());
         assert_eq!(t.visible, [7]);
-        assert_eq!(t.files.get(t.current), Some(&name(9)));
+        assert_eq!(t.files.path(t.current).as_ref(), Some(&name(9)));
     }
 
     // --- listing a tab again and placing new files (ADR 0026 §2, F1, T240) ---
@@ -2424,12 +2447,12 @@ mod tests {
     fn marked_files(t: &Tab) -> Vec<PathBuf> {
         (0..t.files.len())
             .filter(|&index| t.selection.is_marked(index))
-            .filter_map(|index| t.files.get(index).cloned())
+            .filter_map(|index| t.files.path(index))
             .collect()
     }
 
     fn current_file(t: &Tab) -> Option<PathBuf> {
-        t.files.get(t.current).cloned()
+        t.files.path(t.current)
     }
 
     /// The 12 files of `setup` and `extra`, in file-name order as `list_folder` gives them.
@@ -2479,15 +2502,17 @@ mod tests {
         t.click(3, false, false, true, &r);
         t.click(8, true, false, true, &r);
         let listed = listing(t, &["IMG_005b.ARW"], &[]);
-        let relisted = t.relist(
-            listed,
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(
             relisted,
             Relisted {
@@ -2500,7 +2525,10 @@ mod tests {
         );
         assert!(relisted.changed());
         assert_eq!(t.files.len(), 13);
-        assert_eq!(t.files.get(6), Some(&PathBuf::from("IMG_005b.ARW")));
+        assert_eq!(
+            t.files.path(6).as_ref(),
+            Some(&PathBuf::from("IMG_005b.ARW"))
+        );
         assert_eq!(current_file(t), Some(name(8)));
         assert_eq!(marked_files(t), [name(3), name(8)]);
         assert!(t.unplaced.is_empty());
@@ -2516,15 +2544,17 @@ mod tests {
         t.click(4, true, false, true, &r);
         t.click(6, true, false, true, &r);
         let listed = listing(t, &[], &[4, 6]);
-        let relisted = t.relist(
-            listed,
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(
             relisted,
             Relisted {
@@ -2551,8 +2581,16 @@ mod tests {
 
         // The time of AAA.ARW is not read: it waits at the end.
         let listed = listing(t, &["AAA.ARW"], &[]);
-        t.relist(listed, None, &never, order, true, &r, &no_time);
-        assert_eq!(t.files.last(), Some(&first));
+        t.relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
+        assert_eq!(
+            t.files
+                .len()
+                .checked_sub(1)
+                .and_then(|index| t.files.path(index))
+                .as_ref(),
+            Some(&first)
+        );
         assert_eq!(t.unplaced, std::slice::from_ref(&first));
         assert_eq!(current_file(t), Some(name(5)));
 
@@ -2562,10 +2600,19 @@ mod tests {
             .insert(second.clone(), time("2026:10:30 14:00:05"));
         t.capture.insert_xmp(second.clone(), None);
         let listed = listing(t, &["ZZZ.ARW"], &[]);
-        let relisted = t.relist(listed, None, &never, order, true, &r, &no_time);
+        let relisted = t
+            .relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
         assert_eq!(relisted.added, 1);
-        assert_eq!(t.files.get(6), Some(&second));
-        assert_eq!(t.files.last(), Some(&first));
+        assert_eq!(t.files.path(6).as_ref(), Some(&second));
+        assert_eq!(
+            t.files
+                .len()
+                .checked_sub(1)
+                .and_then(|index| t.files.path(index))
+                .as_ref(),
+            Some(&first)
+        );
         assert_eq!(t.unplaced, std::slice::from_ref(&first));
 
         // The time of AAA.ARW comes back (before every other): it is placed first.
@@ -2573,7 +2620,7 @@ mod tests {
         tabs.record_xmp_captures(None, vec![(first.clone(), None)]);
         let t = tab(&mut tabs);
         assert!(t.place_waiting(order, true, &r, &no_time));
-        assert_eq!(t.files.first(), Some(&first));
+        assert_eq!(t.files.path(0).as_ref(), Some(&first));
         assert!(t.unplaced.is_empty());
         assert_eq!(current_file(t), Some(name(5)));
         assert_eq!(t.files.len(), 14);
@@ -2588,16 +2635,24 @@ mod tests {
         ratings.insert(new.clone(), stars(4));
         let r = of(&ratings);
         let t = tab(&mut tabs);
-        assert_eq!(t.files.first(), Some(&name(2)), "5 stars first");
+        assert_eq!(t.files.path(0).as_ref(), Some(&name(2)), "5 stars first");
 
         let listed = listing(t, &["NEW.ARW"], &[]);
-        t.relist(listed, None, &never, order, true, &r, &no_time);
-        assert_eq!(t.files.last(), Some(&new));
+        t.relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
+        assert_eq!(
+            t.files
+                .len()
+                .checked_sub(1)
+                .and_then(|index| t.files.path(index))
+                .as_ref(),
+            Some(&new)
+        );
         assert_eq!(t.unplaced, std::slice::from_ref(&new));
 
         // Its rating read: after the 5 stars of IMG_002.
         assert!(t.place_waiting(order, true, &r, &no_time));
-        assert_eq!(t.files.get(1), Some(&new));
+        assert_eq!(t.files.path(1).as_ref(), Some(&new));
         assert!(t.unplaced.is_empty());
     }
 
@@ -2608,19 +2663,21 @@ mod tests {
         let t = tab(&mut tabs);
         assert_eq!(t.sorted, None);
         let listed = listing(t, &["B.ARW", "A.ARW"], &[]);
-        let relisted = t.relist(
-            listed,
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted.added, 2);
         assert_eq!(t.files.len(), 14);
-        assert_eq!(t.files.get(12), Some(&PathBuf::from("A.ARW")));
-        assert_eq!(t.files.get(13), Some(&PathBuf::from("B.ARW")));
+        assert_eq!(t.files.path(12).as_ref(), Some(&PathBuf::from("A.ARW")));
+        assert_eq!(t.files.path(13).as_ref(), Some(&PathBuf::from("B.ARW")));
         assert_eq!(t.sorted, None);
         assert!(t.unplaced.is_empty());
     }
@@ -2633,15 +2690,17 @@ mod tests {
         t.click(4, false, false, true, &r);
         let before = t.clone();
         let listed = listing(t, &[], &[]);
-        let relisted = t.relist(
-            listed,
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted, Relisted::default());
         assert!(!relisted.changed());
         assert_eq!(*t, before);
@@ -2663,7 +2722,8 @@ mod tests {
             true,
             &r,
             &no_time,
-        );
+        )
+        .unwrap();
         assert_eq!(current_file(t), Some(back));
         assert_eq!(t.current, 8);
         assert!(t.position().is_some());
@@ -2679,18 +2739,20 @@ mod tests {
         let writing = name(4);
         let pending = |path: &Path| path == writing.as_path();
         let listed = listing(t, &["IMG_010b.ARW"], &[4]);
-        let relisted = t.relist(
-            listed,
-            None,
-            &pending,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &pending,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted.added, 1);
         assert_eq!(relisted.removed, 0);
-        assert_eq!(t.files.get(4), Some(&name(4)));
+        assert_eq!(t.files.path(4).as_ref(), Some(&name(4)));
         assert_eq!(marked_files(t), [name(4), name(6)]);
     }
 
@@ -2708,7 +2770,8 @@ mod tests {
             true,
             &r,
             &no_time,
-        );
+        )
+        .unwrap();
         assert_eq!(t.unplaced.len(), 1);
 
         // The user chose another order before the next listing.
@@ -2721,10 +2784,18 @@ mod tests {
             true,
             &r,
             &no_time,
-        );
+        )
+        .unwrap();
         assert_eq!(t.sorted, None);
         assert!(t.unplaced.is_empty());
-        assert_eq!(t.files.last(), Some(&PathBuf::from("BBB.ARW")));
+        assert_eq!(
+            t.files
+                .len()
+                .checked_sub(1)
+                .and_then(|index| t.files.path(index))
+                .as_ref(),
+            Some(&PathBuf::from("BBB.ARW"))
+        );
     }
 
     #[test]
@@ -2741,7 +2812,8 @@ mod tests {
             true,
             &r,
             &no_time,
-        );
+        )
+        .unwrap();
         assert_eq!(t.unplaced.len(), 1);
         tabs.forget_sort();
         assert!(tab(&mut tabs).unplaced.is_empty());
@@ -2754,15 +2826,17 @@ mod tests {
         let r = of(&ratings);
         let t = tab(&mut tabs);
         t.click(3, false, false, true, &r);
-        let relisted = t.relist(
-            Vec::new(),
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                Vec::new(),
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(
             relisted,
             Relisted {
@@ -2780,18 +2854,20 @@ mod tests {
 
         let mut empty = Tab::default();
         let listed: Vec<PathBuf> = (0..3).map(name).collect();
-        let relisted = empty.relist(
-            listed.clone(),
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = empty
+            .relist(
+                listed.clone(),
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted.added, 3);
         assert_eq!(relisted.current_removed, None);
-        assert_eq!(empty.files, listed);
+        assert_eq!(empty.files.to_vec(), listed);
         assert_eq!(empty.visible, [0, 1, 2]);
         // `replace_files`' rule: no old current image and none that followed it, so the last file.
         assert_eq!(empty.position(), Some(2));
@@ -2804,15 +2880,17 @@ mod tests {
         let t = tab(&mut tabs);
         let mut listed = listing(t, &["IMG_012.ARW"], &[]);
         listed.push(PathBuf::from("IMG_012.ARW"));
-        let relisted = t.relist(
-            listed,
-            None,
-            &never,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &never,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted.added, 1);
         assert_eq!(t.files.len(), 13);
     }
@@ -2824,7 +2902,8 @@ mod tests {
         let order = by(SortKey::Capture, false);
         let t = tab(&mut tabs);
         let listed = listing(t, &["AAA.ARW", "BBB.ARW"], &[]);
-        t.relist(listed, None, &never, order, true, &r, &no_time);
+        t.relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
         assert_eq!(
             t.unplaced,
             [PathBuf::from("AAA.ARW"), PathBuf::from("BBB.ARW")]
@@ -2832,14 +2911,22 @@ mod tests {
 
         let listed: Vec<PathBuf> = t
             .files
-            .iter()
+            .paths()
             .filter(|path| path.as_path() != Path::new("AAA.ARW"))
-            .cloned()
             .collect();
-        let relisted = t.relist(listed, None, &never, order, true, &r, &no_time);
+        let relisted = t
+            .relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
         assert_eq!(relisted.removed, 1);
         assert_eq!(t.unplaced, [PathBuf::from("BBB.ARW")]);
-        assert_eq!(t.files.last(), Some(&PathBuf::from("BBB.ARW")));
+        assert_eq!(
+            t.files
+                .len()
+                .checked_sub(1)
+                .and_then(|index| t.files.path(index))
+                .as_ref(),
+            Some(&PathBuf::from("BBB.ARW"))
+        );
         assert_eq!(t.sorted, Some(order));
     }
 
@@ -2850,14 +2937,15 @@ mod tests {
         let order = by(SortKey::Capture, false);
         let t = tab(&mut tabs);
         let listed = listing(t, &["AAA.ARW"], &[]);
-        t.relist(listed, None, &never, order, true, &r, &no_time);
+        t.relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
         assert_eq!(t.unplaced.len(), 1);
 
         // A list where the waiting file comes before a placed one.
-        let mut files = t.files.clone();
+        let mut files = t.files.to_vec();
         files.rotate_right(1);
         assert_eq!(files.first(), Some(&PathBuf::from("AAA.ARW")));
-        t.replace_files(files, None, true, &r);
+        t.replace_files(files, None, true, &r).unwrap();
         assert!(!t.place_waiting(order, true, &r, &no_time));
         assert!(t.unplaced.is_empty());
         assert_eq!(t.sorted, None);
@@ -2870,7 +2958,8 @@ mod tests {
         let order = by(SortKey::Capture, false);
         let t = tab(&mut tabs);
         let listed = listing(t, &["AAA.ARW"], &[]);
-        t.relist(listed, None, &never, order, true, &r, &no_time);
+        t.relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
         t.capture
             .insert(PathBuf::from("AAA.ARW"), time("2026:10:30 13:00:00"));
         t.capture.insert_xmp(PathBuf::from("AAA.ARW"), None);
@@ -2898,15 +2987,17 @@ mod tests {
         let t = tab(&mut tabs);
         t.refilter(false, &r, None);
         let listed = listing(t, &["IMG_020.ARW"], &[]);
-        let relisted = t.relist(
-            listed,
-            None,
-            &never,
-            by(SortKey::Name, false),
-            false,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &never,
+                by(SortKey::Name, false),
+                false,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted.added, 1);
         assert!(t.visible.is_empty());
         assert_eq!(marked_files(t), [name(1), name(2), name(4)]);
@@ -2929,15 +3020,17 @@ mod tests {
         let t = tab(&mut tabs);
         let listed = listing(t, &["IMG_005b.ARW", "AAA.ARW"], &[4, 5, 9]);
         let writing = |path: &Path| path == name(5);
-        let relisted = t.relist(
-            listed,
-            None,
-            &writing,
-            by(SortKey::Name, false),
-            true,
-            &r,
-            &no_time,
-        );
+        let relisted = t
+            .relist(
+                listed,
+                None,
+                &writing,
+                by(SortKey::Name, false),
+                true,
+                &r,
+                &no_time,
+            )
+            .unwrap();
         assert_eq!(relisted.added, 2);
         assert_eq!(relisted.removed, 2);
         assert_eq!(
@@ -2945,7 +3038,7 @@ mod tests {
             [PathBuf::from("AAA.ARW"), PathBuf::from("IMG_005b.ARW")]
         );
         assert_eq!(relisted.gone, [name(4), name(9)]);
-        assert!(t.files.contains(&name(5)));
+        assert!(t.files.holds(&name(5)));
         assert!(t.unread.is_empty());
     }
 
@@ -2984,7 +3077,8 @@ mod tests {
             true,
             &r,
             &no_time,
-        );
+        )
+        .unwrap();
         assert_eq!(t.unread, [name(5)]);
 
         let order: Vec<usize> = (0..t.files.len()).rev().collect();
@@ -3047,17 +3141,30 @@ mod tests {
         let t = tab(&mut tabs);
 
         let listed = listing(t, &["NEW.ARW"], &[]);
-        let relisted = t.relist(listed, None, &never, order, true, &r, &no_time);
+        let relisted = t
+            .relist(listed, None, &never, order, true, &r, &no_time)
+            .unwrap();
         t.mark_unread(&relisted.new);
         assert_eq!(t.unread, std::slice::from_ref(&new));
 
         assert!(!t.place_waiting(order, true, &r, &no_time));
-        assert_eq!(t.files.last(), Some(&new));
+        assert_eq!(
+            t.files
+                .len()
+                .checked_sub(1)
+                .and_then(|index| t.files.path(index))
+                .as_ref(),
+            Some(&new)
+        );
         assert_eq!(t.unplaced, std::slice::from_ref(&new));
 
         assert!(t.clear_read(&|path| path == new));
         assert!(t.place_waiting(order, true, &r, &no_time));
-        assert_eq!(t.files.get(1), Some(&new), "after the 5 stars of IMG_002");
+        assert_eq!(
+            t.files.path(1).as_ref(),
+            Some(&new),
+            "after the 5 stars of IMG_002"
+        );
         assert!(t.unplaced.is_empty());
     }
 }

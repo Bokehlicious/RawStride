@@ -4,6 +4,8 @@
 //! The ordering is plain Rust
 //! (GR11): the values a key needs come through its arguments.
 
+use crate::FileList;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -110,8 +112,8 @@ impl CaptureTimes {
     }
 
     /// How many of `files` have been read.
-    pub fn read_count(&self, files: &[PathBuf]) -> usize {
-        files.iter().filter(|path| self.is_read(path)).count()
+    pub fn read_count(&self, files: &impl FileList) -> usize {
+        files.paths().filter(|path| self.is_read(path)).count()
     }
 
     pub fn clear(&mut self) {
@@ -136,7 +138,7 @@ pub enum SortPlan {
 /// `rating_of` gives the shown rating and `modified_of` the modification time of a file; each is
 /// asked only for its own key.
 pub fn plan(
-    files: &[PathBuf],
+    files: &impl FileList,
     order: SortOrder,
     capture: &CaptureTimes,
     ratings_ready: bool,
@@ -157,8 +159,8 @@ pub fn plan(
         SortKey::Name | SortKey::Modified | SortKey::Type | SortKey::Rating => {}
     }
     let keyed: Vec<Keyed> = files
-        .iter()
-        .map(|path| Keyed::new(path.clone(), order, capture, rating_of, modified_of))
+        .paths()
+        .map(|path| Keyed::new(path, order, capture, rating_of, modified_of))
         .collect();
     SortPlan::Order(sorted_order(&keyed, order.descending))
 }
@@ -446,7 +448,7 @@ mod tests {
     /// The names in the order `plan` gives, with no capture times and no ratings or times unless
     /// the arguments give them.
     fn ordered(
-        files: &[PathBuf],
+        files: &Vec<PathBuf>,
         key: SortKey,
         descending: bool,
         capture: &CaptureTimes,

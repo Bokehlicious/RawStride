@@ -260,6 +260,11 @@ pub fn status_line_text<S: Borrow<str>>(parts: &[S]) -> String {
     parts.join(STATUS_SEPARATOR)
 }
 
+/// The status message when a tab would exceed the file list capacity.
+pub fn too_many_files_text() -> &'static str {
+    "This folder has too many images to show."
+}
+
 /// The status message when a folder or a file cannot be opened.
 pub fn open_error_text(error: &str) -> String {
     format!("Cannot open: {error}")
@@ -1040,6 +1045,14 @@ pub fn key_text(chord: KeyChord) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn too_many_files_status_text() {
+        assert_eq!(
+            super::too_many_files_text(),
+            "This folder has too many images to show."
+        );
+    }
+
     #[test]
     fn show_on_map_uses_the_location_buttons_text() {
         use super::*;

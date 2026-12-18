@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T604](T604-file-list-outside-main.md) | ADR 0030 K9: the tab modules read the image list through `FileList` | Open | Opus |
-| [T605](T605-tab-files-in-main.md) | ADR 0030 K9: `Tab::files` becomes `TabFiles` | Blocked: waits for T604 | Opus |
+| [T605](T605-tab-files-in-main.md) | ADR 0030 K9: `Tab::files` becomes `TabFiles` | Open | Opus |
 | [T606](T606-catalog-tab-from-hit-list.md) | ADR 0030 K9: a catalog tab built from the compact hit list | Blocked: waits for T605 | Opus |
 | [T607](T607-catalog-details-for-shown-rows.md) | ADR 0030 K9: a catalog tab fetches values for the rows shown | Blocked: waits for T606 | Opus |
 | [T608](T608-no-cap-measured-on-500000.md) | ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 | Blocked: waits for T612 | Opus |

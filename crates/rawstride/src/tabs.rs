@@ -13,6 +13,7 @@ use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
 use crate::sort::{CaptureTime, CaptureTimes, SortOrder, SortPlan, plan};
+use crate::{FileList, TooManyFiles};
 
 /// The per-tab view shown for a folder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,7 +77,13 @@ pub struct Tab {
 }
 
 impl Tab {
-    fn open(&mut self, folder: PathBuf, files: Vec<PathBuf>, pos: usize) {
+    fn open(
+        &mut self,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+        pos: usize,
+    ) -> Result<(), TooManyFiles> {
+        self.files.replace_all(files)?;
         // Listed now, and its watch is tried again (T248).
         self.changed_on_disk = false;
         self.unwatched = false;
@@ -92,7 +99,6 @@ impl Tab {
         self.unread.clear();
         self.folder = Some(folder);
         self.catalog = None;
-        self.files = files;
         self.current = self
             .files
             .len()
@@ -103,6 +109,7 @@ impl Tab {
         self.exports_hidden.clear();
         // Without a filter every file is shown; no rating is needed for that.
         self.refilter(true, &|_| None, None);
+        Ok(())
     }
 
     fn clear(&mut self) {
@@ -113,21 +120,26 @@ impl Tab {
         self.folder.is_none() && self.catalog.is_none()
     }
 
-    fn load_catalog_files(&mut self, order: SortOrder, files: CatalogFiles, counts: (u64, u64)) {
+    fn load_catalog_files(
+        &mut self,
+        order: SortOrder,
+        files: CatalogFiles,
+        counts: (u64, u64),
+    ) -> Result<(), TooManyFiles> {
         let Some(catalog) = &mut self.catalog else {
-            return;
+            return Ok(());
         };
-        self.current = self
+        let current = self
             .files
-            .get(self.current)
+            .path(self.current)
             .and_then(|current| {
-                let equal_path = || files.paths.iter().position(|path| path == current);
+                let equal_path = || files.paths.iter().position(|path| path == &current);
                 let same_image = || {
                     // A move or a disk connection change can give the same image another path.
-                    let old = catalog.known.get(current)?;
+                    let old = catalog.known.get(&current)?;
                     files.paths.iter().position(|path| {
                         (catalog.moved
-                            || catalog.is_offline(current)
+                            || catalog.is_offline(&current)
                             || files.offline.contains(path))
                             && files.known.get(path).is_some_and(|new| new.same_image(old))
                     })
@@ -139,7 +151,8 @@ impl Tab {
                 }
             })
             .unwrap_or_default();
-        self.files = files.paths;
+        self.files.replace_all(files.paths)?;
+        self.current = current;
         self.sorted = Some(order);
         self.selection = Selection::default();
         self.capture.clear();
@@ -164,7 +177,7 @@ impl Tab {
         catalog.not_unique = files.not_unique;
         catalog.disk_names = files.disk_names;
         if catalog.kind == CatalogKind::Missing {
-            catalog.missing.extend(self.files.iter().cloned());
+            catalog.missing.extend(self.files.paths());
         }
         let offline_folders = catalog
             .offline
@@ -182,6 +195,7 @@ impl Tab {
             catalog.links = files.links;
             catalog.moved = false;
         }
+        Ok(())
     }
 
     /// The number of files available to show before filtering.
@@ -274,25 +288,42 @@ impl Default for Tabs {
 
 impl Tabs {
     /// Opens a folder in the active tab.
-    pub fn open_in_active(&mut self, folder: PathBuf, files: Vec<PathBuf>, pos: usize) {
+    pub fn open_in_active(
+        &mut self,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+        pos: usize,
+    ) -> Result<(), TooManyFiles> {
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.open(folder, files, pos);
+            tab.open(folder, files, pos)?;
         }
+        Ok(())
     }
 
     /// Opens a folder in a new tab. If the folder is already open, that tab is activated and
     /// refreshed instead (GR12); if the active tab is empty, the folder fills it instead of leaving
     /// an empty tab behind.
-    pub fn open_new(&mut self, folder: PathBuf, files: Vec<PathBuf>, pos: usize) {
+    pub fn open_new(
+        &mut self,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+        pos: usize,
+    ) -> Result<(), TooManyFiles> {
         if let Some(index) = self.index_of_folder(&folder) {
-            self.active = index;
             if let Some(tab) = self.tabs.get_mut(index) {
-                tab.open(folder, files, pos);
+                tab.open(folder, files, pos)?;
             }
-            return;
+            self.active = index;
+            return Ok(());
         }
-        self.activate_empty_tab();
-        self.open_in_active(folder, files, pos);
+        if self.active().is_some_and(Tab::is_empty) {
+            return self.open_in_active(folder, files, pos);
+        }
+        let mut tab = Tab::default();
+        tab.open(folder, files, pos)?;
+        self.tabs.push(tab);
+        self.active = self.tabs.len().saturating_sub(1);
+        Ok(())
     }
 
     fn activate_empty_tab(&mut self) {
@@ -311,11 +342,10 @@ impl Tabs {
         order: SortOrder,
         files: CatalogFiles,
         counts: (u64, u64),
-    ) {
+    ) -> Result<(), TooManyFiles> {
         let Some(id) = self.last_catalog_id.checked_add(1) else {
-            return;
+            return Ok(());
         };
-        self.last_catalog_id = id;
         let mut tab = Tab {
             filter,
             meta_filter,
@@ -326,11 +356,13 @@ impl Tabs {
             }),
             ..Tab::default()
         };
-        tab.load_catalog_files(order, files, counts);
+        tab.load_catalog_files(order, files, counts)?;
+        self.last_catalog_id = id;
         self.activate_empty_tab();
         if let Some(active) = self.active_mut() {
             *active = tab;
         }
+        Ok(())
     }
 
     /// Replaces the hits of an existing catalog tab while keeping its query and view mode.
@@ -340,10 +372,11 @@ impl Tabs {
         order: SortOrder,
         files: CatalogFiles,
         counts: (u64, u64),
-    ) {
+    ) -> Result<(), TooManyFiles> {
         if let Some(tab) = self.tabs.get_mut(index) {
-            tab.load_catalog_files(order, files, counts);
+            tab.load_catalog_files(order, files, counts)?;
         }
+        Ok(())
     }
 
     /// Removes moved or deleted images from every catalog tab. Returns whether the active tab
@@ -353,9 +386,9 @@ impl Tabs {
         paths: &[PathBuf],
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
-    ) -> bool {
+    ) -> Result<bool, TooManyFiles> {
         if paths.is_empty() || !self.tabs.iter().any(|tab| tab.catalog.is_some()) {
-            return false;
+            return Ok(false);
         }
 
         let exact: HashSet<_> = paths.iter().map(PathBuf::as_path).collect();
@@ -388,15 +421,17 @@ impl Tabs {
                 continue;
             };
             let mut kept = Vec::new();
-            for file in &tab.files {
-                if catalog.is_offline(file) {
+            let mut gone = Vec::new();
+            for (file_index, file) in tab.files.paths().enumerate() {
+                if catalog.is_offline(&file) {
                     kept.push(file);
                     continue;
                 }
                 let removed = exact.contains(file.as_path())
-                    || file
-                        .file_name()
-                        .zip(file.parent())
+                    || tab
+                        .files
+                        .file_name(file_index)
+                        .zip(tab.files.folder(file_index))
                         .is_some_and(|(name, parent)| {
                             removed_by_name.get(&name_key(name)).is_some_and(|folders| {
                                 let resolved = parents
@@ -406,18 +441,22 @@ impl Tabs {
                             })
                         });
                 if removed {
-                    catalog.known.remove(file);
+                    gone.push(file);
                 } else {
                     kept.push(file);
                 }
             }
-            if kept.len() != tab.files.len() {
-                let files = kept.into_iter().cloned().collect();
-                tab.replace_files(files, None, ratings_ready, rating_of);
+            if !gone.is_empty() {
+                tab.replace_files(kept, None, ratings_ready, rating_of)?;
+                if let Some(catalog) = &mut tab.catalog {
+                    for file in gone {
+                        catalog.known.remove(&file);
+                    }
+                }
                 active_changed |= index == self.active;
             }
         }
-        active_changed
+        Ok(active_changed)
     }
 
     /// The index of the first tab whose folder is `folder`, compared by `same_folder` (GR12).
@@ -434,14 +473,18 @@ impl Tabs {
     /// end, opened on `folder` with `files` and the first file current (the contact sheet, GR13),
     /// and its index. The active tab does not change, also when it is empty (unlike `open_new`,
     /// which fills an empty active tab).
-    pub fn open_behind(&mut self, folder: PathBuf, files: Vec<PathBuf>) -> usize {
+    pub fn open_behind(
+        &mut self,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+    ) -> Result<usize, TooManyFiles> {
         if let Some(index) = self.index_of_folder(&folder) {
-            return index;
+            return Ok(index);
         }
         let mut tab = Tab::default();
-        tab.open(folder, files, 0);
+        tab.open(folder, files, 0)?;
         self.tabs.push(tab);
-        self.tabs.len().saturating_sub(1)
+        Ok(self.tabs.len().saturating_sub(1))
     }
 
     /// Activates tab `index`; returns false when the index is out of range.
@@ -572,7 +615,7 @@ impl Tabs {
         exif: Option<&ExifSummary>,
     ) {
         for tab in &mut self.tabs {
-            if tab.files.iter().any(|file| file == path) {
+            if tab.files.holds(path) {
                 tab.capture.insert(path.to_path_buf(), time.clone());
                 tab.filter_values.record_exif(path, exif);
             }
@@ -594,14 +637,14 @@ impl Tabs {
         let mut exif_needed = false;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
-            for file in &tab.files {
+            for file in tab.files.paths() {
                 let read = cwd
                     .filter(|_| !file.is_absolute())
-                    .and_then(|cwd| by_path.get(&cwd.join(file)))
-                    .or_else(|| by_path.get(file));
+                    .and_then(|cwd| by_path.get(&cwd.join(&file)))
+                    .or_else(|| by_path.get(&file));
                 if let Some(time) = read {
                     tab.capture.insert_xmp(file.clone(), time.clone());
-                    tab.filter_values.record_xmp_capture(file, time.clone());
+                    tab.filter_values.record_xmp_capture(&file, time.clone());
                     exif_needed |= needs_exif;
                 }
             }
@@ -624,12 +667,12 @@ impl Tabs {
                 continue;
             };
             let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
-            for file in &tab.files {
-                if !catalog.is_offline(file) && matches(file) {
-                    if let Some(known) = catalog.known.get_mut(file) {
+            for file in tab.files.paths() {
+                if !catalog.is_offline(&file) && matches(&file) {
+                    if let Some(known) = catalog.known.get_mut(&file) {
                         known.xmp_capture_time = Some(time.as_str().to_owned());
                     }
-                    tab.filter_values.set_known_capture(file, time);
+                    tab.filter_values.set_known_capture(&file, time);
                     exif_needed |= needs_exif;
                 }
             }
@@ -645,14 +688,14 @@ impl Tabs {
     ) {
         let mut matches = Self::matching_file(cwd, path);
         for tab in &mut self.tabs {
-            for file in &tab.files {
+            for file in tab.files.paths() {
                 if !tab
                     .catalog
                     .as_ref()
-                    .is_some_and(|search| search.is_offline(file))
-                    && matches(file)
+                    .is_some_and(|search| search.is_offline(&file))
+                    && matches(&file)
                 {
-                    apply(&mut tab.filter_values, file);
+                    apply(&mut tab.filter_values, &file);
                 }
             }
         }
@@ -726,10 +769,12 @@ impl Tabs {
 
     /// Every catalog tab's list of files and its search, active or not, so a write reaches each
     /// tab listing the path (T481 point 4).
-    pub fn catalog_tabs_mut(&mut self) -> impl Iterator<Item = (&[PathBuf], &mut CatalogSearch)> {
+    pub fn catalog_tabs_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&impl FileList, &mut CatalogSearch)> {
         self.tabs
             .iter_mut()
-            .filter_map(|tab| Some((tab.files.as_slice(), tab.catalog.as_mut()?)))
+            .filter_map(|tab| Some((&tab.files, tab.catalog.as_mut()?)))
     }
 
     /// Matches a worker path to a tab's own path, resolving each candidate parent only once.
@@ -998,7 +1043,8 @@ mod tests {
                 SortOrder::default(),
                 CatalogFiles::default(),
                 (0, 0),
-            );
+            )
+            .unwrap();
             assert_eq!(tabs.titles()[tabs.active_index()], title);
         }
     }
@@ -1062,7 +1108,8 @@ mod tests {
             SortOrder::default(),
             hits,
             (0, 0),
-        );
+        )
+        .unwrap();
 
         let tab = tabs.active().unwrap();
         for (path, position) in paths.iter().zip(positions) {
@@ -1097,17 +1144,19 @@ mod tests {
                 order,
                 hits([r"P\2024\2024", r"P\2024"]),
                 (0, 0),
-            );
+            )
+            .unwrap();
             let tab = tabs.active_mut().unwrap();
             tab.current = 1;
             let catalog = tab.catalog.as_mut().unwrap();
             catalog.catalog_folder_moved("disk", r"P\2024", to);
             assert!(catalog.moved);
-            tabs.set_catalog_files(0, order, hits(new_folders), (0, 0));
+            tabs.set_catalog_files(0, order, hits(new_folders), (0, 0))
+                .unwrap();
             let tab = tabs.active().unwrap();
             assert_eq!(tab.current, 1, "{to}");
             assert_eq!(
-                tab.files[tab.current],
+                tab.files.path(tab.current).unwrap(),
                 crate::folder_on_letter('E', to).join("x.jpg")
             );
             assert!(!tab.catalog.as_ref().unwrap().moved);
@@ -1132,14 +1181,15 @@ mod tests {
             order,
             hits,
             (0, 0),
-        );
+        )
+        .unwrap();
         let search = tabs.active().unwrap().catalog.as_ref().unwrap();
         assert_eq!((search.listed, search.found), (1, 2));
 
         let mut hits = catalog_hits(&paths);
         hits.listed = 2;
         hits.found = 2;
-        tabs.set_catalog_files(0, order, hits, (0, 0));
+        tabs.set_catalog_files(0, order, hits, (0, 0)).unwrap();
         let search = tabs.active().unwrap().catalog.as_ref().unwrap();
         assert_eq!((search.listed, search.found), (2, 2));
     }
@@ -1166,7 +1216,8 @@ mod tests {
             order,
             catalog_hits(&paths),
             (2, 3),
-        );
+        )
+        .unwrap();
         assert_eq!(tabs.tabs().len(), 1);
         assert_eq!(tabs.active_index(), 0);
         let tab = tabs.active_mut().unwrap();
@@ -1188,7 +1239,8 @@ mod tests {
         assert_eq!(tabs.titles(), ["Catalog: fiskgjuse"]);
 
         let replacement = [paths[2].clone(), paths[0].clone(), paths[1].clone()];
-        tabs.set_catalog_files(0, order, catalog_hits(&replacement), (4, 5));
+        tabs.set_catalog_files(0, order, catalog_hits(&replacement), (4, 5))
+            .unwrap();
         let tab = tabs.active_mut().unwrap();
         assert_eq!(tab.current, 2);
         assert_eq!(tab.mode, ViewMode::Loupe);
@@ -1204,7 +1256,8 @@ mod tests {
         tab.meta_filter.set_search(" \t ");
         assert_eq!(tabs.titles(), ["Catalog"]);
 
-        tabs.set_catalog_files(0, order, catalog_hits(&replacement[..2]), (0, 0));
+        tabs.set_catalog_files(0, order, catalog_hits(&replacement[..2]), (0, 0))
+            .unwrap();
         let tab = tabs.active().unwrap();
         assert_eq!(tab.current, 0);
         assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
@@ -1240,7 +1293,8 @@ mod tests {
             order,
             initial,
             (0, 0),
-        );
+        )
+        .unwrap();
         assert_eq!(
             tabs.active().unwrap().catalog.as_ref().unwrap().links,
             expected_initial
@@ -1249,7 +1303,8 @@ mod tests {
         let mut replacement = catalog_hits(&paths);
         let expected = HashMap::from([(paths[0].clone(), vec![link("changed.jpg")])]);
         replacement.links = expected.clone();
-        tabs.set_catalog_files(0, order, replacement, (0, 0));
+        tabs.set_catalog_files(0, order, replacement, (0, 0))
+            .unwrap();
         assert_eq!(
             tabs.active().unwrap().catalog.as_ref().unwrap().links,
             expected
@@ -1270,26 +1325,30 @@ mod tests {
                 catalog_hits(&paths),
                 (0, 0),
             )
+            .unwrap()
         };
         open(&mut tabs);
         let first = tabs.active().unwrap().catalog.as_ref().unwrap().id;
-        tabs.open_new(PathBuf::from("shoot"), paths.clone(), 0);
+        tabs.open_new(PathBuf::from("shoot"), paths.clone(), 0)
+            .unwrap();
         assert_eq!(tabs.active_index(), 1);
         assert_eq!(tabs.tabs().len(), 2);
         open(&mut tabs);
         assert_eq!(tabs.active_index(), 2);
         let second = tabs.active().unwrap().catalog.as_ref().unwrap().id;
         assert_ne!(first, second);
-        tabs.set_catalog_files(2, order, catalog_hits(&paths), (0, 0));
+        tabs.set_catalog_files(2, order, catalog_hits(&paths), (0, 0))
+            .unwrap();
         assert_eq!(tabs.active().unwrap().catalog.as_ref().unwrap().id, second);
-        tabs.open_in_active(PathBuf::from("replacement"), paths.clone(), 0);
+        tabs.open_in_active(PathBuf::from("replacement"), paths.clone(), 0)
+            .unwrap();
         assert!(tabs.active().unwrap().catalog.is_none());
 
         let mut tabs = Tabs::default();
         open(&mut tabs);
         tabs.close_active();
         assert_eq!(tabs.active(), Some(&Tab::default()));
-        tabs.open_new(PathBuf::from("shoot"), paths, 0);
+        tabs.open_new(PathBuf::from("shoot"), paths, 0).unwrap();
         assert_eq!(tabs.tabs().len(), 1);
     }
 
@@ -1307,7 +1366,8 @@ mod tests {
         filter.push(Row::new(Field::CaptureDate, Condition::AtLeast(0.0)).unwrap());
 
         let mut tabs = Tabs::default();
-        tabs.open_in_active("folder".into(), vec![absolute.clone()], 0);
+        tabs.open_in_active("folder".into(), vec![absolute.clone()], 0)
+            .unwrap();
         tabs.active_mut().unwrap().meta_filter = filter.clone();
         tabs.record_capture(&absolute, None, None);
         tabs.record_xmp_captures(Some(&cwd), vec![(absolute.clone(), None)]);
@@ -1329,7 +1389,8 @@ mod tests {
                 SortOrder::default(),
                 hits,
                 (1, 1),
-            );
+            )
+            .unwrap();
         }
 
         assert!(!tabs.note_capture_written(Some(&cwd), &absolute, &time));
@@ -1370,7 +1431,8 @@ mod tests {
             order,
             catalog_hits(&paths),
             (0, 0),
-        );
+        )
+        .unwrap();
         assert_eq!(
             tabs.follow_sort(SortOrder::default(), true, &|_| None, &|_| None),
             SortFollow::Sorted
@@ -1378,7 +1440,7 @@ mod tests {
         tabs.forget_sort();
         let tab = tabs.active().unwrap();
         assert_eq!(tab.sorted, Some(order));
-        assert_eq!(tab.files, paths);
+        assert_eq!(tab.files.to_vec(), paths);
     }
 
     #[test]
@@ -1395,7 +1457,8 @@ mod tests {
             SortOrder::default(),
             catalog_hits(&paths),
             (0, 0),
-        );
+        )
+        .unwrap();
         let tab = tabs.active_mut().unwrap();
         assert!(tab.filter_values.exif_wanted(&paths).is_empty());
         assert!(tab.filter_values.iptc_chunk(&paths, &|_| false).is_empty());
@@ -1420,7 +1483,7 @@ mod tests {
             values.iptc_chunk(&paths, &|_| false),
             std::slice::from_ref(path),
         );
-        values.mark_in_flight(std::slice::from_ref(path));
+        values.mark_in_flight(&vec![path.clone()]);
         let edited = rawstride_metadata::FilterValues {
             title: vec!["eagle".into()],
             ..rawstride_metadata::FilterValues::default()
@@ -1444,7 +1507,7 @@ mod tests {
             parent.join("second.arw"),
             parent.join("third.arw"),
         ];
-        tabs.open_new(parent.clone(), paths.to_vec(), 0);
+        tabs.open_new(parent.clone(), paths.to_vec(), 0).unwrap();
         for _ in 0..2 {
             tabs.open_catalog(
                 CatalogKind::Search,
@@ -1453,7 +1516,8 @@ mod tests {
                 SortOrder::default(),
                 catalog_hits(&paths),
                 (0, 0),
-            );
+            )
+            .unwrap();
         }
         let tab = tabs.active_mut().unwrap();
         tab.current = 1;
@@ -1463,27 +1527,35 @@ mod tests {
         } else {
             paths[1].clone()
         };
-        assert!(tabs.drop_from_catalog_tabs(&[moved], true, &|_| None));
-        assert_eq!(tabs.tabs()[0].files, paths);
+        assert!(
+            tabs.drop_from_catalog_tabs(&[moved], true, &|_| None)
+                .unwrap()
+        );
+        assert_eq!(tabs.tabs()[0].files.to_vec(), paths);
         for tab in &tabs.tabs()[1..] {
-            assert_eq!(tab.files, [paths[0].clone(), paths[2].clone()]);
+            assert_eq!(tab.files.to_vec(), [paths[0].clone(), paths[2].clone()]);
             assert!(!tab.catalog.as_ref().unwrap().known.contains_key(&paths[1]));
             assert!(tab.filter_values.values(&paths[1]).is_none());
         }
         let tab = tabs.active().unwrap();
-        assert_eq!(tab.files[tab.current], paths[2]);
+        assert_eq!(tab.files.path(tab.current).unwrap(), paths[2]);
         assert_eq!(tab.selection.marked_in(&tab.visible), [1]);
         assert!(tabs.activate(0));
-        assert!(!tabs.drop_from_catalog_tabs(&paths[..1], true, &|_| None));
-        assert_eq!(tabs.tabs()[1].files, [paths[2].clone()]);
-        assert_eq!(tabs.tabs()[0].files, paths);
+        assert!(
+            !tabs
+                .drop_from_catalog_tabs(&paths[..1], true, &|_| None)
+                .unwrap()
+        );
+        assert_eq!(tabs.tabs()[1].files.to_vec(), [paths[2].clone()]);
+        assert_eq!(tabs.tabs()[0].files.to_vec(), paths);
     }
 
     #[test]
     fn shown_total_excludes_hidden_exports() {
         let mut tab = Tab::default();
-        tab.open(PathBuf::from("shoot"), files("shoot", 3), 0);
-        tab.exports_hidden.insert(tab.files[1].clone());
+        tab.open(PathBuf::from("shoot"), files("shoot", 3), 0)
+            .unwrap();
+        tab.exports_hidden.insert(tab.files.path(1).unwrap());
 
         assert_eq!(tab.shown_total(), 2);
     }
@@ -1493,10 +1565,10 @@ mod tests {
         let folder = PathBuf::from("shoot");
         let files = files("shoot", 3);
         let mut tab = Tab::default();
-        tab.open(folder.clone(), files.clone(), 0);
+        tab.open(folder.clone(), files.clone(), 0).unwrap();
         tab.exports_hidden.insert(files[1].clone());
 
-        tab.open(folder, files, 1);
+        tab.open(folder, files, 1).unwrap();
 
         assert!(tab.exports_hidden.is_empty());
         assert_eq!(tab.visible, [0, 1, 2]);
@@ -1508,7 +1580,8 @@ mod tests {
         let mut tabs = Tabs::default();
         assert_eq!(tabs.tabs(), &[Tab::default()]);
 
-        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 2);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 2)
+            .unwrap();
         let tab = tabs.active().expect("active tab exists");
         assert_eq!(tab.folder, Some(PathBuf::from("first")));
         assert_eq!(tab.current, 2);
@@ -1518,17 +1591,20 @@ mod tests {
     #[test]
     fn opens_new_tabs_and_reuses_an_already_open_folder() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0);
-        tabs.open_new(PathBuf::from("second"), files("second", 3), 1);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 3), 1)
+            .unwrap();
         assert_eq!(tabs.active_index(), 1);
         assert_eq!(tabs.tabs().len(), 2);
 
-        tabs.open_new(PathBuf::from("first"), files("updated", 4), 3);
+        tabs.open_new(PathBuf::from("first"), files("updated", 4), 3)
+            .unwrap();
         assert_eq!(tabs.active_index(), 0);
         assert_eq!(tabs.tabs().len(), 2);
         assert_eq!(
-            tabs.active().and_then(|tab| tab.files.first()),
-            Some(&PathBuf::from("updated-0.arw"))
+            tabs.active().and_then(|tab| tab.files.path(0)),
+            Some(PathBuf::from("updated-0.arw"))
         );
         assert_eq!(tabs.active().map(|tab| tab.current), Some(3));
     }
@@ -1536,15 +1612,18 @@ mod tests {
     #[test]
     fn a_new_tab_fills_an_empty_active_tab_first() {
         let mut tabs = Tabs::default();
-        tabs.open_new(PathBuf::from("first"), files("first", 2), 0);
+        tabs.open_new(PathBuf::from("first"), files("first", 2), 0)
+            .unwrap();
         assert_eq!(tabs.tabs().len(), 1, "the empty start tab is filled");
-        tabs.open_new(PathBuf::from("second"), files("second", 2), 0);
+        tabs.open_new(PathBuf::from("second"), files("second", 2), 0)
+            .unwrap();
         assert_eq!(tabs.tabs().len(), 2);
         assert_eq!(tabs.active_index(), 1);
         tabs.close_active();
         tabs.close_active();
         assert_eq!(tabs.titles(), vec!["Empty"]);
-        tabs.open_new(PathBuf::from("third"), files("third", 1), 0);
+        tabs.open_new(PathBuf::from("third"), files("third", 1), 0)
+            .unwrap();
         assert_eq!(tabs.titles(), vec!["third"]);
     }
 
@@ -1552,9 +1631,12 @@ mod tests {
     fn next_and_previous_wrap_and_activation_checks_the_index() {
         let mut tabs = Tabs::default();
         // Fill the start tab first: `open_new` would otherwise reuse it (it is empty).
-        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0);
-        tabs.open_new(PathBuf::from("second"), files("second", 1), 0);
-        tabs.open_new(PathBuf::from("third"), files("third", 1), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("third"), files("third", 1), 0)
+            .unwrap();
         assert!(tabs.activate(0));
         tabs.previous();
         assert_eq!(tabs.active_index(), 2);
@@ -1567,7 +1649,8 @@ mod tests {
     #[test]
     fn closing_last_tab_leaves_it_empty() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 1);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 1)
+            .unwrap();
         tabs.close_active();
         assert_eq!(tabs.tabs(), &[Tab::default()]);
         assert_eq!(tabs.titles(), vec!["Empty"]);
@@ -1576,9 +1659,12 @@ mod tests {
     #[test]
     fn closing_a_middle_tab_activates_the_next_tab_at_its_index() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0);
-        tabs.open_new(PathBuf::from("middle"), files("middle", 1), 0);
-        tabs.open_new(PathBuf::from("last"), files("last", 1), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("middle"), files("middle", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("last"), files("last", 1), 0)
+            .unwrap();
         assert!(tabs.activate(1));
         tabs.close_active();
         assert_eq!(tabs.active_index(), 1);
@@ -1592,10 +1678,12 @@ mod tests {
     #[test]
     fn each_tab_remembers_its_current_image_and_titles() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 0)
+            .unwrap();
         tabs.set_current(2);
         tabs.set_mode(ViewMode::Loupe);
-        tabs.open_new(PathBuf::from("second"), files("second", 4), 1);
+        tabs.open_new(PathBuf::from("second"), files("second", 4), 1)
+            .unwrap();
         tabs.set_current(3);
         assert_eq!(tabs.active().map(|tab| tab.mode), Some(ViewMode::Grid));
         assert_eq!(tabs.titles(), vec!["first", "second"]);
@@ -1616,9 +1704,12 @@ mod tests {
     fn clear_inside_clears_root_and_subfolders_but_not_similar_names() {
         let root = PathBuf::from(r"E:\DCIM");
         let mut tabs = Tabs::default();
-        tabs.open_in_active(root.clone(), files("root", 1), 0);
-        tabs.open_new(root.join("100TEST"), files("nested", 1), 0);
-        tabs.open_new(PathBuf::from(r"E:\DCIM2"), files("similar", 1), 0);
+        tabs.open_in_active(root.clone(), files("root", 1), 0)
+            .unwrap();
+        tabs.open_new(root.join("100TEST"), files("nested", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from(r"E:\DCIM2"), files("similar", 1), 0)
+            .unwrap();
         assert!(tabs.activate(1));
 
         assert!(tabs.clear_inside(&root));
@@ -1636,7 +1727,8 @@ mod tests {
             PathBuf::from("card").join("..").join("other"),
             files("other", 1),
             0,
-        );
+        )
+        .unwrap();
 
         assert!(!tabs.clear_inside(Path::new("card")));
         let expected = PathBuf::from("card").join("..").join("other");
@@ -1667,21 +1759,25 @@ mod tests {
         let mut tabs = Tabs::default();
         assert_eq!(tabs.active().map(|tab| tab.filter), Some(Filter::default()));
 
-        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0)
+            .unwrap();
         assert_eq!(tabs.active().map(|tab| tab.filter), Some(Filter::default()));
 
         tabs.set_filter(unrated());
         assert_eq!(tabs.active().map(|tab| tab.filter), Some(unrated()));
         // Opening a folder again in the same tab (a refresh) resets the filter (Q1).
-        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0)
+            .unwrap();
         assert_eq!(tabs.active().map(|tab| tab.filter), Some(Filter::default()));
 
         tabs.set_filter(unrated());
         // `open_new` on a folder that is already open refreshes that tab.
-        tabs.open_new(PathBuf::from("first"), files("first", 3), 0);
+        tabs.open_new(PathBuf::from("first"), files("first", 3), 0)
+            .unwrap();
         assert_eq!(tabs.active().map(|tab| tab.filter), Some(Filter::default()));
 
-        tabs.open_new(PathBuf::from("second"), files("second", 1), 0);
+        tabs.open_new(PathBuf::from("second"), files("second", 1), 0)
+            .unwrap();
         assert_eq!(tabs.active_index(), 1);
         assert_eq!(tabs.active().map(|tab| tab.filter), Some(Filter::default()));
     }
@@ -1689,9 +1785,12 @@ mod tests {
     #[test]
     fn set_filter_changes_only_the_active_tab() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0);
-        tabs.open_new(PathBuf::from("second"), files("second", 1), 0);
-        tabs.open_new(PathBuf::from("third"), files("third", 1), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("third"), files("third", 1), 0)
+            .unwrap();
         assert!(tabs.activate(1));
 
         tabs.set_filter(red());
@@ -1703,9 +1802,11 @@ mod tests {
     #[test]
     fn two_tabs_keep_different_filters_across_next_and_previous() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0)
+            .unwrap();
         tabs.set_filter(unrated());
-        tabs.open_new(PathBuf::from("second"), files("second", 1), 0);
+        tabs.open_new(PathBuf::from("second"), files("second", 1), 0)
+            .unwrap();
         tabs.set_filter(red());
 
         tabs.previous();
@@ -1725,8 +1826,10 @@ mod tests {
             tabs.active().map(|tab| tab.selection.clone()),
             Some(Selection::default())
         );
-        tabs.open_in_active(PathBuf::from("first"), files("first", 4), 0);
-        tabs.open_new(PathBuf::from("second"), files("second", 4), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 4), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 4), 0)
+            .unwrap();
 
         if let Some(tab) = tabs.active_mut() {
             tab.selection.ctrl_click(1, 3);
@@ -1735,7 +1838,8 @@ mod tests {
         assert_eq!(tabs.tabs()[0].selection, Selection::default());
 
         // Opening the folder again (a refresh) clears the marking and the anchor.
-        tabs.open_new(PathBuf::from("second"), files("second", 4), 0);
+        tabs.open_new(PathBuf::from("second"), files("second", 4), 0)
+            .unwrap();
         let selection = tabs.active().map(|tab| tab.selection.clone());
         assert_eq!(selection, Some(Selection::default()));
         assert_eq!(selection.and_then(|selection| selection.anchor()), None);
@@ -1745,7 +1849,8 @@ mod tests {
     #[test]
     fn clear_inside_compares_path_components_without_case_on_windows() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from(r"e:\dcim\100test"), files("nested", 1), 0);
+        tabs.open_in_active(PathBuf::from(r"e:\dcim\100test"), files("nested", 1), 0)
+            .unwrap();
 
         assert!(tabs.clear_inside(Path::new(r"E:\DCIM")));
         assert_eq!(tabs.tabs(), &[Tab::default()]);
@@ -1777,9 +1882,12 @@ mod tests {
     /// Opens `first` in the start tab, `other` in a second tab and then `again` with `open_new`.
     fn open_twice(first: &Path, again: &Path) -> Tabs {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(first.to_path_buf(), files("first", 2), 0);
-        tabs.open_new(PathBuf::from("other"), files("other", 1), 0);
-        tabs.open_new(again.to_path_buf(), files("again", 3), 2);
+        tabs.open_in_active(first.to_path_buf(), files("first", 2), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("other"), files("other", 1), 0)
+            .unwrap();
+        tabs.open_new(again.to_path_buf(), files("again", 3), 2)
+            .unwrap();
         tabs
     }
 
@@ -1799,8 +1907,8 @@ mod tests {
         assert_eq!(tabs.tabs()[0].folder, Some(again));
         assert_eq!(tabs.tabs()[0].current, 2);
         assert_eq!(
-            tabs.tabs()[0].files.first(),
-            Some(&PathBuf::from("again-0.arw"))
+            tabs.tabs()[0].files.path(0),
+            Some(PathBuf::from("again-0.arw"))
         );
     }
 
@@ -1859,8 +1967,9 @@ mod tests {
         std::fs::create_dir_all(&second).expect("second folder is made");
 
         let mut tabs = Tabs::default();
-        tabs.open_new(first.clone(), files("first", 1), 0);
-        tabs.open_new(second.clone(), files("second", 1), 0);
+        tabs.open_new(first.clone(), files("first", 1), 0).unwrap();
+        tabs.open_new(second.clone(), files("second", 1), 0)
+            .unwrap();
 
         assert_eq!(tabs.tabs().len(), 2);
         assert_eq!(tabs.active_index(), 1);
@@ -1896,11 +2005,14 @@ mod tests {
         let again = PathBuf::from(format!("{}{}", foto.display(), std::path::MAIN_SEPARATOR));
 
         let mut tabs = Tabs::default();
-        tabs.open_in_active(foto.clone(), files("first", 2), 0);
-        tabs.open_new(other.clone(), files("other", 1), 0);
+        tabs.open_in_active(foto.clone(), files("first", 2), 0)
+            .unwrap();
+        tabs.open_new(other.clone(), files("other", 1), 0).unwrap();
         // `open_new` would activate the first tab again; a third tab is opened in place.
-        tabs.open_new(temp.0.join("third"), files("third", 1), 0);
-        tabs.open_in_active(again.clone(), files("again", 3), 0);
+        tabs.open_new(temp.0.join("third"), files("third", 1), 0)
+            .unwrap();
+        tabs.open_in_active(again.clone(), files("again", 3), 0)
+            .unwrap();
         assert_eq!(tabs.tabs().len(), 3);
 
         let found: Vec<Option<PathBuf>> = tabs
@@ -1928,7 +2040,7 @@ mod tests {
                 .iter()
                 .map(|folder| {
                     let mut tab = Tab::default();
-                    tab.open(folder.clone(), Vec::new(), 0);
+                    tab.open(folder.clone(), Vec::new(), 0).unwrap();
                     tab
                 })
                 .collect(),
@@ -2050,7 +2162,8 @@ mod tests {
         );
         assert_eq!(tabs.folders_to_watch(None), Vec::<PathBuf>::new());
 
-        tabs.open_in_active(folder.clone(), files("again", 1), 0);
+        tabs.open_in_active(folder.clone(), files("again", 1), 0)
+            .unwrap();
 
         assert!(
             tabs.active()
@@ -2095,7 +2208,7 @@ mod tests {
 
     fn file_names(tab: &Tab) -> Vec<String> {
         tab.files
-            .iter()
+            .paths()
             .map(|path| path.display().to_string())
             .collect()
     }
@@ -2114,9 +2227,12 @@ mod tests {
         let file = PathBuf::from("album/a.jpg");
         let resolved = cwd.join(&file);
         let mut tabs = Tabs::default();
-        tabs.open_in_active("one".into(), vec![file.clone()], 0);
-        tabs.open_new("two".into(), vec![file.clone(), resolved.clone()], 0);
-        tabs.open_new("three".into(), vec!["other.jpg".into()], 0);
+        tabs.open_in_active("one".into(), vec![file.clone()], 0)
+            .unwrap();
+        tabs.open_new("two".into(), vec![file.clone(), resolved.clone()], 0)
+            .unwrap();
+        tabs.open_new("three".into(), vec!["other.jpg".into()], 0)
+            .unwrap();
         let summary = ExifSummary {
             model: Some("Camera".into()),
             ..Default::default()
@@ -2157,7 +2273,7 @@ mod tests {
         for tab in tabs.tabs().iter().take(2) {
             assert_eq!(
                 tab.filter_values.iptc_chunk(&tab.files, &|_| false),
-                tab.files
+                tab.files.to_vec()
             );
         }
     }
@@ -2171,9 +2287,12 @@ mod tests {
         let absolute = cwd.join(&relative);
         let other = PathBuf::from("other.jpg");
         let mut tabs = Tabs::default();
-        tabs.open_in_active("one".into(), vec![relative.clone()], 0);
-        tabs.open_new("two".into(), vec![absolute.clone()], 0);
-        tabs.open_new("three".into(), vec![other.clone()], 0);
+        tabs.open_in_active("one".into(), vec![relative.clone()], 0)
+            .unwrap();
+        tabs.open_new("two".into(), vec![absolute.clone()], 0)
+            .unwrap();
+        tabs.open_new("three".into(), vec![other.clone()], 0)
+            .unwrap();
         for tab in &mut tabs.tabs {
             tab.meta_filter
                 .push(Row::new(Field::CaptureDate, Condition::AtLeast(0.0)).unwrap());
@@ -2211,8 +2330,10 @@ mod tests {
         let relative = named(&["album/a.jpg", "album/b.jpg", "album/c.jpg"]);
         let absolute: Vec<_> = relative.iter().map(|path| cwd.join(path)).collect();
         let mut tabs = Tabs::default();
-        tabs.open_in_active("relative".into(), relative.clone(), 0);
-        tabs.open_new("absolute".into(), absolute.clone(), 0);
+        tabs.open_in_active("relative".into(), relative.clone(), 0)
+            .unwrap();
+        tabs.open_new("absolute".into(), absolute.clone(), 0)
+            .unwrap();
         tabs.active_mut()
             .unwrap()
             .meta_filter
@@ -2253,7 +2374,7 @@ mod tests {
     fn relist_drops_removed_values_and_open_resets_the_filter() {
         let files = named(&["a.jpg", "b.jpg"]);
         let mut tab = Tab::default();
-        tab.open("folder".into(), files.clone(), 0);
+        tab.open("folder".into(), files.clone(), 0).unwrap();
         tab.meta_filter.set_search("needle");
         for file in &files {
             tab.filter_values.record_exif(file, None);
@@ -2266,11 +2387,12 @@ mod tests {
             true,
             &no_rating,
             &no_time,
-        );
+        )
+        .unwrap();
         assert!(tab.filter_values.values(&files[0]).is_some());
         assert!(tab.filter_values.values(&files[1]).is_none());
         assert!(tab.meta_filter.is_active());
-        tab.open("folder".into(), files.clone(), 0);
+        tab.open("folder".into(), files.clone(), 0).unwrap();
         assert_eq!(tab.filter_values, TabValues::default());
         assert!(!tab.meta_filter.is_active());
     }
@@ -2289,7 +2411,8 @@ mod tests {
             PathBuf::from("first"),
             named(&["a.arw", "b.arw", "c.arw"]),
             0,
-        );
+        )
+        .unwrap();
         let ratings = RefCell::new(HashMap::from([
             (PathBuf::from("a.arw"), stars(1)),
             (PathBuf::from("b.arw"), stars(5)),
@@ -2304,7 +2427,10 @@ mod tests {
         );
         let tab = active(&tabs);
         assert_eq!(file_names(tab), ["b.arw", "c.arw", "a.arw"]);
-        assert_eq!(tab.files.get(tab.current), Some(&PathBuf::from("a.arw")));
+        assert_eq!(
+            tab.files.path(tab.current).as_ref(),
+            Some(&PathBuf::from("a.arw"))
+        );
         assert_eq!(tab.sorted, Some(best_first));
 
         // Culling: a.arw gets 5 stars. Neither the rating nor the next frame moves it (U14-Q5).
@@ -2336,7 +2462,8 @@ mod tests {
             PathBuf::from("first"),
             named(&["a.arw", "b.arw", "c.arw"]),
             1,
-        );
+        )
+        .unwrap();
         let capture = by(SortKey::Capture, false);
 
         tabs.record_capture(
@@ -2372,14 +2499,19 @@ mod tests {
         let tab = active(&tabs);
         // b.arw has no date: last.
         assert_eq!(file_names(tab), ["c.arw", "a.arw", "b.arw"]);
-        assert_eq!(tab.files.get(tab.current), Some(&PathBuf::from("b.arw")));
+        assert_eq!(
+            tab.files.path(tab.current).as_ref(),
+            Some(&PathBuf::from("b.arw"))
+        );
     }
 
     #[test]
     fn every_open_tab_follows_the_order_and_opening_a_folder_again_applies_it_again() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), named(&["a.jpg", "b.arw"]), 0);
-        tabs.open_new(PathBuf::from("second"), named(&["c.jpg", "d.arw"]), 0);
+        tabs.open_in_active(PathBuf::from("first"), named(&["a.jpg", "b.arw"]), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), named(&["c.jpg", "d.arw"]), 0)
+            .unwrap();
         let by_type = by(SortKey::Type, false);
 
         assert_eq!(
@@ -2403,7 +2535,8 @@ mod tests {
             PathBuf::from("second"),
             named(&["c.jpg", "d.arw", "e.arw"]),
             0,
-        );
+        )
+        .unwrap();
         assert_eq!(active(&tabs).sorted, None);
         assert_eq!(
             tabs.follow_sort(by_type, false, &no_rating, &no_time),
@@ -2422,7 +2555,8 @@ mod tests {
             PathBuf::from("first"),
             named(&["a.arw", "b.arw", "c.arw"]),
             0,
-        );
+        )
+        .unwrap();
         tabs.record_capture(
             Path::new("a.arw"),
             CaptureTime::parse("2026:10:30 12:00:02"),
@@ -2456,7 +2590,8 @@ mod tests {
         let never = |_: &Path| false;
         let listed = named(&["a.arw", "b.arw", "c.arw", "d.arw"]);
         if let Some(tab) = tabs.active_mut() {
-            tab.relist(listed, None, &never, capture, true, &no_rating, &no_time);
+            tab.relist(listed, None, &never, capture, true, &no_rating, &no_time)
+                .unwrap();
         }
         assert_eq!(active(&tabs).unplaced, named(&["d.arw"]));
         assert_eq!(
@@ -2497,13 +2632,16 @@ mod tests {
                 true,
                 &no_rating,
                 &no_time,
-            );
+            )
+            .unwrap();
         }
         assert_eq!(active(&tabs).unplaced, named(&["e.arw"]));
 
         // Opening the folder again empties it.
         let mut reopened = tabs.clone();
-        reopened.open_new(PathBuf::from("first"), listed, 0);
+        reopened
+            .open_new(PathBuf::from("first"), listed, 0)
+            .unwrap();
         assert!(active(&reopened).unplaced.is_empty());
 
         let by_name = by(SortKey::Name, false);
@@ -2521,8 +2659,10 @@ mod tests {
     #[test]
     fn a_capture_time_is_kept_by_the_tabs_listing_the_file_until_the_folder_is_opened_again() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), named(&["a.arw"]), 0);
-        tabs.open_new(PathBuf::from("second"), named(&["b.arw"]), 0);
+        tabs.open_in_active(PathBuf::from("first"), named(&["a.arw"]), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), named(&["b.arw"]), 0)
+            .unwrap();
         tabs.record_capture(
             Path::new("a.arw"),
             CaptureTime::parse("2026:10:30 14:03:12"),
@@ -2534,7 +2674,8 @@ mod tests {
         // Switching tabs keeps it; opening the folder again empties it.
         tabs.next();
         assert!(tabs.tabs()[0].capture.is_read(Path::new("a.arw")));
-        tabs.open_new(PathBuf::from("first"), named(&["a.arw"]), 0);
+        tabs.open_new(PathBuf::from("first"), named(&["a.arw"]), 0)
+            .unwrap();
         assert!(!tabs.tabs()[0].capture.is_read(Path::new("a.arw")));
     }
 
@@ -2545,13 +2686,15 @@ mod tests {
     fn opening_a_tab_again_empties_unread() {
         let mut tabs = Tabs::default();
         let folder = PathBuf::from("first");
-        tabs.open_in_active(folder.clone(), named(&["a.arw", "b.arw"]), 0);
+        tabs.open_in_active(folder.clone(), named(&["a.arw", "b.arw"]), 0)
+            .unwrap();
         if let Some(tab) = tabs.active_mut() {
             tab.mark_unread(&named(&["b.arw"]));
         }
         assert_eq!(active(&tabs).unread, named(&["b.arw"]));
 
-        tabs.open_new(folder, named(&["a.arw", "b.arw"]), 0);
+        tabs.open_new(folder, named(&["a.arw", "b.arw"]), 0)
+            .unwrap();
 
         assert!(active(&tabs).unread.is_empty());
     }
@@ -2566,7 +2709,8 @@ mod tests {
             PathBuf::from("first"),
             named(&["a.arw", "b.arw", "c.arw"]),
             0,
-        );
+        )
+        .unwrap();
         let ratings = HashMap::from([
             (PathBuf::from("a.arw"), stars(1)),
             (PathBuf::from("b.arw"), stars(5)),
@@ -2625,8 +2769,10 @@ mod tests {
     fn index_of_folder_finds_the_first_tab_of_a_folder() {
         let mut tabs = Tabs::default();
         assert_eq!(tabs.index_of_folder(Path::new("first")), None);
-        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0);
-        tabs.open_new(PathBuf::from("second"), files("second", 2), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 2), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 2), 0)
+            .unwrap();
         assert_eq!(tabs.index_of_folder(Path::new("first")), Some(0));
         assert_eq!(tabs.index_of_folder(Path::new("second")), Some(1));
         assert_eq!(tabs.index_of_folder(Path::new("third")), None);
@@ -2637,17 +2783,20 @@ mod tests {
     #[test]
     fn open_behind_adds_a_tab_without_changing_the_active_one() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 2);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 2)
+            .unwrap();
         tabs.set_mode(ViewMode::Loupe);
         let before = tabs.active().cloned();
 
-        let index = tabs.open_behind(PathBuf::from("second"), files("second", 3));
+        let index = tabs
+            .open_behind(PathBuf::from("second"), files("second", 3))
+            .unwrap();
         assert_eq!(index, 1);
         assert_eq!(tabs.active_index(), 0);
         assert_eq!(tabs.active().cloned(), before);
         let added = tabs.tabs().get(1).expect("the new tab exists");
         assert_eq!(added.folder, Some(PathBuf::from("second")));
-        assert_eq!(added.files, files("second", 3));
+        assert_eq!(added.files.to_vec(), files("second", 3));
         assert_eq!(added.current, 0);
         assert_eq!(added.mode, ViewMode::Grid);
         assert_eq!(added.visible, vec![0, 1, 2]);
@@ -2657,7 +2806,9 @@ mod tests {
     #[test]
     fn open_behind_leaves_an_empty_active_tab_empty() {
         let mut tabs = Tabs::default();
-        let index = tabs.open_behind(PathBuf::from("first"), files("first", 2));
+        let index = tabs
+            .open_behind(PathBuf::from("first"), files("first", 2))
+            .unwrap();
         assert_eq!(index, 1);
         assert_eq!(tabs.active_index(), 0);
         assert_eq!(tabs.active(), Some(&Tab::default()));
@@ -2672,8 +2823,10 @@ mod tests {
     #[test]
     fn open_behind_leaves_an_open_folders_tab_as_it_was() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active(PathBuf::from("first"), files("first", 4), 1);
-        tabs.open_new(PathBuf::from("second"), files("second", 2), 0);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 4), 1)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 2), 0)
+            .unwrap();
         tabs.activate(0);
         tabs.set_filter(red());
         if let Some(tab) = tabs.active_mut() {
@@ -2682,11 +2835,13 @@ mod tests {
         tabs.activate(1);
         let before = tabs.clone();
 
-        let index = tabs.open_behind(PathBuf::from("first"), files("other", 1));
+        let index = tabs
+            .open_behind(PathBuf::from("first"), files("other", 1))
+            .unwrap();
         assert_eq!(index, 0);
         assert_eq!(tabs, before);
         let first = tabs.tabs().first().expect("the first tab exists");
-        assert_eq!(first.files, files("first", 4));
+        assert_eq!(first.files.to_vec(), files("first", 4));
         assert_eq!(first.filter, red());
         assert_eq!(first.selection.count(), 2);
     }

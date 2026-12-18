@@ -20,6 +20,156 @@ impl fmt::Display for TooManyFiles {
 
 impl std::error::Error for TooManyFiles {}
 
+/// The ordered image list used by a tab, independent of how it stores paths.
+pub trait FileList {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn path(&self, index: usize) -> Option<PathBuf>;
+    fn file_name(&self, index: usize) -> Option<&OsStr>;
+    fn folder(&self, index: usize) -> Option<&Path>;
+    fn paths(&self) -> impl Iterator<Item = PathBuf>;
+    fn iter_parts(&self) -> impl Iterator<Item = (&Path, &OsStr)>;
+    fn position_of(&self, path: &Path) -> Option<usize>;
+    fn holds(&self, path: &Path) -> bool {
+        self.position_of(path).is_some()
+    }
+    fn to_vec(&self) -> Vec<PathBuf> {
+        self.paths().collect()
+    }
+    fn same_paths(&self, paths: &[PathBuf]) -> bool {
+        self.len() == paths.len()
+            && self
+                .paths()
+                .zip(paths)
+                .all(|(stored, path)| &stored == path)
+    }
+    fn ends_with_paths(&self, paths: &[PathBuf]) -> bool {
+        let Some(start) = self.len().checked_sub(paths.len()) else {
+            return false;
+        };
+        paths
+            .iter()
+            .enumerate()
+            .all(|(offset, path)| self.path(start + offset).as_deref() == Some(path.as_path()))
+    }
+    fn take(&mut self, index: usize) -> Option<PathBuf>;
+    fn keep(&mut self, keep: impl FnMut(&Path) -> bool);
+    fn append_path(&mut self, path: PathBuf) -> Result<(), TooManyFiles>;
+    fn append_paths(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<(), TooManyFiles>;
+    fn insert_at(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles>;
+    fn set_path(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles>;
+    fn replace_all(&mut self, paths: Vec<PathBuf>) -> Result<(), TooManyFiles>;
+    fn reverse_order(&mut self);
+    fn clear_all(&mut self);
+    /// Returns whether the order is a permutation, including the identity.
+    fn reorder_by(&mut self, order: &[usize]) -> bool;
+}
+
+impl FileList for Vec<PathBuf> {
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+
+    fn path(&self, index: usize) -> Option<PathBuf> {
+        self.get(index).cloned()
+    }
+
+    fn file_name(&self, index: usize) -> Option<&OsStr> {
+        self.get(index).map(|path| split(path).1)
+    }
+
+    fn folder(&self, index: usize) -> Option<&Path> {
+        self.get(index).map(|path| split(path).0)
+    }
+
+    fn paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.iter().cloned()
+    }
+
+    fn iter_parts(&self) -> impl Iterator<Item = (&Path, &OsStr)> {
+        self.iter().map(|path| split(path))
+    }
+
+    fn position_of(&self, path: &Path) -> Option<usize> {
+        self.iter().position(|file| file == path)
+    }
+
+    fn same_paths(&self, paths: &[PathBuf]) -> bool {
+        self.as_slice() == paths
+    }
+
+    fn ends_with_paths(&self, paths: &[PathBuf]) -> bool {
+        self.ends_with(paths)
+    }
+
+    fn take(&mut self, index: usize) -> Option<PathBuf> {
+        (index < self.len()).then(|| self.remove(index))
+    }
+
+    fn keep(&mut self, mut keep: impl FnMut(&Path) -> bool) {
+        self.retain(|path| keep(path));
+    }
+
+    fn append_path(&mut self, path: PathBuf) -> Result<(), TooManyFiles> {
+        check_count(self.len(), 1)?;
+        self.push(path);
+        Ok(())
+    }
+
+    fn append_paths(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<(), TooManyFiles> {
+        let mut added = Vec::new();
+        for path in paths {
+            check_count(self.len(), added.len().saturating_add(1))?;
+            added.push(path);
+        }
+        self.append(&mut added);
+        Ok(())
+    }
+
+    fn insert_at(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles> {
+        if index > self.len() {
+            return Ok(false);
+        }
+        check_count(self.len(), 1)?;
+        self.insert(index, path);
+        Ok(true)
+    }
+
+    fn set_path(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles> {
+        let Some(entry) = self.get_mut(index) else {
+            return Ok(false);
+        };
+        *entry = path;
+        Ok(true)
+    }
+
+    fn replace_all(&mut self, paths: Vec<PathBuf>) -> Result<(), TooManyFiles> {
+        check_count(0, paths.len())?;
+        *self = paths;
+        Ok(())
+    }
+
+    fn reverse_order(&mut self) {
+        self.reverse();
+    }
+
+    fn clear_all(&mut self) {
+        self.clear();
+    }
+
+    fn reorder_by(&mut self, order: &[usize]) -> bool {
+        reorder_entries(self, order)
+    }
+}
+
 // The table and the lookup map share one allocation for each folder path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct FolderPath(Arc<PathBuf>);
@@ -227,6 +377,15 @@ impl TabFiles {
         self.rebuild_positions();
     }
 
+    /// Applies a permutation given as the old index of each new entry.
+    pub fn reorder(&mut self, order: &[usize]) -> bool {
+        if !reorder_entries(&mut self.images, order) {
+            return false;
+        }
+        self.rebuild_positions();
+        true
+    }
+
     pub fn clear(&mut self) {
         self.images.clear();
         self.folders.clear();
@@ -312,8 +471,106 @@ impl TabFiles {
     }
 }
 
-fn check_count(existing: usize, added: usize) -> Result<(), TooManyFiles> {
-    if added > LIMIT - existing {
+impl FileList for TabFiles {
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn path(&self, index: usize) -> Option<PathBuf> {
+        self.path(index)
+    }
+
+    fn file_name(&self, index: usize) -> Option<&OsStr> {
+        self.file_name(index)
+    }
+
+    fn folder(&self, index: usize) -> Option<&Path> {
+        self.folder(index)
+    }
+
+    fn paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.iter()
+    }
+
+    fn iter_parts(&self) -> impl Iterator<Item = (&Path, &OsStr)> {
+        self.iter_parts()
+    }
+
+    fn position_of(&self, path: &Path) -> Option<usize> {
+        self.position(path)
+    }
+
+    fn take(&mut self, index: usize) -> Option<PathBuf> {
+        self.remove(index)
+    }
+
+    fn keep(&mut self, keep: impl FnMut(&Path) -> bool) {
+        self.retain(keep);
+    }
+
+    fn append_path(&mut self, path: PathBuf) -> Result<(), TooManyFiles> {
+        self.push(path)
+    }
+
+    fn append_paths(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<(), TooManyFiles> {
+        self.extend(paths)
+    }
+
+    fn insert_at(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles> {
+        self.insert(index, path)
+    }
+
+    fn set_path(&mut self, index: usize, path: PathBuf) -> Result<bool, TooManyFiles> {
+        self.set(index, path)
+    }
+
+    fn replace_all(&mut self, paths: Vec<PathBuf>) -> Result<(), TooManyFiles> {
+        *self = Self::from_paths(paths)?;
+        Ok(())
+    }
+
+    fn reverse_order(&mut self) {
+        self.reverse();
+    }
+
+    fn clear_all(&mut self) {
+        self.clear();
+    }
+
+    fn reorder_by(&mut self, order: &[usize]) -> bool {
+        self.reorder(order)
+    }
+}
+
+fn reorder_entries<T>(entries: &mut [T], order: &[usize]) -> bool {
+    if order.len() != entries.len() {
+        return false;
+    }
+    let mut destination = vec![usize::MAX; entries.len()];
+    for (new, &old) in order.iter().enumerate() {
+        match destination.get_mut(old) {
+            Some(slot) if *slot == usize::MAX => *slot = new,
+            _ => return false,
+        }
+    }
+    for index in 0..entries.len() {
+        while let Some(next) = destination
+            .get(index)
+            .copied()
+            .filter(|&next| next != index)
+        {
+            entries.swap(index, next);
+            destination.swap(index, next);
+        }
+    }
+    true
+}
+
+pub(crate) fn check_count(existing: usize, added: usize) -> Result<(), TooManyFiles> {
+    if existing > LIMIT || added > LIMIT - existing {
         return Err(TooManyFiles);
     }
     Ok(())
@@ -357,6 +614,53 @@ fn join(folder: &Path, name: &OsStr) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exercise_file_list(mut files: impl FileList) {
+        let [a, b, c] = ["one/a.jpg", "two/b.jpg", "one/c.jpg"].map(PathBuf::from);
+        files
+            .replace_all(vec![a.clone(), b.clone(), c.clone()])
+            .unwrap();
+        assert_eq!(files.path(1), Some(b.clone()));
+        assert_eq!(files.path(3), None);
+        assert_eq!(files.position_of(&c), Some(2));
+        assert!(files.holds(&a));
+        files.keep(|path| path != b);
+        assert!(!files.holds(&b));
+        assert_eq!(files.take(0), Some(a.clone()));
+        assert_eq!(files.take(1), None);
+        assert_eq!(files.insert_at(2, a.clone()), Ok(false));
+        assert_eq!(files.insert_at(1, a.clone()), Ok(true));
+        assert!(files.reorder_by(&[1, 0]));
+        assert!(files.same_paths(&[a.clone(), c.clone()]));
+        assert!(!files.same_paths(&[c.clone(), a]));
+        assert!(files.ends_with_paths(std::slice::from_ref(&c)));
+        assert!(!files.ends_with_paths(&[b, c]));
+    }
+
+    #[test]
+    fn file_list_operations_match_for_vector_and_compact_lists() {
+        exercise_file_list(Vec::new());
+        exercise_file_list(TabFiles::new());
+    }
+
+    #[test]
+    fn invalid_file_list_permutations_leave_the_paths_and_positions_unchanged() {
+        fn check(mut files: impl FileList) {
+            let paths = ["one/a.jpg", "two/b.jpg", "one/c.jpg"].map(PathBuf::from);
+            files.replace_all(paths.to_vec()).unwrap();
+            for order in [&[0, 0, 2][..], &[0, 1, 3], &[0, 1], &[0, 1, 2, 3]] {
+                assert!(!files.reorder_by(order));
+                assert!(files.same_paths(&paths));
+                for (index, path) in paths.iter().enumerate() {
+                    assert_eq!(files.position_of(path), Some(index));
+                }
+            }
+            assert!(files.reorder_by(&[0, 1, 2]));
+            assert!(files.same_paths(&paths));
+        }
+        check(Vec::new());
+        check(TabFiles::new());
+    }
 
     #[test]
     fn round_trip_preserves_order_and_interns_folders() {
