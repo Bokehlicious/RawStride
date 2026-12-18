@@ -89,6 +89,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - The program no longer stands still for some seconds when Catalog ▸ Update Catalog finishes: the
   missing thumbnails are now counted in the background.
+- A file that goes away while its thumbnail is being made no longer keeps that thumbnail: a
+  catalog tab marks the image as missing, and another file that later comes under the same name
+  in a folder tab shows its own picture instead of the old one.
 - All Camera Data no longer shrinks to one line while the next image's camera data is read: it keeps
   its height, so a column scrolled to its end does not jump.
 - The import window no longer jumps while you type: an error line under a field stays until the

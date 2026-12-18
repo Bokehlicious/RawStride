@@ -290,12 +290,6 @@ with ADR 0026 F3, done 2026-11-21.)
 - *A file moved while "Apply to All Marked" still writes it* counts as listed (`tab_pending`
   uses `write_pending`, a move waits only for `is_pending`) and stays in the source tab until
   the next listing.
-- *A gone file's thumbnail made while it went may be kept* (T257 review, 2026-11-21): a file gone
-  from the active tab is forgotten in the kept thumbnail cache (`forget_path` in
-  `active_changed`), but a thumbnail of it still being made then is cached when it comes back
-  (T256: kept across `set_generation_keeping_cache`). Another file that later comes under the
-  same name may then be shown with the old image until F5 or another tab. Rare (the file must go
-  while its thumbnail is made, and a new one come under its name in the same folder).
 
 ## Import: the template per shot (ADR 0026 F4)
 
@@ -582,14 +576,6 @@ this file. Sorted by what the user does.
   than 10,000 hits, the status line's counts include the exports hidden under their originals.
   *Details:* they count the search's hits. (T569, 2026-12-14.) Gone when K9 removes the limit of
   10,000.
-- **A removed image can keep its thumbnail.** *You notice:* in a catalog tab, an image whose file
-  was removed while its thumbnail was being made may go on showing that thumbnail instead of
-  being marked as missing, until F5 or another tab. *Details:* `ThumbWorker::forget_path`
-  (`rawstride-thumbcache`) leaves queued and in-flight requests alone and caches their results, so
-  such a request puts the image back in the cache and the cell's next request is answered as
-  ready from it; the same cause as "A gone file's thumbnail made while it went may be kept" under
-  Tabs following the disk. Rare: the file must go while its thumbnail is made. (T597, 2026-12-17:
-  found when its test failed under load; the test now forgets the image again.)
 
 ### Settings ▸ Catalog
 
@@ -815,6 +801,13 @@ Items a user cannot notice. Read when a task in the area is written.
   original's folder and the link's subfolders itself, while the query uses `export_location`
   (`rawstride-catalog`, T566). They agree today; `export_targets` is made to call
   `export_location` the next time that code is changed. (T566's review, 2026-12-14.)
+
+### Thumbnails (`rawstride-thumbcache`)
+
+- *The worker tests' waits do not say what they saw:* `next_event` ("timed out waiting for
+  thumbnail") and `wait_until_nothing_in_flight` ("the request came back in time") in
+  `worker.rs`'s tests name what they waited for but not the state they saw, as `docs/TESTING.md`
+  §4.8 asks. Corrected the next time those tests are changed. (T599's review, 2026-12-18.)
 
 ### Documents
 

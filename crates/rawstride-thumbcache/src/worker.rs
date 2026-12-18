@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -109,6 +109,11 @@ struct CacheKey {
 /// What two requests are compared by: generation, index, cell and orientation.
 type RequestKey = (u64, usize, u32, Option<u16>);
 
+struct InFlight {
+    path: PathBuf,
+    forgotten: bool,
+}
+
 fn request_key(request: &ThumbnailRequest) -> RequestKey {
     (
         request.generation,
@@ -127,7 +132,7 @@ struct State {
     generation: u64,
     visible: Option<Range<usize>>,
     queue: Vec<QueuedRequest>,
-    in_flight: HashSet<RequestKey>,
+    in_flight: HashMap<RequestKey, InFlight>,
     next_sequence: u64,
     paused: bool,
     stopped: bool,
@@ -136,8 +141,8 @@ struct State {
     cache_limit: usize,
     cache_clock: u64,
     /// Raised by `set_generation` and `cancel` only (the cache emptied), not by
-    /// `set_generation_keeping_cache`: a result is cached only when the epoch it was queued in is
-    /// still the current one.
+    /// `set_generation_keeping_cache`. Caching a result requires the current epoch and a request
+    /// that has not been forgotten.
     cache_epoch: u64,
 }
 
@@ -226,7 +231,7 @@ impl ThumbWorker {
                 generation: 0,
                 visible: None,
                 queue: Vec::new(),
-                in_flight: HashSet::new(),
+                in_flight: HashMap::new(),
                 next_sequence: 0,
                 paused: false,
                 stopped: false,
@@ -278,7 +283,7 @@ impl ThumbWorker {
                 return;
             }
             let key_of_request = request_key(&request);
-            if state.in_flight.contains(&key_of_request)
+            if state.in_flight.contains_key(&key_of_request)
                 || state
                     .queue
                     .iter()
@@ -343,8 +348,9 @@ impl ThumbWorker {
     /// entries stay true when the files of the active tab only move or more files come.
     ///
     /// A request of an older generation still being made when it comes back is not sent (its
-    /// index is stale), but its thumbnail is cached when no `set_generation` or `cancel` came since
-    /// it was queued, so a slow thumbnail is finished even while the generation changes often.
+    /// index is stale), but its thumbnail is cached if no `set_generation` or `cancel` came since
+    /// it was queued and it was not forgotten while in flight. This lets a slow thumbnail finish
+    /// even while the generation changes often.
     pub fn set_generation_keeping_cache(&self, generation: u64) {
         let mut state = lock_state(&self.shared);
         state.generation = generation;
@@ -368,13 +374,13 @@ impl ThumbWorker {
         self.shared.wake.notify_all();
     }
 
-    /// Forgets the cached thumbnails of one file (ADR 0026 §3.2), so its next request is made
-    /// anew instead of being answered from the cache.
+    /// Forgets the cached and in-flight thumbnails of one file (ADR 0026 §3.2).
     ///
     /// Every cache entry whose path equals `path` (compared as a `PathBuf`, as the cache compares
     /// it), at any cell size and orientation, is removed and its bytes no longer count against
-    /// the cache limit. Queued and in-flight requests are not touched: a result of one that comes
-    /// in later is cached as usual. Takes only the state lock and does not wake the workers.
+    /// the cache limit. Matching requests in flight are marked forgotten at every generation,
+    /// so their results are discarded. Queued requests stay because they read the file when
+    /// taken, after the forget. Takes only the state lock and does not wake the workers.
     pub fn forget_path(&self, path: &Path) {
         let mut state = lock_state(&self.shared);
         let mut freed = 0usize;
@@ -387,6 +393,11 @@ impl ThumbWorker {
             }
         });
         state.cache_bytes = state.cache_bytes.saturating_sub(freed);
+        for request in state.in_flight.values_mut() {
+            if request.path.as_path() == path {
+                request.forgotten = true;
+            }
+        }
     }
 
     /// Sets the visible index range; nearby requests are prefetched, distant ones are dropped.
@@ -490,7 +501,13 @@ fn run_worker(shared: Arc<Shared>) {
                     if queued.request.generation == state.generation
                         && !is_far_from_visible(state.visible.as_ref(), queued.request.index)
                     {
-                        state.in_flight.insert(request_key(&queued.request));
+                        state.in_flight.insert(
+                            request_key(&queued.request),
+                            InFlight {
+                                path: queued.request.path.clone(),
+                                forgotten: false,
+                            },
+                        );
                         break (queued.request, queued.epoch);
                     }
                     continue;
@@ -504,13 +521,14 @@ fn run_worker(shared: Arc<Shared>) {
 
         let result = source.make(&request.path, request.cell, request.orientation);
         let mut state = lock_state(&shared);
-        state.in_flight.remove(&request_key(&request));
-        if state.stopped {
+        let in_flight = state.in_flight.remove(&request_key(&request));
+        if state.stopped || in_flight.is_some_and(|request| request.forgotten) {
             continue;
         }
-        // Cached while the cache it was asked for is still the current one (also across
-        // `set_generation_keeping_cache`, since the cache is kept by path); sent only to the
-        // current generation, where its index is still true.
+        // A forgotten result was discarded above, leaving the cell free to ask again.
+        // Cache a successful result from the current epoch, including across
+        // `set_generation_keeping_cache`. Send only to the current generation, where the index
+        // is still valid.
         if epoch == state.cache_epoch
             && let Ok(image) = &result
         {
@@ -1209,6 +1227,77 @@ mod tests {
         worker.request(request(0, 0, "same"));
         assert_eq!(next_event(&worker).index, 0);
         assert_eq!(calls(&state), vec![PathBuf::from("same")]);
+    }
+
+    #[test]
+    fn a_thumbnail_being_made_when_its_path_is_forgotten_is_neither_cached_nor_sent() {
+        let (worker, state, gate) = gated_worker();
+        worker.request(request(0, 0, "same"));
+        wait_until_started(&gate);
+        worker.forget_path(Path::new("same"));
+        worker.request(request(0, 0, "same"));
+        let duplicate_queued = !lock_state(&worker.shared).queue.is_empty();
+        open_gate(&gate);
+        wait_until_nothing_in_flight(&worker, &state);
+        let calls_before_retry = calls(&state);
+
+        assert!(
+            !duplicate_queued,
+            "the forgotten request still refuses a duplicate"
+        );
+        assert!(
+            matches!(worker.events.try_recv(), Err(TryRecvError::Empty)),
+            "the forgotten request's event is not sent"
+        );
+        worker.request(request(0, 0, "same"));
+        let event = next_event(&worker);
+        assert_eq!((event.generation, event.index), (0, 0));
+        assert!(event.result.is_ok());
+        assert_eq!(calls_before_retry, vec![PathBuf::from("same")]);
+        assert_eq!(
+            calls(&state),
+            vec![PathBuf::from("same"), PathBuf::from("same")]
+        );
+    }
+
+    #[test]
+    fn forgetting_a_path_leaves_another_path_being_made_cached() {
+        let (worker, state, gate) = gated_worker();
+        worker.request(request(0, 0, "other"));
+        wait_until_started(&gate);
+        worker.forget_path(Path::new("same"));
+        open_gate(&gate);
+        let finished = next_event(&worker);
+        assert_eq!(finished.path, PathBuf::from("other"));
+        assert!(finished.result.is_ok());
+
+        worker.request(request(0, 0, "other"));
+        assert_eq!(next_event(&worker), finished);
+        assert_eq!(calls(&state), vec![PathBuf::from("other")]);
+    }
+
+    #[test]
+    fn an_old_generations_thumbnail_forgotten_while_being_made_is_not_cached() {
+        let (worker, state, gate) = gated_worker();
+        worker.request(request(0, 0, "same"));
+        wait_until_started(&gate);
+        worker.set_generation_keeping_cache(1);
+        worker.forget_path(Path::new("same"));
+        open_gate(&gate);
+        wait_until_nothing_in_flight(&worker, &state);
+
+        assert!(
+            matches!(worker.events.try_recv(), Err(TryRecvError::Empty)),
+            "the forgotten request's event is not sent"
+        );
+        worker.request(request(1, 3, "same"));
+        let event = next_event(&worker);
+        assert_eq!((event.generation, event.index), (1, 3));
+        assert!(event.result.is_ok());
+        assert_eq!(
+            calls(&state),
+            vec![PathBuf::from("same"), PathBuf::from("same")]
+        );
     }
 
     // ---------- a generation change that keeps the cache (ADR 0026 §3.5, T256) ----------

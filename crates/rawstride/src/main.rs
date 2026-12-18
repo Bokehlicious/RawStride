@@ -47408,16 +47408,6 @@ mod tests {
                             "the removed original's cell to be Missing and failed",
                             || {
                                 search.draw_frame(Vec::new());
-                                // `forget_path` leaves queued and in-flight requests alone, and
-                                // their results are cached: a request still running when the file
-                                // was removed puts the original back in the cache, and the cell's
-                                // next request is answered as ready from it. Once the file is gone
-                                // a ready cell can only come from such a request; forget it again.
-                                let loupe = &mut search.window.loupe;
-                                if loupe.thumb_grid.state(index) == CellState::Ready {
-                                    loupe.thumb_worker.forget_path(&original);
-                                    loupe.thumb_grid.forget(index);
-                                }
                                 search.search().missing.contains(&original)
                                     && matches!(
                                         search.window.loupe.thumb_grid.state(index),

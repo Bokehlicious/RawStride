@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T599](T599-forgotten-thumbnail-in-flight-not-cached.md) | A thumbnail being made when its file is forgotten is neither cached nor sent | Open | Opus |
 
 ## Writing a task (owner and reviewer)
 
