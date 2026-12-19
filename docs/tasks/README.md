@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T621](T621-opening-from-outside-in-catalog.md) | ADR 0030 K9: in Catalog, a folder opened from outside opens as a catalog tab | Open | Opus |
-| [T622](T622-import-in-catalog-mode.md) | ADR 0030 K9: in Catalog, an import into a catalog folder opens Last Import | Blocked: waits for T621 | Opus |
+| [T622](T622-import-in-catalog-mode.md) | ADR 0030 K9: in Catalog, an import into a catalog folder opens Last Import | Blocked: waits for its own cold read | Opus |
 | [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for T622 | Opus |
 | [T623](T623-recycle-bin-capacity-whole-delete.md) | ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete | Blocked: waits for T613 and the owner's decision | Opus |
 | [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed | Blocked: waits for T623 | Opus |

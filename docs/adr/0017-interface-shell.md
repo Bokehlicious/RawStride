@@ -579,7 +579,7 @@ the decisions do not live only in the tasks.
 | U4-Q1 | The drives come from `GetLogicalDrives`, `GetDriveTypeW` and `GetVolumeInformationW`, and the program calls `SetErrorMode(SEM_FAILCRITICALERRORS)` at start, so an empty card reader gives no "no disk" dialog: two more features (`Win32_Storage_FileSystem`, `Win32_System_Diagnostics_Debug`) of `pw-loupe`'s existing `windows-sys` =0.61.2, no new package (T135) |
 | U4-Q2 | The tree shows drives, then folders only; hidden and system folders left out; sorted by name; a folder read when expanded, never in the background |
 | U4-Q3 | Favourites are added with "Add to Favourites" (right-click on a tree folder or a tab, and in Arkiv) and removed with "Remove from Favourites"; kept in the order added as `favourite = <path>` lines in `settings.txt`; a missing one is greyed |
-| U4-Q4 | Recent folders: the last 10 opened in any way, most recent first, `recent = <path>` lines; "Clear Recent Folders" |
+| U4-Q4 | Recent folders: the last 10 opened in any way, most recent first, `recent = <path>` lines; "Clear Recent Folders". **Changed by the owner, 2026-12-19:** only a folder opened as a folder tab counts; one opened as a catalog tab (from outside in Catalog, ADR 0030 K-Q128, T621; Show in Catalog) is not recorded |
 | U4-Q5 | The tree highlights the active tab's folder when it is visible and does not expand by itself |
 | U4-Q6 | A click opens the folder in a new tab, or in the tab that already shows it, as Ctrl+O and a drop (GR12, GR13) |
 | U4-Q7 | The library has the sections **Folders**, **Favourites** and **Recent** (GR14), each collapsible and remembered; Tasks below as before |

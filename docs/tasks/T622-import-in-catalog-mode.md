@@ -1,4 +1,4 @@
-# T622. ADR 0030 K9: in Catalog, an import into a catalog folder opens Last Import — Blocked: waits for T621
+# T622. ADR 0030 K9: in Catalog, an import into a catalog folder opens Last Import — Blocked: waits for its own cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), K-Q129: in Catalog an import into a catalog folder
   opens Last Import; one outside the catalog folders opens in Folders as today. Chain: T602 → … →
@@ -33,3 +33,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-19 | Blocked | Split from T611 (owner, 2026-12-19): T611's point 4; its cold read notes (2026-12-18, in T611's log) stand. Waits for T621 and its own cold read |
+| 2026-12-19 | Blocked | T621 done; waits for its own cold read |

@@ -826,6 +826,25 @@ fn with_month_row(rows: &[Row], month_row: Row) -> Vec<Row> {
     kept
 }
 
+/// Whether `tab` is a catalog tab of `kind`; a folder's tab by its place, whatever its name.
+fn is_catalog_kind(tab: &Tab, kind: &CatalogKind) -> bool {
+    tab.catalog
+        .as_ref()
+        .is_some_and(|search| match (&search.kind, kind) {
+            (
+                CatalogKind::Folder {
+                    volume_key, folder, ..
+                },
+                CatalogKind::Folder {
+                    volume_key: clicked_volume,
+                    folder: clicked_folder,
+                    ..
+                },
+            ) => volume_key == clicked_volume && folder == clicked_folder,
+            _ => search.kind == *kind,
+        })
+}
+
 /// The open "Filter…" window (ADR 0022 S4, T344): the rows being edited, the index and folder of
 /// the tab it was opened for, and Escape seen by the key loop (closes as Cancel).
 struct FilterWindowState {
@@ -2866,6 +2885,9 @@ struct Loupe {
     /// A user's query may be sent while a follow runs; it then takes this place.
     catalog_query_running: Option<(u64, u64, SortOrder, bool)>,
     catalog_query_deferred: HashMap<u64, (QueryAnswer, SortOrder)>,
+    /// The catalog tab whose pending current, an image opened from outside, is shown in the
+    /// preview when the tab's answer has made it current (T621).
+    catalog_preview_pending: Option<u64>,
     /// Follow answers held while a move, a delete, the capture window, a metadata-window save or
     /// a compare is busy (T609); a later one for the same tab replaces a held one.
     catalog_follow_deferred: HashMap<u64, QueryAnswer>,
@@ -5948,34 +5970,30 @@ impl Loupe {
         self.open_catalog_kind_on(kind, None);
     }
 
+    /// Whether a tab of `kind` is open only in the hidden set (K-Q125): opening it must show that
+    /// set, which `open_catalog_kind_on` does not do while the switch is held.
+    fn catalog_kind_only_hidden(&self, kind: &CatalogKind) -> bool {
+        let opening_default = *kind == CatalogKind::AllPhotos && self.catalog_mode_needs_tab();
+        !opening_default
+            && !self
+                .tabs
+                .tabs()
+                .iter()
+                .any(|tab| is_catalog_kind(tab, kind))
+            && self.tabs.tabs_all().any(|tab| is_catalog_kind(tab, kind))
+    }
+
     fn open_catalog_kind_on(&mut self, kind: CatalogKind, image: Option<HitKey>) {
         if self.catalog.state() != &CatalogState::Open {
             return;
         }
-        let is_kind = |tab: &Tab| {
-            tab.catalog
-                .as_ref()
-                .is_some_and(|search| match (&search.kind, &kind) {
-                    (
-                        CatalogKind::Folder {
-                            volume_key, folder, ..
-                        },
-                        CatalogKind::Folder {
-                            volume_key: clicked_volume,
-                            folder: clicked_folder,
-                            ..
-                        },
-                    ) => volume_key == clicked_volume && folder == clicked_folder,
-                    _ => search.kind == kind,
-                })
-        };
+        // Another opening replaces an image from outside still waiting for the preview (T621).
+        self.catalog_preview_pending = None;
+        let is_kind = |tab: &Tab| is_catalog_kind(tab, &kind);
         // A tab of the place open only in the hidden set is shown with its set and activated
         // (K-Q125, owner 2026-12-19), with one load below, `load_activated_tab`, as
         // `show_library_mode` loads it; another tab of the shown set loads as before.
-        let opening_default = kind == CatalogKind::AllPhotos && self.catalog_mode_needs_tab();
-        let in_hidden = !opening_default
-            && !self.tabs.tabs().iter().any(is_kind)
-            && self.tabs.tabs_all().any(is_kind);
+        let in_hidden = self.catalog_kind_only_hidden(&kind);
         if in_hidden {
             if self.library_mode_held() {
                 return;
@@ -6062,6 +6080,83 @@ impl Loupe {
         self.sync_search_edit();
     }
 
+    /// The catalog tab of `folder` and, with a file name, that image in it (T611, T621); None
+    /// when the folder does not lie under a connected catalog root.
+    fn catalog_folder_tab(
+        &mut self,
+        folder: &Path,
+        file_name: Option<&str>,
+    ) -> Option<(CatalogKind, Option<HitKey>)> {
+        let place = catalog_place(folder).ok().filter(|place| {
+            self.catalog_places()
+                .is_some_and(|places| place.connected_root(&places.roots).is_some())
+        })?;
+        let image = file_name.map(|file_name| HitKey {
+            volume_key: place.volume_key.clone(),
+            folder: place.path.clone(),
+            file_name: file_name.to_owned(),
+        });
+        let kind = CatalogKind::Folder {
+            volume_key: place.volume_key,
+            folder: place.path,
+            name: rawstride::library::display_name(folder),
+        };
+        Some((kind, image))
+    }
+
+    /// A folder or an image opened from outside while the program runs: File ▸ Open Folder…, a
+    /// drop on the window and the library's row of a catalog root not found (ADR 0030 K-Q128,
+    /// T621). In Catalog, one under a connected catalog root opens its folder's catalog tab at
+    /// once, as Show in Catalog does: an image as the tab's pending current, shown in the
+    /// preview when its answer has made it current. Anything else, and everything in Folders,
+    /// goes to `open`, which switches to Folders (queued while the switch is held). So does a
+    /// folder whose catalog tab is open only in the hidden set while the switch is held (K-Q125):
+    /// that tab cannot be shown, and the open is queued instead of lost. A path the program is
+    /// started with does not come here (K-Q128, owner 2026-12-19).
+    fn open_from_outside(&mut self, path: &Path) {
+        if self.tabs.mode() == LibraryMode::Catalog && self.catalog.state() == &CatalogState::Open {
+            let is_folder = path.is_dir();
+            let file_name = path.file_name().map(|name| name.to_string_lossy());
+            let target = if is_folder {
+                Some((path, None))
+            } else {
+                path.parent().zip(file_name.as_deref().map(Some))
+            };
+            if let Some((folder, file_name)) = target
+                && let Some((kind, image)) = self.catalog_folder_tab(folder, file_name)
+                && !(self.library_mode_held() && self.catalog_kind_only_hidden(&kind))
+            {
+                self.open_catalog_from_outside(kind, image);
+                return;
+            }
+        }
+        self.open(path, true);
+    }
+
+    fn open_catalog_from_outside(&mut self, kind: CatalogKind, image: Option<HitKey>) {
+        self.restore_library_mode_at_start = false;
+        self.open_catalog_kind_on(kind, image.clone());
+        let Some(image) = image else {
+            // A folder opens in the contact sheet, as in Folders.
+            if self.in_preview() {
+                self.switch_mode(ViewMode::Grid);
+            }
+            return;
+        };
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        if let Some(search) = tab
+            .catalog
+            .as_ref()
+            .filter(|search| search.pending_current.is_some())
+        {
+            self.catalog_preview_pending = Some(search.id);
+        } else if tab.catalog.is_some() && tab.select_catalog_image(&image) && !self.in_preview() {
+            self.switch_mode(ViewMode::Loupe);
+        }
+    }
+
     fn show_in_catalog(&mut self) {
         let cwd = std::env::current_dir().ok();
         let Some(path) = inspector_subject(self.tabs.active(), cwd.as_deref()) else {
@@ -6070,31 +6165,17 @@ impl Loupe {
         let (Some(folder), Some(file_name)) = (path.parent(), path.file_name()) else {
             return;
         };
-        let place = catalog_place(folder).ok().filter(|place| {
-            self.catalog_places()
-                .is_some_and(|places| place.connected_root(&places.roots).is_some())
-        });
         let file_name = file_name.to_string_lossy();
-        let Some(place) = place else {
+        let Some((kind, image)) = self.catalog_folder_tab(folder, Some(&file_name)) else {
             self.message = Some(CatalogText::outside_catalog_folder(&file_name));
             return;
-        };
-        let image = HitKey {
-            volume_key: place.volume_key.clone(),
-            folder: place.path.clone(),
-            file_name: file_name.into_owned(),
-        };
-        let kind = CatalogKind::Folder {
-            volume_key: place.volume_key,
-            folder: place.path,
-            name: rawstride::library::display_name(folder),
         };
         self.restore_library_mode_at_start = false;
         // The folder is the first tab when the Catalog set is empty.
         if self.tabs.mode() == LibraryMode::Folders {
             self.swap_library_modes();
         }
-        self.open_catalog_kind_on(kind, Some(image));
+        self.open_catalog_kind_on(kind, image);
     }
 
     fn refresh_catalog_tab(&mut self) {
@@ -7283,6 +7364,16 @@ impl Loupe {
                     }
                     if pending.is_some() {
                         self.scroll_request = self.tabs.active().and_then(Tab::position);
+                    }
+                    // An image opened from outside enters the preview once current (T621).
+                    if self
+                        .catalog_preview_pending
+                        .take_if(|waiting| *waiting == id)
+                        .is_some()
+                        && selected
+                        && !self.in_preview()
+                    {
+                        self.switch_mode(ViewMode::Loupe);
                     }
                     self.loupe_follows_visible();
                     if let Some(path) = held_path {
@@ -11985,7 +12076,8 @@ impl Loupe {
         self.sync_search_edit();
     }
 
-    /// Until T621 and T622, external opens and imports go into the Folders set.
+    /// Until T622, imports go into the Folders set; so does an external open that is not a
+    /// catalog tab (`open_from_outside`, T621). Both wait while the switch is held.
     fn folders_open_held(&self) -> bool {
         self.tabs.mode() == LibraryMode::Catalog && self.library_mode_held()
     }
@@ -13994,7 +14086,7 @@ impl Loupe {
             NO_FOLDER_TEXT,
             start.as_ref(),
         ) {
-            self.open(&folder, true);
+            self.open_from_outside(&folder);
         }
     }
 
@@ -18859,6 +18951,13 @@ impl Loupe {
                     self.library.recent.check_folders();
                 }
             }
+            LibraryAction::OpenFromOutside(folder) => {
+                if !self.dialog_open() {
+                    self.open_from_outside(&folder);
+                    self.library.favourites.check_folders();
+                    self.library.recent.check_folders();
+                }
+            }
             LibraryAction::Toggle(path) => {
                 self.library.toggle(&path);
             }
@@ -19322,7 +19421,7 @@ impl Loupe {
             if self.in_preview() {
                 self.switch_mode(ViewMode::Grid);
             }
-            self.open(&path, true);
+            self.open_from_outside(&path);
         }
         let key_actions: Vec<(egui::Key, bool, bool, bool, bool)> = ctx.input(|i| {
             i.events
@@ -24380,6 +24479,9 @@ enum LibraryAction {
     ShowMode(LibraryMode),
     /// A folder in the tree, a favourite or a recent folder (U4-Q6).
     Open(PathBuf),
+    /// A catalog root not found at its own place, opened where it is now (`CatalogRowAction::Open`):
+    /// in Catalog it opens as a catalog tab when it lies under a root (T621).
+    OpenFromOutside(PathBuf),
     OpenCatalog(CatalogKind),
     /// A triangle in the tree.
     Toggle(PathBuf),
@@ -24897,7 +24999,7 @@ fn draw_catalog_rows(
         if response.clicked() {
             actions.push(match &row.action {
                 Some(CatalogRowAction::Catalog(kind)) => LibraryAction::OpenCatalog(kind.clone()),
-                Some(CatalogRowAction::Open(path)) => LibraryAction::Open(path.clone()),
+                Some(CatalogRowAction::Open(path)) => LibraryAction::OpenFromOutside(path.clone()),
                 None => LibraryAction::ToggleCatalogRow(row.id.clone()),
             });
         }
@@ -27023,6 +27125,7 @@ fn prepare_loupe(
             catalog_detail_states: HashMap::new(),
             catalog_command_details: HashSet::new(),
             catalog_query_deferred: HashMap::new(),
+            catalog_preview_pending: None,
             catalog_follow_deferred: HashMap::new(),
             catalog_follow_interval: FOLLOW_INTERVAL,
             catalog_follow_after_write: None,
@@ -50798,6 +50901,212 @@ mod tests {
                             "the user's query answer after Show in Catalog",
                         );
                         assert_eq!(search.current_path(), alder);
+                    }
+
+                    impl SearchWindow {
+                        /// The folder of the active tab's catalog kind, if it is a folder's tab.
+                        fn catalog_folder_kind(&self) -> Option<String> {
+                            match &self.tab().catalog.as_ref()?.kind {
+                                CatalogKind::Folder { folder, .. } => Some(folder.clone()),
+                                _ => None,
+                            }
+                        }
+
+                        /// Types `text` in the search box and waits for the active tab's answer.
+                        fn search_typed(&mut self, text: &str, what: &str) {
+                            self.type_search(text);
+                            self.finish_delay();
+                            self.wait_for_answer(what);
+                        }
+                    }
+
+                    #[test]
+                    fn opening_from_outside_in_catalog_opens_a_catalog_tab_or_switches_to_folders()
+                    {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("outside-open-folders", true)
+                        else {
+                            return;
+                        };
+                        let birch = search.paths[1].clone();
+                        let under = birch.parent().unwrap().to_path_buf();
+                        let outside = search.window.dir.0.join("Outside");
+                        std::fs::create_dir(&outside).unwrap();
+                        let all_photos = search.open_all_photos_in_catalog_mode();
+                        let catalog_tabs = search.window.loupe.tabs.tabs().len();
+
+                        // Through the function File ▸ Open Folder… and a drop use (K-Q128).
+                        search.window.loupe.open_from_outside(&under);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        assert_eq!(search.window.loupe.tabs.tabs().len(), catalog_tabs + 1);
+                        assert_ne!(search.search().id, all_photos);
+                        assert_eq!(
+                            search.catalog_folder_kind(),
+                            Some(rawstride::catalog_place(&under).unwrap().path)
+                        );
+                        search.wait_for_catalog_folder(
+                            "the query answer of the catalog folder opened from outside",
+                        );
+                        assert_eq!(search.tab().files.to_vec(), [birch]);
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+
+                        search.window.loupe.open_from_outside(&outside);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().folder.as_ref(), Some(&outside));
+
+                        // In Folders nothing changes: both open as folder tabs (K-Q124).
+                        search.window.loupe.open_from_outside(&under);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().folder.as_ref(), Some(&under));
+                        search.window.loupe.open_from_outside(&outside);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().folder.as_ref(), Some(&outside));
+                        assert_eq!(
+                            search
+                                .window
+                                .loupe
+                                .tabs
+                                .tabs_all()
+                                .filter(|tab| tab.catalog.is_some())
+                                .count(),
+                            catalog_tabs + 1
+                        );
+                    }
+
+                    #[test]
+                    fn an_image_opened_from_outside_in_catalog_becomes_current_in_the_preview() {
+                        let Some(mut search) = SearchWindow::new("outside-open-image") else {
+                            return;
+                        };
+                        let [_, birch, cedar] = search.paths.clone();
+                        search.open_all_photos_in_catalog_mode();
+
+                        search.window.loupe.open_from_outside(&birch);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        assert!(search.catalog_folder_kind().is_some());
+                        assert!(search.search().pending_current.is_some());
+                        search.wait_for_catalog_folder(
+                            "the query answer of the image's catalog folder opened from outside",
+                        );
+                        assert_eq!(search.current_path(), birch);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        let id = search.search().id;
+
+                        // A reused tab that lists the image makes it current at once.
+                        search.window.loupe.switch_mode(ViewMode::Grid);
+                        search.window.loupe.open_from_outside(&cedar);
+                        assert_eq!(search.search().id, id);
+                        assert!(search.search().pending_current.is_none());
+                        assert_eq!(search.current_path(), cedar);
+                        assert_eq!(search.tab().mode, ViewMode::Loupe);
+                        search.wait_for_catalog_folder(
+                            "the reused catalog folder's query answer after opening cedar",
+                        );
+                        assert_eq!(search.current_path(), cedar);
+                    }
+
+                    #[test]
+                    fn an_open_from_outside_of_a_catalog_tab_only_in_folders_is_queued_while_held()
+                    {
+                        use crate::{FoldersOpen, MoveRun};
+
+                        let Some(mut search) = SearchWindow::new("outside-open-hidden-held") else {
+                            return;
+                        };
+                        let birch = search.paths[1].clone();
+                        let folder = birch.parent().unwrap().to_path_buf();
+                        let (kind, _) = search
+                            .window
+                            .loupe
+                            .catalog_folder_tab(&folder, None)
+                            .unwrap();
+                        // The folder's catalog tab, opened while Folders is shown, stays in the
+                        // Folders set (K-Q125).
+                        search.open_kind(kind.clone());
+                        let all_photos = search.open_all_photos_in_catalog_mode();
+                        assert!(search.window.loupe.catalog_kind_only_hidden(&kind));
+                        let current = search.current_path();
+                        let tab_count = search.window.loupe.tabs.tabs_all().count();
+
+                        search.window.loupe.moves.running = Some(MoveRun::Undo(Vec::new()));
+                        search.window.loupe.open_from_outside(&birch);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.tabs.mode(), LibraryMode::Catalog);
+                        assert_eq!(search.search().id, all_photos);
+                        assert_eq!(search.current_path(), current);
+                        assert!(search.search().pending_current.is_none());
+                        assert!(loupe.catalog_preview_pending.is_none());
+                        assert_eq!(search.tab().mode, ViewMode::Grid);
+                        assert_eq!(loupe.tabs.tabs_all().count(), tab_count);
+                        assert!(matches!(
+                            loupe.pending_folders_opens.iter().collect::<Vec<_>>()[..],
+                            [FoldersOpen::Path { path, new_tab: true, mode: None }]
+                                if *path == birch
+                        ));
+
+                        // The queued open goes to Folders once the switch is free, as before T621.
+                        search.window.loupe.moves.running = None;
+                        search.window.loupe.follow_library_mode();
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                        assert!(search.window.loupe.pending_folders_opens.is_empty());
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().folder.as_ref(), Some(&folder));
+                        assert_eq!(search.current_path(), birch);
+                    }
+
+                    #[test]
+                    fn a_search_in_a_folders_catalog_tab_finds_its_subfolders_and_nothing_outside()
+                    {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("outside-folder-search", true)
+                        else {
+                            return;
+                        };
+                        let [alder, birch, _] = search.paths.clone();
+                        search.open_all_photos_in_catalog_mode();
+                        search.search_typed("sample", "All Photos' answer to the search sample");
+                        assert_eq!(search.tab().files.len(), 2);
+                        assert!(search.tab().files.holds(&alder));
+                        assert!(search.tab().files.holds(&birch));
+
+                        // Photos\Other holds birch only in its subfolder Photos.
+                        let other = birch.parent().unwrap().parent().unwrap().to_path_buf();
+                        search.window.loupe.open_from_outside(&other);
+                        search.wait_for_catalog_folder("the query answer of the Other folder");
+                        search.search_typed("sample", "the Other folder's answer to sample");
+                        assert_eq!(search.tab().files.to_vec(), [birch]);
+                    }
+
+                    #[test]
+                    fn a_search_in_a_months_catalog_tab_finds_nothing_from_another_month() {
+                        let Some(mut search) = SearchWindow::new("outside-month-search") else {
+                            return;
+                        };
+                        let march = day_number(2024, 3, 10).unwrap() * SECONDS_PER_DAY;
+                        let april = day_number(2024, 4, 10).unwrap() * SECONDS_PER_DAY;
+                        search.write_changes(
+                            [march, april, march]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, seconds)| {
+                                    let mut record = search.record(index);
+                                    record.capture_time = Some(seconds);
+                                    Change::Upsert(record)
+                                })
+                                .collect(),
+                        );
+                        search.open_all_photos_in_catalog_mode();
+                        search.search_typed("sample", "All Photos' answer to the search sample");
+                        assert_eq!(search.tab().files.len(), 2);
+                        search.open_kind(CatalogKind::Month {
+                            year: 2024,
+                            month: 3,
+                        });
+                        search.search_typed("sample", "the March tab's answer to sample");
+                        assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
 
                     fn enable_edit_profile(search: &mut SearchWindow) {
