@@ -1,4 +1,4 @@
-# T610. ADR 0030 K9: two sets of tabs, every walk over both — Blocked: waits for its second cold read
+# T610. ADR 0030 K9: two sets of tabs, every walk over both — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13) and K-Q125: each mode, Folders and Catalog, keeps
   its own tabs. This task builds the two sets under the hood; nothing new is drawn, and with the
@@ -36,7 +36,13 @@
      today `drop_from_catalog_tabs`, `clear_inside`, `follow_sort`, `record_xmp_captures`,
      `note_capture_written` (`tabs.rs`) and `check_placing` (`main.rs`) compare a tab's index with
      `active`, which over both sets would take a hidden tab with the same index for the active one.
-     The report lists every walk changed and every one left on the shown set, with why.
+     The report lists every walk changed and every one left on the shown set, with why;
+     `index_of_folder` (used by `open_new` and the import) stays on the shown set and is listed.
+  3. **Two answers already in the code:** `switch_mode`, the shell's switch function and
+     `LibraryMode::Catalog` are used only by tests until T619, so they carry
+     `#[cfg_attr(not(test), allow(dead_code))]` as `metadata.rs` does. `open_tab_files` and
+     `capture_reread_paths` take an iterator of tabs (`IntoIterator<Item = &Tab>`) instead of
+     `&[Tab]`, so their existing tests, which pass `tabs.tabs()`, stay as they are.
 - **Tests to add:**
   - in `tabs.rs`: `switch_mode` keeps each mode's tabs and active tab; a folder change reaches a
     folder tab of the hidden mode (`tabs_of_folder_mut`); `titles` lists only the shown mode's
@@ -63,3 +69,4 @@
 | 2026-12-19 | Open | T609 done; the cold read and chain review notes above stand |
 | 2026-12-19 | Blocked | Split (owner, 2026-12-19, after T609 took over an hour with five review points): this task keeps points 1–2 (the two sets and answers by id); the switch, its holds and the redirect until T611 to T619; the start mode, Search the Catalog, the View menu and the glossary to T620. Checked against the code by the reviewer: `drop_from_catalog_tabs`, `follow_sort` and `record_capture` are in `main.rs`, moved there in point 1. The notes above stand for its points; waits for its own cold read |
 | 2026-12-19 | Blocked | Cold read 1 (of the text split above): nothing stops it and nothing harms files (no running code switches yet); six walks missing (`catalog_folder_moved`, `catalog_volume_moved`, `follow_tab_folders`, `note_catalog_write`, `open_catalog_kind`, `follow_open`; the missing-image scans named `mark_missing`, `clear_missing`); `drop_from_catalog_tabs`, `follow_sort` and `record_capture` are in both `tabs.rs` and `main.rs`; walks that compare an index with `active`; where a new tab goes. Expected well over an hour: split again (owner, 2026-12-19): the answers by id, the follow at a switch, late answers and their `main.rs` tests (with `wait_for_answer` over both sets) to T624. Findings checked against the code by the reviewer; waits for its second cold read |
+| 2026-12-19 | Open | Cold read 2: nothing stops it, nothing harms files, no decision; point 2's list matches the code. Written in (checked against the code by the reviewer): `index_of_folder` stays on the shown set and is listed; point 3, the dead-code allow for the switch until T619 and `open_tab_files`/`capture_reread_paths` taking an iterator so their tests stay. Estimated 45–75 minutes; kept whole (owner, 2026-12-19) |
