@@ -67,7 +67,8 @@
        each partner, looked-up partners included, keyed by `same_path_key` so `partners_of` finds
        it) when `Confirming` begins. While `Running` a path is rejected by the cache when the
        cache knows it or a write is pending for it, otherwise by that recorded result: the cache
-       can forget a path no longer shown (`trim_active_catalog_details`), and no tab is read in
+       can forget a path no longer shown once the tab holds more than `CATALOG_DETAILS_LIMIT`
+       details (`trim_active_catalog_details`, `trim_details`), and no tab is read in
        each frame (All Photos can hold 500,000 hits).
   3. **The targets** in a catalog tab are the tab's hits as the query lists them (`tab.files`,
      not `visible`: an image rejected just now under a filter that hides it is still a target;
@@ -119,8 +120,13 @@
        `DeleteStep` variant (every `matches!(.., Confirming(_))` stays as it is);
      - the first Delete over the limit sets it, sets `delete_focus_cancel = true` and asks for a
        repaint, nothing else; the second confirmation's buttons have their own `push_id`s (not
-       `delete-confirmation-delete`/`-cancel`), so a double click or a held Enter on the first
-       Delete cannot press the second; `delete_button` is the second Delete's id;
+       `delete-confirmation-delete`/`-cancel`), so the focus of the first Delete does not carry
+       over and a held Enter cancels (the key handling below); `delete_button` is the second
+       Delete's id;
+     - its Cancel stands where the first confirmation's Delete stood and its Delete beside it, so
+       the second click of a double click lands on Cancel: egui counts a click as press and
+       release on the widget under the pointer, and an own `push_id` alone does not stop a button
+       in the same place from taking that click;
      - Escape, a click outside and Enter unless the second Delete has the focus cancel, as today;
        its Delete starts the delete as the first one does today.
      The limit: `pub const MANY_DELETE_LIMIT: usize = 1000` and
@@ -142,7 +148,7 @@
       offline and one Missing. Offline: `add_offline_image` marks `paths[2]` Missing in the
       catalog and adds an offline copy rated 5, so a further `write_changes` sets that copy to
       -1. Missing in a tab that is not the Missing tab: a listed file deleted from disk and
-      marked with `mark_missing`, as the existing Missing tests do. Delete Rejected Images through
+      marked Missing with `SearchWindow::delete_and_mark`. Delete Rejected Images through
       the menu bar opens the confirmation with the right counts and folder count, the offline and
       Missing images not counted;
     - **the reject check:** one target the cache does not know (forgotten with
@@ -212,3 +218,4 @@
 | 2026-12-19 | Blocked | T622 done; waits for its own cold read |
 | 2026-12-19 | Blocked | Cold read (one fresh agent); the reviewer read the code behind findings 1, 3, 4, 6 and 14 and checked every name now in the text. Owner, 2026-12-19, recorded in ADR 0030: K-Q173 (a partner not in the list is looked up in the catalog; not found or failed counts as not rejected), K-Q174 (over 1,000 images a second confirmation, folder and catalog tabs; replaces K-Q172's "no warning" there), K-Q175 (T623's point 2). Written in: point 1 (`catalog_queries.is_ok()`, `read_error` in `delete_rejected`, `ratings_ready` skipped, a query not answered gives `catalog_command_dropped_text`); point 2 (the reject check through `rating_known`/pending, else `HitFlags`, since `current_rating` answers "not rejected" for an unknown path; the partner lookup after the prepare's answer, `catalog_query.rs` added to Files; the flags recorded when the confirmation opens, so `Running` reads no tab); point 3 (`tab.files`, not `visible`; targets fixed at `Preparing`; "hidden by the switch" removed, the switch is held while `delete.busy()`; the clause on images that left the catalog replaced by `DeleteRefusal::Missing`); point 4 (both places of `no_rejected_text`); point 5 (only Delete Rejected, folders of `plan.images`); point 6 (no undo; `forget_deleted`); point 7 new (K-Q174). Tests: no test without `#[ignore]` clicks Delete (B-Q15); the partner cases, Missing, un-rejected in the cache, the query not answered, point 7; the existing fixtures named; each wait named. Why: K-Q154 replaced (it covers Ctrl+A and Apply to All Marked). Waits for a second cold read, since the text changed this much |
 | 2026-12-19 | Blocked | Cold read 2 (one fresh agent); the reviewer read the code behind A, B, F and the fixtures, and checked every name added. Several findings were errors in the reviewer's own text of the row above (B: "Cancel and the catalog's closing end it as `Preparing` does", while `Preparing` has no window; the RAW+JPEG fixture, whose ARW is on disk only). Corrected: Files (`tab_files.rs` for the flags, not `tabs.rs`); point 2 (a new request kind `Partners`, since `send` replaces a waiting `Details` of the same tab; `still_rejected` split; the cache decides for a partner it knows; the keys from `catalog_identity_of`, exact file names, the lookup's cost; a new `DeleteStep` variant for the wait, no Cancel, the tab or catalog gone; the check's result recorded per path when `Confirming` begins, used while `Running` when the cache has forgotten a path); point 3 (Missing and offline defined; a Missing tab; unreadable hits; `delete_folder` `None`); point 7 (a field, not a variant; own `push_id`s against a double click or held Enter; Escape and Enter; the second window shows only its text; a pair is one image; `MANY_DELETE_LIMIT` and `needs_second_confirmation`, only for Delete Rejected). Tests: the fixture's three images and how offline and Missing are made; the reject check with `with_writes` waiting for `write_pending`; the flag path; the partner pair with the ARW catalogued and a File Type search; point 7 in both tab kinds with paths not on disk; the `#[ignore]` test's ARW catalogued. ADR 0030 K-Q172: the 20,000 measurement is T623's |
+| 2026-12-19 | Blocked | Owner, 2026-12-19, recorded in ADR 0030 K-Q174: the limit counts images as the confirmation does (a RAW+JPEG pair is one image; `plan_delete` leaves the second file of a kept group out of `plan.images`, read by the reviewer). After the owner pointed out that the row above wrote in findings not read against the code, the reviewer read the rest: C (`still_rejected` keeps the worker's path for a partner outside the list), D (`trim_details` forgets only over `CATALOG_DETAILS_LIMIT`, `written` kept; `forget_catalog_details` empties `images`, so `rating_known` is false after it), E (Missing listed only in the Missing scope, `eligible` in the query), I (`DETAILS_BY_PATH` matches `file_name` exactly, no `NOCASE`; one value read per key), `catalog_identity_of` (volume and stored folder of a listed path), `follow_due` (`write_changes` → `finish` → `poll_catalog` → `catalog_images_changed` → `follow_changed` when a record is upserted), the delete window's keys (Enter clicks Delete only while `delete_button` has the focus). Corrected: Missing made with `SearchWindow::delete_and_mark` (the example cited before marked an offline path); D's trim limit named; point 7's double click: an own `push_id` does not stop a button in the same place from taking the second click (egui counts press and release on the widget under the pointer), so the second confirmation puts Cancel where Delete stood. Waits for the owner on that layout |
