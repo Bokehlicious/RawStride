@@ -714,6 +714,7 @@ tab.
 | K-Q168 | The confirmation's list of partners (raised by T615's cold read) | At most 10 names, then the number of the others: "These image files of the same name go along: {names} and {n} more." (owner, 2026-12-19) |
 | K-Q169 | A stand-in for the Recycle Bin in the measurement (raised by T615's cold read) | Kept in the program, hidden, used only by the ignored measurement, limited to the temporary folder and turned off when it ends; recorded as the one exception in ADR 0018 §2.6 (owner, 2026-12-19) |
 | K-Q170 | The real Recycle Bin's cost (raised by T615's cold read) | The delete's measurement (T615, since its split T616) adds a run by hand of 100 images with the real Recycle Bin, so the owner's limits know the cost per image (owner, 2026-12-19) |
+| K-Q171 | A failed image that another group took along, when its own group sent some files to the Recycle Bin first (raised by T615's review) | The image is not counted as failed, but the files its own group sent to the Recycle Bin count as deleted: they leave the tabs, the metadata cache and Undo like any other deleted file; before T615 they were dropped with the image and stayed in the list until the folder was read again (owner, 2026-12-19) |
 
 ### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
 

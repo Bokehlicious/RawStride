@@ -96,8 +96,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: the switch Folders \| Catalog, each mode's own tabs | Blocked: waits for T609 | Opus |
 | [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders, Show in Catalog, opening from outside, an import | Blocked: waits for T610 | Opus |
 | [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for T611 | Opus |
-| [T615](T615-delete-lookups.md) | ADR 0030 K9: the delete's lookups on the window thread | Open | Opus |
-| [T616](T616-delete-measurement.md) | ADR 0030 K9: the delete measured on 10,000 images | Blocked: waits for T615 | Opus |
+| [T616](T616-delete-measurement.md) | ADR 0030 K9: the delete measured on 10,000 images | Blocked: waits for its cold read | Opus |
 
 ## Writing a task (owner and reviewer)
 

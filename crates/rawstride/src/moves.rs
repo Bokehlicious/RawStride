@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rawstride_metadata::{Moved, Rating};
 
-use crate::deletes::same_path;
+use crate::deletes::same_path_key;
 
 /// The folder name rejected images are moved to, in the image's own folder (not translated).
 pub const REJECTED_FOLDER: &str = "_rejected";
@@ -286,20 +286,21 @@ impl UndoMoves {
     /// dropped in the same step; a step left empty is dropped. The dropped entries' `restore`
     /// ratings are lost: the files are gone.
     pub fn forget_deleted(&mut self, deleted: &[PathBuf]) {
+        let deleted: HashSet<_> = deleted.iter().map(|file| same_path_key(file)).collect();
         for step in &mut self.steps {
-            let mut froms: Vec<PathBuf> = Vec::new();
+            let mut froms = HashSet::new();
             step.retain(|entry| {
                 let gone = entry
                     .moved
                     .iter()
-                    .any(|moved| deleted.iter().any(|file| same_path(&moved.to, file)));
+                    .any(|moved| deleted.contains(&same_path_key(&moved.to)));
                 if gone {
-                    froms.extend(entry.moved.iter().map(|moved| moved.from.clone()));
+                    froms.extend(entry.moved.iter().map(|moved| same_path_key(&moved.from)));
                 }
                 !gone
             });
             step.retain(|entry| {
-                !(entry.moved.is_empty() && froms.iter().any(|from| same_path(from, &entry.image)))
+                !(entry.moved.is_empty() && froms.contains(&same_path_key(&entry.image)))
             });
         }
         self.steps.retain(|step| !step.is_empty());
@@ -671,6 +672,35 @@ mod tests {
         ]);
         assert_eq!(undo.pop(), Some(vec![entry("c.ARW")]));
         assert_eq!(undo.pop(), None, "a's step was left empty and dropped");
+    }
+
+    #[test]
+    fn forget_deleted_keeps_the_same_from_in_another_step() {
+        let raw = PathBuf::from("D:/x/a.ARW");
+        let jpg = MovedImage {
+            image: PathBuf::from("D:/x/a.JPG"),
+            moved: Vec::new(),
+            restore: None,
+        };
+        let step = |folder| {
+            vec![
+                MovedImage {
+                    image: raw.clone(),
+                    moved: vec![
+                        moved("D:/x/a.ARW", &format!("D:/x/{folder}/a.ARW")),
+                        moved("D:/x/a.JPG", &format!("D:/x/{folder}/a.JPG")),
+                    ],
+                    restore: None,
+                },
+                jpg.clone(),
+            ]
+        };
+        let mut undo = UndoMoves::default();
+        undo.push(step("first"));
+        undo.push(step("second"));
+        undo.forget_deleted(&[PathBuf::from("d:/X/FIRST/a.jpg")]);
+        assert_eq!(undo.pop(), Some(step("second")));
+        assert!(undo.is_empty());
     }
 
     #[test]

@@ -834,6 +834,11 @@ Items a user cannot notice. Read when a task in the area is written.
   original's folder and the link's subfolders itself, while the query uses `export_location`
   (`rawstride-catalog`, T566). They agree today; `export_targets` is made to call
   `export_location` the next time that code is changed. (T566's review, 2026-12-14.)
+- *Rating or turning many images at once is still quadratic:* T615 made the delete's lookups
+  linear, but `RatingStore::put` and `OrientationStore::put` (and `is_queued`,
+  `has_newer_pending`, `turn_many`'s `targets.contains`) still search the queue per image, and
+  `DeleteBatch::contains` its batch. Not measured; a task if a rating of thousands of marked
+  images is seen to stall. (T615's extra code review, 2026-12-19.)
 
 ### Thumbnails (`rawstride-thumbcache`)
 

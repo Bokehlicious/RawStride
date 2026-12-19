@@ -89,7 +89,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Deleting many images reads each folder once for the confirmation, and on an NTFS drive once
   for a run of deletes in the same folder, so a delete of thousands of images in one folder no
   longer reads that folder again for every image. When a folder cannot be read for the
-  confirmation, each of its images says so.
+  confirmation, each of its images says so. The confirmation names at most ten of the image
+  files of the same name that go along and says how many more there are, and its other checks
+  no longer slow down with thousands of images.
 
 ### Fixed
 

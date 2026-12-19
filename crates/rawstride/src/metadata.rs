@@ -448,7 +448,19 @@ struct CaptureBatch {
     // Keep the original order even if the worker answers out of order.
     rows: Vec<CaptureRow>,
     next_to_send: usize,
+    pending_counts: HashMap<PathBuf, usize>,
     in_flight: HashMap<RequestId, usize>,
+}
+
+impl CaptureBatch {
+    fn complete_pending(&mut self, path: &Path) {
+        if let Some(count) = self.pending_counts.get_mut(path) {
+            *count -= 1;
+            if *count == 0 {
+                self.pending_counts.remove(path);
+            }
+        }
+    }
 }
 
 /// The editor's write and the read after it (T105). One write at a time: the window is read-only
@@ -1837,7 +1849,12 @@ impl MetadataCache {
         if rows.is_empty() || self.batch_running() {
             return false;
         }
+        let mut pending_counts = HashMap::new();
+        for (path, _) in &rows {
+            *pending_counts.entry(path.clone()).or_default() += 1;
+        }
         self.capture_batch = Some(CaptureBatch {
+            pending_counts,
             rows: rows
                 .into_iter()
                 .map(|(path, change)| CaptureRow {
@@ -1888,6 +1905,8 @@ impl MetadataCache {
                     row.outcome = Some(CaptureOutcome::Failed(WriteError::Other(submit_error(
                         error,
                     ))));
+                    let path = row.path.clone();
+                    batch.complete_pending(&path);
                 }
             }
             batch.next_to_send += 1;
@@ -1904,6 +1923,7 @@ impl MetadataCache {
             }
             batch.next_to_send = batch.rows.len();
             batch.in_flight.clear();
+            batch.pending_counts.clear();
         }
         self.finish_capture_batch();
     }
@@ -1931,10 +1951,14 @@ impl MetadataCache {
         change: &CaptureTimeChange,
         result: Result<CaptureTimeReport, WriteError>,
     ) {
-        let Some(row) = self.capture_batch.as_mut().and_then(|batch| {
-            let index = batch.in_flight.remove(&id)?;
-            batch.rows.get_mut(index)
-        }) else {
+        let Some(batch) = self.capture_batch.as_mut() else {
+            return;
+        };
+        let Some(row) = batch
+            .in_flight
+            .remove(&id)
+            .and_then(|index| batch.rows.get_mut(index))
+        else {
             return;
         };
         // Only a written time changed the file; the other answers wrote nothing.
@@ -1961,6 +1985,8 @@ impl MetadataCache {
             _ => Some(None),
         };
         row.outcome = Some(outcome);
+        let row_path = row.path.clone();
+        batch.complete_pending(&row_path);
         self.window_written(&path);
         self.inspector_written(&path);
         self.camera_data.written(&path);
@@ -2172,7 +2198,8 @@ impl MetadataCache {
     /// sent again no longer asks for them (the latter through `prune`, T250). A rating write still queued or sent is kept, as by `prune`; its answer for
     /// the missing file fails and is shown as any failed rating write.
     pub(crate) fn forget_deleted(&mut self, files: &[PathBuf]) {
-        let deleted = |path: &Path| files.iter().any(|file| file == path);
+        let files: HashSet<_> = files.iter().cloned().collect();
+        let deleted = |path: &Path| files.contains(path);
         self.images.retain(|path, _| !deleted(path));
         // A file listed again under the same path waits for its new read.
         self.added_reads.retain(|_, paths| {
@@ -2196,12 +2223,10 @@ impl MetadataCache {
         self.ratings.is_pending(path)
             || self.orientations.is_pending(path)
             || self.orientations.is_waiting(path)
-            || self.capture_batch.as_ref().is_some_and(|batch| {
-                batch
-                    .rows
-                    .iter()
-                    .any(|row| row.outcome.is_none() && row.path == path)
-            })
+            || self
+                .capture_batch
+                .as_ref()
+                .is_some_and(|batch| batch.pending_counts.contains_key(path))
     }
 
     /// Whether a rating, rotation or metadata write of `path` (absolute) is waiting in the queue
@@ -8578,6 +8603,37 @@ pub(crate) mod tests {
         assert!(cache.take_capture_reads().is_empty());
         assert!(cache.take_capture_answers().is_empty());
         assert!(cache.take_written().is_empty());
+    }
+
+    #[test]
+    fn capture_pending_and_delete_cleanup_use_exact_paths_with_duplicate_rows() {
+        let file = image_path("same.ARW");
+        let other_case = file.with_extension("arw");
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(
+            vec![
+                (file.clone(), capture_change()),
+                (file.clone(), capture_change())
+            ],
+            &mut worker,
+        ));
+        cache.pending_capture_rereads.push_back(other_case.clone());
+        cache.pending_capture_rereads.push_back(file.clone());
+        cache.forget_deleted(std::slice::from_ref(&file));
+        assert!(cache.pending_capture_rereads.iter().eq([&other_case]));
+        assert!(!cache.is_pending(&other_case));
+        assert!(cache.is_pending(&file));
+        cache.pending_capture_rereads.clear();
+        queue_capture_answer(&mut worker, 0, Ok(CaptureTimeReport::Unchanged));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(
+            cache.is_pending(&file),
+            "the second row is still unanswered"
+        );
+        queue_capture_answer(&mut worker, 1, Ok(CaptureTimeReport::Unchanged));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.is_pending(&file));
     }
 
     #[test]

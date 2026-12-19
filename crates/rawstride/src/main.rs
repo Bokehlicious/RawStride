@@ -159,7 +159,7 @@ use rawstride::{
     delete_failed_text, delete_partly_failed_text, delete_partners_text, delete_refused_text,
     delete_running_text, delete_title_text, delete_while_moving_text, deleted_text,
     deletes_failed_text, image_partners, no_rejected_text, plan_delete, ratings_not_ready_text,
-    refuse_unrejected_partners, rejected_images, same_path,
+    refuse_unrejected_partners, rejected_images, same_path_key,
 };
 use rawstride::{
     EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, catalog_thumbnail_export,
@@ -15667,7 +15667,7 @@ impl Loupe {
             DeleteStep::Running(batch) => {
                 let metadata = &self.metadata;
                 let rejected_only = self.delete_rejected;
-                let partners = self.delete_partners.as_slice();
+                let partners = &self.delete_partners;
                 // Delete Rejected Images (T190 point 6): an image also waits while one of its
                 // partners has a rating write pending, so its reject is known before it is sent.
                 let waiting = |path: &Path| {
@@ -15677,7 +15677,13 @@ impl Loupe {
                                 .iter()
                                 .any(|partner| metadata.is_pending(partner)))
                 };
-                for image in batch.to_send(waiting) {
+                let mut after = None;
+                loop {
+                    let next = batch.to_send(after, waiting).next();
+                    let Some((index, image)) = next else {
+                        break;
+                    };
+                    after = Some(index);
                     // Delete Rejected Images: an image whose reject, or a partner's, was cleared
                     // since (a key during the delete, or its write failed and was rolled back) is
                     // not sent (T190 points 4 and 6), as `send_moves` skips an X image no longer
@@ -15805,7 +15811,11 @@ impl Loupe {
             Some(tab) => resolve_paths(tab.files.paths())?,
             None => Vec::new(),
         };
-        let tab_path = |path: &Path| files.iter().find(|file| same_path(file, path));
+        let mut tab_paths = HashMap::new();
+        for file in files {
+            tab_paths.entry(same_path_key(&file)).or_insert(file);
+        }
+        let tab_path = |path: &Path| tab_paths.get(&same_path_key(path));
         let metadata = &self.metadata;
         let is_rejected = |path: &Path| {
             tab_path(path).is_some_and(|file| metadata.current_rating(file).stars == Some(-1))
@@ -15815,17 +15825,17 @@ impl Loupe {
             .filter(|answer| is_rejected(&answer.image))
             .collect();
         let prepared = refuse_unrejected_partners(prepared, is_rejected, is_image_file);
-        let partners = prepared
-            .iter()
-            .filter_map(|answer| {
-                let group = answer.result.as_ref().ok()?;
-                let partners = image_partners(&group.files, is_image_file)
-                    .into_iter()
-                    .map(|partner| tab_path(&partner).cloned().unwrap_or(partner))
-                    .collect();
-                Some((answer.image.clone(), partners))
-            })
-            .collect();
+        let mut partners = ImagePartners::new();
+        for answer in &prepared {
+            if let Ok(group) = &answer.result {
+                partners.entry(answer.image.clone()).or_insert_with(|| {
+                    image_partners(&group.files, is_image_file)
+                        .into_iter()
+                        .map(|partner| tab_path(&partner).cloned().unwrap_or(partner))
+                        .collect()
+                });
+            }
+        }
         Ok((prepared, partners))
     }
 
@@ -16490,8 +16500,13 @@ impl Loupe {
             delete_refused_text(plan.refused.len(), &image_name(image), reason)
         });
         let partners = (!plan.partners.is_empty()).then(|| {
-            let names: Vec<String> = plan.partners.iter().map(|file| image_name(file)).collect();
-            delete_partners_text(&names)
+            let names: Vec<String> = plan
+                .partners
+                .iter()
+                .take(10)
+                .map(|file| image_name(file))
+                .collect();
+            delete_partners_text(&names, plan.partners.len())
         });
         let focus_cancel = std::mem::take(&mut self.delete_focus_cancel);
         let modal = egui::Modal::new(egui::Id::unique("delete-confirmation")).show(ctx, |ui| {
@@ -16789,13 +16804,14 @@ impl Loupe {
         let deleted = &result.files;
         let catalog_active = self.drop_from_catalog_tabs(deleted);
         let folders = image_folders(deleted.iter().map(PathBuf::as_path));
+        let deleted_keys: HashSet<_> = deleted.iter().map(|file| same_path_key(file)).collect();
         let (active, errors) = self.replace_tab_files(&folders, |tab| {
             let resolved = resolve_paths(tab.files.paths())?;
             let files = tab
                 .files
                 .paths()
                 .zip(resolved)
-                .filter(|(_, path)| !deleted.iter().any(|file| same_path(file, path)))
+                .filter(|(_, path)| !deleted_keys.contains(&same_path_key(path)))
                 .map(|(file, _)| file)
                 .collect();
             Ok((files, None))
@@ -20097,13 +20113,12 @@ fn index_span(indexes: impl Iterator<Item = usize> + Clone) -> std::ops::Range<u
 
 /// The folders of `images`, each once (compared as given), in the order first met (T174).
 fn image_folders<'a>(images: impl Iterator<Item = &'a Path>) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = Vec::new();
-    for folder in images.filter_map(Path::parent) {
-        if !folders.iter().any(|known| known == folder) {
-            folders.push(folder.to_path_buf());
-        }
-    }
-    folders
+    let mut seen = HashSet::new();
+    images
+        .filter_map(Path::parent)
+        .filter(|folder| seen.insert(folder.to_path_buf()))
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 /// Forget the cached names for every spelling of a changed folder (T415).
@@ -20126,15 +20141,12 @@ fn image_name(image: &Path) -> String {
 
 /// Each image of a Delete Rejected Images batch with its partners, as the tab's resolved paths
 /// (`Loupe::delete_partners`, T190 point 6).
-type ImagePartners = Vec<(PathBuf, Vec<PathBuf>)>;
+type ImagePartners = HashMap<PathBuf, Vec<PathBuf>>;
 
 /// The partners kept for `image` (compared as `DeleteBatch` compares its images); none for an
 /// image not listed.
-fn partners_of<'a>(partners: &'a [(PathBuf, Vec<PathBuf>)], image: &Path) -> &'a [PathBuf] {
-    partners
-        .iter()
-        .find(|(known, _)| known == image)
-        .map_or(&[], |(_, files)| files.as_slice())
+fn partners_of<'a>(partners: &'a ImagePartners, image: &Path) -> &'a [PathBuf] {
+    partners.get(image).map_or(&[], Vec::as_slice)
 }
 
 /// Whether `path` is an image file, one of `rawstride_raw::SUPPORTED_EXTENSIONS` without regard to case,
@@ -26527,7 +26539,7 @@ fn prepare_loupe(
             delete_folder: None,
             delete_catalog_id: None,
             delete_rejected: false,
-            delete_partners: Vec::new(),
+            delete_partners: ImagePartners::new(),
             delete_ids: HashSet::new(),
             delete_focus_cancel: false,
             delete_button: None,
@@ -32051,6 +32063,97 @@ mod tests {
             }
             output.textures_delta.clear();
             output.shapes
+        }
+
+        #[test]
+        fn still_rejected_resolves_tab_paths_and_keeps_the_first_exact_partner_list() {
+            let dir = folder("delete-rejected-lookups", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = contact_sheet(&ctx, &dir);
+            let raw = dir.join("a.ARW");
+            let jpg = dir.join("a.JPG");
+            let tif = dir.join("a.TIF");
+            loupe
+                .tabs
+                .open_in_active(dir.clone(), vec![raw.clone(), jpg.clone(), tif.clone()], 0)
+                .unwrap();
+            for path in [&raw, &jpg, &tif] {
+                loupe
+                    .metadata
+                    .set_rating(path, rawstride::RatingKey::Reject)
+                    .unwrap();
+            }
+            let image = dir.join("A.arw");
+            let group = |partner: PathBuf| rawstride_metadata::PreparedDelete {
+                image: image.clone(),
+                result: Ok(rawstride_metadata::DeleteGroup {
+                    files: vec![image.clone(), partner],
+                    bytes: 1,
+                }),
+            };
+            let missing = rawstride_metadata::PreparedDelete {
+                image: dir.join("missing.ARW"),
+                result: Ok(rawstride_metadata::DeleteGroup {
+                    files: Vec::new(),
+                    bytes: 0,
+                }),
+            };
+            let prepared = vec![group(dir.join("A.jpg")), group(dir.join("A.tif")), missing];
+            let (kept, partners) = loupe.still_rejected(prepared).unwrap();
+            assert_eq!(kept.len(), 2);
+            assert!(kept.iter().all(|answer| answer.result.is_ok()));
+            assert_eq!(crate::partners_of(&partners, &image), [jpg]);
+            assert!(crate::partners_of(&partners, &raw).is_empty());
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn delete_confirmation_shows_ten_partner_names_in_folder_and_catalog_tabs() {
+            let dir = folder("delete-partner-list", &[]);
+            for catalog in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let (mut loupe, [image, _]) = contact_sheet(&ctx, &dir);
+                if catalog {
+                    loupe
+                        .tabs
+                        .open_catalog(
+                            crate::CatalogKind::AllPhotos,
+                            crate::Filter::default(),
+                            crate::MetaFilter::default(),
+                            SortOrder::default(),
+                            rawstride::CatalogFiles::default(),
+                            (0, 0),
+                        )
+                        .unwrap();
+                }
+                let tab = loupe.tabs.active().unwrap();
+                loupe.delete_folder = tab.folder.clone();
+                loupe.delete_catalog_id = tab.catalog.as_ref().map(|search| search.id);
+                let partners = ('a'..='k')
+                    .map(|letter| dir.join(format!("{letter}.jpg")))
+                    .collect();
+                loupe.delete = crate::DeleteStep::Confirming(rawstride::DeletePlan {
+                    images: vec![image],
+                    files: 12,
+                    bytes: 12,
+                    partners,
+                    refused: Vec::new(),
+                });
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    loupe.draw_delete_window(ui.ctx());
+                    // Finish the modal's initial sizing pass within this frame.
+                    if ui.ctx().current_pass_index() == 0 {
+                        ui.ctx().request_discard("size the delete confirmation");
+                    }
+                });
+                output.textures_delta.clear();
+                let expected = "These image files of the same name go along: a.jpg, b.jpg, c.jpg, d.jpg, e.jpg, f.jpg, g.jpg, h.jpg, i.jpg, j.jpg and 1 more.";
+                assert!(output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+                }), "partner list in catalog tab: {catalog}");
+            }
+            remove_folder(&dir);
         }
 
         #[test]

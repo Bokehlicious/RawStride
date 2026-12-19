@@ -2,7 +2,7 @@
 //! store; their texts are in `rating_text.rs` (T116). Plain Rust without I/O (GR11); drawing comes
 //! in step B3.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -153,7 +153,9 @@ struct WriteFailure {
 pub struct RatingStore {
     entries: HashMap<PathBuf, RatingEntry>,
     queued: VecDeque<PendingWrite>,
-    sent: HashMap<RequestId, SentWrite>,
+    sent: BTreeMap<RequestId, SentWrite>,
+    // Queued and sent writes can coexist for the same path.
+    pending_counts: HashMap<PathBuf, usize>,
     /// Write failures since the last accepted `set` or `set_many` (ADR 0014 Q6).
     failure_count: usize,
     last_failure: Option<WriteFailure>,
@@ -245,7 +247,7 @@ impl RatingStore {
     /// Whether a write for `path` is queued or sent and has no answer yet (`path` absolute): a move
     /// of the image waits until this is false, so a failed write is rolled back first (T178).
     pub fn is_pending(&self, path: &Path) -> bool {
-        self.is_queued(path) || self.sent.values().any(|write| write.path == path)
+        self.pending_counts.contains_key(path)
     }
 
     /// The rating a key would start from (`path` absolute): the shown value, otherwise the
@@ -284,6 +286,7 @@ impl RatingStore {
         if let Some(queued) = self.queued.iter_mut().find(|write| write.path == path) {
             queued.rating = rating;
         } else {
+            *self.pending_counts.entry(path.clone()).or_default() += 1;
             self.queued.push_back(PendingWrite { path, rating });
         }
     }
@@ -300,17 +303,20 @@ impl RatingStore {
             match writer.write_rating(write.path.clone(), write.rating.clone()) {
                 Ok(id) => {
                     let _ = self.queued.pop_front();
-                    let _ = self.sent.insert(
+                    if let Some(replaced) = self.sent.insert(
                         id,
                         SentWrite {
                             path: write.path,
                             rating: write.rating,
                         },
-                    );
+                    ) {
+                        self.complete_pending(&replaced.path);
+                    }
                 }
                 Err(SubmitError::QueueFull) => break,
                 Err(SubmitError::Stopped) => {
                     let _ = self.queued.pop_front();
+                    self.complete_pending(&write.path);
                     if let Some(message) =
                         self.fail_write(&write.path, None, worker_stopped_text().to_owned())
                     {
@@ -342,6 +348,7 @@ impl RatingStore {
             let _ = self.sent.insert(id, write);
             return None;
         }
+        self.complete_pending(path);
         match result {
             Ok(()) => {
                 let has_newer = self.has_newer_pending(path, id);
@@ -387,26 +394,20 @@ impl RatingStore {
     }
 
     pub fn pending_paths(&self) -> Vec<PathBuf> {
-        let mut writes: Vec<_> = self.sent.iter().collect();
-        writes.sort_by_key(|(id, _)| **id);
-        let mut paths = Vec::new();
-        for (_, write) in writes {
-            if !paths.contains(&write.path) {
-                paths.push(write.path.clone());
-            }
-        }
-        for write in &self.queued {
-            if !paths.contains(&write.path) {
-                paths.push(write.path.clone());
-            }
-        }
-        paths
+        let mut seen = HashSet::new();
+        self.sent
+            .values()
+            .map(|write| &write.path)
+            .chain(self.queued.iter().map(|write| &write.path))
+            .filter(|path| seen.insert(*path))
+            .cloned()
+            .collect()
     }
 
     pub fn prune(&mut self, keep: impl Fn(&Path) -> bool) {
-        let pending = self.pending_paths();
+        let pending = &self.pending_counts;
         self.entries
-            .retain(|path, _| keep(path) || pending.contains(path));
+            .retain(|path, _| keep(path) || pending.contains_key(path));
     }
 
     pub fn contains(&self, path: &Path) -> bool {
@@ -414,14 +415,23 @@ impl RatingStore {
     }
 
     pub fn fail_sent(&mut self) -> Vec<String> {
-        let mut ids: Vec<_> = self.sent.keys().copied().collect();
-        ids.sort_unstable();
+        let ids: Vec<_> = self.sent.keys().copied().collect();
         ids.into_iter()
             .filter_map(|id| {
                 let write = self.sent.remove(&id)?;
+                self.complete_pending(&write.path);
                 self.fail_write(&write.path, Some(id), worker_stopped_text().to_owned())
             })
             .collect()
+    }
+
+    fn complete_pending(&mut self, path: &Path) {
+        if let Some(count) = self.pending_counts.get_mut(path) {
+            *count -= 1;
+            if *count == 0 {
+                self.pending_counts.remove(path);
+            }
+        }
     }
 
     fn has_newer_pending(&self, path: &Path, id: RequestId) -> bool {
@@ -1364,6 +1374,33 @@ mod tests {
         assert!(store.pump(&mut writer).is_empty());
         assert!(!store.is_queued(&path));
         assert_eq!(store.pending(), 1, "sent, waiting for its answer");
+    }
+
+    #[test]
+    fn pending_ratings_keep_the_first_request_order_and_all_outstanding_writes() {
+        let a = std::env::temp_dir().join("a.ARW");
+        let b = std::env::temp_dir().join("b.ARW");
+        let c = std::env::temp_dir().join("c.ARW");
+        let mut writer = FakeWriter::default();
+        let mut store = RatingStore::default();
+        store.set(&a, RatingKey::Stars(1)).unwrap();
+        store.set(&b, RatingKey::Stars(2)).unwrap();
+        assert!(store.pump(&mut writer).is_empty());
+        store.set(&a, RatingKey::Stars(3)).unwrap();
+        assert!(store.pump(&mut writer).is_empty());
+        store.set(&c, RatingKey::Stars(4)).unwrap();
+        assert_eq!(store.pending_paths(), [a.clone(), b.clone(), c.clone()]);
+        assert!(!store.is_pending(&a.with_extension("arw")));
+        assert!(store.written(1, &a, Ok(())).is_none());
+        assert_eq!(store.pending_paths(), [b.clone(), a.clone(), c.clone()]);
+        assert!(store.is_pending(&a));
+        store.prune(|_| false);
+        assert!(store.contains(&a));
+        assert!(store.written(3, &a, Ok(())).is_none());
+        assert!(!store.is_pending(&a));
+        store.prune(|_| false);
+        assert!(!store.contains(&a));
+        assert_eq!(store.pending_paths(), [b, c]);
     }
 
     #[test]

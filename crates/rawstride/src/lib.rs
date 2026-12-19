@@ -160,7 +160,7 @@ pub use catalog_volumes::{
 pub use compare::{Compare, Layout, follow, open_indexes, sides};
 pub use deletes::{
     DeleteBatch, DeletePlan, DeleteResult, DeleteStep, image_partners, plan_delete,
-    refuse_unrejected_partners, rejected_images, same_path,
+    refuse_unrejected_partners, rejected_images, same_path, same_path_key,
 };
 pub use deletes_text::{
     delete_button_text, delete_cancel_text, delete_confirm_text, delete_failed_text,

@@ -5,7 +5,7 @@
 //! the menu, the metadata cache and the view are wired to it in T237. Its texts are in
 //! `rating_text.rs`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -83,7 +83,11 @@ struct WriteFailure {
 pub struct OrientationStore {
     entries: HashMap<PathBuf, OrientationEntry>,
     queued: VecDeque<OrientationWrite>,
-    sent: HashMap<RequestId, OrientationWrite>,
+    sent: BTreeMap<RequestId, OrientationWrite>,
+    // Queued and sent writes can coexist for the same path.
+    pending_counts: HashMap<PathBuf, usize>,
+    // Keep the order used to report removed shown values when pruning.
+    shown_paths: BTreeSet<PathBuf>,
     /// The changes of the shown values since the last `take_changes`, in order.
     changes: Vec<(PathBuf, Option<u16>)>,
     /// Write failures since the last accepted turn.
@@ -99,12 +103,18 @@ fn valid(orientation: u16) -> Option<u16> {
 /// Sets the shown value of `entry` and records a change when it changed.
 fn show(
     entry: &mut OrientationEntry,
+    shown_paths: &mut BTreeSet<PathBuf>,
     changes: &mut Vec<(PathBuf, Option<u16>)>,
     path: &Path,
     value: Option<u16>,
 ) {
     if entry.shown != value {
         entry.shown = value;
+        if value.is_some() {
+            shown_paths.insert(path.to_path_buf());
+        } else {
+            shown_paths.remove(path);
+        }
         changes.push((path.to_path_buf(), value));
     }
 }
@@ -173,11 +183,18 @@ impl OrientationStore {
     /// Shows `orientation` at once and queues it, replacing an unsent queued write for the path.
     fn put(&mut self, path: PathBuf, orientation: u16) {
         let entry = self.entries.entry(path.clone()).or_default();
-        show(entry, &mut self.changes, &path, Some(orientation));
+        show(
+            entry,
+            &mut self.shown_paths,
+            &mut self.changes,
+            &path,
+            Some(orientation),
+        );
 
         if let Some(queued) = self.queued.iter_mut().find(|write| write.path == path) {
             queued.orientation = orientation;
         } else {
+            *self.pending_counts.entry(path.clone()).or_default() += 1;
             self.queued
                 .push_back(OrientationWrite { path, orientation });
         }
@@ -195,11 +212,14 @@ impl OrientationStore {
             match writer.write_orientation(write.path.clone(), write.orientation) {
                 Ok(id) => {
                     let _ = self.queued.pop_front();
-                    let _ = self.sent.insert(id, write);
+                    if let Some(replaced) = self.sent.insert(id, write) {
+                        self.complete_pending(&replaced.path);
+                    }
                 }
                 Err(SubmitError::QueueFull) => break,
                 Err(SubmitError::Stopped) => {
                     let _ = self.queued.pop_front();
+                    self.complete_pending(&write.path);
                     if let Some(message) =
                         self.fail_write(&write.path, None, worker_stopped_text().to_owned())
                     {
@@ -232,6 +252,7 @@ impl OrientationStore {
             let _ = self.sent.insert(id, write);
             return None;
         }
+        self.complete_pending(path);
         match result {
             Ok(()) => {
                 let has_newer = self.has_newer_pending(path, id);
@@ -245,7 +266,13 @@ impl OrientationStore {
                     }
                     if !has_newer {
                         let confirmed = entry.confirmed;
-                        show(entry, &mut self.changes, path, confirmed);
+                        show(
+                            entry,
+                            &mut self.shown_paths,
+                            &mut self.changes,
+                            path,
+                            confirmed,
+                        );
                     }
                 }
                 None
@@ -284,7 +311,13 @@ impl OrientationStore {
                 .any(|(id, write)| *id > read_id && write.path == *path);
             if !queued && !newer_sent {
                 let confirmed = entry.confirmed;
-                show(entry, &mut self.changes, path, confirmed);
+                show(
+                    entry,
+                    &mut self.shown_paths,
+                    &mut self.changes,
+                    path,
+                    confirmed,
+                );
             }
         }
     }
@@ -331,8 +364,7 @@ impl OrientationStore {
     /// Whether a write for `path` (absolute) is queued or sent and has no answer yet. A path
     /// that only waits for its embedded value has no write yet and is not pending.
     pub fn is_pending(&self, path: &Path) -> bool {
-        self.queued.iter().any(|write| write.path == path)
-            || self.sent.values().any(|write| write.path == path)
+        self.pending_counts.contains_key(path)
     }
 
     /// The number of writes queued or sent and not answered.
@@ -342,20 +374,14 @@ impl OrientationStore {
 
     /// The paths with a pending write: the sent ones in request order, then the queued ones.
     pub fn pending_paths(&self) -> Vec<PathBuf> {
-        let mut writes: Vec<_> = self.sent.iter().collect();
-        writes.sort_by_key(|(id, _)| **id);
-        let mut paths = Vec::new();
-        for (_, write) in writes {
-            if !paths.contains(&write.path) {
-                paths.push(write.path.clone());
-            }
-        }
-        for write in &self.queued {
-            if !paths.contains(&write.path) {
-                paths.push(write.path.clone());
-            }
-        }
-        paths
+        let mut seen = HashSet::new();
+        self.sent
+            .values()
+            .map(|write| &write.path)
+            .chain(self.queued.iter().map(|write| &write.path))
+            .filter(|path| seen.insert(*path))
+            .cloned()
+            .collect()
     }
 
     /// Whether a turn of `path` (absolute) waits for its embedded value: asked for and not
@@ -382,30 +408,37 @@ impl OrientationStore {
     /// records `(path, None)`, the dropped paths sorted. A path that only waits for its embedded
     /// value is dropped with its waiting turns.
     pub fn prune(&mut self, keep: impl Fn(&Path) -> bool) {
-        let pending = self.pending_paths();
-        let mut dropped = Vec::new();
-        self.entries.retain(|path, entry| {
-            let kept = keep(path) || pending.contains(path);
-            if !kept && entry.shown.is_some() {
-                dropped.push(path.clone());
+        let pending = &self.pending_counts;
+        self.entries
+            .retain(|path, _| keep(path) || pending.contains_key(path));
+        self.shown_paths.retain(|path| {
+            let kept = self.entries.contains_key(path);
+            if !kept {
+                self.changes.push((path.clone(), None));
             }
             kept
         });
-        dropped.sort();
-        self.changes
-            .extend(dropped.into_iter().map(|path| (path, None)));
     }
 
     /// Fails every sent write, as when the metadata worker has stopped.
     pub fn fail_sent(&mut self) -> Vec<String> {
-        let mut ids: Vec<_> = self.sent.keys().copied().collect();
-        ids.sort_unstable();
+        let ids: Vec<_> = self.sent.keys().copied().collect();
         ids.into_iter()
             .filter_map(|id| {
                 let write = self.sent.remove(&id)?;
+                self.complete_pending(&write.path);
                 self.fail_write(&write.path, Some(id), worker_stopped_text().to_owned())
             })
             .collect()
+    }
+
+    fn complete_pending(&mut self, path: &Path) {
+        if let Some(count) = self.pending_counts.get_mut(path) {
+            *count -= 1;
+            if *count == 0 {
+                self.pending_counts.remove(path);
+            }
+        }
     }
 
     fn has_newer_pending(&self, path: &Path, id: RequestId) -> bool {
@@ -427,7 +460,13 @@ impl OrientationStore {
             && !has_newer
         {
             let confirmed = entry.confirmed;
-            show(entry, &mut self.changes, path, confirmed);
+            show(
+                entry,
+                &mut self.shown_paths,
+                &mut self.changes,
+                path,
+                confirmed,
+            );
         }
         let name = path
             .file_name()
@@ -947,6 +986,36 @@ mod tests {
         read_value(&mut store, &path, 2, 0);
         assert_eq!(store.orientation(&path), None);
         assert!(store.take_changes().is_empty());
+    }
+
+    #[test]
+    fn pending_turns_keep_the_first_request_order_and_all_outstanding_writes() {
+        let a = image("a.ARW");
+        let b = image("b.ARW");
+        let c = image("c.ARW");
+        let mut writer = FakeWriter::default();
+        let mut store = OrientationStore::default();
+        for path in [&a, &b, &c] {
+            read_value(&mut store, path, 0, 1);
+        }
+        store.turn_many(&[a.clone(), b.clone()], true).unwrap();
+        assert!(store.pump(&mut writer).is_empty());
+        store.turn_many(std::slice::from_ref(&a), true).unwrap();
+        assert!(store.pump(&mut writer).is_empty());
+        store.turn_many(std::slice::from_ref(&c), true).unwrap();
+        assert_eq!(store.pending_paths(), [a.clone(), b.clone(), c.clone()]);
+        assert!(!store.is_pending(&a.with_extension("arw")));
+        assert!(store.written(1, &a, Ok(())).is_none());
+        assert_eq!(store.pending_paths(), [b.clone(), a.clone(), c.clone()]);
+        assert!(store.is_pending(&a));
+        store.prune(|_| false);
+        assert!(store.orientation(&a).is_some());
+        assert!(store.written(3, &a, Ok(())).is_none());
+        assert!(!store.is_pending(&a));
+        store.take_changes();
+        store.prune(|_| false);
+        assert_eq!(store.take_changes(), [(a, None)]);
+        assert_eq!(store.pending_paths(), [b, c]);
     }
 
     #[test]

@@ -42,8 +42,12 @@ pub fn delete_refused_text(count: usize, name: &str, reason: &str) -> String {
 }
 
 /// The image files of the same name that go along without being marked (ADR 0018 B-Q18).
-pub fn delete_partners_text(names: &[String]) -> String {
-    if let [name] = names {
+pub fn delete_partners_text(names: &[String], count: usize) -> String {
+    if count > names.len() {
+        let n = count - names.len();
+        let names = names.join(", ");
+        format!("These image files of the same name go along: {names} and {n} more.")
+    } else if let [name] = names {
         format!("This image file of the same name goes along: {name}.")
     } else {
         let names = names.join(", ");
@@ -162,11 +166,11 @@ mod tests {
             "3 images cannot be deleted. The first: IMG_001.ARW: the drive is a memory card"
         );
         assert_eq!(
-            delete_partners_text(&["IMG_001.JPG".to_owned()]),
+            delete_partners_text(&["IMG_001.JPG".to_owned()], 1),
             "This image file of the same name goes along: IMG_001.JPG."
         );
         assert_eq!(
-            delete_partners_text(&["IMG_001.JPG".to_owned(), "IMG_001.TIF".to_owned()]),
+            delete_partners_text(&["IMG_001.JPG".to_owned(), "IMG_001.TIF".to_owned()], 2),
             "These image files of the same name go along: IMG_001.JPG, IMG_001.TIF."
         );
         assert_eq!(deleted_text(1), "1 image moved to the Recycle Bin.");
@@ -181,6 +185,27 @@ mod tests {
             deletes_failed_text(3, "IMG_003.ARW", "the file does not exist"),
             "3 images could not be moved to the Recycle Bin. The last: IMG_003.ARW: the file \
              does not exist"
+        );
+    }
+
+    #[test]
+    fn partners_name_one_or_ten_and_count_the_rest() {
+        let names = [
+            "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg", "i.jpg",
+            "j.jpg",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            delete_partners_text(&names[..1], 1),
+            "This image file of the same name goes along: a.jpg."
+        );
+        assert_eq!(
+            delete_partners_text(&names, 10),
+            "These image files of the same name go along: a.jpg, b.jpg, c.jpg, d.jpg, e.jpg, f.jpg, g.jpg, h.jpg, i.jpg, j.jpg."
+        );
+        assert_eq!(
+            delete_partners_text(&names, 11),
+            "These image files of the same name go along: a.jpg, b.jpg, c.jpg, d.jpg, e.jpg, f.jpg, g.jpg, h.jpg, i.jpg, j.jpg and 1 more."
         );
     }
 

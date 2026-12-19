@@ -4,6 +4,7 @@
 //! Plain Rust without I/O (GR11); the metadata worker deletes the files (T185, T186), the shell
 //! connects it (T188, T189). The texts are in `deletes_text.rs`.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use rawstride_metadata::{DeleteError, DeleteRefusal, PreparedDelete};
@@ -31,8 +32,11 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn contains_path(paths: &[PathBuf], path: &Path) -> bool {
-    paths.iter().any(|known| same_path(known, path))
+/// Hashable key for the component equality used by `same_path`.
+pub fn same_path_key(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
 }
 
 /// What the confirmation shows and the batch sends (ADR 0018 §2.5): the images to delete, the
@@ -54,7 +58,10 @@ pub struct DeletePlan {
 /// companion file; `partners` are the image files of the kept groups that were not sent as
 /// images themselves (owner, 2026-11-18: a marked JPG left out is not a partner), each once.
 pub fn plan_delete(prepared: Vec<PreparedDelete>, is_image: impl Fn(&Path) -> bool) -> DeletePlan {
-    let sent: Vec<PathBuf> = prepared.iter().map(|answer| answer.image.clone()).collect();
+    let sent: HashSet<_> = prepared
+        .iter()
+        .map(|answer| same_path_key(&answer.image))
+        .collect();
     let mut plan = DeletePlan {
         images: Vec::new(),
         files: 0,
@@ -62,9 +69,9 @@ pub fn plan_delete(prepared: Vec<PreparedDelete>, is_image: impl Fn(&Path) -> bo
         partners: Vec::new(),
         refused: Vec::new(),
     };
-    let mut kept_files: Vec<PathBuf> = Vec::new();
+    let mut kept_files = HashSet::new();
     for answer in prepared {
-        if contains_path(&kept_files, &answer.image) {
+        if kept_files.contains(&same_path_key(&answer.image)) {
             continue;
         }
         match answer.result {
@@ -72,8 +79,12 @@ pub fn plan_delete(prepared: Vec<PreparedDelete>, is_image: impl Fn(&Path) -> bo
                 plan.images.push(answer.image);
                 plan.bytes = plan.bytes.saturating_add(group.bytes);
                 for file in group.files {
-                    if !contains_path(&kept_files, &file) {
-                        kept_files.push(file);
+                    let key = same_path_key(&file);
+                    if !kept_files.contains(&key) {
+                        if is_image(&file) && !sent.contains(&key) {
+                            plan.partners.push(file);
+                        }
+                        kept_files.insert(key);
                     }
                 }
             }
@@ -81,15 +92,6 @@ pub fn plan_delete(prepared: Vec<PreparedDelete>, is_image: impl Fn(&Path) -> bo
         }
     }
     plan.files = kept_files.len();
-    for file in kept_files {
-        if is_image(&file)
-            && !contains_path(&plan.images, &file)
-            && !contains_path(&sent, &file)
-            && !contains_path(&plan.partners, &file)
-        {
-            plan.partners.push(file);
-        }
-    }
     plan
 }
 
@@ -164,10 +166,16 @@ pub struct DeleteResult {
 #[derive(Clone, Debug)]
 struct DeleteEntry {
     image: PathBuf,
-    sent: bool,
-    /// Not sent and needs no answer (`skip`, T190).
+    previous_unsent: Option<usize>,
+    next_unsent: Option<usize>,
     skipped: bool,
     answer: Option<Result<Vec<PathBuf>, DeleteError>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct DeleteIndices {
+    unsent: VecDeque<usize>,
+    unanswered: VecDeque<usize>,
 }
 
 /// The deletes of one confirmation (ADR 0018 §2.3, B-Q10), as `Batch` is for the moves: each
@@ -176,21 +184,37 @@ struct DeleteEntry {
 #[derive(Clone, Debug)]
 pub struct DeleteBatch {
     images: Vec<DeleteEntry>,
+    by_path: HashMap<PathBuf, DeleteIndices>,
+    first_unsent: Option<usize>,
+    remaining: usize,
 }
 
 impl DeleteBatch {
     /// A batch of `images`, in the order they are sent.
     pub fn new(images: Vec<PathBuf>) -> DeleteBatch {
-        DeleteBatch {
-            images: images
-                .into_iter()
-                .map(|image| DeleteEntry {
+        let remaining = images.len();
+        let mut by_path: HashMap<PathBuf, DeleteIndices> = HashMap::new();
+        let images = images
+            .into_iter()
+            .enumerate()
+            .map(|(index, image)| {
+                let indices = by_path.entry(image.clone()).or_default();
+                indices.unsent.push_back(index);
+                indices.unanswered.push_back(index);
+                DeleteEntry {
                     image,
-                    sent: false,
+                    previous_unsent: index.checked_sub(1),
+                    next_unsent: (index + 1 < remaining).then_some(index + 1),
                     skipped: false,
                     answer: None,
-                })
-                .collect(),
+                }
+            })
+            .collect();
+        DeleteBatch {
+            images,
+            by_path,
+            first_unsent: (remaining != 0).then_some(0),
+            remaining,
         }
     }
 
@@ -201,96 +225,132 @@ impl DeleteBatch {
             .any(|entry| !entry.skipped && entry.image == image)
     }
 
-    /// The images not yet sent, skipped or answered whose path has no rating write waiting
-    /// (`is_waiting`; the shell passes the metadata cache's `is_pending`), in the batch's order.
-    /// Marks nothing: `sent` does.
-    pub fn to_send(&self, is_waiting: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-        self.images
-            .iter()
-            .filter(|entry| {
-                !entry.sent && !entry.skipped && entry.answer.is_none() && !is_waiting(&entry.image)
-            })
-            .map(|entry| entry.image.clone())
-            .collect()
+    /// Iterates over sendable images in batch order without marking them. Start each poll with
+    /// `None`, and resume after the last returned index when recording submissions between calls.
+    /// The unsent list keeps waiting images in place for the next poll.
+    pub fn to_send<'a>(
+        &'a self,
+        after: Option<usize>,
+        is_waiting: impl Fn(&Path) -> bool + 'a,
+    ) -> impl Iterator<Item = (usize, PathBuf)> + 'a {
+        let mut next = match after {
+            None => self.first_unsent,
+            Some(index) => self.images.get(index).and_then(|entry| entry.next_unsent),
+        };
+        std::iter::from_fn(move || {
+            let index = next?;
+            let entry = self.images.get(index)?;
+            next = entry.next_unsent;
+            Some((index, &entry.image))
+        })
+        .filter(move |(_, image)| !is_waiting(image))
+        .map(|(index, image)| (index, image.clone()))
     }
 
-    /// Marks `image` as sent once the worker took its delete. An image not in the batch changes
-    /// nothing.
+    fn unlink_unsent(&mut self, index: usize) {
+        let Some(entry) = self.images.get(index) else {
+            return;
+        };
+        let previous = entry.previous_unsent;
+        let next = entry.next_unsent;
+        // Keep this entry's next link so the current poll can resume after it.
+        if let Some(previous) = previous {
+            if let Some(entry) = self.images.get_mut(previous) {
+                entry.next_unsent = next;
+            }
+        } else {
+            self.first_unsent = next;
+        }
+        if let Some(entry) = next.and_then(|next| self.images.get_mut(next)) {
+            entry.previous_unsent = previous;
+        }
+    }
+
+    /// Marks the first unsent entry for `image` as sent once the worker takes its delete.
     pub fn sent(&mut self, image: &Path) {
-        if let Some(entry) = self
-            .images
-            .iter_mut()
-            .find(|entry| !entry.sent && !entry.skipped && entry.image == image)
+        if let Some(index) = self
+            .by_path
+            .get_mut(image)
+            .and_then(|indices| indices.unsent.pop_front())
         {
-            entry.sent = true;
+            self.unlink_unsent(index);
         }
     }
 
-    /// Leaves `image` out: it is not sent and needs no answer, and `finish` lists it nowhere. An
-    /// image not in the batch, or one already sent or answered, changes nothing.
+    /// Leaves the first unsent entry for `image` out of the batch.
     pub fn skip(&mut self, image: &Path) {
-        if let Some(entry) = self.images.iter_mut().find(|entry| {
-            !entry.sent && !entry.skipped && entry.answer.is_none() && entry.image == image
-        }) {
+        let Some(indices) = self.by_path.get_mut(image) else {
+            return;
+        };
+        let Some(index) = indices.unsent.pop_front() else {
+            return;
+        };
+        self.unlink_unsent(index);
+        if let Some(entry) = self.images.get_mut(index) {
             entry.skipped = true;
+            self.remaining = self.remaining.saturating_sub(1);
         }
     }
 
-    /// Records the worker's answer for `image`: the files deleted, or why not. An image not in
-    /// the batch, or one that has its answer already, changes nothing.
+    /// Records the worker's answer for the first unanswered, unskipped entry for `image`.
     pub fn answered(&mut self, image: &Path, result: Result<Vec<PathBuf>, DeleteError>) {
-        if let Some(entry) = self
-            .images
-            .iter_mut()
-            .find(|entry| !entry.skipped && entry.answer.is_none() && entry.image == image)
-        {
-            entry.sent = true;
+        let Some(indices) = self.by_path.get_mut(image) else {
+            return;
+        };
+        while let Some(index) = indices.unanswered.pop_front() {
+            let Some(entry) = self.images.get_mut(index).filter(|entry| !entry.skipped) else {
+                continue;
+            };
             entry.answer = Some(result);
+            self.remaining = self.remaining.saturating_sub(1);
+            if indices.unsent.front() == Some(&index) {
+                indices.unsent.pop_front();
+                self.unlink_unsent(index);
+            }
+            return;
         }
     }
 
     /// Whether every image has its answer or was skipped.
     pub fn done(&self) -> bool {
-        self.images
-            .iter()
-            .all(|entry| entry.skipped || entry.answer.is_some())
+        self.remaining == 0
     }
 
     /// The batch's result, in the batch's order. A failed answer whose image is among another
-    /// answer's files (the JPG its RAW took along) is not a failure and is dropped entirely; a
-    /// failed group's `deleted` files are in `files`. An image without an answer yet, or skipped,
+    /// answer's files (the JPG its RAW took along) is not listed as a failure. A failed
+    /// group's `deleted` files are in `files`. An image without an answer yet, or skipped,
     /// is in no list.
     pub fn finish(self) -> DeleteResult {
-        let gone: Vec<(usize, &[PathBuf])> = self
-            .images
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| match &entry.answer {
-                Some(Ok(files)) => Some((index, files.as_slice())),
-                Some(Err(error)) => Some((index, error.deleted.as_slice())),
-                None => None,
-            })
-            .collect();
-        let taken_along: Vec<bool> = self
-            .images
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                gone.iter()
-                    .any(|(other, files)| *other != index && contains_path(files, &entry.image))
-            })
-            .collect();
+        // Keep the first and last group that deleted each file. A group can list the same
+        // file more than once, which still does not make it another group's deletion.
+        let mut gone = HashMap::new();
+        for (index, entry) in self.images.iter().enumerate() {
+            let files = match &entry.answer {
+                Some(Ok(files)) => files,
+                Some(Err(error)) => &error.deleted,
+                None => continue,
+            };
+            for file in files {
+                gone.entry(same_path_key(file))
+                    .and_modify(|(_, last)| *last = index)
+                    .or_insert((index, index));
+            }
+        }
         let mut result = DeleteResult::default();
-        for (entry, taken) in self.images.into_iter().zip(taken_along) {
+        for (index, entry) in self.images.into_iter().enumerate() {
             match entry.answer {
                 Some(Ok(files)) => {
                     result.images.push(entry.image);
                     result.files.extend(files);
                 }
-                Some(Err(_)) if taken => {}
                 Some(Err(error)) => {
+                    let taken = gone
+                        .get(&same_path_key(&entry.image))
+                        .is_some_and(|&(first, last)| first != index || last != index);
                     result.files.extend(error.deleted.iter().cloned());
-                    result.failed.push((entry.image, error));
+                    if !taken {
+                        result.failed.push((entry.image, error));
+                    }
                 }
                 None => {}
             }
@@ -327,6 +387,119 @@ mod tests {
 
     fn path(text: &str) -> PathBuf {
         PathBuf::from(text)
+    }
+
+    #[test]
+    fn same_path_keys_follow_component_equality() {
+        let paths = [
+            "D:/Photos/Å.ARW",
+            r"d:\photos\å.arw",
+            "D:/photos//./å.arw",
+            r"\\Server\Share\photos\Å.ARW",
+            "//server/share/photos/å.arw",
+            r"\\server\other\photos\å.arw",
+            "photos/å.arw",
+        ];
+        for a in paths.map(Path::new) {
+            for b in paths.map(Path::new) {
+                assert_eq!(
+                    same_path_key(a) == same_path_key(b),
+                    same_path(a, b),
+                    "{a:?}, {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_paths_find_the_first_entry_in_the_required_state() {
+        let image = path("D:/x/a.ARW");
+        let mut batch = DeleteBatch::new(vec![image.clone(); 4]);
+        batch.sent(&image);
+        batch.skip(&image);
+        batch.answered(&image, Ok(vec![path("first")]));
+        batch.answered(&image, Ok(vec![path("third")]));
+        assert_eq!(
+            batch.to_send(None, |_| false).next(),
+            Some((3, image.clone()))
+        );
+        batch.sent(&image);
+        batch.answered(&image, Ok(vec![path("fourth")]));
+        assert!(batch.done());
+        assert!(batch.images[1].skipped);
+        assert_eq!(
+            batch.finish().files,
+            [path("first"), path("third"), path("fourth")]
+        );
+    }
+
+    #[test]
+    fn a_failed_groups_own_image_counts_as_deleted_without_hiding_its_failure() {
+        let image = path("D:/x/a.ARW");
+        let partner = path("D:/x/a.JPG");
+        let mut batch = DeleteBatch::new(vec![image.clone(), partner.clone()]);
+        let mut failure = error("D:/x/a.xmp", DeleteRefusal::OpenElsewhere);
+        failure.deleted = vec![path("d:/X/A.arw"), partner.clone()];
+        batch.answered(&image, Err(failure.clone()));
+        batch.answered(&partner, Err(error("D:/x/a.JPG", DeleteRefusal::Missing)));
+        let result = batch.finish();
+        assert_eq!(result.files, failure.deleted);
+        assert_eq!(result.failed, [(image, failure)]);
+    }
+
+    #[test]
+    fn finish_keeps_deleted_files_of_a_failed_group_taken_along_by_another() {
+        let raw = path("D:/x/a.ARW");
+        let jpg = path("D:/x/a.JPG");
+        let sidecar = path("D:/x/a.JPG.xmp");
+        let mut batch = DeleteBatch::new(vec![raw.clone(), jpg.clone()]);
+        let mut failure = error("D:/x/a.JPG", DeleteRefusal::Missing);
+        failure.deleted = vec![sidecar.clone()];
+        batch.answered(&jpg, Err(failure));
+        let taken_along = path("d:/X/A.jpg");
+        batch.answered(&raw, Ok(vec![raw.clone(), taken_along.clone()]));
+
+        let result = batch.finish();
+        assert_eq!(result.images.as_slice(), std::slice::from_ref(&raw));
+        assert_eq!(result.files, [raw, taken_along, sidecar]);
+        assert!(result.failed.is_empty());
+    }
+
+    #[test]
+    fn sending_a_large_batch_only_visits_waiting_entries_and_attempted_submissions() {
+        let images: Vec<_> = (0..10_000)
+            .map(|i| PathBuf::from(format!("{i}.ARW")))
+            .collect();
+        let mut batch = DeleteBatch::new(images.clone());
+        let mut after = None;
+        let visits = std::cell::Cell::new(0);
+        let waiting = |file: &Path| {
+            visits.set(visits.get() + 1);
+            file == images[0] || file == images[2]
+        };
+        for index in [1, 3, 4] {
+            let (entry, image) = batch.to_send(after, waiting).next().unwrap();
+            assert_eq!(image, images[index]);
+            after = Some(entry);
+            batch.sent(&image);
+        }
+        let (_, full) = batch.to_send(after, waiting).next().unwrap();
+        assert_eq!(full, images[5]);
+        assert_eq!(visits.get(), 6);
+        visits.set(0);
+        let (_, retry) = batch.to_send(None, waiting).next().unwrap();
+        assert_eq!(retry, full);
+        assert_eq!(visits.get(), 3);
+        batch.sent(&retry);
+        let next: Vec<_> = batch
+            .to_send(None, |_| false)
+            .take(3)
+            .map(|(_, image)| image)
+            .collect();
+        assert_eq!(
+            next,
+            [images[0].clone(), images[2].clone(), images[6].clone()]
+        );
     }
 
     fn is_image(file: &Path) -> bool {
@@ -514,16 +687,46 @@ mod tests {
         assert!(!batch.contains(Path::new("D:/x/c.ARW")));
 
         let pending_a = |image: &Path| image == a;
-        assert_eq!(batch.to_send(pending_a), vec![b.clone()]);
+        assert_eq!(
+            batch
+                .to_send(None, pending_a)
+                .map(|(_, image)| image)
+                .collect::<Vec<_>>(),
+            vec![b.clone()]
+        );
         // `to_send` marks nothing.
-        assert_eq!(batch.to_send(pending_a), vec![b.clone()]);
+        assert_eq!(
+            batch
+                .to_send(None, pending_a)
+                .map(|(_, image)| image)
+                .collect::<Vec<_>>(),
+            vec![b.clone()]
+        );
         batch.sent(&b);
-        assert!(batch.to_send(pending_a).is_empty());
+        assert!(
+            batch
+                .to_send(None, pending_a)
+                .map(|(_, image)| image)
+                .collect::<Vec<_>>()
+                .is_empty()
+        );
 
         // The write was answered: a goes now, b never again.
-        assert_eq!(batch.to_send(|_| false), vec![a.clone()]);
+        assert_eq!(
+            batch
+                .to_send(None, |_| false)
+                .map(|(_, image)| image)
+                .collect::<Vec<_>>(),
+            vec![a.clone()]
+        );
         batch.sent(&a);
-        assert!(batch.to_send(|_| false).is_empty());
+        assert!(
+            batch
+                .to_send(None, |_| false)
+                .map(|(_, image)| image)
+                .collect::<Vec<_>>()
+                .is_empty()
+        );
         assert!(!batch.done());
     }
 
@@ -534,7 +737,13 @@ mod tests {
         let mut batch = DeleteBatch::new(vec![a.clone(), b.clone()]);
         batch.skip(&a);
         assert!(!batch.contains(&a));
-        assert_eq!(batch.to_send(|_| false), vec![b.clone()]);
+        assert_eq!(
+            batch
+                .to_send(None, |_| false)
+                .map(|(_, image)| image)
+                .collect::<Vec<_>>(),
+            vec![b.clone()]
+        );
         batch.answered(&a, Ok(vec![a.clone()]));
         batch.answered(&b, Ok(vec![b.clone()]));
         assert!(batch.done());

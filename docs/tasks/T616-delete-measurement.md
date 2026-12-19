@@ -1,4 +1,4 @@
-# T616. ADR 0030 K9: the delete measured on 10,000 images — Blocked: waits for T615
+# T616. ADR 0030 K9: the delete measured on 10,000 images — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 K-Q161, K-Q169, K-Q170: T612 and T615 make a delete of many images in many
   folders scale; this task measures it, so the owner can set its limits and T613 can run it on
