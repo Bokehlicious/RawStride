@@ -95,11 +95,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: the switch Folders \| Catalog, each mode's own tabs | Blocked: waits for T609 | Opus |
 | [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders, Show in Catalog, opening from outside, an import | Blocked: waits for T610 | Opus |
 | [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for T611 | Opus |
-| [T617](T617-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: waits for T613 | Opus |
+| [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed | Blocked: waits for T613 | Opus |
+| [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: waits for T617 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T618 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T619 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
