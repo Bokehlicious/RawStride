@@ -1,4 +1,4 @@
-# T619. ADR 0030 K9: the switch Folders | Catalog drawn, and when it is held — Blocked: waits for its cold read
+# T619. ADR 0030 K9: the switch Folders | Catalog drawn, and when it is held — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), the owner's walkthrough: one window in three
   states. The catalog off: as today. The catalog on, Folders: the same. The catalog on, Catalog:
@@ -37,22 +37,28 @@
      "The catalog is being opened.". If it happens while Catalog is shown, the program switches to
      Folders; the Catalog tabs are kept and shown again when the switch is used once the catalog
      is open. The switch is also held, without a new text, while a delete or a move is busy, so the
-     tabs they work on stay shown until they end. When the owner turns the catalog off in Settings
+     tabs they work on stay shown until they end; the switch to Folders when the catalog cannot be
+     used waits for them too. It is held the same way while an import runs (`import_tabs`), since
+     `import_placed` opens folder tabs in the shown set until the import ends (owner, 2026-12-19,
+     ADR 0030 K-Q133). When the owner turns the catalog off in Settings
      (`save_catalog_page`), the Catalog tabs are closed and Folders is shown.
   4. The glossary gets the switch ("Folders | Catalog", with the two modes).
-  5. **Saved tab indexes:** a map drag in progress (`MapDrag`) and `SearchTab` hold a tab index
-     only; they are cleared by a switch or carry the tab's catalog id, so a switch never lets them
-     point at a tab of the other set (T610's cold read).
+  5. **Saved tab indexes:** a map drag in progress (`MapDrag`) holds a tab index only; it is
+     cleared by a switch or carries the tab's catalog id, so a switch never lets it point at a tab
+     of the other set (T610's cold read). `SearchTab` already compares the folder and the catalog
+     id beside its index; `sync_search_edit` after the switch (point 1) is enough for it.
 - **Tests to add:** in `main.rs` (the shell's test fixture, through clicks on the drawn switch):
   with the catalog off no switch is drawn; with it on, a click on "Catalog" shows only the Catalog
   section and All Photos; "Folders" brings back the folder tabs as they were; the switch does not
-  react while a move is busy; closing the last catalog tab opens All Photos; held on Folders with
+  react while a move is busy, nor while an import runs; closing the last catalog tab opens All Photos; held on Folders with
   the tooltip while the catalog is held by another window; turning the catalog off in Settings
   while Catalog is shown shows Folders; in Catalog, Open Folder switches to Folders (point 2).
   The tests that wait for the catalog's open or a query answer name what they wait for
   (`docs/TESTING.md` §4.8). Existing tests that opened a catalog tab beside folder tabs are changed
   only where K-Q124 changes the behaviour; each is named in the report.
-- **Not in this task:** the mode at start, Search the Catalog and the View menu (T620); Show in
+- **Not in this task:** the mode at start, Search the Catalog and the View menu (T620; until then
+  Search the Catalog in Folders still opens a catalog tab among the folder tabs, accepted by the
+  owner, 2026-12-19, ADR 0030 K-Q124); Show in
   Folders and Catalog (T611); opening from outside into a catalog tab (T621); an import into Last
   Import (T622).
 - **Rules:** `docs/tasks/README.md` (rule 13 for the texts, rule 14 for the switch's look). No new
@@ -65,3 +71,5 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-19 | Blocked | Split from T610 (owner, 2026-12-19): T610's points 3–5 and the switch's part of point 9; their cold read and chain review notes (2026-12-18, in T610's log) stand. Point 2 now names T621 and T622, which replace it. Waits for T610 and its own cold read |
+| 2026-12-19 | Blocked | Cold read 1 (names checked against the code by the reviewer first; point 5 corrected: `SearchTab` already compares the folder and the catalog id). Nothing harms files. Written in: point 3, the switch to Folders when the catalog cannot be used waits for a busy move or delete. Two questions to the owner: (1) an import that runs places folder tabs at each `Placed` event (`import_placed`, `open_import_folder` open in the shown set), so a switch to Catalog during an import lets a folder tab into the Catalog set; (2) Search the Catalog (`open_catalog_search`, `Tabs::open_catalog`) still opens a catalog tab in the Folders set until T620. The cold read's estimate: 4–6 hours |
+| 2026-12-19 | Open | Owner, 2026-12-19, recorded in ADR 0030: the switch is held on Folders while an import runs, as for a move or a delete (K-Q133); between this task and T620, Search the Catalog in Folders opening a catalog tab among the folder tabs is accepted (K-Q124). Point 3, its test and "Not in this task" written in (checked against the code by the reviewer: `import_placed`, `open_import_folder`, `open_catalog_search`). Cold read 1 found nothing more that stops it; no second cold read |
