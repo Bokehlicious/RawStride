@@ -118,6 +118,34 @@ const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
 /// `FILE_READ_ONLY_VOLUME`).
 #[cfg(windows)]
 pub(crate) fn is_read_only_volume(path: &Path) -> Result<bool> {
+    Ok(volume_flags(path, None)? & FILE_READ_ONLY_VOLUME != 0)
+}
+
+/// Whether the folder's volume reports NTFS. Resolve the folder first so links and relative
+/// paths are checked on the volume whose files will be listed.
+#[cfg(windows)]
+pub(crate) fn is_ntfs_volume(folder: &Path) -> bool {
+    let Ok(folder) = std::fs::canonicalize(folder) else {
+        return false;
+    };
+    let mut name = [0; 261];
+    volume_flags(&folder, Some(&mut name)).is_ok()
+        && name.starts_with(&[
+            u16::from(b'N'),
+            u16::from(b'T'),
+            u16::from(b'F'),
+            u16::from(b'S'),
+            0,
+        ])
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_ntfs_volume(_folder: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn volume_flags(path: &Path, filesystem: Option<&mut [u16; 261]>) -> Result<u32> {
     let path_w = wide(path)?;
     // The volume path is never longer than the path itself plus a trailing backslash.
     let capacity = path_w.len().saturating_add(2).max(261);
@@ -142,9 +170,10 @@ pub(crate) fn is_read_only_volume(path: &Path) -> Result<bool> {
         *last = 0;
     }
     let mut flags: u32 = 0;
-    // SAFETY: `root` is NUL-terminated UTF-16 (ensured above); `flags` is a valid `u32` to write
-    // to; the other buffers are null with size 0 and the other out-pointers are null, which the
-    // function allows.
+    let (filesystem, filesystem_len) =
+        filesystem.map_or((std::ptr::null_mut(), 0), |name| (name.as_mut_ptr(), 261));
+    // SAFETY: `root` is NUL-terminated, `flags` is writable, and `filesystem` is either null
+    // with length 0 or a writable 261-unit buffer. The other optional outputs are null.
     let ok = unsafe {
         windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW(
             root.as_ptr(),
@@ -153,14 +182,14 @@ pub(crate) fn is_read_only_volume(path: &Path) -> Result<bool> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             &mut flags,
-            std::ptr::null_mut(),
-            0,
+            filesystem,
+            filesystem_len,
         )
     };
     if ok == 0 {
         return Err(Error::Io(std::io::Error::last_os_error()));
     }
-    Ok(flags & FILE_READ_ONLY_VOLUME != 0)
+    Ok(flags)
 }
 
 #[cfg(not(windows))]

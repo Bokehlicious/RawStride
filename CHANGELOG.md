@@ -86,6 +86,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   template fits.
 - The interface is built on a newer version of egui (0.38.1) and looks as before; the highlight
   of a panel's resize line now fades in briefly instead of appearing at once.
+- Deleting many images reads each folder once for the confirmation, and on an NTFS drive once
+  for a run of deletes in the same folder, so a delete of thousands of images in one folder no
+  longer reads that folder again for every image. When a folder cannot be read for the
+  confirmation, each of its images says so.
 
 ### Fixed
 

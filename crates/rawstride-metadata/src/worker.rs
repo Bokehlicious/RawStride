@@ -70,14 +70,18 @@
 //!   [`relocate::move_back`]; answered with [`Event::MovedBack`].
 //!
 //! Deleting an image with its companion files to the Recycle Bin (ADR 0018 §2.3, step B2; T186):
-//! - [`MetadataWorker::prepare_delete`] finds each image's group with [`relocate::companions`]
-//!   and its size with [`recycle::inspect_group`], for the confirmation; it releases nothing and
-//!   changes nothing on disk. Answered with [`Event::DeletePrepared`].
+//! - [`MetadataWorker::prepare_delete`] reads one folder at a time for the confirmation, finds
+//!   each image's group and its size with [`recycle::inspect_group`], and answers in request order
+//!   with [`Event::DeletePrepared`]. It releases nothing and changes nothing on disk.
 //! - [`MetadataWorker::delete_image`] finds the image's group, releases the view cores' sessions
 //!   of the image files in it as a move does ([`ImageCheck::release_for_move`]) and sends the
 //!   group to the Recycle Bin with [`recycle::delete_group`]; answered with [`Event::Deleted`].
 //!
-//! Both answer with a structured [`DeleteError`].
+//! Both check the image itself and answer with a structured [`DeleteError`]. On NTFS, successive
+//! deletes can reuse one listing read at delete time. A write, move, or new preparation drops it.
+//! A folder change or a different modified time also forces a fresh listing. The worker removes
+//! recycled files from the listing and updates its time after its own changes. An external
+//! addition within the same clock tick can go unseen (ADR 0030 K-Q167).
 //!
 //! A move or a delete sent after a rating write of the same image runs after it, and its event
 //! comes after the write's: with one write process because requests run in order, with several
@@ -88,21 +92,23 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::backend::{BackendFactory, ExifToolFactory, MetadataBackend};
 use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
 use crate::edit::{Edit, EditOptions, EditReport};
 use crate::exiftool::{ProcessInterrupt, ToolVersion};
+use crate::fileops;
 use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
-use crate::relocate::{self, Moved};
+use crate::relocate::{self, FolderListing, Moved};
 use crate::safe_write::ImageCheck;
 use crate::template_file::TemplateFile;
 use crate::write_pool::{
@@ -332,6 +338,33 @@ pub enum Event {
 enum Command {
     Run(Request),
     SetOptions(EditOptions),
+}
+
+impl Command {
+    fn invalidates_delete_listing(&self) -> bool {
+        match self {
+            Self::SetOptions(_) => false,
+            Self::Run(request) => match request {
+                Request::Write { .. }
+                | Request::WriteOrientation { .. }
+                | Request::WriteCaptureTime { .. }
+                | Request::WriteEdits { .. }
+                | Request::ApplyTemplate { .. }
+                | Request::Move { .. }
+                | Request::MoveBack { .. }
+                | Request::PrepareDelete { .. } => true,
+                Request::ReadFilterValues { .. }
+                | Request::ReadPositions { .. }
+                | Request::ReadCatalogValues { .. }
+                | Request::Read { .. }
+                | Request::ReadMetadata { .. }
+                | Request::ReadFocusPoint { .. }
+                | Request::ReadEditorCrop { .. }
+                | Request::ReadCameraData { .. }
+                | Request::Delete { .. } => false,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -801,6 +834,7 @@ struct OwnProcess<'a> {
     factory: Arc<dyn BackendFactory>,
     first_version: &'a OnceLock<VersionResult>,
     running: Option<Running>,
+    delete_listing: DeleteListing,
 }
 
 impl OwnProcess<'_> {
@@ -850,6 +884,7 @@ fn run(
         factory,
         first_version,
         running,
+        delete_listing: DeleteListing::default(),
     };
     // Without a setup there is no pool: writes answer `NoJournal` (T266).
     let processes = setup.map_or(1, |setup| {
@@ -873,6 +908,9 @@ fn run_serial(
     // The current options (T98): the setup's, the default without a setup.
     let mut options = setup.map_or_else(EditOptions::default, |setup| setup.options);
     while let Ok(command) = requests.recv() {
+        if command.invalidates_delete_listing() {
+            own.delete_listing.kept = None;
+        }
         let request = match command {
             Command::Run(request) => request,
             Command::SetOptions(new) => {
@@ -938,6 +976,9 @@ fn run_pooled(
                         Err(TryRecvError::Disconnected) => return,
                     }
                 };
+                if command.invalidates_delete_listing() {
+                    own.delete_listing.kept = None;
+                }
                 match command {
                     Command::Run(request) => request,
                     Command::SetOptions(new) => {
@@ -1441,13 +1482,7 @@ fn handle(
             image_extensions,
             suffixes,
         } => {
-            let images = images
-                .into_iter()
-                .map(|image| {
-                    let result = prepare_group(&image, &image_extensions, &suffixes);
-                    PreparedDelete { image, result }
-                })
-                .collect();
+            let images = prepare_delete(&DiskDeleteFiles, images, &image_extensions, &suffixes);
             Event::DeletePrepared { id, images }
         }
         Request::Delete {
@@ -1461,7 +1496,17 @@ fn handle(
                     &image,
                     DeleteRefusal::Failed(NO_JOURNAL.to_string()),
                 )),
-                Some(setup) => delete_image(&*setup.checks, &image, &image_extensions, &suffixes),
+                Some(setup) => {
+                    let extensions: Vec<_> = image_extensions.iter().map(String::as_str).collect();
+                    let suffixes: Vec<_> = suffixes.iter().map(String::as_str).collect();
+                    own.delete_listing.delete(
+                        &DiskDeleteFiles,
+                        &*setup.checks,
+                        &image,
+                        &extensions,
+                        &suffixes,
+                    )
+                }
             };
             Event::Deleted { id, image, result }
         }
@@ -1621,53 +1666,183 @@ fn delete_error(file: &Path, reason: DeleteRefusal) -> DeleteError {
     }
 }
 
-/// `image`'s group as [`relocate::companions`] finds it (T186). Its errors become a
-/// [`DeleteError`] naming the image made absolute (as given if that fails): `NotFound` is
-/// [`DeleteRefusal::Missing`], `InvalidInput` [`DeleteRefusal::NotAFile`], anything else
-/// [`DeleteRefusal::Failed`] with the error's text.
-fn delete_companions(
-    image: &Path,
-    image_extensions: &[&str],
-    suffixes: &[&str],
-) -> std::result::Result<Vec<PathBuf>, DeleteError> {
-    relocate::companions(image, image_extensions, suffixes).map_err(|error| {
-        let reason = match error.kind() {
-            std::io::ErrorKind::NotFound => DeleteRefusal::Missing,
-            std::io::ErrorKind::InvalidInput => DeleteRefusal::NotAFile,
-            _ => DeleteRefusal::Failed(error.to_string()),
+/// Keeps the image path and refusal mapping used by the single-image companion lookup (T186).
+fn companion_error(image: &Path, error: &io::Error) -> DeleteError {
+    let reason = match error.kind() {
+        io::ErrorKind::NotFound => DeleteRefusal::Missing,
+        io::ErrorKind::InvalidInput => DeleteRefusal::NotAFile,
+        _ => DeleteRefusal::Failed(error.to_string()),
+    };
+    let file = std::path::absolute(image).unwrap_or_else(|_| image.to_path_buf());
+    delete_error(&file, reason)
+}
+
+trait DeleteFiles {
+    fn check_image(&self, image: &Path) -> io::Result<()>;
+    fn list(&self, folder: &Path) -> io::Result<FolderListing>;
+    fn modified(&self, folder: &Path) -> io::Result<SystemTime>;
+    fn is_ntfs(&self, folder: &Path) -> bool;
+    fn inspect(&self, group: &[PathBuf]) -> std::result::Result<u64, DeleteError>;
+    fn delete(&self, group: &[PathBuf]) -> std::result::Result<(), DeleteError>;
+}
+
+struct DiskDeleteFiles;
+
+impl DeleteFiles for DiskDeleteFiles {
+    fn check_image(&self, image: &Path) -> io::Result<()> {
+        relocate::check_image(image)
+    }
+
+    fn list(&self, folder: &Path) -> io::Result<FolderListing> {
+        FolderListing::read(folder)
+    }
+
+    fn modified(&self, folder: &Path) -> io::Result<SystemTime> {
+        std::fs::metadata(folder)?.modified()
+    }
+
+    fn is_ntfs(&self, folder: &Path) -> bool {
+        fileops::is_ntfs_volume(folder)
+    }
+
+    fn inspect(&self, group: &[PathBuf]) -> std::result::Result<u64, DeleteError> {
+        recycle::inspect_group(group)
+    }
+
+    fn delete(&self, group: &[PathBuf]) -> std::result::Result<(), DeleteError> {
+        recycle::delete_group(group)
+    }
+}
+
+/// Finds each group's size for confirmation, keeping only the current folder's listing.
+fn prepare_delete(
+    disk: &dyn DeleteFiles,
+    images: Vec<PathBuf>,
+    image_extensions: &[String],
+    suffixes: &[String],
+) -> Vec<PreparedDelete> {
+    let extensions: Vec<_> = image_extensions.iter().map(String::as_str).collect();
+    let suffixes: Vec<_> = suffixes.iter().map(String::as_str).collect();
+    let mut by_folder = HashMap::<PathBuf, Vec<_>>::new();
+    let mut prepared = Vec::with_capacity(images.len());
+    for (index, image) in images.into_iter().enumerate() {
+        by_folder
+            .entry(relocate::read_folder(&image).to_path_buf())
+            .or_default()
+            .push((index, image));
+    }
+    for (folder, images) in by_folder {
+        let mut listing = None;
+        for (index, image) in images {
+            let result = (|| {
+                disk.check_image(&image)
+                    .map_err(|error| companion_error(&image, &error))?;
+                let listing = listing
+                    .get_or_insert_with(|| disk.list(&folder))
+                    .as_ref()
+                    .map_err(|error| companion_error(&image, error))?;
+                let files = listing.companions(&image, &extensions, &suffixes);
+                let bytes = disk.inspect(&files)?;
+                Ok(DeleteGroup { files, bytes })
+            })();
+            prepared.push((index, PreparedDelete { image, result }));
+        }
+    }
+    prepared.sort_unstable_by_key(|(index, _)| *index);
+    prepared.into_iter().map(|(_, entry)| entry).collect()
+}
+
+#[derive(Default)]
+struct DeleteListing {
+    kept: Option<KeptListing>,
+}
+
+struct KeptListing {
+    folder: PathBuf,
+    modified: SystemTime,
+    listing: FolderListing,
+}
+
+impl DeleteListing {
+    fn group(
+        &mut self,
+        disk: &dyn DeleteFiles,
+        image: &Path,
+        extensions: &[&str],
+        suffixes: &[&str],
+    ) -> std::result::Result<Vec<PathBuf>, DeleteError> {
+        let folder = relocate::read_folder(image);
+        self.kept.take_if(|kept| kept.folder != folder);
+        disk.check_image(image)
+            .map_err(|error| companion_error(image, &error))?;
+        if let Some(kept) = &self.kept
+            && disk.modified(folder).ok() == Some(kept.modified)
+        {
+            return Ok(kept.listing.companions(image, extensions, suffixes));
+        }
+        self.kept = None;
+        let modified = if disk.is_ntfs(folder) {
+            disk.modified(folder).ok()
+        } else {
+            None
         };
-        let file = std::path::absolute(image).unwrap_or_else(|_| image.to_path_buf());
-        delete_error(&file, reason)
-    })
-}
+        let listing = disk
+            .list(folder)
+            .map_err(|error| companion_error(image, &error))?;
+        let files = listing.companions(image, extensions, suffixes);
+        if let Some(modified) = modified {
+            self.kept = Some(KeptListing {
+                folder: folder.to_path_buf(),
+                modified,
+                listing,
+            });
+        }
+        Ok(files)
+    }
 
-/// Finds `image`'s group and its size for the confirmation (T186); changes nothing.
-fn prepare_group(
-    image: &Path,
-    image_extensions: &[String],
-    suffixes: &[String],
-) -> std::result::Result<DeleteGroup, DeleteError> {
-    let extensions: Vec<&str> = image_extensions.iter().map(String::as_str).collect();
-    let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
-    let files = delete_companions(image, &extensions, &suffixes)?;
-    let bytes = recycle::inspect_group(&files)?;
-    Ok(DeleteGroup { files, bytes })
-}
-
-/// Finds `image`'s group, releases the sessions of its image files and sends the group to the
-/// Recycle Bin (T186); `Ok` holds the group's files as found.
-fn delete_image(
-    checks: &dyn ImageCheck,
-    image: &Path,
-    image_extensions: &[String],
-    suffixes: &[String],
-) -> std::result::Result<Vec<PathBuf>, DeleteError> {
-    let extensions: Vec<&str> = image_extensions.iter().map(String::as_str).collect();
-    let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
-    let files = delete_companions(image, &extensions, &suffixes)?;
-    release_image_files(checks, image, &files, &extensions);
-    recycle::delete_group(&files)?;
-    Ok(files)
+    fn delete(
+        &mut self,
+        disk: &dyn DeleteFiles,
+        checks: &dyn ImageCheck,
+        image: &Path,
+        extensions: &[&str],
+        suffixes: &[&str],
+    ) -> std::result::Result<Vec<PathBuf>, DeleteError> {
+        let mut files = self.group(disk, image, extensions, suffixes)?;
+        release_image_files(checks, image, &files, extensions);
+        let mut result = disk.delete(&files);
+        // recycle::delete_group uses these refusals only before calling Windows.
+        if let Err(error) = &result
+            && matches!(
+                error.reason,
+                DeleteRefusal::Missing | DeleteRefusal::NotAFile
+            )
+            && error.file != image
+            && error.deleted.is_empty()
+            && error.left.is_empty()
+        {
+            self.kept = None;
+            files = self.group(disk, image, extensions, suffixes)?;
+            release_image_files(checks, image, &files, extensions);
+            result = disk.delete(&files);
+        }
+        let deleted = match &result {
+            Ok(()) => &files,
+            Err(error) => &error.deleted,
+        };
+        if !deleted.is_empty()
+            && let Some(kept) = &mut self.kept
+        {
+            if deleted.iter().all(|file| kept.listing.remove(file))
+                && let Ok(modified) = disk.modified(&kept.folder)
+            {
+                kept.modified = modified;
+            } else {
+                self.kept = None;
+            }
+        }
+        result.map(|()| files)
+    }
 }
 
 #[cfg(test)]
@@ -3331,7 +3506,437 @@ mod tests {
     #[cfg(windows)]
     mod deletes {
         use super::*;
+        use std::cell::{Cell, RefCell};
+        use std::collections::{BTreeSet, VecDeque};
         use std::os::windows::fs::OpenOptionsExt;
+        use std::time::UNIX_EPOCH;
+
+        struct FakeDeleteFiles {
+            files: RefCell<BTreeSet<PathBuf>>,
+            lists: RefCell<Vec<PathBuf>>,
+            calls: RefCell<Vec<Vec<PathBuf>>>,
+            results: RefCell<VecDeque<std::result::Result<(), DeleteError>>>,
+            time: Cell<u64>,
+            ntfs: bool,
+            unreadable: Option<PathBuf>,
+        }
+
+        impl FakeDeleteFiles {
+            fn new(files: &[&Path]) -> Self {
+                Self {
+                    files: RefCell::new(files.iter().map(|file| file.to_path_buf()).collect()),
+                    lists: RefCell::default(),
+                    calls: RefCell::default(),
+                    results: RefCell::default(),
+                    time: Cell::new(0),
+                    ntfs: true,
+                    unreadable: None,
+                }
+            }
+
+            fn remove(&self, files: &[PathBuf]) {
+                for file in files {
+                    self.files.borrow_mut().remove(file);
+                }
+                if !files.is_empty() {
+                    self.time.set(self.time.get() + 1);
+                }
+            }
+        }
+
+        impl DeleteFiles for FakeDeleteFiles {
+            fn check_image(&self, image: &Path) -> io::Result<()> {
+                if self.files.borrow().contains(image) {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            }
+
+            fn list(&self, folder: &Path) -> io::Result<FolderListing> {
+                self.lists.borrow_mut().push(folder.to_path_buf());
+                if self.unreadable.as_deref() == Some(folder) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "folder refused",
+                    ));
+                }
+                let mut listing = FolderListing::default();
+                for file in self
+                    .files
+                    .borrow()
+                    .iter()
+                    .filter(|file| file.parent() == Some(folder))
+                {
+                    listing.insert(file.file_name().unwrap().to_os_string());
+                }
+                Ok(listing)
+            }
+
+            fn modified(&self, _folder: &Path) -> io::Result<SystemTime> {
+                Ok(UNIX_EPOCH + Duration::from_secs(self.time.get()))
+            }
+
+            fn is_ntfs(&self, _folder: &Path) -> bool {
+                self.ntfs
+            }
+
+            fn inspect(&self, group: &[PathBuf]) -> std::result::Result<u64, DeleteError> {
+                Ok(group.len() as u64 * 10)
+            }
+
+            fn delete(&self, group: &[PathBuf]) -> std::result::Result<(), DeleteError> {
+                self.calls.borrow_mut().push(group.to_vec());
+                let result = self.results.borrow_mut().pop_front().unwrap_or(Ok(()));
+                match &result {
+                    Ok(()) => self.remove(group),
+                    Err(error)
+                        if matches!(
+                            error.reason,
+                            DeleteRefusal::Missing | DeleteRefusal::NotAFile
+                        ) =>
+                    {
+                        self.remove(std::slice::from_ref(&error.file));
+                    }
+                    Err(error) => self.remove(&error.deleted),
+                }
+                result
+            }
+        }
+
+        #[test]
+        fn preparation_reads_interleaved_folders_once_and_answers_in_input_order() {
+            let a = Path::new("one/a.arw");
+            let sidecar = Path::new("one/a.XMP");
+            let b = Path::new("two/b.jpg");
+            let c = Path::new("one/c.arw");
+            let disk = FakeDeleteFiles::new(&[a, sidecar, b, c]);
+            let prepared = prepare_delete(
+                &disk,
+                [a, b, c].map(Path::to_path_buf).to_vec(),
+                &strings(&["arw", "jpg"]),
+                &[],
+            );
+            let mut lists = disk.lists.into_inner();
+            lists.sort();
+            assert_eq!(lists, [Path::new("one"), Path::new("two")]);
+            assert_eq!(
+                prepared,
+                [(a, vec![a, sidecar]), (b, vec![b]), (c, vec![c])].map(|(image, files)| {
+                    PreparedDelete {
+                        image: image.to_path_buf(),
+                        result: Ok(DeleteGroup {
+                            bytes: files.len() as u64 * 10,
+                            files: files.into_iter().map(Path::to_path_buf).collect(),
+                        }),
+                    }
+                })
+            );
+        }
+
+        #[test]
+        fn preparation_names_each_image_when_one_folder_read_is_refused() {
+            let a = Path::new(r"C:\photos\a.arw");
+            let b = Path::new(r"C:\photos\b.arw");
+            let missing = Path::new(r"C:\photos\missing.jpg");
+            let mut disk = FakeDeleteFiles::new(&[a, b]);
+            disk.unreadable = Some(PathBuf::from(r"C:\photos"));
+            let prepared = prepare_delete(
+                &disk,
+                [a, missing, b].map(Path::to_path_buf).to_vec(),
+                &[],
+                &[],
+            );
+            assert_eq!(*disk.lists.borrow(), [Path::new(r"C:\photos")]);
+            let refused = DeleteRefusal::Failed("folder refused".into());
+            assert_eq!(
+                prepared,
+                [
+                    (a, refused.clone()),
+                    (missing, DeleteRefusal::Missing),
+                    (b, refused)
+                ]
+                .map(|(image, reason)| PreparedDelete {
+                    image: image.to_path_buf(),
+                    result: Err(delete_error(image, reason)),
+                })
+            );
+        }
+
+        #[test]
+        fn every_command_classifies_whether_it_drops_the_delete_listing() {
+            let id = 1;
+            let path = PathBuf::new;
+            let images = Vec::new;
+            for (request, clears) in [
+                (
+                    Request::ReadFilterValues {
+                        id,
+                        images: images(),
+                    },
+                    false,
+                ),
+                (
+                    Request::ReadPositions {
+                        id,
+                        images: images(),
+                        cancel: PositionsCancel::default(),
+                    },
+                    false,
+                ),
+                (
+                    Request::ReadCatalogValues {
+                        id,
+                        images: images(),
+                    },
+                    false,
+                ),
+                (
+                    Request::Read {
+                        id,
+                        images: images(),
+                    },
+                    false,
+                ),
+                (Request::ReadMetadata { id, path: path() }, false),
+                (Request::ReadFocusPoint { id, path: path() }, false),
+                (Request::ReadEditorCrop { id, path: path() }, false),
+                (Request::ReadCameraData { id, path: path() }, false),
+                (
+                    Request::Write {
+                        id,
+                        path: path(),
+                        rating: Rating {
+                            stars: None,
+                            label: None,
+                        },
+                    },
+                    true,
+                ),
+                (
+                    Request::WriteOrientation {
+                        id,
+                        path: path(),
+                        orientation: 1,
+                    },
+                    true,
+                ),
+                (
+                    Request::WriteCaptureTime {
+                        id,
+                        path: path(),
+                        change: shift("2026:12:19 09:00:00", 1),
+                    },
+                    true,
+                ),
+                (
+                    Request::WriteEdits {
+                        id,
+                        path: path(),
+                        edits: Vec::new(),
+                    },
+                    true,
+                ),
+                (
+                    Request::ApplyTemplate {
+                        id,
+                        path: path(),
+                        template: headline_template("Test"),
+                    },
+                    true,
+                ),
+                (
+                    Request::Move {
+                        id,
+                        image: path(),
+                        target: path(),
+                        image_extensions: Vec::new(),
+                        suffixes: Vec::new(),
+                    },
+                    true,
+                ),
+                (
+                    Request::MoveBack {
+                        id,
+                        moved: Vec::new(),
+                    },
+                    true,
+                ),
+                (
+                    Request::PrepareDelete {
+                        id,
+                        images: images(),
+                        image_extensions: Vec::new(),
+                        suffixes: Vec::new(),
+                    },
+                    true,
+                ),
+                (
+                    Request::Delete {
+                        id,
+                        image: path(),
+                        image_extensions: Vec::new(),
+                        suffixes: Vec::new(),
+                    },
+                    false,
+                ),
+            ] {
+                let command = Command::Run(request);
+                assert_eq!(command.invalidates_delete_listing(), clears, "{command:?}");
+            }
+            assert!(!Command::SetOptions(EditOptions::default()).invalidates_delete_listing());
+        }
+
+        #[test]
+        fn ntfs_reuses_the_listing_after_its_own_delete_but_rereads_for_a_folder_or_time_change() {
+            let a = Path::new("one/a.arw");
+            let b = Path::new("one/b.arw");
+            let c = Path::new("two/c.arw");
+            let d = Path::new("two/d.arw");
+            let sidecar = d.with_extension("xmp");
+            let disk = FakeDeleteFiles::new(&[a, b, c, d]);
+            let mut listing = DeleteListing::default();
+            for image in [a, b, c] {
+                assert_eq!(
+                    listing
+                        .delete(&disk, &NoImageCheck, image, &["arw"], &[])
+                        .unwrap(),
+                    [image]
+                );
+            }
+            assert_eq!(*disk.lists.borrow(), [Path::new("one"), Path::new("two")]);
+            disk.files.borrow_mut().insert(sidecar.clone());
+            disk.time.set(disk.time.get() + 1);
+            assert_eq!(
+                listing
+                    .delete(&disk, &NoImageCheck, d, &["arw"], &[])
+                    .unwrap(),
+                [d.to_path_buf(), sidecar],
+            );
+            assert_eq!(
+                *disk.lists.borrow(),
+                [Path::new("one"), Path::new("two"), Path::new("two")]
+            );
+        }
+
+        #[test]
+        fn another_filesystem_lists_the_folder_for_each_delete() {
+            let a = Path::new("one/a.arw");
+            let b = Path::new("one/b.arw");
+            let mut disk = FakeDeleteFiles::new(&[a, b]);
+            disk.ntfs = false;
+            let mut listing = DeleteListing::default();
+            for image in [a, b] {
+                assert_eq!(
+                    listing
+                        .delete(&disk, &NoImageCheck, image, &["arw"], &[])
+                        .unwrap(),
+                    [image]
+                );
+            }
+            assert_eq!(*disk.lists.borrow(), [Path::new("one"), Path::new("one")]);
+        }
+
+        #[test]
+        fn a_partial_delete_removes_the_deleted_partner_and_keeps_the_files_left() {
+            let image = Path::new("one/a.arw");
+            let partner = image.with_extension("jpg");
+            let sidecar = image.with_extension("xmp");
+            let disk = FakeDeleteFiles::new(&[image, &partner, &sidecar]);
+            let error = DeleteError {
+                file: image.to_path_buf(),
+                reason: DeleteRefusal::Failed("Windows stopped the operation".into()),
+                left: vec![image.to_path_buf(), sidecar.clone()],
+                deleted: vec![partner.clone()],
+            };
+            disk.results.borrow_mut().push_back(Err(error.clone()));
+            let mut listing = DeleteListing::default();
+            let extensions = &["arw", "jpg"];
+            assert_eq!(
+                listing.delete(&disk, &NoImageCheck, image, extensions, &[]),
+                Err(error)
+            );
+            assert_eq!(
+                listing
+                    .delete(&disk, &NoImageCheck, image, extensions, &[])
+                    .unwrap(),
+                [image.to_path_buf(), sidecar.clone()],
+            );
+            assert_eq!(*disk.lists.borrow(), [Path::new("one")]);
+            assert_eq!(
+                *disk.calls.borrow(),
+                [
+                    vec![image.to_path_buf(), partner, sidecar.clone()],
+                    vec![image.to_path_buf(), sidecar]
+                ]
+            );
+        }
+
+        #[test]
+        fn a_missing_or_non_file_companion_gets_one_fresh_lookup_and_release() {
+            let image = Path::new("one/a.arw");
+            let partner = image.with_extension("jpg");
+            for reason in [DeleteRefusal::Missing, DeleteRefusal::NotAFile] {
+                let disk = FakeDeleteFiles::new(&[image, &partner]);
+                disk.results
+                    .borrow_mut()
+                    .push_back(Err(delete_error(&partner, reason)));
+                let check = RecordingCheck::default();
+                let mut listing = DeleteListing::default();
+                assert_eq!(
+                    listing
+                        .delete(&disk, &check, image, &["arw", "jpg"], &[])
+                        .unwrap(),
+                    [image]
+                );
+                assert_eq!(*disk.lists.borrow(), [Path::new("one"), Path::new("one")]);
+                assert_eq!(
+                    *disk.calls.borrow(),
+                    [
+                        vec![image.to_path_buf(), partner.clone()],
+                        vec![image.to_path_buf()]
+                    ]
+                );
+                assert_eq!(check.released_for_move(), [image, partner.as_path(), image]);
+            }
+        }
+
+        #[test]
+        fn the_delete_does_not_retry_a_second_refusal_the_image_or_a_failed_windows_call() {
+            let image = Path::new("one/a.arw");
+            let partner = image.with_extension("jpg");
+            let sidecar = image.with_extension("xmp");
+            for (refusals, attempts) in [
+                (vec![delete_error(image, DeleteRefusal::Missing)], 1),
+                (
+                    vec![delete_error(
+                        &partner,
+                        DeleteRefusal::Failed("Windows stopped the operation".into()),
+                    )],
+                    1,
+                ),
+                (
+                    vec![
+                        delete_error(&partner, DeleteRefusal::Missing),
+                        delete_error(&sidecar, DeleteRefusal::NotAFile),
+                    ],
+                    2,
+                ),
+            ] {
+                let disk = FakeDeleteFiles::new(&[image, &partner, &sidecar]);
+                let expected = refusals.last().unwrap().clone();
+                disk.results
+                    .borrow_mut()
+                    .extend(refusals.into_iter().map(Err));
+                let mut listing = DeleteListing::default();
+                assert_eq!(
+                    listing.delete(&disk, &NoImageCheck, image, &["arw", "jpg"], &[]),
+                    Err(expected)
+                );
+                assert_eq!(disk.lists.borrow().len(), attempts);
+                assert_eq!(disk.calls.borrow().len(), attempts);
+            }
+        }
 
         // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
         const SHARE_READ_WRITE: u32 = 0x1 | 0x2;

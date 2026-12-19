@@ -11,7 +11,8 @@
 //! in the target folder, where the user finds them (reviewer 2026-11-17; a move never replaces a
 //! file's content).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,76 +96,115 @@ pub fn companions(
     image_extensions: &[&str],
     suffixes: &[&str],
 ) -> io::Result<Vec<PathBuf>> {
+    check_image(image)?;
+    let listing = FolderListing::read(read_folder(image))?;
+    Ok(listing.companions(image, image_extensions, suffixes))
+}
+
+pub(crate) fn check_image(image: &Path) -> io::Result<()> {
     if !std::fs::metadata(image)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{} is not a file", image.display()),
         ));
     }
-    let image_name = image
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} has no file name", image.display()),
-            )
-        })?;
-    let base = image
-        .file_stem()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let folder = image.parent().unwrap_or_else(|| Path::new(""));
-    let read_from = if folder.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        folder
-    };
-
-    // Every other file in the folder, with its name in lower case, sorted by that name.
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(read_from)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let file_name = entry.file_name();
-        let lower = file_name.to_string_lossy().to_lowercase();
-        if lower == image_name {
-            continue;
-        }
-        entries.push((lower, folder.join(file_name)));
+    if image.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", image.display()),
+        ));
     }
-    entries.sort();
+    Ok(())
+}
 
-    let partner_names: HashSet<String> = image_extensions
-        .iter()
-        .map(|e| format!("{base}.{}", e.to_lowercase()))
-        .collect();
-    let (partners, rest): (Vec<_>, Vec<_>) = entries
-        .into_iter()
-        .partition(|(lower, _)| partner_names.contains(lower));
+pub(crate) fn read_folder(image: &Path) -> &Path {
+    match image.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
+}
 
-    let mut sidecar_endings: Vec<String> = vec!["xmp".to_string()];
-    sidecar_endings.extend(suffixes.iter().map(|s| s.to_lowercase()));
-    let owners = std::iter::once(&image_name)
-        .chain(partners.iter().map(|(lower, _)| lower))
-        .chain(std::iter::once(&base));
-    let mut wanted: HashSet<String> = HashSet::new();
-    for owner in owners {
-        for ending in &sidecar_endings {
-            wanted.insert(format!("{owner}.{ending}"));
+/// Regular files indexed by lower-cased name, retaining the original spelling of each entry.
+#[derive(Default)]
+pub(crate) struct FolderListing {
+    names: HashMap<String, BTreeSet<OsString>>,
+}
+
+impl FolderListing {
+    pub(crate) fn read(folder: &Path) -> io::Result<Self> {
+        let mut listing = Self::default();
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                listing.insert(entry.file_name());
+            }
         }
+        Ok(listing)
     }
 
-    let mut files = vec![image.to_path_buf()];
-    files.extend(partners.into_iter().map(|(_, path)| path));
-    files.extend(
-        rest.into_iter()
-            .filter(|(lower, _)| wanted.contains(lower))
-            .map(|(_, path)| path),
-    );
-    Ok(files)
+    pub(crate) fn insert(&mut self, name: OsString) {
+        let lower = name.to_string_lossy().to_lowercase();
+        self.names.entry(lower).or_default().insert(name);
+    }
+
+    /// Returns false if the deleted path cannot be matched to a unique entry.
+    pub(crate) fn remove(&mut self, file: &Path) -> bool {
+        let Some(name) = file.file_name() else {
+            return false;
+        };
+        let lower = name.to_string_lossy().to_lowercase();
+        let std::collections::hash_map::Entry::Occupied(mut entry) = self.names.entry(lower) else {
+            return false;
+        };
+        // The image path may have been given with different capitalization than the entry.
+        if entry.get().len() == 1 {
+            entry.remove();
+            return true;
+        }
+        entry.get_mut().remove(name)
+    }
+
+    /// Looks up the group after the caller has checked the image itself. The image and every
+    /// directory entry matching its name in lower case are excluded from the companion lookups.
+    pub(crate) fn companions(
+        &self,
+        image: &Path,
+        image_extensions: &[&str],
+        suffixes: &[&str],
+    ) -> Vec<PathBuf> {
+        let image_name = image
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let base = image
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let folder = image.parent().unwrap_or_else(|| Path::new(""));
+        let partners: BTreeSet<String> = image_extensions
+            .iter()
+            .map(|extension| format!("{base}.{}", extension.to_lowercase()))
+            .filter(|name| *name != image_name && self.names.contains_key(name))
+            .collect();
+        let endings: Vec<String> = std::iter::once("xmp".to_string())
+            .chain(suffixes.iter().map(|suffix| suffix.to_lowercase()))
+            .collect();
+        let mut sidecars = BTreeSet::new();
+        for owner in partners.iter().chain([&image_name, &base]) {
+            sidecars.extend(endings.iter().map(|ending| format!("{owner}.{ending}")));
+        }
+        let mut files = vec![image.to_path_buf()];
+        for name in partners.iter().chain(sidecars.difference(&partners)) {
+            if *name != image_name
+                && let Some(entries) = self.names.get(name)
+            {
+                files.extend(entries.iter().map(|entry| folder.join(entry)));
+            }
+        }
+        files
+    }
 }
 
 /// Moves `files` into `target`, all or nothing, and returns the moves in order.
@@ -444,6 +484,91 @@ mod tests {
         dir.file("TN0006.xmp");
         let error = companions(&dir.0.join("TN0006.ARW"), IMAGES, SUFFIXES).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn companion_lookup_matches_the_existing_groups() {
+        let cases = [
+            (
+                "TN0001.ARW",
+                &["TN0001.ARW.dop", "TN0001.XMP"][..],
+                IMAGES,
+                SUFFIXES,
+            ),
+            (
+                "TN0002.ARW",
+                &["TN0002.JPG", "TN0002.JPG.xmp", "TN0002.dop"],
+                IMAGES,
+                SUFFIXES,
+            ),
+            (
+                "tn0003.arw",
+                &[
+                    "TN0003.Jpg",
+                    "tn0003.ARW.DOP",
+                    "Tn0003.jpg.Xmp",
+                    "TN0003.Pp3",
+                ],
+                &["ARW", "JPG"],
+                &["DOP", "pp3"],
+            ),
+            (
+                "TN0004.ARW",
+                &[
+                    "TN0004.xmp",
+                    "TN00042.ARW",
+                    "TN00042.xmp",
+                    "TN0004.ARW.bak",
+                    "TN0004.txt",
+                ],
+                IMAGES,
+                SUFFIXES,
+            ),
+            (
+                "TN0005.ARW",
+                &[
+                    "TN0005.JPG",
+                    "TN0005.xmp",
+                    "TN0005.ARW.xmp",
+                    "TN0005.JPG.xmp",
+                ],
+                IMAGES,
+                &["xmp", "dop"],
+            ),
+        ];
+        let dir = TempFolder::new("lookup");
+        std::fs::create_dir(dir.0.join("TN0004.ARW.dop")).unwrap();
+        std::fs::create_dir(dir.0.join("TN0004.JPG")).unwrap();
+        for (name, entries, extensions, suffixes) in cases {
+            let image = dir.file(name);
+            let mut listing = FolderListing::default();
+            for entry in std::iter::once(name).chain(entries.iter().copied()) {
+                dir.file(entry);
+                listing.insert(entry.into());
+            }
+            assert_eq!(
+                listing.companions(&image, extensions, suffixes),
+                companions(&image, extensions, suffixes).unwrap(),
+                "{name}",
+            );
+        }
+    }
+
+    #[test]
+    fn lookup_leaves_out_all_entries_matching_the_image_name_in_lower_case() {
+        let image = Path::new("photos/tn0001.arw");
+        let mut listing = FolderListing::default();
+        for name in ["tn0001.arw", "TN0001.ARW", "TN0001.JPG", "TN0001.XMP"] {
+            listing.insert(name.into());
+        }
+        assert_eq!(
+            listing.companions(image, IMAGES, SUFFIXES),
+            [
+                image.to_path_buf(),
+                image.with_file_name("TN0001.JPG"),
+                image.with_file_name("TN0001.XMP")
+            ],
+        );
     }
 
     #[cfg(windows)]

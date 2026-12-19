@@ -1,4 +1,4 @@
-# T615. ADR 0030 K9: the delete's lookups on the window thread — Blocked: waits for T612
+# T615. ADR 0030 K9: the delete's lookups on the window thread — Blocked: waits for its last cold read
 
 - **Why:** ADR 0030 K-Q153, K-Q154: a delete over the whole archive. Several lookups of a delete
   on the window thread compare every path with every other, so 10,000 images cost about 10⁸
