@@ -69,6 +69,16 @@ pub fn catalog_being_updated_text() -> &'static str {
     "The catalog is being updated."
 }
 
+impl CatalogText {
+    pub fn outside_catalog_folder(file_name: &str) -> String {
+        format!("{file_name} is not in a catalog folder.")
+    }
+
+    pub fn image_not_in_catalog(file_name: &str) -> String {
+        format!("{file_name} is not in the catalog yet.")
+    }
+}
+
 pub fn locate_refusal_text(folder: &Path, refusal: &LocateRefusal, letter: char) -> String {
     let folder = folder.display();
     match refusal {

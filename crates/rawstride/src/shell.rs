@@ -919,7 +919,8 @@ pub const OPEN_IN_KEY: KeyChord = KeyChord {
 pub enum Command {
     OpenFolder,
     /// Opens the current catalog image's folder with the image selected (ADR 0030 K-Q64).
-    GoToFolder,
+    ShowInFolders,
+    ShowInCatalog,
     RemoveFromCatalog,
     /// The active tab's folder listed again and every image's rating and metadata read again
     /// (File ▸ Reload Folder, F5 elsewhere than over the left column; ADR 0026 §3.1, F-Q1, T241).
@@ -1549,14 +1550,15 @@ pub const PREVIEW_VIEW_MENU: &[MenuEntry] = &[
 
 /// The right-click menu entries for the contact sheet or the preview (ADR 0019 E-Q17).
 pub fn image_context_entries(in_preview: bool, in_catalog: bool) -> Vec<MenuEntry> {
-    image_context_entries_for_tab(in_preview, in_catalog, false, false)
+    image_context_entries_for_tab(in_preview, in_catalog, in_catalog, false, false)
 }
 
-/// As [`image_context_entries`], with Remove from Catalog in a Missing tab and, for the map
-/// strip's cells only (`on_map_strip`), Remove Position at the end (ADR 0028 L5, T594).
+/// Includes the command to show the image in the other library mode when the catalog is on,
+/// Remove from Catalog in a Missing tab, and Remove Position on the map strip (ADR 0028 L5, T594).
 pub fn image_context_entries_for_tab(
     in_preview: bool,
     in_catalog: bool,
+    catalog_on: bool,
     in_missing: bool,
     on_map_strip: bool,
 ) -> Vec<MenuEntry> {
@@ -1568,8 +1570,13 @@ pub fn image_context_entries_for_tab(
             }
         } else {
             entries.push(entry);
-            if in_catalog && entry == item(Command::ShowInExplorer, None) {
-                entries.push(item(Command::GoToFolder, None));
+            if catalog_on && entry == item(Command::ShowInExplorer, None) {
+                let command = if in_catalog {
+                    Command::ShowInFolders
+                } else {
+                    Command::ShowInCatalog
+                };
+                entries.push(item(command, None));
             }
         }
     }
@@ -1641,7 +1648,7 @@ mod tests {
     #[test]
     fn the_default_map_gives_every_menu_item_its_old_key() {
         let map = KeyMap::default();
-        let context_items = image_context_entries_for_tab(true, true, true, true)
+        let context_items = image_context_entries_for_tab(true, true, true, true, true)
             .into_iter()
             .flat_map(|entry| match entry {
                 MenuEntry::Item(item) => vec![item],
@@ -2821,16 +2828,30 @@ mod tests {
     }
 
     #[test]
-    fn only_catalog_image_menus_offer_go_to_folder() {
+    fn image_menus_offer_the_other_library_mode_only_with_the_catalog_on() {
         for in_preview in [false, true] {
-            let folder = image_context_entries(in_preview, false);
-            let mut catalog = image_context_entries(in_preview, true);
-            let index = catalog
+            let without_catalog = image_context_entries(in_preview, false);
+            let index = without_catalog
                 .iter()
-                .position(|entry| *entry == item(Command::GoToFolder, None))
+                .position(|entry| *entry == item(Command::ShowInExplorer, None))
                 .unwrap();
-            catalog.remove(index);
-            assert_eq!(catalog, folder);
+            for (in_catalog, command) in [
+                (true, Command::ShowInFolders),
+                (false, Command::ShowInCatalog),
+            ] {
+                let mut expected = without_catalog.clone();
+                expected.insert(index + 1, item(command, None));
+                assert_eq!(
+                    image_context_entries_for_tab(in_preview, in_catalog, true, false, false),
+                    expected
+                );
+                assert_eq!(
+                    image_context_entries_for_tab(in_preview, in_catalog, false, false, false),
+                    without_catalog
+                );
+                assert!(!menu_items().iter().any(|item| item.command == command));
+                assert_eq!(KeyAction::of_command(command), None);
+            }
         }
     }
 
@@ -2842,7 +2863,7 @@ mod tests {
             assert!(!expected.contains(&remove));
             expected.push(remove);
             assert_eq!(
-                image_context_entries_for_tab(in_preview, true, true, false),
+                image_context_entries_for_tab(in_preview, true, true, true, false),
                 expected
             );
         }
@@ -2855,12 +2876,13 @@ mod tests {
         let remove = item(Command::RemovePosition, None);
         for in_preview in [false, true] {
             for in_missing in [false, true] {
-                let other = image_context_entries_for_tab(in_preview, true, in_missing, false);
+                let other =
+                    image_context_entries_for_tab(in_preview, true, true, in_missing, false);
                 assert!(!other.contains(&remove));
                 let mut expected = other;
                 expected.push(remove);
                 assert_eq!(
-                    image_context_entries_for_tab(in_preview, true, in_missing, true),
+                    image_context_entries_for_tab(in_preview, true, true, in_missing, true),
                     expected
                 );
             }
@@ -2881,8 +2903,13 @@ mod tests {
         for in_preview in [false, true] {
             for in_missing in [false, true] {
                 for on_map_strip in [false, true] {
-                    let entries =
-                        image_context_entries_for_tab(in_preview, true, in_missing, on_map_strip);
+                    let entries = image_context_entries_for_tab(
+                        in_preview,
+                        true,
+                        true,
+                        in_missing,
+                        on_map_strip,
+                    );
                     assert!(
                         !items_in(entries.iter()).any(|item| item.command == Command::SetOnMap)
                     );

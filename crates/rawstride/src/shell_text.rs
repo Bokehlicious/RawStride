@@ -851,7 +851,8 @@ pub fn theme_text(theme: Theme) -> &'static str {
 pub fn command_text(command: Command) -> String {
     match command {
         Command::OpenFolder => "Open Folder…".to_owned(),
-        Command::GoToFolder => "Go to Folder".to_owned(),
+        Command::ShowInFolders => "Show in Folders".to_owned(),
+        Command::ShowInCatalog => "Show in Catalog".to_owned(),
         Command::RemoveFromCatalog => "Remove from Catalog…".to_owned(),
         Command::ReloadFolder => "Reload Folder".to_owned(),
         Command::Import => "Import…".to_owned(),

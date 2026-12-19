@@ -102,6 +102,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   delete or an import runs, or while the catalog cannot be used. View ▸ Folders and View ▸ Catalog
   do the same, also with the library column hidden. RawStride starts in the mode last chosen,
   in Catalog with All Photos, unless a folder was opened or something else was started first.
+  An image's right-click menu has Show in Folders in a catalog tab (it was Go to Folder) and
+  Show in Catalog in a folder tab: each switches to the other mode and opens the image's folder
+  there with the image current.
 - Catalog ▸ Search the Catalog switches to Catalog and puts the cursor in All Photos' search box,
   carrying over the shown tab's search text, instead of opening a new catalog tab.
 

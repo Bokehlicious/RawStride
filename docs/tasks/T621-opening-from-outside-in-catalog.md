@@ -1,4 +1,4 @@
-# T621. ADR 0030 K9: in Catalog, a folder opened from outside opens as a catalog tab — Blocked: waits for T611
+# T621. ADR 0030 K9: in Catalog, a folder opened from outside opens as a catalog tab — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), K-Q128: in Catalog a folder opened from outside
   (File ▸ Open Folder…, File Explorer, a drop) opens as a catalog tab when it lies in a catalog
@@ -43,3 +43,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-19 | Blocked | Split from T611 (owner, 2026-12-19): T611's points 3 and 5; their cold read notes (2026-12-18, in T611's log) stand. Waits for T611 and its own cold read |
+| 2026-12-19 | Blocked | T611 done; waits for its own cold read |

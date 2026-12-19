@@ -95,6 +95,8 @@ pub struct CatalogSearch {
     pub id: u64,
     pub request: u64,
     pub answered: u64,
+    /// An image to make current when this tab's requested query is applied.
+    pub pending_current: Option<HitKey>,
     pub error: Option<String>,
     /// Hit counts from the last successful query.
     pub not_connected: u64,
@@ -129,6 +131,29 @@ pub struct CatalogSearch {
 }
 
 impl Tab {
+    /// Make the image current if the tab lists its catalog identity.
+    pub fn select_catalog_image(&mut self, key: &HitKey) -> bool {
+        let Some(index) = (0..self.files.len()).find(|&index| {
+            self.files.catalog_identity(index).is_some_and(|image| {
+                image.volume_key == key.volume_key
+                    && image.folder == key.folder
+                    && image.file_name == key.file_name
+            })
+        }) else {
+            return false;
+        };
+        self.current = index;
+        true
+    }
+
+    pub fn cancel_pending_current_after_move(&mut self, previous: usize) {
+        if self.current != previous
+            && let Some(search) = &mut self.catalog
+        {
+            search.pending_current = None;
+        }
+    }
+
     pub fn catalog_folder_moved(&mut self, volume: &str, from: &str, to: &str) {
         let Some(search) = &mut self.catalog else {
             return;
