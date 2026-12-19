@@ -118,6 +118,11 @@ the owner accepted outright are in ADR 0018 §2.7.)
   per image's group, never for the whole delete; when the delete is larger than the bin, Windows
   empties its oldest items. Checked for the whole delete per drive in T613 (ADR 0030 K-Q160,
   owner, 2026-12-19).
+- **A disk lost in the middle of a large delete makes the end slow.** *You notice:* when the disk
+  is disconnected while very many images are being deleted, the program is slow until every
+  remaining image has failed. *Details:* each failed answer runs `mark_missing` and
+  `is_catalog_offline`, one scan of the tabs per answer (ADR 0030 K-Q165, owner, 2026-12-19; left
+  out of T615).
 - *Other windows:* while a delete runs, the metadata window can be opened on an image being
   deleted, and its save then fails. While the confirmation waits, `same_folder` (which resolves
   the folder on disk) is asked several times a frame; the drive was accepted by T185's check, so

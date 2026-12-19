@@ -705,6 +705,10 @@ tab.
 | K-Q159 | The pace of a large delete (raised by T612's cold read) | Unchanged for now: one request per image, about 8 per 50 ms, so 20,000 images take at least about 2 minutes; the measurement shows it, and a change is a task of its own if the owner finds it too slow (owner, 2026-12-19) |
 | K-Q160 | The Recycle Bin's capacity for a large delete (raised by T612's cold read) | Checked for the whole delete per drive in T613, where Delete Rejected over the archive comes; until then a known limit (owner, 2026-12-19) |
 | K-Q161 | T612's size | Split in two: T612 the worker (each folder read once), T615 the window thread's lookups, the partner list and the measurement, on 10,000 images now and 20,000 in T613 once T608 has removed the cap (owner, 2026-12-19) |
+| K-Q162 | When the delete's kept folder listing is dropped (raised by T612's second cold read) | Only by what changes files: a write (also one sent to the write pool), a move or move back, a new delete preparation, or a delete in another folder; reads keep it (owner, 2026-12-19) |
+| K-Q163 | A file made in the folder while the delete runs (raised by T612's second cold read) | Before the kept listing is used again, the folder's modified time is compared with the one read with it; when it differs, the folder is read again, so no sidecar is left behind (owner, 2026-12-19) |
+| K-Q164 | A folder that cannot be read while the confirmation is prepared (raised by T612's second cold read) | Each of its images gets the same error, where today only the image whose read failed does; accepted (owner, 2026-12-19) |
+| K-Q165 | T615's reach (raised by its cold read) | The pending-write check is made linear also in the rating and turn queues (`ratings.rs`, `orientations.rs`); marking images Missing after failed answers stays one scan per answer, a known limit (owner, 2026-12-19) |
 
 ### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
 
