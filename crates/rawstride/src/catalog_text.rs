@@ -179,6 +179,10 @@ pub fn catalog_opening_text() -> &'static str {
     "Opening the catalog…"
 }
 
+pub fn catalog_opening_hover() -> &'static str {
+    "The catalog is being opened."
+}
+
 pub fn catalog_status_text(progress: &IndexProgress) -> String {
     let IndexProgress {
         done,

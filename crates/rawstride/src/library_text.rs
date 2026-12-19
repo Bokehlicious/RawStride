@@ -6,6 +6,7 @@
 
 use std::io;
 
+pub use crate::catalog_text::catalog_opening_hover;
 use crate::catalog_text::{catalog_disk_text, month_name_text};
 use crate::catalog_volumes::RootState;
 use crate::shell::KeyChord;

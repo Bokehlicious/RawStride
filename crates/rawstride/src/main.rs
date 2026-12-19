@@ -38,7 +38,9 @@ use rawstride::library::{
     Drive, FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
 };
 use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog};
-use rawstride::library_text::{LibraryText, library_text, refresh_hover_text};
+use rawstride::library_text::{
+    LibraryText, catalog_opening_hover, library_text, refresh_hover_text,
+};
 use rawstride::map_draw::{
     MapBackground, PinSelection, StreetMap, TileTextures, hit_pin, location_map_height,
     location_map_point, map_attribution, map_colours, map_controls, map_pointer,
@@ -3315,6 +3317,8 @@ struct Loupe {
     /// The library in the left column (ADR 0017 §2.1, U4, T135): the folder tree, the favourites
     /// and the recent folders; the lists are saved in `settings.txt` with the settings.
     library: Library,
+    /// External opens that need Folders but arrived while the Catalog tabs must stay shown.
+    pending_folders_opens: VecDeque<FoldersOpen>,
     /// The folder watcher (ADR 0026 §3.2, T248): watches the tabs' folders.
     folder_watcher: FolderWatcher,
     /// The last set of folders given to `folder_watcher`.
@@ -4792,6 +4796,7 @@ impl Loupe {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
             }
+            self.close_catalog_mode_tabs();
         }
     }
 
@@ -5957,9 +5962,15 @@ impl Loupe {
         // A tab of the place open only in the hidden set is shown with its set and activated
         // (K-Q125, owner 2026-12-19), with one load below, `load_activated_tab`, as
         // `show_library_mode` loads it; another tab of the shown set loads as before.
-        let in_hidden = !self.tabs.tabs().iter().any(is_kind) && self.tabs.tabs_all().any(is_kind);
+        let opening_default = kind == CatalogKind::AllPhotos && self.catalog_mode_needs_tab();
+        let in_hidden = !opening_default
+            && !self.tabs.tabs().iter().any(is_kind)
+            && self.tabs.tabs_all().any(is_kind);
         if in_hidden {
-            self.tabs.switch_mode();
+            if self.library_mode_held() {
+                return;
+            }
+            self.swap_library_modes();
         }
         let existing = self.tabs.tabs().iter().position(is_kind);
         if let Some(index) = existing {
@@ -5967,6 +5978,7 @@ impl Loupe {
             if self.tabs.activate(index) {
                 if in_hidden {
                     self.load_activated_tab();
+                    self.sync_search_edit();
                 } else if switched {
                     self.load_active_tab();
                 }
@@ -8234,6 +8246,11 @@ impl Loupe {
     }
 
     fn open_import(&mut self) {
+        if self.folders_open_held() {
+            self.pending_folders_opens.push_back(FoldersOpen::Import);
+            return;
+        }
+        self.show_library_mode(LibraryMode::Folders);
         if self.import_dialog.is_some() {
             self.import_hidden = false;
             return;
@@ -9893,6 +9910,15 @@ impl Loupe {
     }
 
     fn open_with_mode(&mut self, path: &Path, new_tab: bool, mode: Option<ViewMode>) {
+        if self.folders_open_held() {
+            self.pending_folders_opens.push_back(FoldersOpen::Path {
+                path: path.to_owned(),
+                new_tab,
+                mode,
+            });
+            return;
+        }
+        self.show_library_mode(LibraryMode::Folders);
         match list_folder(path) {
             Ok((files, pos)) => {
                 let is_folder = path.is_dir();
@@ -11792,17 +11818,87 @@ impl Loupe {
         reading_metadata.map_or_else(|| no_match_text(tab.shown_total()), str::to_owned)
     }
 
-    /// Shows `mode`'s tabs (ADR 0030 §5.8, K-Q125): the shown set and its active tab are kept as
-    /// they are, and the other set's active tab is loaded as a tab clicked in the tab row is.
-    /// Nothing when `mode` is shown. T619's switch and T620's menu items call it; until then only
-    /// tests do.
-    #[cfg_attr(not(test), allow(dead_code))]
+    fn library_mode_held(&self) -> bool {
+        self.moves.busy()
+            || self.delete.busy()
+            || self.import_tabs.is_some()
+            || self
+                .import_dialog
+                .as_ref()
+                .is_some_and(ImportDialog::cancel)
+    }
+
+    fn swap_library_modes(&mut self) {
+        self.map_drag = None;
+        self.tabs.switch_mode();
+    }
+
+    fn catalog_mode_needs_tab(&self) -> bool {
+        self.tabs.mode() == LibraryMode::Catalog
+            && self.tabs.active().is_some_and(|tab| tab.catalog.is_none())
+    }
+
+    /// Shows the other set's active tab, or opens All Photos in an empty Catalog set (K-Q124).
     fn show_library_mode(&mut self, mode: LibraryMode) {
         if self.tabs.mode() == mode {
             return;
         }
-        self.tabs.switch_mode();
-        self.load_activated_tab();
+        self.swap_library_modes();
+        self.load_library_mode_tab();
+    }
+
+    fn load_library_mode_tab(&mut self) {
+        if self.catalog_mode_needs_tab() && self.catalog.state() == &CatalogState::Open {
+            self.open_catalog_kind(CatalogKind::AllPhotos);
+        } else {
+            self.load_activated_tab();
+        }
+        self.sync_search_edit();
+    }
+
+    /// Until T621 and T622, external opens and imports go into the Folders set.
+    fn folders_open_held(&self) -> bool {
+        self.tabs.mode() == LibraryMode::Catalog && self.library_mode_held()
+    }
+
+    fn follow_library_mode(&mut self) {
+        if self.library_mode_held() {
+            return;
+        }
+        if self.catalog.state() != &CatalogState::Open {
+            self.show_library_mode(LibraryMode::Folders);
+        }
+        while !self.dialog_open()
+            && let Some(open) = self.pending_folders_opens.pop_front()
+        {
+            match open {
+                FoldersOpen::Path {
+                    path,
+                    new_tab,
+                    mode,
+                } => {
+                    self.open_with_mode(&path, new_tab, mode);
+                }
+                FoldersOpen::Import => self.open_import(),
+            }
+        }
+    }
+
+    fn close_catalog_mode_tabs(&mut self) {
+        let catalog_shown = self.tabs.mode() == LibraryMode::Catalog;
+        if !catalog_shown {
+            self.tabs.switch_mode();
+        }
+        while self.tabs.tabs().len() > 1 {
+            self.tabs.close_active();
+        }
+        self.tabs.close_active();
+        if catalog_shown {
+            self.show_library_mode(LibraryMode::Folders);
+        } else {
+            self.tabs.switch_mode();
+        }
+        self.prune_metadata_to_open_tabs();
     }
 
     fn tab_action(&mut self, action: TabAction) {
@@ -11811,7 +11907,7 @@ impl Loupe {
             TabAction::Previous => self.tabs.previous(),
             TabAction::Close => {
                 self.tabs.close_active();
-                self.load_activated_tab();
+                self.load_library_mode_tab();
                 self.prune_metadata_to_open_tabs();
                 return;
             }
@@ -18595,6 +18691,14 @@ impl Loupe {
     /// other sections'.
     fn library_action(&mut self, action: LibraryAction) {
         match action {
+            LibraryAction::ShowMode(mode) => {
+                if self.catalog.state() == &CatalogState::Open
+                    && !self.library_mode_held()
+                    && !self.dialog_open()
+                {
+                    self.show_library_mode(mode);
+                }
+            }
             LibraryAction::Open(folder) => {
                 // As Ctrl+O (U4-Q6): not while a dialog holds the program.
                 if !self.dialog_open() {
@@ -18704,6 +18808,15 @@ impl Loupe {
                 let active = self.tabs.active();
                 let active_folder = active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
                 let active_kind = self.active_catalog_kind();
+                let catalog = CatalogLibraryView {
+                    state: self.catalog.state(),
+                    mode: self.tabs.mode(),
+                    switch_held: self.library_mode_held() || self.dialog_open(),
+                    rows: self.library_catalog_rows.as_ref(),
+                    expansion: &self.library_catalog,
+                    active_kind: active_kind.as_ref(),
+                    active_folder: active_folder.as_deref(),
+                };
                 let library = &self.library;
                 let tasks = &self.tasks;
                 let catalog_progress = self.catalog_index.progress();
@@ -18723,13 +18836,7 @@ impl Loupe {
                             ui,
                             library,
                             &shell,
-                            CatalogLibraryView {
-                                state: self.catalog.state(),
-                                rows: self.library_catalog_rows.as_ref(),
-                                expansion: &self.library_catalog,
-                                active_kind: active_kind.as_ref(),
-                                active_folder: active_folder.as_deref(),
-                            },
+                            catalog,
                             &refresh_hover,
                             &mut library_actions,
                             &mut self.library_has_focus,
@@ -24105,9 +24212,19 @@ enum LibrarySection {
     Recent,
 }
 
+enum FoldersOpen {
+    Path {
+        path: PathBuf,
+        new_tab: bool,
+        mode: Option<ViewMode>,
+    },
+    Import,
+}
+
 /// What was clicked in the library, done after the column is drawn (`Loupe::library_action`).
 #[derive(Clone, Debug, PartialEq)]
 enum LibraryAction {
+    ShowMode(LibraryMode),
     /// A folder in the tree, a favourite or a recent folder (U4-Q6).
     Open(PathBuf),
     OpenCatalog(CatalogKind),
@@ -24375,6 +24492,8 @@ fn draw_library_band(
 
 struct CatalogLibraryView<'a> {
     state: &'a CatalogState,
+    mode: LibraryMode,
+    switch_held: bool,
     rows: Option<&'a Result<Vec<CatalogRow>, CatalogError>>,
     expansion: &'a LibraryCatalog,
     active_kind: Option<&'a CatalogKind>,
@@ -24396,6 +24515,9 @@ fn draw_library(
 ) {
     let height = ui.available_height().max(0.0);
     let colours = palette(shell.theme);
+    if catalog.state != &CatalogState::Off {
+        draw_library_switch(ui, &catalog, &colours, actions, has_focus);
+    }
     let sections = [
         (
             BandSection::Catalog,
@@ -24423,7 +24545,7 @@ fn draw_library(
         ),
     ];
     for (band, section, title, state) in sections {
-        if section == LibrarySection::Catalog && catalog.state == &CatalogState::Off {
+        if (section == LibrarySection::Catalog) != (catalog.mode == LibraryMode::Catalog) {
             continue;
         }
         let result = draw_library_band(
@@ -24488,6 +24610,45 @@ fn draw_library(
             }
         };
     }
+}
+
+fn draw_library_switch(
+    ui: &mut egui::Ui,
+    catalog: &CatalogLibraryView<'_>,
+    colours: &Palette,
+    actions: &mut Vec<LibraryAction>,
+    has_focus: &mut bool,
+) {
+    let enabled = catalog.state == &CatalogState::Open && !catalog.switch_held;
+    let hover = if catalog.state == &CatalogState::Opening {
+        Some(catalog_opening_hover().to_owned())
+    } else {
+        catalog_state_text(catalog.state)
+    };
+    ui.horizontal_wrapped(|ui| {
+        for (mode, title) in [
+            (LibraryMode::Folders, LibraryText::Folders),
+            (LibraryMode::Catalog, LibraryText::Catalog),
+        ] {
+            let selected = mode == catalog.mode;
+            let text = egui::RichText::new(library_text(title)).color(if enabled {
+                colours.text
+            } else {
+                colours.weak_text
+            });
+            let tab = ui
+                .add_enabled_ui(enabled, |ui| ui.selectable_label(selected, text))
+                .inner;
+            *has_focus |= library_focus_outline(ui, &tab, colours, selected);
+            let clicked = tab.clicked();
+            if let Some(hover) = &hover {
+                tab.on_disabled_hover_text(hover);
+            }
+            if clicked {
+                actions.push(LibraryAction::ShowMode(mode));
+            }
+        }
+    });
 }
 
 fn draw_catalog_rows(
@@ -25995,6 +26156,8 @@ impl eframe::App for Loupe {
         self.poll_locate_folder();
         self.poll_move_volume();
         self.poll_catalog_queries();
+        self.follow_library_mode();
+        let library_mode_was_held = self.library_mode_held();
         // Polls Empty too (T589).
         self.follow_map_tiles(&ctx);
         let working = input_work
@@ -26102,6 +26265,9 @@ impl eframe::App for Loupe {
             for command in commands {
                 self.run_command(&ctx, command);
             }
+            ctx.request_repaint();
+        }
+        if library_mode_was_held != self.library_mode_held() {
             ctx.request_repaint();
         }
         // The tab bar and commands may have changed tabs after the box was drawn.
@@ -26920,6 +27086,7 @@ fn prepare_loupe(
             map_strip_shown: false,
             monitor_profile,
             library,
+            pending_folders_opens: VecDeque::new(),
             folder_watcher,
             watched_folders: Vec::new(),
             open_editor_folders: Vec::new(),
@@ -39077,6 +39244,7 @@ mod tests {
                     &mut self,
                     events: Vec<egui::Event>,
                 ) -> Vec<egui::epaint::ClippedShape> {
+                    self.loupe.follow_library_mode();
                     let (shapes, actions) = self.library_frame_actions(events);
                     for action in actions {
                         self.loupe.library_action(action);
@@ -39110,6 +39278,9 @@ mod tests {
                                 &self.loupe.settings.shell,
                                 CatalogLibraryView {
                                     state: self.loupe.catalog.state(),
+                                    mode: self.loupe.tabs.mode(),
+                                    switch_held: self.loupe.library_mode_held()
+                                        || self.loupe.dialog_open(),
                                     rows: self.loupe.library_catalog_rows.as_ref(),
                                     expansion: &self.loupe.library_catalog,
                                     active_kind: active_kind.as_ref(),
@@ -39360,6 +39531,7 @@ mod tests {
             fn library_with_catalog_rows(name: &str) -> Window {
                 let mut window = Window::new(name);
                 window.open();
+                window.click_library_row("Catalog");
                 let volume_key = "test-offline-volume".to_owned();
                 window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
                     LibrarySummary {
@@ -39402,10 +39574,10 @@ mod tests {
             #[test]
             fn selected_catalog_row_paints_its_full_width_and_selected_text() {
                 let mut window = library_with_catalog_rows("catalog-row-selection");
-                window.click_library_row("All Photos");
+                window.click_library_row("Last Import");
                 let shapes = window.library_frame(Vec::new());
                 let colours = palette(window.loupe.settings.shell.theme);
-                let text = library_row_text(&shapes, "All Photos");
+                let text = library_row_text(&shapes, "Last Import");
                 assert_eq!(text.fallback_color, colours.selection_text);
                 let (fill, clip) = shapes
                     .iter()
@@ -39434,7 +39606,7 @@ mod tests {
             fn catalog_row_opens_its_tab_when_clicked_to_the_right_of_its_text() {
                 let mut window = library_with_catalog_rows("catalog-row-click");
                 let shapes = window.library_frame(Vec::new());
-                let text = library_row_text(&shapes, "All Photos").visual_bounding_rect();
+                let text = library_row_text(&shapes, "Last Import").visual_bounding_rect();
                 let pos = egui::pos2(text.right() + 40.0, text.center().y);
                 assert!(!text.contains(pos));
                 for pressed in [true, false] {
@@ -39448,7 +39620,7 @@ mod tests {
                     .catalog
                     .as_ref()
                     .unwrap();
-                assert_eq!(tab.kind, CatalogKind::AllPhotos);
+                assert_eq!(tab.kind, CatalogKind::LastImport);
             }
 
             fn library_with_december_shown(name: &str) -> Window {
@@ -39600,6 +39772,7 @@ mod tests {
             fn catalog_row_paints_the_connected_removable_drive_icon() {
                 let mut window = Window::new("catalog-removable-drive-icon");
                 window.open();
+                window.click_library_row("Catalog");
                 let drives = [Drive {
                     volume_key: Some("test-volume".into()),
                     ..Drive::new('D', DriveKind::Removable, None)
@@ -39649,6 +39822,7 @@ mod tests {
             fn clicking_a_renamed_catalog_folder_reuses_its_tab() {
                 let mut window = Window::new("catalog-renamed-folder-tab");
                 window.open();
+                window.click_library_row("Catalog");
                 let volume_key = "test-offline-volume";
                 window
                     .loupe
@@ -39674,16 +39848,7 @@ mod tests {
                         |_| false,
                     )));
                     window.click_library_row(label);
-                    assert_eq!(
-                        window
-                            .loupe
-                            .tabs
-                            .tabs()
-                            .iter()
-                            .filter(|tab| tab.catalog.is_some())
-                            .count(),
-                        1
-                    );
+                    assert_eq!(window.loupe.tabs.tabs().len(), 2);
                     let search = window
                         .loupe
                         .tabs
@@ -39716,51 +39881,45 @@ mod tests {
                     panic!("expected a drive");
                 };
                 let drive_label = drive.text.clone();
-                let shapes = window.library_frame(Vec::new());
                 let colours = palette(window.loupe.settings.shell.theme);
-                let heights = ["All Photos", &drive_label].map(|label| {
-                    let pos = visible_menu_label(&shapes, label).unwrap();
-                    let hovered = window.library_frame(vec![egui::Event::PointerMoved(pos)]);
-                    hovered
-                        .iter()
-                        .find_map(|clipped| match &clipped.shape {
-                            egui::Shape::Rect(fill)
-                                if fill.fill == colours.hovered && fill.rect.contains(pos) =>
-                            {
-                                Some(fill.rect.height())
-                            }
-                            _ => None,
-                        })
-                        .expect("hovered row fill")
-                });
+                let heights =
+                    [("Catalog", "Last Import"), ("Folders", &drive_label)].map(|(mode, label)| {
+                        window.click_library_row(mode);
+                        let shapes = window.library_frame(Vec::new());
+                        let pos = visible_menu_label(&shapes, label).unwrap();
+                        let hovered = window.library_frame(vec![egui::Event::PointerMoved(pos)]);
+                        hovered
+                            .iter()
+                            .find_map(|clipped| match &clipped.shape {
+                                egui::Shape::Rect(fill)
+                                    if fill.fill == colours.hovered && fill.rect.contains(pos) =>
+                                {
+                                    Some(fill.rect.height())
+                                }
+                                _ => None,
+                            })
+                            .expect("hovered row fill")
+                    });
                 assert_eq!(heights[0], heights[1]);
             }
 
             #[test]
-            fn the_catalog_band_precedes_folders_and_shows_the_catalog_state() {
+            fn the_switch_selects_the_only_library_sections_shown() {
                 let mut window = Window::new("library-catalog-band");
                 let shapes = window.library_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, "Catalog").is_none());
+                assert!(visible_menu_label(&shapes, "Folders").is_none());
                 assert!(visible_menu_label(&shapes, "CATALOG").is_none());
                 assert!(visible_menu_label(&shapes, "FOLDERS").is_some());
 
-                let path = window.loupe.catalog.path().unwrap().to_path_buf();
-                let mut other = CatalogShell::new(Some(path));
-                other.turn_on();
-                window.loupe.catalog.turn_on();
-                assert_eq!(window.loupe.catalog.state(), &CatalogState::InUse);
-                let shapes = window.library_frame(Vec::new());
-                assert!(visible_menu_label(&shapes, "CATALOG").is_some());
-                assert!(
-                    visible_menu_label(
-                        &shapes,
-                        "The catalog is in use by another RawStride window."
-                    )
-                    .is_some()
-                );
-                assert!(visible_menu_label(&shapes, "All Photos").is_none());
-                assert!(other.turn_off().is_empty());
-
                 window.open();
+                let shapes = window.library_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, "Catalog").is_some());
+                assert!(visible_menu_label(&shapes, "CATALOG").is_none());
+                for band in ["FOLDERS", "FAVORITES", "RECENT"] {
+                    assert!(visible_menu_label(&shapes, band).is_some(), "{band}");
+                }
+
                 window
                     .loupe
                     .catalog
@@ -39772,12 +39931,33 @@ mod tests {
                     }])
                     .unwrap();
                 window.loupe.catalog_opened();
-                window.wait_for_library_row("Archive (not connected)");
+                window.click_library_row("Catalog");
+                let limit = Instant::now() + Duration::from_secs(10);
+                loop {
+                    window.loupe.poll_catalog();
+                    window.loupe.poll_catalog_queries();
+                    let rows = &window.loupe.library_catalog_rows;
+                    if rows.as_ref().is_some_and(|rows| {
+                        rows.as_ref().is_ok_and(|rows| {
+                            rows.iter().any(|row| row.text == "Archive (not connected)")
+                        })
+                    }) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < limit,
+                        "waiting for Archive (not connected) in the library, saw {rows:?}"
+                    );
+                    std::thread::yield_now();
+                }
                 let shapes = window.library_frame(Vec::new());
                 assert!(
-                    visible_menu_label(&shapes, "CATALOG").unwrap().y
-                        < visible_menu_label(&shapes, "FOLDERS").unwrap().y
+                    visible_menu_label(&shapes, "Catalog").unwrap().y
+                        < visible_menu_label(&shapes, "CATALOG").unwrap().y
                 );
+                for band in ["FOLDERS", "FAVORITES", "RECENT"] {
+                    assert!(visible_menu_label(&shapes, band).is_none(), "{band}");
+                }
                 for label in [
                     "All Photos",
                     "Last Import",
@@ -39788,7 +39968,6 @@ mod tests {
                     assert!(visible_menu_label(&shapes, label).is_some(), "{label}");
                 }
 
-                window.click_library_row("All Photos");
                 let tab = window
                     .loupe
                     .tabs
@@ -39798,6 +39977,19 @@ mod tests {
                     .as_ref()
                     .unwrap();
                 assert_eq!(tab.kind, CatalogKind::AllPhotos);
+                window.click_library_row("CATALOG");
+                assert!(
+                    visible_menu_label(&window.library_frame(Vec::new()), "All Photos").is_none()
+                );
+                window.click_library_row("CATALOG");
+                let tab = window
+                    .loupe
+                    .tabs
+                    .active()
+                    .unwrap()
+                    .catalog
+                    .as_ref()
+                    .unwrap();
                 let row = &window
                     .loupe
                     .library_catalog_rows
@@ -39824,6 +40016,198 @@ mod tests {
                         name: "Photos".into(),
                     }
                 );
+            }
+
+            #[test]
+            fn switching_back_restores_the_folder_tabs_search_and_active_image() {
+                use crate::{LibraryMode, MapDrag};
+
+                let mut window = Window::new("switch-keeps-folder-tabs");
+                let first = window.dir.0.clone();
+                let second = first.join("Second");
+                std::fs::create_dir(&second).unwrap();
+                window.loupe.open(&second, true);
+                assert!(window.loupe.tabs.activate(0));
+                window.loupe.load_activated_tab();
+                window.loupe.tabs.set_current(1);
+                window.loupe.set_search("folder search");
+                window.loupe.sync_search_edit();
+                window.loupe.map_drag = Some(MapDrag {
+                    images: vec![first.join("b.jpg")],
+                    grabbed: 1,
+                    tab: 0,
+                    point: None,
+                });
+                let before = window.loupe.tabs.tabs().to_vec();
+                window.open();
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                assert!(window.loupe.map_drag.is_none());
+                assert!(window.loupe.search_edit.is_empty());
+                window.loupe.set_search("catalog search");
+
+                window.click_library_row("Folders");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(window.loupe.tabs.tabs(), before);
+                assert_eq!(window.loupe.tabs.active_index(), 0);
+                assert_eq!(window.loupe.search_edit, "folder search");
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.search_edit, "catalog search");
+            }
+
+            #[test]
+            fn the_switch_is_held_while_a_move_delete_or_import_runs() {
+                use crate::{DeleteStep, ImportTabs, LibraryMode, MoveRun};
+
+                let mut window = Window::new("switch-busy");
+                window.open();
+                window.loupe.moves.running = Some(MoveRun::Undo(Vec::new()));
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                window.loupe.moves.running = None;
+                window.loupe.delete = DeleteStep::Preparing {
+                    images: Vec::new(),
+                    id: None,
+                };
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                window.loupe.delete = DeleteStep::Idle;
+                window.loupe.import_tabs = Some(ImportTabs::new(Vec::new()));
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                window.loupe.import_ended();
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+            }
+
+            #[test]
+            fn closing_the_last_catalog_tab_opens_all_photos_again() {
+                let mut window = Window::new("switch-close-last");
+                window.open();
+                window.click_library_row("Catalog");
+                let (closed, _, _) = active_catalog_tab(&window);
+                window.loupe.run_command(&window.ctx, Command::CloseTab);
+                let (opened, count, _) = active_catalog_tab(&window);
+                assert_ne!(opened, closed);
+                assert_eq!(count, 1);
+                assert_eq!(
+                    window.loupe.active_catalog_kind(),
+                    Some(CatalogKind::AllPhotos)
+                );
+            }
+
+            #[test]
+            fn an_unavailable_catalog_holds_the_switch_with_its_reason_and_keeps_its_tabs() {
+                use crate::{LibraryMode, MoveRun};
+
+                let mut window = Window::new("switch-in-use");
+                window.open();
+                window.click_library_row("Catalog");
+                let before = active_catalog_tab(&window);
+                assert!(window.loupe.catalog.turn_off().is_empty());
+                let mut other = CatalogShell::new(window.loupe.catalog.path().map(Path::to_owned));
+                other.turn_on();
+                assert_eq!(other.state(), &CatalogState::Open);
+                window.loupe.catalog.turn_on();
+                assert_eq!(window.loupe.catalog.state(), &CatalogState::InUse);
+
+                window.loupe.moves.running = Some(MoveRun::Undo(Vec::new()));
+                window.click_library_row("Folders");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                window.loupe.moves.running = None;
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert!(window.loupe.tabs.catalog_tab_by_id(before.0).is_some());
+
+                assert_catalog_switch_tooltip(
+                    &mut window,
+                    "The catalog is in use by another RawStride window.",
+                );
+                assert!(other.turn_off().is_empty());
+                window.loupe.catalog.begin_turn_on();
+                assert_eq!(window.loupe.catalog.state(), &CatalogState::Opening);
+                assert_catalog_switch_tooltip(&mut window, "The catalog is being opened.");
+                let limit = Instant::now() + Duration::from_secs(10);
+                while !window.loupe.catalog.poll_opening() {
+                    assert!(
+                        Instant::now() < limit,
+                        "waiting for the catalog to reopen, saw {:?}",
+                        window.loupe.catalog.state()
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert_eq!(window.loupe.catalog.state(), &CatalogState::Open);
+                window.click_library_row("Catalog");
+                assert_eq!(active_catalog_tab(&window), before);
+            }
+
+            fn assert_catalog_switch_tooltip(window: &mut Window, tooltip: &str) {
+                // Start with no click history: egui suppresses tooltips just after a click.
+                window.ctx = egui::Context::default();
+                window.ctx.all_styles_mut(|style| {
+                    style.interaction.tooltip_delay = 0.0;
+                    style.interaction.show_tooltips_only_when_still = false;
+                });
+                let pos = visible_menu_label(&window.library_frame(Vec::new()), "Catalog").unwrap();
+                window.library_frame(vec![egui::Event::PointerMoved(pos)]);
+                let shapes = window.library_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, tooltip).is_some(), "{tooltip}");
+            }
+
+            #[test]
+            fn turning_the_catalog_off_in_settings_closes_its_tabs_and_shows_folders() {
+                use crate::{CatalogDraft, LibraryMode};
+
+                let mut window = Window::new("switch-settings-off");
+                let folder = window.loupe.tabs.active().unwrap().folder.clone();
+                window.open();
+                window.click_library_row("Catalog");
+                window.loupe.open_catalog_kind(CatalogKind::LastImport);
+                assert_eq!(window.loupe.tabs.tabs().len(), 2);
+                window
+                    .loupe
+                    .save_catalog_page(CatalogDraft::new(false, &[]), &[], true);
+                assert_eq!(window.loupe.catalog.state(), &CatalogState::Off);
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(window.loupe.tabs.active().unwrap().folder, folder);
+                assert!(
+                    window
+                        .loupe
+                        .tabs
+                        .tabs_all()
+                        .all(|tab| tab.catalog.is_none())
+                );
+                let shapes = window.library_frame(Vec::new());
+                assert!(visible_menu_label(&shapes, "Catalog").is_none());
+            }
+
+            #[test]
+            fn opening_a_folder_or_import_from_catalog_first_shows_folders() {
+                use crate::{LibraryMode, MoveRun};
+
+                let mut window = Window::new("switch-external-open");
+                let folder = window.dir.0.join("Outside");
+                std::fs::create_dir(&folder).unwrap();
+                window.open();
+                window.click_library_row("Catalog");
+                let before = active_catalog_tab(&window);
+                // The path chosen in Open Folder and a library row both call this entry point.
+                window.loupe.open(&folder, true);
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(
+                    window.loupe.tabs.active().unwrap().folder.as_ref(),
+                    Some(&folder)
+                );
+                window.click_library_row("Catalog");
+                assert_eq!(active_catalog_tab(&window), before);
+                window.loupe.moves.running = Some(MoveRun::Undo(Vec::new()));
+                window.loupe.run_command(&window.ctx, Command::Import);
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                assert!(window.loupe.import_dialog.is_none());
+                window.loupe.moves.running = None;
+                window.library_frame(Vec::new());
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert!(window.loupe.import_dialog.is_some());
             }
 
             #[test]
@@ -40118,6 +40502,7 @@ mod tests {
                     let mut window = Window::new("library-catalog-connected");
                     let Some(place) = window.photos() else { return };
                     window.open();
+                    window.click_library_row("Catalog");
                     window.store(&place);
                     window.loupe.library_action(LibraryAction::ToggleCatalogRow(
                         CatalogRowId::Disk(place.volume_key.clone()),
@@ -40169,6 +40554,7 @@ mod tests {
                     std::fs::copy(window.dir.0.join("a.jpg"), &child_image).unwrap();
 
                     window.open();
+                    window.click_library_row("Catalog");
                     window.store(&place);
                     window
                         .loupe
@@ -40200,6 +40586,7 @@ mod tests {
                     let mut window = Window::new("library-catalog-changes");
                     let Some(place) = window.photos() else { return };
                     window.open();
+                    window.click_library_row("Catalog");
                     window.store(&place);
                     window
                         .loupe
@@ -41472,7 +41859,9 @@ mod tests {
                         /// tab's catalog id.
                         fn open_all_photos_in_catalog_mode(&mut self) -> u64 {
                             self.window.loupe.show_library_mode(LibraryMode::Catalog);
-                            self.open_kind(CatalogKind::AllPhotos);
+                            self.wait_for_answer(
+                                "the All Photos query made by switching to Catalog",
+                            );
                             assert_eq!(self.window.loupe.tabs.mode(), LibraryMode::Catalog);
                             assert_eq!(self.window.loupe.tabs.active_index(), 0);
                             self.search().id
@@ -41625,13 +42014,17 @@ mod tests {
                         search.send_f5();
                         search.command(Command::CloseTab);
                         assert!(search.window.loupe.tabs.catalog_tab_by_id(id).is_none());
+                        let replacement = search.search().id;
+                        assert_ne!(replacement, id);
                         search.window.loupe.show_library_mode(LibraryMode::Folders);
                         assert_eq!(search.window.loupe.tabs.active_index(), 0);
                         let shown = search.tab().files.to_vec();
 
                         search.wait_until_no_query_runs("the closed tab's answer");
                         let tabs = &search.window.loupe.tabs;
-                        assert!(tabs.tabs_all().all(|tab| tab.catalog.is_none()));
+                        assert!(tabs.catalog_tab_by_id(id).is_none());
+                        let replacement = tabs.catalog_tab_by_id(replacement).unwrap();
+                        assert!(replacement.files.is_empty());
                         assert!(search.tab().catalog.is_none());
                         assert_eq!(search.tab().files.to_vec(), shown);
                     }
@@ -45038,6 +45431,7 @@ mod tests {
                         fn only_a_catalog_folder_not_found_has_the_locate_menu() {
                             let mut window = Window::new("locate-menu");
                             window.open();
+                            window.click_library_row("Catalog");
                             let row = |volume_key: &str, path: &str| RootRow {
                                 volume_key: volume_key.into(),
                                 label: Some(format!("Disk {volume_key}")),
@@ -45174,6 +45568,7 @@ mod tests {
                                 assert!(locate.search.window.stored(&volume, &folder, name));
                             }
                             locate.search.window.wait_for_library_row("Moved");
+                            locate.search.window.click_library_row("Catalog");
                             let (shapes, _) =
                                 locate.search.window.library_frame_actions(Vec::new());
                             assert!(visible_menu_label(&shapes, "Moved").is_some());
@@ -45863,6 +46258,7 @@ mod tests {
                             fn only_a_disconnected_disk_has_the_move_menu() {
                                 let mut window = Window::new("volume-move-menu");
                                 window.open();
+                                window.click_library_row("Catalog");
                                 let roots = [
                                     ("here", "Present"),
                                     ("here", "Gone"),
@@ -46181,6 +46577,7 @@ mod tests {
                                 );
                                 let window = &mut moved.0.search.window;
                                 window.wait_for_library_row("Archive (not found)");
+                                window.click_library_row("Catalog");
                                 window.right_click_library_row("Archive (not found)");
                                 assert!(window.locate_item().is_some());
                             }
@@ -46790,6 +47187,7 @@ mod tests {
                             year: 2024,
                             month: 3,
                         };
+                        search.window.click_library_row("Catalog");
                         search.open_kind(month.clone());
                         search.wait_for_library_answer();
                         for row in [CatalogRowId::AllPhotos, CatalogRowId::Year(2024)] {

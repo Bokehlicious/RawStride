@@ -622,3 +622,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T609](T609-catalog-tab-follows-changes.md) | ADR 0030 K9: a catalog tab follows the catalog without F5 |
 | [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: two sets of tabs, every walk over both |
 | [T624](T624-catalog-answers-by-id.md) | ADR 0030 K9: catalog answers find their tab by id, in either set |
+| [T619](T619-the-switch-folders-catalog.md) | ADR 0030 K9: the switch Folders \| Catalog drawn, and when it is held |

@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T619](T619-the-switch-folders-catalog.md) | ADR 0030 K9: the switch Folders \| Catalog drawn, and when it is held | Open | Opus |
-| [T620](T620-mode-at-start-search-view-menu.md) | ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog | Blocked: waits for T619 | Opus |
+| [T620](T620-mode-at-start-search-view-menu.md) | ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog | Blocked: waits for its cold read | Opus |
 | [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders and Show in Catalog | Blocked: waits for T620 | Opus |
 | [T621](T621-opening-from-outside-in-catalog.md) | ADR 0030 K9: in Catalog, a folder opened from outside opens as a catalog tab | Blocked: waits for T611 | Opus |
 | [T622](T622-import-in-catalog-mode.md) | ADR 0030 K9: in Catalog, an import into a catalog folder opens Last Import | Blocked: waits for T621 | Opus |

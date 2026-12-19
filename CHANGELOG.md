@@ -96,6 +96,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   and the status line no longer says "Showing N of M images".
 - A catalog tab follows the catalog without F5: newly indexed images appear in their place and
   removed ones leave, while the marked images, the current image and the scroll position stay.
+- With the catalog on, the library has a switch Folders | Catalog at its top. Folders shows the
+  folders, favorites and recent folders with their folder tabs; Catalog shows only the Catalog
+  section with its catalog tabs. Each keeps its own tabs, and the switch waits while a move, a
+  delete or an import runs, or while the catalog cannot be used.
 
 ### Fixed
 

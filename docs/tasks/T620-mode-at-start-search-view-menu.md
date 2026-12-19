@@ -1,4 +1,4 @@
-# T620. ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog — Blocked: waits for T619
+# T620. ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13): K-Q130 (the mode at start), K-Q131 (Search the
   Catalog switches to Catalog) and K-Q157 (the View menu reaches the switch when the library column
