@@ -112,6 +112,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   any other import switches to Folders and opens its folders there, as before.
 - Catalog ▸ Search the Catalog switches to Catalog and puts the cursor in All Photos' search box,
   carrying over the shown tab's search text, instead of opening a new catalog tab.
+- Image ▸ Delete Rejected Images also works in a catalog tab, on all the tab's images (in All
+  Photos the whole archive). The confirmation says how many images in how many folders; images on
+  a disk that is not connected and missing images are left out. A RAW+JPEG partner that the tab
+  does not show is checked in the catalog, and the image is kept when the partner is not rejected.
 
 ### Fixed
 

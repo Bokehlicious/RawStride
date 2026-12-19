@@ -31,6 +31,34 @@ pub fn delete_confirm_text(images: usize, files: usize, bytes: u64) -> String {
     }
 }
 
+/// Delete Rejected Images in a catalog tab can span several folders (K-Q153).
+pub fn delete_rejected_confirm_text(
+    images: usize,
+    files: usize,
+    bytes: u64,
+    folders: usize,
+) -> String {
+    let size = format_bytes(bytes);
+    match (images, files, folders) {
+        (1, 1, _) => format!(
+            "Move 1 rejected image (1 file, {size}) in 1 folder to the Recycle Bin? You can restore it from the Recycle Bin in Windows."
+        ),
+        (1, _, _) => format!(
+            "Move 1 rejected image ({files} files, {size}) in 1 folder to the Recycle Bin? You can restore it from the Recycle Bin in Windows."
+        ),
+        (_, _, 1) => format!(
+            "Move {images} rejected images ({files} files, {size}) in 1 folder to the Recycle Bin? You can restore them from the Recycle Bin in Windows."
+        ),
+        _ => format!(
+            "Move {images} rejected images ({files} files, {size}) in {folders} folders to the Recycle Bin? You can restore them from the Recycle Bin in Windows."
+        ),
+    }
+}
+
+pub fn no_rejected_in_tab_text() -> &'static str {
+    "There are no rejected images in this tab."
+}
+
 /// The images that cannot be deleted, naming the first (under the question, or on the status line
 /// when nothing can be deleted).
 pub fn delete_refused_text(count: usize, name: &str, reason: &str) -> String {
@@ -130,6 +158,30 @@ pub fn partner_not_rejected_text() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_catalog_images_and_folders() {
+        assert_eq!(
+            no_rejected_in_tab_text(),
+            "There are no rejected images in this tab."
+        );
+        assert_eq!(
+            delete_rejected_confirm_text(1, 1, 500, 1),
+            "Move 1 rejected image (1 file, 500 B) in 1 folder to the Recycle Bin? You can restore it from the Recycle Bin in Windows."
+        );
+        assert_eq!(
+            delete_rejected_confirm_text(1, 3, 2048, 1),
+            "Move 1 rejected image (3 files, 2.0 KB) in 1 folder to the Recycle Bin? You can restore it from the Recycle Bin in Windows."
+        );
+        assert_eq!(
+            delete_rejected_confirm_text(4, 9, 500, 1),
+            "Move 4 rejected images (9 files, 500 B) in 1 folder to the Recycle Bin? You can restore them from the Recycle Bin in Windows."
+        );
+        assert_eq!(
+            delete_rejected_confirm_text(1204, 2311, 500, 37),
+            "Move 1204 rejected images (2311 files, 500 B) in 37 folders to the Recycle Bin? You can restore them from the Recycle Bin in Windows."
+        );
+    }
 
     #[test]
     fn the_confirmation_has_four_templates() {

@@ -3232,6 +3232,9 @@ struct Loupe {
     /// is no longer rejected. Kept from the prepare's answer, since the plan does not hold the
     /// groups; empty for a plain Delete and cleared in `delete_idle`.
     delete_partners: ImagePartners,
+    /// Catalog reject decisions for targets and partners, retained through cache eviction.
+    delete_flags: HashMap<Vec<String>, bool>,
+    delete_folders: usize,
     /// The ids of the deletes sent for the running batch; an answer with another id is ignored.
     /// Cleared when `delete` is `Idle` again.
     delete_ids: HashSet<rawstride_metadata::RequestId>,
@@ -7210,6 +7213,9 @@ impl Loupe {
                     result,
                 } => {
                     self.apply_catalog_details(tab, number, result);
+                }
+                CatalogAnswer::Partners { number, result } => {
+                    self.delete_partner_answer(number, result);
                 }
                 CatalogAnswer::ValueCounts {
                     field,
@@ -16325,39 +16331,70 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let Some(folder) = tab.folder.clone() else {
+        if let Some(search) = &tab.catalog {
+            if self.catalog.state() != &CatalogState::Open || self.catalog_queries.is_err() {
+                return;
+            }
+            if search.request != search.answered {
+                self.message = Some(catalog_command_dropped_text().to_owned());
+                return;
+            }
+        } else if tab.folder.is_none() {
             return;
-        };
+        }
         if let Some(error) = self.metadata.read_error() {
             self.message = Some(editor_text(&EditorText::MetadataError { error }));
             return;
         }
-        if !self.ratings_ready() {
+        if tab.catalog.is_none() && !self.ratings_ready() {
             self.message = Some(ratings_not_ready_text().to_owned());
             return;
         }
-        let shown: Vec<_> = tab
-            .files
-            .paths()
-            .filter(|path| !tab.exports_hidden.contains(path))
-            .collect();
-        let files = match resolve_paths(&shown) {
-            Ok(files) => files,
-            Err(error) => {
-                self.message = Some(error);
-                return;
-            }
+        let images = if let Some(search) = &tab.catalog {
+            tab.files
+                .paths()
+                .enumerate()
+                .filter_map(|(index, path)| {
+                    let entry = tab.files.catalog_entry(index)?;
+                    (!tab.files.is_offline_at(index)
+                        && !entry.flags.missing()
+                        && !search.missing.contains(&path)
+                        && !tab.exports_hidden.contains(&path)
+                        && catalog_rejected(&self.metadata, &path, entry.flags.rejected()))
+                    .then_some(path)
+                })
+                .collect()
+        } else {
+            let shown: Vec<_> = tab
+                .files
+                .paths()
+                .filter(|path| !tab.exports_hidden.contains(path))
+                .collect();
+            let files = match resolve_paths(&shown) {
+                Ok(files) => files,
+                Err(error) => {
+                    self.message = Some(error);
+                    return;
+                }
+            };
+            let metadata = &self.metadata;
+            rejected_images(&files, |path| {
+                metadata.current_rating(path).stars == Some(-1)
+            })
         };
-        let metadata = &self.metadata;
-        let images = rejected_images(&files, |path| {
-            metadata.current_rating(path).stars == Some(-1)
-        });
         if images.is_empty() {
-            self.message = Some(no_rejected_text().to_owned());
+            self.message = Some(
+                if tab.catalog.is_some() {
+                    rawstride::no_rejected_in_tab_text()
+                } else {
+                    no_rejected_text()
+                }
+                .to_owned(),
+            );
             return;
         }
         self.delete = DeleteStep::Preparing { images, id: None };
-        self.delete_folder = Some(folder);
+        self.delete_folder = tab.folder.clone();
         self.delete_catalog_id = tab.catalog.as_ref().map(|search| search.id);
         self.delete_rejected = true;
     }
@@ -16369,6 +16406,8 @@ impl Loupe {
         self.delete_catalog_id = None;
         self.delete_rejected = false;
         self.delete_partners.clear();
+        self.delete_flags.clear();
+        self.delete_folders = 0;
         self.delete_ids.clear();
         self.delete_focus_cancel = false;
         self.delete_button = None;
@@ -16377,7 +16416,7 @@ impl Loupe {
     /// The delete's follow-up of a frame, right after `follow_moves` (T189 point 5): the answers
     /// go to the step (an answer of another request is ignored); a prepare not yet taken is sent;
     /// the running batch's images with no rating write waiting are sent, and a finished batch is
-    /// acted on. A frame is asked for while the step is `Preparing` or `Running`.
+    /// acted on. A frame is requested while waiting for either worker.
     fn follow_deletes(&mut self, ctx: &egui::Context) {
         let answers = self.metadata.take_deletes();
         self.own_writes.extend(own_deletes(&answers));
@@ -16389,7 +16428,7 @@ impl Loupe {
                         self.delete,
                         DeleteStep::Preparing { id: Some(sent), .. } if sent == id
                     ) {
-                        self.delete_prepared(images, &mut volumes);
+                        self.delete_prepared(images, id, &mut volumes);
                     }
                 }
                 DeleteAnswer::Deleted { id, image, result } => {
@@ -16452,7 +16491,20 @@ impl Loupe {
                     if rejected_only
                         && std::iter::once(&image)
                             .chain(partners_of(partners, &image))
-                            .any(|path| metadata.current_rating(path).stars != Some(-1))
+                            .any(|path| {
+                                if self.delete_catalog_id.is_some() {
+                                    !catalog_rejected(
+                                        metadata,
+                                        path,
+                                        self.delete_flags
+                                            .get(&same_path_key(path))
+                                            .copied()
+                                            .unwrap_or(false),
+                                    )
+                                } else {
+                                    metadata.current_rating(path).stars != Some(-1)
+                                }
+                            })
                     {
                         batch.skip(&image);
                         continue;
@@ -16480,7 +16532,10 @@ impl Loupe {
                     }
                 }
             }
-            DeleteStep::Idle | DeleteStep::Preparing { .. } | DeleteStep::Confirming(_) => {}
+            DeleteStep::Idle
+            | DeleteStep::Preparing { .. }
+            | DeleteStep::LookingUp { .. }
+            | DeleteStep::Confirming(_) => {}
         }
         if stopped {
             self.delete_idle();
@@ -16493,7 +16548,7 @@ impl Loupe {
         }
         if matches!(
             self.delete,
-            DeleteStep::Preparing { .. } | DeleteStep::Running(_)
+            DeleteStep::Preparing { .. } | DeleteStep::LookingUp { .. } | DeleteStep::Running(_)
         ) {
             ctx.request_repaint_after(MOVE_POLL_INTERVAL);
         }
@@ -16505,7 +16560,12 @@ impl Loupe {
     /// step is `Idle`; else the confirmation asks. For Delete Rejected Images (T190) the images no
     /// longer rejected are left out first (none left: `no_rejected_text`), and a rejected image
     /// whose RAW+JPEG partner is not rejected is refused (`refuse_unrejected_partners`, B-Q16).
-    fn delete_prepared(&mut self, prepared: Vec<PreparedDelete>, volumes: &mut VolumeCache) {
+    fn delete_prepared(
+        &mut self,
+        prepared: Vec<PreparedDelete>,
+        number: u64,
+        volumes: &mut VolumeCache,
+    ) {
         // Check the typed refusal before plan_delete turns it into confirmation text.
         for answer in &prepared {
             if matches!(&answer.result, Err(error) if error.reason == DeleteRefusal::Missing) {
@@ -16514,6 +16574,10 @@ impl Loupe {
         }
         if !self.delete_tab_active() {
             self.delete_idle();
+            return;
+        }
+        if self.delete_rejected && self.delete_catalog_id.is_some() {
+            self.prepare_catalog_rejects(prepared, number);
             return;
         }
         let prepared = if self.delete_rejected {
@@ -16536,6 +16600,154 @@ impl Loupe {
         } else {
             prepared
         };
+        self.confirm_delete(prepared);
+    }
+
+    /// Match the worker's spelling to the listed paths once. Keep only the indices
+    /// needed by this delete, even in All Photos.
+    fn prepare_catalog_rejects(&mut self, mut prepared: Vec<PreparedDelete>, number: u64) {
+        let Some(tab) = self.tabs.active() else {
+            self.delete_idle();
+            return;
+        };
+        let mut listed = HashMap::new();
+        for answer in &prepared {
+            listed.insert(same_path_key(&answer.image), None);
+            if let Ok(group) = &answer.result {
+                for partner in image_partners(&group.files, is_image_file) {
+                    listed.insert(same_path_key(&partner), None);
+                }
+            }
+        }
+        for (index, path) in tab.files.paths().enumerate() {
+            if let Some(slot) = listed.get_mut(&same_path_key(&path)) {
+                slot.get_or_insert(index);
+            }
+        }
+        let flag = |index| {
+            tab.files
+                .catalog_entry(index)
+                .is_some_and(|entry| entry.flags.rejected())
+        };
+        prepared.retain(|answer| {
+            let key = same_path_key(&answer.image);
+            let Some(&Some(index)) = listed.get(&key) else {
+                return false;
+            };
+            let rejected = catalog_rejected(&self.metadata, &answer.image, flag(index));
+            self.delete_flags.insert(key, rejected);
+            rejected
+        });
+        let mut paths = HashMap::new();
+        for answer in &prepared {
+            let Ok(group) = &answer.result else { continue };
+            let mut partners = Vec::new();
+            for partner in image_partners(&group.files, is_image_file) {
+                let key = same_path_key(&partner);
+                let index = listed.get(&key).copied().flatten();
+                let path = index.and_then(|i| tab.files.path(i)).unwrap_or(partner);
+                if index.is_none()
+                    && !catalog_rating_known(&self.metadata, &path)
+                    && let Some(identity) = tab.files.catalog_identity_of(&answer.image)
+                    && let Some(name) = path.file_name().and_then(|name| name.to_str())
+                {
+                    paths.insert(
+                        HitKey {
+                            volume_key: identity.volume_key.to_owned(),
+                            folder: identity.folder.to_owned(),
+                            file_name: name.to_owned(),
+                        },
+                        path.clone(),
+                    );
+                }
+                self.delete_flags.insert(
+                    key,
+                    catalog_rejected(&self.metadata, &path, index.is_some_and(flag)),
+                );
+                partners.push(path);
+            }
+            self.delete_partners
+                .entry(answer.image.clone())
+                .or_insert(partners);
+        }
+        if !paths.is_empty()
+            && self.catalog.state() == &CatalogState::Open
+            && let (Ok(queries), Some(path)) = (&self.catalog_queries, self.catalog.path())
+        {
+            queries.send(CatalogRequest::Partners {
+                path: path.to_owned(),
+                number,
+                keys: paths.keys().cloned().collect(),
+            });
+            self.delete = DeleteStep::LookingUp {
+                prepared,
+                number,
+                paths,
+            };
+            return;
+        }
+        self.confirm_catalog_rejects(prepared);
+    }
+
+    fn delete_partner_answer(&mut self, number: u64, result: DetailsResult) {
+        if !matches!(self.delete, DeleteStep::LookingUp { number: sent, .. } if sent == number) {
+            return;
+        }
+        if !self.delete_tab_active() {
+            self.delete_idle();
+            return;
+        }
+        let DeleteStep::LookingUp {
+            prepared, paths, ..
+        } = std::mem::take(&mut self.delete)
+        else {
+            return;
+        };
+        // Absent keys and failed reads retain the initial refusal (K-Q173).
+        if let Ok(details) = result {
+            for (key, detail) in details {
+                if let Some(path) = paths.get(&key) {
+                    self.delete_flags.insert(
+                        same_path_key(path),
+                        detail.is_some_and(|image| image.stars == Some(-1)),
+                    );
+                }
+            }
+        }
+        self.confirm_catalog_rejects(prepared);
+    }
+
+    fn confirm_catalog_rejects(&mut self, mut prepared: Vec<PreparedDelete>) {
+        // A write can finish during the lookup. Snapshot each decision for Running,
+        // which may outlive both the tab and the cache entry.
+        for path in prepared
+            .iter()
+            .map(|answer| &answer.image)
+            .chain(self.delete_partners.values().flatten())
+        {
+            let flag = self.delete_flags.entry(same_path_key(path)).or_default();
+            *flag = catalog_rejected(&self.metadata, path, *flag);
+        }
+        let rejected = |path: &Path| {
+            self.delete_flags
+                .get(&same_path_key(path))
+                .copied()
+                .unwrap_or(false)
+        };
+        prepared.retain(|answer| rejected(&answer.image));
+        if prepared.is_empty() {
+            self.message = Some(rawstride::no_rejected_in_tab_text().to_owned());
+            self.delete_idle();
+            return;
+        }
+        self.confirm_delete(refuse_unrejected_partners(
+            prepared,
+            rejected,
+            is_image_file,
+        ));
+    }
+
+    fn confirm_delete(&mut self, prepared: Vec<PreparedDelete>) {
         let plan = plan_delete(prepared, is_image_file);
         if plan.images.is_empty() {
             if let Some((image, reason)) = plan.refused.first() {
@@ -16547,6 +16759,14 @@ impl Loupe {
             }
             self.delete_idle();
             return;
+        }
+        if self.delete_rejected && self.delete_catalog_id.is_some() {
+            self.delete_folders = plan
+                .images
+                .iter()
+                .filter_map(|path| path.parent().map(same_path_key))
+                .collect::<HashSet<_>>()
+                .len();
         }
         self.delete = DeleteStep::Confirming(plan);
         self.delete_focus_cancel = true;
@@ -16560,8 +16780,8 @@ impl Loupe {
     /// active tab's own path for it: the tab file whose resolved path is `same_path` with it; a
     /// file not in the tab's list counts as not rejected. Also each kept image's partners
     /// (`image_partners` of its `Ok` group) as the tab's own resolved paths, for the check while
-    /// the batch runs (point 6); a partner not found in the list (not possible after point 3) is
-    /// kept as the worker gave it and so counts as not rejected then. An error when the paths
+    /// the batch runs (point 6). This is the folder case. Catalog tabs look up unlisted
+    /// partners separately (K-Q173). An error when the paths
     /// cannot be resolved.
     fn still_rejected(
         &self,
@@ -17255,7 +17475,16 @@ impl Loupe {
         let DeleteStep::Confirming(plan) = &self.delete else {
             return;
         };
-        let question = delete_confirm_text(plan.images.len(), plan.files, plan.bytes);
+        let question = if self.delete_rejected && self.delete_catalog_id.is_some() {
+            rawstride::delete_rejected_confirm_text(
+                plan.images.len(),
+                plan.files,
+                plan.bytes,
+                self.delete_folders,
+            )
+        } else {
+            delete_confirm_text(plan.images.len(), plan.files, plan.bytes)
+        };
         let refused = plan.refused.first().map(|(image, reason)| {
             delete_refused_text(plan.refused.len(), &image_name(image), reason)
         });
@@ -17875,7 +18104,13 @@ impl Loupe {
             Command::DeleteToRecycleBin => tab.is_some_and(|tab| tab.position().is_some()),
             // Greyed while the active tab has no folder (T190); a running move or delete, ratings
             // not read yet and no rejected image are said when chosen.
-            Command::DeleteRejected => tab.is_some_and(|tab| tab.folder.is_some()),
+            Command::DeleteRejected => tab.is_some_and(|tab| {
+                if tab.catalog.is_some() {
+                    self.catalog.state() == &CatalogState::Open && self.catalog_queries.is_ok()
+                } else {
+                    tab.folder.is_some()
+                }
+            }),
             // Enabled with a current image and a program at that index (ADR 0019 §2.2, T202); a
             // missing `.exe` is said when chosen by its key and greyed in the menu.
             Command::OpenIn(index) => {
@@ -20942,6 +21177,19 @@ fn image_name(image: &Path) -> String {
 /// Each image of a Delete Rejected Images batch with its partners, as the tab's resolved paths
 /// (`Loupe::delete_partners`, T190 point 6).
 type ImagePartners = HashMap<PathBuf, Vec<PathBuf>>;
+
+fn catalog_rating_known(metadata: &MetadataCache, path: &Path) -> bool {
+    metadata.rating_known(path)
+        || (metadata.pending_rating_writes() != 0 && metadata.is_pending(path))
+}
+
+fn catalog_rejected(metadata: &MetadataCache, path: &Path, fallback: bool) -> bool {
+    if catalog_rating_known(metadata, path) {
+        metadata.current_rating(path).stars == Some(-1)
+    } else {
+        fallback
+    }
+}
 
 /// The partners kept for `image` (compared as `DeleteBatch` compares its images); none for an
 /// image not listed.
@@ -27402,6 +27650,8 @@ fn prepare_loupe(
             delete_catalog_id: None,
             delete_rejected: false,
             delete_partners: ImagePartners::new(),
+            delete_flags: HashMap::new(),
+            delete_folders: 0,
             delete_ids: HashSet::new(),
             delete_focus_cancel: false,
             delete_button: None,
@@ -49942,18 +50192,360 @@ mod tests {
                         }
                     }
 
+                    impl SearchWindow {
+                        fn rated_copy(&self, index: usize, name: &str, stars: i8) -> Change {
+                            let path = self.paths[index].with_file_name(name);
+                            std::fs::copy(&self.paths[index], &path).unwrap();
+                            let mut record = self.record(index);
+                            let stamp = stamp_file(&path, &record.folder).unwrap();
+                            record.file_name = stamp.file_name;
+                            record.size = stamp.size;
+                            record.mtime_ns = stamp.mtime_ns;
+                            record.stars = Some(stars);
+                            if name.ends_with(".ARW") {
+                                record.file_type = Some("ARW".into());
+                            }
+                            Change::Upsert(record)
+                        }
+
+                        fn reject_records(&mut self, indices: &[usize]) {
+                            let changes = indices
+                                .iter()
+                                .map(|&index| {
+                                    let mut record = self.record(index);
+                                    record.stars = Some(-1);
+                                    Change::Upsert(record)
+                                })
+                                .collect();
+                            self.write_changes(changes);
+                        }
+
+                        fn choose_rejected(&mut self) {
+                            self.click_label("Image");
+                            self.click_label("Delete Rejected Images");
+                        }
+
+                        fn wait_delete_state(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+                            let start = Instant::now();
+                            loop {
+                                self.draw_frame(Vec::new());
+                                self.window.loupe.poll_catalog_queries();
+                                if done(self) {
+                                    return;
+                                }
+                                let loupe = &self.window.loupe;
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "waiting for {what}, saw {:?}, message {:?}, writes {}, follow due {}, sent {}, held {:?}",
+                                    loupe.delete,
+                                    loupe.message,
+                                    loupe.metadata.pending_writes(),
+                                    self.search().follow_due,
+                                    self.search().follow_sent,
+                                    loupe.catalog_follow_deferred.keys()
+                                );
+                                std::thread::yield_now();
+                            }
+                        }
+
+                        fn rejected_plan(
+                            &mut self,
+                            images: &[PathBuf],
+                            files: usize,
+                            folders: usize,
+                        ) {
+                            self.wait_delete_state(
+                                "Confirming after prepare and partner lookup",
+                                |s| matches!(s.window.loupe.delete, DeleteStep::Confirming(_)),
+                            );
+                            let loupe = &self.window.loupe;
+                            let DeleteStep::Confirming(plan) = &loupe.delete else {
+                                unreachable!()
+                            };
+                            assert_eq!(plan.images.len(), images.len());
+                            assert!(
+                                images.iter().all(|image| plan.images.contains(image)),
+                                "{plan:?}"
+                            );
+                            assert_eq!(plan.files, files);
+                            assert_eq!(loupe.delete_folders, folders);
+                            assert!(plan.refused.is_empty());
+                        }
+
+                        fn cancel_rejected(&mut self) {
+                            self.click_label(rawstride::delete_cancel_text());
+                            self.wait_delete_state("Idle after Cancel", |s| {
+                                matches!(s.window.loupe.delete, DeleteStep::Idle)
+                            });
+                        }
+
+                        fn open_rejected_raw(&mut self, jpeg_rejected: bool) {
+                            if jpeg_rejected {
+                                self.reject_records(&[0]);
+                            }
+                            let raw = self.rated_copy(0, "sample-alder.ARW", -1);
+                            self.write_changes(vec![raw]);
+                            self.open_kind(CatalogKind::AllPhotos);
+                            let mut filter = MetaFilter::default();
+                            filter.set_rows(vec![
+                                Row::new(
+                                    FilterField::FileType,
+                                    Condition::OneOf(vec!["ARW".into()]),
+                                )
+                                .unwrap(),
+                            ]);
+                            self.command(Command::FilterWindow);
+                            self.window.loupe.filter_window.as_mut().unwrap().draft =
+                                FilterDraft::from_filter(&filter);
+                            self.click_label("OK");
+                            self.wait_for_latest_reply();
+                            assert_eq!(
+                                self.tab().files.to_vec(),
+                                [self.paths[0].with_extension("ARW")]
+                            );
+                            let jpeg = &self.paths[0];
+                            let metadata = &mut self.window.loupe.metadata;
+                            metadata.forget_catalog_details(&[jpeg.clone()].into());
+                            assert!(!metadata.rating_known(jpeg));
+                        }
+                    }
+
                     #[test]
-                    fn delete_rejected_menu_does_not_open_a_catalog_confirmation() {
+                    fn delete_rejected_counts_only_connected_present_hits_in_both_folders() {
                         let Some(mut search) =
-                            SearchWindow::with_folders("catalog-delete-menu", true)
+                            SearchWindow::with_folders("catalog-reject-counts", true)
                         else {
                             return;
                         };
+                        let mut offline = search.record(2);
+                        let (drive, offline_path) = search.add_offline_image();
+                        offline.volume_key = "offline-mixed-test-disk".into();
+                        offline.stars = Some(-1);
+                        search.reject_records(&[0, 1]);
+                        search.write_changes(vec![
+                            Change::Upsert(offline),
+                            search.rated_copy(0, "keep.jpg", 3),
+                            search.rated_copy(1, "keep.jpg", 3),
+                            search.rated_copy(1, "gone.jpg", -1),
+                        ]);
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[drive]);
+                        let gone = search.paths[1].with_file_name("gone.jpg");
+                        search.delete_and_mark(&gone);
+                        assert!(search.lists(&offline_path) && search.lists(&gone));
+                        assert!(search.search().missing.contains(&gone));
+                        search.choose_rejected();
+                        let [alder, birch, _] = search.paths.clone();
+                        search.rejected_plan(&[alder, birch], 2, 2);
+                        search.cancel_rejected();
+                    }
+
+                    #[test]
+                    fn delete_rejected_uses_a_forgotten_flag_and_holds_a_follow_until_cancel() {
+                        let Some(mut search) = SearchWindow::new("catalog-reject-follow") else {
+                            return;
+                        };
+                        search.window.loupe.catalog_follow_interval = Duration::ZERO;
+                        search.reject_records(&[0]);
                         search.open_hits("alder");
-                        search.click_label("Image");
-                        search.click_label("Delete Rejected Images");
-                        assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
-                        assert!(search.paths[0].is_file());
+                        let path = search.paths[0].clone();
+                        search
+                            .window
+                            .loupe
+                            .metadata
+                            .forget_catalog_details(&[path.clone()].into());
+                        assert!(!search.window.loupe.metadata.rating_known(&path));
+                        search.command(Command::DeleteRejected);
+                        search.rejected_plan(std::slice::from_ref(&path), 1, 1);
+                        let id = search.search().id;
+                        search.write_changes(vec![search.rated_copy(0, "alder-new.jpg", -1)]);
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        loupe.send_catalog_follow(ctx);
+                        search.wait_delete_state("deferred follow for the deleting tab", |s| {
+                            s.window.loupe.catalog_follow_deferred.contains_key(&id)
+                        });
+                        search.rejected_plan(&[path], 1, 1);
+                        search.cancel_rejected();
+                        search.wait_for_follow("the new rejected hit after Cancel", |names| {
+                            names.iter().any(|name| name == "alder-new.jpg")
+                        });
+                    }
+
+                    #[test]
+                    fn delete_rejected_uses_completed_writes_over_the_catalog_flag() {
+                        for (name, rejected, command, stars) in [
+                            ("catalog-reject-now", false, Command::Reject, -1),
+                            ("catalog-unreject-now", true, Command::Stars(2), 2),
+                        ] {
+                            let Some(mut search) = SearchWindow::with_writes(name, false) else {
+                                return;
+                            };
+                            if rejected {
+                                search.reject_records(&[0]);
+                            }
+                            search.open_hits("alder");
+                            let path = search.paths[0].clone();
+                            if !rejected {
+                                search.click_label("All ratings");
+                                search.click_label("3 stars");
+                                search.wait_for_latest_reply();
+                            }
+                            search.command(command);
+                            assert!(search.window.loupe.metadata.write_pending(&path));
+                            search.wait_delete_state("rating write completed", |s| {
+                                !s.window.loupe.metadata.write_pending(&path)
+                            });
+                            assert_eq!(
+                                search.window.loupe.metadata.current_rating(&path).stars,
+                                Some(stars)
+                            );
+                            assert_eq!(
+                                search
+                                    .tab()
+                                    .files
+                                    .catalog_entry(0)
+                                    .unwrap()
+                                    .flags
+                                    .rejected(),
+                                rejected
+                            );
+                            if !rejected {
+                                assert!(search.tab().visible.is_empty());
+                            }
+                            search.choose_rejected();
+                            if rejected {
+                                assert_eq!(
+                                    search.window.loupe.message.as_deref(),
+                                    Some(rawstride::no_rejected_in_tab_text())
+                                );
+                                assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
+                            } else {
+                                search.rejected_plan(&[path], 1, 1);
+                                search.cancel_rejected();
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn delete_rejected_menu_checks_empty_missing_pending_and_closed_catalog_also_on_map()
+                     {
+                        for map in [false, true] {
+                            let Some(mut search) = SearchWindow::with_folders(
+                                if map {
+                                    "catalog-delete-map"
+                                } else {
+                                    "catalog-delete-menu"
+                                },
+                                true,
+                            ) else {
+                                return;
+                            };
+                            search.reject_records(&[1]);
+                            search.write_changes(vec![missing_mark(&search, 1, true)]);
+                            search.open_hits("alder");
+                            for missing in [false, true] {
+                                if missing {
+                                    search.open_kind(CatalogKind::Missing);
+                                    assert!(
+                                        search
+                                            .tab()
+                                            .files
+                                            .catalog_entry(0)
+                                            .unwrap()
+                                            .flags
+                                            .rejected()
+                                    );
+                                }
+                                search.window.loupe.tabs.active_mut().unwrap().map.shown = map;
+                                search.choose_rejected();
+                                assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
+                                assert_eq!(
+                                    search.window.loupe.message.as_deref(),
+                                    Some(rawstride::no_rejected_in_tab_text())
+                                );
+                                assert!(search.paths[0].is_file());
+                            }
+                            let query = search
+                                .window
+                                .loupe
+                                .tabs
+                                .active_mut()
+                                .unwrap()
+                                .catalog
+                                .as_mut()
+                                .unwrap();
+                            query.request += 1;
+                            search.choose_rejected();
+                            assert_eq!(
+                                search.window.loupe.message.as_deref(),
+                                Some(crate::catalog_command_dropped_text())
+                            );
+                            assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
+                            assert!(search.window.loupe.catalog.turn_off().is_empty());
+                            assert!(!search.window.loupe.command_enabled(Command::DeleteRejected));
+                        }
+                    }
+
+                    #[test]
+                    fn delete_rejected_looks_up_the_unlisted_jpeg_on_the_map() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-reject-pair", true)
+                        else {
+                            return;
+                        };
+                        search.open_rejected_raw(true);
+                        search.window.loupe.tabs.active_mut().unwrap().map.shown = true;
+                        search.choose_rejected();
+                        search.rejected_plan(&[search.paths[0].with_extension("ARW")], 2, 1);
+                        let DeleteStep::Confirming(plan) = &search.window.loupe.delete else {
+                            unreachable!()
+                        };
+                        assert_eq!(plan.partners, [search.paths[0].clone()]);
+                        search.cancel_rejected();
+                    }
+
+                    #[test]
+                    fn delete_rejected_refuses_a_raw_when_its_unlisted_jpeg_is_not_rejected() {
+                        let Some(mut search) =
+                            SearchWindow::with_folders("catalog-reject-refuse", true)
+                        else {
+                            return;
+                        };
+                        search.open_rejected_raw(false);
+                        search.choose_rejected();
+                        search.wait_delete_state("Idle with the partner refusal", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Idle)
+                                && s.window.loupe.message.as_deref().is_some_and(|text| {
+                                    text.contains(rawstride::partner_not_rejected_text())
+                                })
+                        });
+                        assert!(
+                            search.paths[0].is_file()
+                                && search.paths[0].with_extension("ARW").is_file()
+                        );
+                    }
+
+                    #[test]
+                    #[ignore = "puts rejected RAW and JPEG files in the real Recycle Bin (B-Q15); run by hand"]
+                    fn deleting_rejected_catalog_images_recycles_the_raw_and_jpeg() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-reject-recycle", false)
+                        else {
+                            return;
+                        };
+                        search.open_rejected_raw(true);
+                        let jpeg = search.paths[0].clone();
+                        let raw = jpeg.with_extension("ARW");
+                        let before = recycle_bin_count(&jpeg);
+                        search.choose_rejected();
+                        search.rejected_plan(std::slice::from_ref(&raw), 2, 1);
+                        search.click_label(delete_button_text());
+                        search.wait_delete_state("Idle after recycling the rejected pair", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Idle)
+                        });
+                        search.window.finish();
+                        assert!(search.tab().files.is_empty());
+                        assert!(!raw.exists() && !jpeg.exists());
+                        assert!(recycle_bin_count(&jpeg) >= before + 2);
                     }
 
                     #[test]

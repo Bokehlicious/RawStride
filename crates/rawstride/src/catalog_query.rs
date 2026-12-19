@@ -242,6 +242,12 @@ pub enum CatalogRequest {
         number: u64,
         keys: Vec<HitKey>,
     },
+    /// A delete owns this lookup until answered, independently of tab details.
+    Partners {
+        path: PathBuf,
+        number: u64,
+        keys: Vec<HitKey>,
+    },
     /// The value counts for a field in the tab's shown kind, run in the order sent. A request
     /// with the same field, catalog path and kind gives the waiting request its number.
     /// The window can discard counts still waiting when their lists are invalidated.
@@ -265,6 +271,10 @@ pub fn details_match(search: &CatalogSearch, tab: u64, number: u64) -> bool {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // Keep the worker's query result by value.
 pub enum CatalogAnswer {
+    Partners {
+        number: u64,
+        result: DetailsResult,
+    },
     Query(QueryAnswer),
     Details {
         tab: u64,
@@ -388,6 +398,12 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
                 .and_then(|reader| reader.hit_details(&keys))
                 .map(|details| keys.into_iter().zip(details).collect()),
         },
+        CatalogRequest::Partners { path, number, keys } => CatalogAnswer::Partners {
+            number,
+            result: Reader::open(&path)
+                .and_then(|reader| reader.hit_details(&keys))
+                .map(|details| keys.into_iter().zip(details).collect()),
+        },
         CatalogRequest::ValueCounts {
             field,
             path,
@@ -476,6 +492,7 @@ impl CatalogQueries {
                 }
             }
             CatalogRequest::Query(request) => pending.query = Some(request),
+            request @ CatalogRequest::Partners { .. } => pending.details.push_back(request),
             request @ CatalogRequest::Details { tab, .. } => {
                 if let Some(waiting) = pending.details.iter_mut().find(|waiting| {
                     matches!(waiting, CatalogRequest::Details { tab: id, .. } if *id == tab)

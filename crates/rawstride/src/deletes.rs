@@ -374,6 +374,11 @@ pub enum DeleteStep {
         images: Vec<PathBuf>,
         id: Option<rawstride_metadata::RequestId>,
     },
+    LookingUp {
+        prepared: Vec<PreparedDelete>,
+        number: u64,
+        paths: std::collections::HashMap<rawstride_catalog::HitKey, PathBuf>,
+    },
     Confirming(DeletePlan),
     Running(DeleteBatch),
 }

@@ -1,4 +1,4 @@
-# T623. ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete — Blocked: waits for T613 and its cold read
+# T623. ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 K-Q160 (owner, 2026-12-19): Delete Rejected Images in All Photos (T613) can
   delete the whole archive's rejects at once. Today the Recycle Bin's capacity is checked only per
@@ -48,3 +48,4 @@
 | 2026-12-19 | Blocked | Split from T613 (owner, 2026-12-19): T613's old point 6 (K-Q160), the measurement on 20,000 images (K-Q161) and K9's closing measurements and hand check. Checked against the code by the reviewer: the per-group check is `check_group` in `rawstride-metadata/src/recycle.rs`, the timing function `measure_catalog_delete` in `main.rs`. Waits for T613, the owner's decision on point 2 and its own cold read |
 | 2026-12-19 | Blocked | Owner, 2026-12-19, recorded in ADR 0030 K-Q175 (raised at T613's cold read): point 2 written in; the "Not in this task" line now names K-Q172 and K-Q174 (K-Q154 does not cover deletes). Waits for T613 and its own cold read |
 | 2026-12-19 | Blocked | Owner, 2026-12-19, ADR 0030 K-Q174: one confirmation, no second one; the "Not in this task" line follows. Waits for T613 and its own cold read |
+| 2026-12-19 | Blocked | T613 done; waits for its own cold read |
