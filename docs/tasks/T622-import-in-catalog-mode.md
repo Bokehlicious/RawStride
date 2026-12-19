@@ -25,15 +25,21 @@
      the hidden Folders set on its folders are still filled (`fill_import_tabs`). The Last Import
      catalog tab is opened (or reused) when the catalog's write result for that `BeginImport`'s
      number has come back Ok, beside the other write results matched by number; so it never
-     shows the previous import, and T609's following fills it as the images are written. If that
-     result is an error (it may come after the import's `Done`), the program stays in Catalog and
+     shows the previous import, and T609's following fills it as the images are written. The
+     result, Ok or error, may come after the import's `Done`, which clears `import_catalog`
+     (`import_ended`): the number waiting for it is kept apart from `import_catalog` until its
+     result has come; an Ok result opens Last Import only while Catalog is still shown. If that
+     result is an error, the program stays in Catalog and
      Last Import is not opened; the catalog's write error shows in Tasks as today, and the images
      stay in their folders (owner, 2026-12-19). A refusal at once (`begin_catalog_import` returns
      None) is point 2: Folders.
 - **Tests to add:** in `main.rs`, with the catalog import fixture (`import_for_real`). It imports
   into `Photos` with the folder template `a/b`, so the images land in `Photos\a\b`, and it calls
   `photos()` and starts the worker itself: the fixture may be changed so a test can choose the
-  mode shown before the worker starts and the destination (its current callers unchanged).
+  destination and prepare the window after `photos()` and before the worker starts (the mode
+  shown, a folder tab, a Last Import tab), its current callers unchanged. In the fixture the
+  `BeginImport` result always comes after `Done`: `import_for_real` polls only the import
+  worker until `Done`, and `finish()` polls the catalog's writes.
   - in Catalog mode, an import into a catalog folder stays in Catalog, opens Last Import, which
     lists the imported images once the follow has answered; no folder tab is opened, and a
     folder tab of the hidden Folders set on `Photos\a\b` (created before the import) is filled;
@@ -64,3 +70,4 @@
 | 2026-12-19 | Blocked | Owner, 2026-12-19, recorded in ADR 0030 K-Q129: the four proposals (the dialog opens in Catalog; Last Import once `BeginImport` is confirmed, else Folders; Folders when Last Import is only in the Folders set; Last Import only for a destination inside a connected catalog folder). Written in (checked against the code by the reviewer: `open_import` and its four callers, `import_shot_placed`, `begin_catalog_import`, `catalog.write` numbers in `poll_catalog`, `import_placed`, `import_for_real`/`finish()`): points 1–3, the tests with the changed import half of `opening_a_folder_or_import_from_catalog_first_shows_folders`, the waits. Waits for cold read 2 |
 | 2026-12-19 | Blocked | Cold read 2. Points 1–2 and the write result of point 3 hold against the code (`import_shot_placed`, `catalog_shell` write numbers through `poll_catalog`, `show_library_mode` not held, T609 following fills Last Import). Stopped it: (1) the test of a filled hidden Folders tab cannot pass as written: `import_for_real` places the images in `Photos\a\b` (folder template `a/b`), so a tab on the destination `Photos` is never filled; (2) a test cannot put the window in Catalog before the import, since `import_for_real` calls `photos()` (`create_dir(..).unwrap()`) and starts the worker itself, so the fixture must change; (3) needs the owner: the fallback on a failed `BeginImport` result is not "as today": folders placed before it are `Closed` (`placed_tabs`), `import_destination` is the base folder, not the images' folder, and the result can come after `Done` has cleared `import_tabs`. Also: the follow answer needs frames after `finish()` with `catalog_follow_interval` at zero. Second cold read stopped it: written again from the start or split (reviewing.md §12 point 4), after the owner's answer |
 | 2026-12-19 | Open | Owner, 2026-12-19, recorded in ADR 0030 K-Q129: a confirmation of `BeginImport` that fails later keeps the program in Catalog without Last Import, the write error in Tasks as today; a refusal at once goes to Folders. The owner chose to correct this text, not to write it again, and to set it Open without a third cold read. Written in (checked against the code by the reviewer: `import_for_real` and its three callers, `photos()`, `finish()` polling `poll_catalog`): point 3's failure; the fixture may change for the mode and the destination; the hidden Folders tab on `Photos\a\b`; frames after `finish()` until the follow answer |
+| 2026-12-19 | Open | Reviewer, after the owner's objection, read the code behind each claim of the text (not only the names): `poll_import_worker` (Done clears `import_destination`, then `import_ended` clears `import_catalog` and so the waiting number), `import_shot_placed`, `begin_catalog_import` (the write number thrown away today), `tabs_of_folder_mut` (both sets), `import_for_real` (polls only the import worker; `finish()` polls `poll_catalog`). Corrected: the `BeginImport` result may come after `Done` (in the fixture always), so its number is kept apart from `import_catalog`, and Last Import opens only while Catalog is shown; the fixture may prepare the window after `photos()` and before the worker starts |
