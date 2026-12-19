@@ -69,7 +69,8 @@
     `Idle`, and `window.finish()` before checking the tab; the failure messages say what was
     waited for, not a fixed text; `docs/TESTING.md` §4.8);
   - an `#[ignore]` test `timing_of_a_delete_of_20000_images_in_2000_folders` in `main.rs` that
-    calls T615's `delete_timing(20_000, 2_000)` (K-Q161; possible once T608 has removed the cap),
+    calls T615's `delete_timing(10, 2_000, true)`, 10 found in each of 2,000 folders with the
+    stand-in (K-Q161; possible once T608 has removed the cap),
     its name in `$skippedIgnoredTests`;
   - an `#[ignore]` test, run by hand in the review (ADR 0018 B-Q15, as
     `deleting_a_catalog_hit_recycles_its_raw_and_jpeg`), that a confirmed Delete Rejected in a

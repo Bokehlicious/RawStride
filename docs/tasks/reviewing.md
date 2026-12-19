@@ -304,3 +304,17 @@ New ways of working are tried on one task or chain before they become a rule in 
   step's goal. A proposal that changes what the walkthrough describes says so in its own line. The
   hand check follows the walkthrough. Judged after L7's hand check: kept if it caught a deviation
   before the tasks, otherwise struck.
+- **Cold reads that end** (owner, 2026-12-19, after T612 and T615 needed four and three cold
+  reads), tried on K9's remaining tasks. Judged when K9 is hand-checked: kept in §6–§7 if no task
+  needed a third cold read and the reviews found no more than before, otherwise changed or struck.
+  1. A task written from another task's cold read is checked against the code by the reviewer
+     (every function, type and file it names) before its first cold read.
+  2. A task states the requirements, the tests and what protects the user's files; the design
+     (signatures, types, the order of steps) is the task agent's, unless a requirement needs it.
+  3. A cold read reports only what stops the task, what could harm a user's files, and what needs
+     the owner's decision; smaller findings are left to the task agent (README rule 10) and the
+     review.
+  4. At most two cold reads per task; when a second still finds what stops it, the task is split
+     or written again from the start, not read a third time.
+  5. After a rewrite from a cold read, the reviewer checks the changed points against the code
+     before the next cold read.

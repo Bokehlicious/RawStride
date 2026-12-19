@@ -110,7 +110,12 @@
   guard (reviewer, 2026-11-17). The folder is resolved with `canonicalize` before the drive
   check, so a junction or folder symlink is judged by the drive it points to (reviewer, chain
   review of T185–T190, 2026-11-17).
-- RawStride never removes a file permanently, and never empties the Recycle Bin.
+- RawStride never removes a file permanently, and never empties the Recycle Bin. One exception,
+  for measuring only (owner, 2026-12-19, ADR 0030 K-Q169): a function hidden from the docs,
+  `recycle::measure_without_recycle_bin`, which only the ignored delete measurement calls (T615),
+  makes the delete remove files directly instead of sending them to the Recycle Bin, while a guard
+  it returns is alive; a group outside the temporary folder is refused, and nothing in the program
+  calls it.
 
 ### 2.7 After the delete
 

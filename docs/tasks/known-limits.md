@@ -118,6 +118,12 @@ the owner accepted outright are in ADR 0018 §2.7.)
   per image's group, never for the whole delete; when the delete is larger than the bin, Windows
   empties its oldest items. Checked for the whole delete per drive in T613 (ADR 0030 K-Q160,
   owner, 2026-12-19).
+- **A sidecar made at the very moment of a delete can be left behind.** *You notice:* after a
+  delete, an XMP or other sidecar that another program wrote into the folder during the delete is
+  still there. *Details:* the delete keeps the folder's listing between images on NTFS (T612) and
+  reads it again when the folder's modified time changes; a file made within the same clock tick
+  (about 15 ms) after one of RawStride's own deletes does not change the stored time (ADR 0030
+  K-Q167, owner, 2026-12-19). Nothing is lost; the file stays in the folder.
 - **A disk lost in the middle of a large delete makes the end slow.** *You notice:* when the disk
   is disconnected while very many images are being deleted, the program is slow until every
   remaining image has failed. *Details:* each failed answer runs `mark_missing` and
