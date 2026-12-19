@@ -11,6 +11,7 @@ use rawstride_viewcore::Channel;
 use crate::keymap::{KeyAction, KeyMap, KeyRefusal};
 use crate::settings::{ShellSettings, WindowRect};
 use crate::sort::SortKey;
+use crate::tabs::LibraryMode;
 
 /// The program's version, from `[workspace.package]` in `Cargo.toml`, shown in the window "About
 /// RawStride" (ADR 0031 RL-Q9, T225).
@@ -1087,6 +1088,7 @@ pub enum Command {
     Sort(SortKey),
     /// Descending ↔ ascending (View ▸ Sort By ▸ Descending and the command bar's ↑/↓ button).
     SortDescending,
+    LibraryMode(LibraryMode),
     SearchCatalog,
     UpdateCatalog,
     ReadCatalogAgain,
@@ -1443,6 +1445,8 @@ pub const MENUS: &[Menu] = &[
                 }),
             ),
             MenuEntry::Separator,
+            item(Command::LibraryMode(LibraryMode::Folders), None),
+            item(Command::LibraryMode(LibraryMode::Catalog), None),
             item(Command::ToggleColumns, plain(HIDE_KEY)),
             item(Command::LeftColumn, None),
             item(Command::ToggleInfo, plain(Key::I)),

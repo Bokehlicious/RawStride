@@ -792,6 +792,10 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### The catalog (ADR 0030 K1–K5)
 
+- *The Search kind is no longer opened:* since K-Q131 Search the Catalog searches in All Photos,
+  so no code opens a `CatalogKind::Search` tab; its branches in `main.rs` (an empty search that
+  empties the tab without a query) and its tests remain. Removed the next time that code is
+  changed. (Review of T620, 2026-12-19.)
 - *A NUL character in the search:* the trigram tokenizer skips it in a stored value, and one in a
   long search word would cut the query short. XMP text cannot hold it. (Review of T453,
   2026-12-05; not run.)

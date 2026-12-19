@@ -31,6 +31,7 @@ use crate::shell::{
     ColumnState, DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, KEY_ACTION_WIDTH_DEFAULT, Theme,
 };
 use crate::sort::{SortKey, SortOrder};
+use crate::tabs::LibraryMode;
 
 /// The key of the setting "Skapa IPTC-IIM för kompatibilitet med äldre system".
 const CREATE_IIM: &str = "create_iim";
@@ -154,6 +155,7 @@ const EDITOR_SECTION_ORDER: &str = "editor_section_order";
 const EDITOR_ITEM_ORDER: &str = "editor_item_order";
 const EDITOR_HIDDEN_SECTIONS: &str = "editor_hidden_sections";
 const EDITOR_HIDDEN_ITEMS: &str = "editor_hidden_items";
+const LIBRARY_MODE: &str = "library_mode";
 /// The keys of the library's sections (T135, U4-Q7).
 const LIBRARY_CATALOG: &str = "library_catalog";
 const LIBRARY_FOLDERS: &str = "library_folders";
@@ -348,6 +350,8 @@ pub struct ShellSettings {
     pub editor_assignment: ColumnState,
     pub editor_rating_label: ColumnState,
     pub editor_licence: ColumnState,
+    /// The last library mode chosen by the user (ADR 0030 K-Q130).
+    pub library_mode: LibraryMode,
     /// The library's sections Catalog, Folders, Favourites and Recent (T135, U4-Q7; Catalog: ADR 0030 K6c).
     pub library_catalog: ColumnState,
     pub library_folders: ColumnState,
@@ -465,6 +469,7 @@ impl Default for ShellSettings {
             editor_assignment: ColumnState::Open,
             editor_rating_label: ColumnState::Open,
             editor_licence: ColumnState::Open,
+            library_mode: LibraryMode::Folders,
             // Every section of the library open.
             library_catalog: ColumnState::Open,
             library_folders: ColumnState::Open,
@@ -795,6 +800,11 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                 MARKED => shell.filmstrip_marked = true,
                 ALL => shell.filmstrip_marked = false,
                 _ => problems.push(bad("all or marked")),
+            },
+            LIBRARY_MODE => match value {
+                "folders" => shell.library_mode = LibraryMode::Folders,
+                "catalog" => shell.library_mode = LibraryMode::Catalog,
+                _ => problems.push(bad("folders or catalog")),
             },
             LIBRARY_CATALOG | LIBRARY_FOLDERS | LIBRARY_FAVOURITES | LIBRARY_RECENT
             | LIBRARY_TASKS => match parse_column(value) {
@@ -1137,8 +1147,12 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.editor_licence)
     ));
     text.push_str(&format!(
-        "{LIBRARY_CATALOG} = {}\n{LIBRARY_FOLDERS} = {}\n{LIBRARY_FAVOURITES} = {}\n{LIBRARY_RECENT} = {}\n\
+        "{LIBRARY_MODE} = {}\n{LIBRARY_CATALOG} = {}\n{LIBRARY_FOLDERS} = {}\n{LIBRARY_FAVOURITES} = {}\n{LIBRARY_RECENT} = {}\n\
          {LIBRARY_TASKS} = {}\n",
+        match shell.library_mode {
+            LibraryMode::Folders => "folders",
+            LibraryMode::Catalog => "catalog",
+        },
         column_value(shell.library_catalog),
         column_value(shell.library_folders),
         column_value(shell.library_favourites),
@@ -1672,6 +1686,7 @@ mod tests {
     use crate::histogram::HistogramScale;
     use crate::shell::{ColumnState, Theme};
     use crate::sort::{SORT_KEYS, SortKey, SortOrder};
+    use crate::tabs::LibraryMode;
 
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -1990,7 +2005,8 @@ mod tests {
              preview_hidden = false\nkey_action_width = 220\neditor_content = open\n\
              editor_creator_rights = open\n\
              editor_time_place = open\neditor_assignment = open\n\
-             editor_rating_label = open\neditor_licence = open\nlibrary_catalog = open\nlibrary_folders = open\n\
+             editor_rating_label = open\neditor_licence = open\nlibrary_mode = folders\n\
+             library_catalog = open\nlibrary_folders = open\n\
              library_favourites = open\nlibrary_recent = open\nlibrary_tasks = open\n\
              sort = name\n\
              sort_descending = false\npreview_histogram = open\ninspector_histogram = open\n\
@@ -2189,6 +2205,7 @@ mod tests {
             editor_assignment: ColumnState::Collapsed,
             editor_rating_label: ColumnState::Collapsed,
             editor_licence: ColumnState::Collapsed,
+            library_mode: LibraryMode::Catalog,
             library_catalog: ColumnState::Collapsed,
             library_folders: ColumnState::Collapsed,
             library_favourites: ColumnState::Collapsed,
@@ -2392,6 +2409,21 @@ mod tests {
     }
 
     #[test]
+    fn a_library_mode_round_trips_and_an_older_file_defaults_to_folders() {
+        let (_dir, path) = TempDir::with_file("# RawStride\ncatalog = true\n");
+        let (mut settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(settings.shell.library_mode, LibraryMode::Folders);
+        for mode in [LibraryMode::Catalog, LibraryMode::Folders] {
+            settings.shell.library_mode = mode;
+            save_settings(&path, &settings).unwrap();
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded.shell.library_mode, mode);
+        }
+    }
+
+    #[test]
     fn a_bad_value_of_each_shell_key_keeps_its_default_and_names_the_line() {
         let bad = [
             ("theme", "blue"),
@@ -2410,6 +2442,7 @@ mod tests {
             ("columns_hidden", "no"),
             ("inspector_info", "shut"),
             ("inspector_metadata", "true"),
+            ("library_mode", "other"),
         ];
         for (key, value) in bad {
             let (_dir, path) = TempDir::with_file(&format!(

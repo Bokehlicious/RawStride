@@ -22,6 +22,7 @@ use crate::monitor_profile::ProfileSource;
 use crate::rating_text::label_name;
 use crate::shell::{Command, KeyChord, MenuKind, SettingsPage, SubmenuKind, Theme, UNKNOWN_COMMIT};
 use crate::sort::SortKey;
+use crate::tabs::LibraryMode;
 use crate::update_check::{CheckError, Version};
 
 /// Title of the update check window.
@@ -943,6 +944,8 @@ pub fn command_text(command: Command) -> String {
         Command::Theme(theme) => theme_text(theme).to_owned(),
         Command::Sort(key) => sort_key_text(key).to_owned(),
         Command::SortDescending => "Descending".to_owned(),
+        Command::LibraryMode(LibraryMode::Folders) => "Folders".to_owned(),
+        Command::LibraryMode(LibraryMode::Catalog) => "Catalog".to_owned(),
         Command::SearchCatalog => "Search the Catalog".to_owned(),
         Command::UpdateCatalog => "Update Catalog".to_owned(),
         Command::ReadCatalogAgain => "Read Every Image Again…".to_owned(),
@@ -1331,6 +1334,8 @@ mod tests {
                 "Map",
                 "Next Tab",
                 "Previous Tab",
+                "Folders",
+                "Catalog",
                 "Side Columns",
                 "Left Column",
                 "Inspector",
@@ -1432,6 +1437,9 @@ mod tests {
             Some("T"),
             Some("Ctrl+Tab"),
             Some("Ctrl+Shift+Tab"),
+            // Folders and Catalog (T620).
+            None,
+            None,
             Some("H"),
             None,
             Some("I"),

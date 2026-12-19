@@ -2853,6 +2853,9 @@ struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
     catalog: CatalogShell,
+    /// The catalog's startup answer may restore the saved mode unless the user has chosen
+    /// a mode or opened a folder in the meantime.
+    restore_library_mode_at_start: bool,
     catalog_queries: Result<CatalogQueries, CatalogError>,
     library_catalog: LibraryCatalog,
     library_catalog_number: u64,
@@ -5821,8 +5824,17 @@ impl Loupe {
             self.catalog_images_changed();
         }
         if self.catalog.poll_opening() {
+            let restore_mode = std::mem::take(&mut self.restore_library_mode_at_start);
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog_opened();
+                if restore_mode
+                    && self.settings.shell.library_mode == LibraryMode::Catalog
+                    && !self.library_mode_held()
+                    && !self.dialog_open()
+                    && !self.in_preview()
+                {
+                    self.show_library_mode(LibraryMode::Catalog);
+                }
                 self.catalog_places = None;
                 self.catalog_volumes_write_pending = self.catalog.see_volumes(&read_drives());
                 self.start_catalog_index(None, false);
@@ -5908,34 +5920,28 @@ impl Loupe {
     }
 
     fn open_catalog_search(&mut self, ctx: &egui::Context) {
-        let mut filter = MetaFilter::default();
-        if let Some(tab) = self.tabs.active() {
-            filter.set_search(tab.meta_filter.search());
-        }
-        if self.in_preview() {
-            self.switch_mode(ViewMode::Grid);
-        }
-        let search = filter.is_active();
-        if self
+        let text = self
             .tabs
-            .open_catalog(
-                CatalogKind::Search,
-                Filter::default(),
-                filter,
-                self.settings.shell.sort,
-                rawstride::CatalogFiles::default(),
-                (0, 0),
-            )
-            .is_err()
-        {
-            self.message = Some(too_many_files_text().into());
+            .active()
+            .map_or_else(String::new, |tab| tab.meta_filter.search().to_owned());
+        self.choose_library_mode(LibraryMode::Catalog);
+        let all_photos_shown = |loupe: &Self| {
+            loupe
+                .tabs
+                .active()
+                .and_then(|tab| tab.catalog.as_ref())
+                .is_some_and(|search| search.kind == CatalogKind::AllPhotos)
+        };
+        if !all_photos_shown(self) {
+            self.open_catalog_kind(CatalogKind::AllPhotos);
+        }
+        if !all_photos_shown(self) {
             return;
         }
-        self.load_active_tab();
-        self.focus_search(ctx);
-        if search {
-            self.mark_catalog_query();
+        if !text.is_empty() {
+            self.set_search(&text);
         }
+        self.focus_search(ctx);
     }
 
     fn open_catalog_kind(&mut self, kind: CatalogKind) {
@@ -9950,6 +9956,7 @@ impl Loupe {
                     self.message = Some(too_many_files_text().into());
                     return;
                 }
+                self.restore_library_mode_at_start = false;
                 self.tabs.set_mode(mode.unwrap_or(if is_folder {
                     ViewMode::Grid
                 } else {
@@ -11826,6 +11833,26 @@ impl Loupe {
                 .import_dialog
                 .as_ref()
                 .is_some_and(ImportDialog::cancel)
+    }
+
+    fn library_mode_choice_enabled(&self) -> bool {
+        self.catalog.state() == &CatalogState::Open
+            && !self.library_mode_held()
+            && !self.dialog_open()
+    }
+
+    fn choose_library_mode(&mut self, mode: LibraryMode) {
+        self.restore_library_mode_at_start = false;
+        self.show_library_mode(mode);
+        if self.settings.shell.library_mode != mode {
+            self.settings.shell.library_mode = mode;
+            if let Some(path) = &self.settings_path
+                && let Err(error) =
+                    save_settings_with_library(path, &self.settings, &self.library.saved())
+            {
+                eprintln!("rawstride: the library mode could not be saved: {error}");
+            }
+        }
     }
 
     fn swap_library_modes(&mut self) {
@@ -17496,7 +17523,12 @@ impl Loupe {
             return false;
         }
         match command {
-            Command::SearchCatalog => self.catalog.state() == &CatalogState::Open,
+            Command::LibraryMode(_) => self.library_mode_choice_enabled() && !self.in_preview(),
+            Command::SearchCatalog => {
+                self.catalog.state() == &CatalogState::Open
+                    && !self.in_preview()
+                    && (self.tabs.mode() == LibraryMode::Catalog || !self.library_mode_held())
+            }
             Command::RemoveFromCatalog => {
                 self.catalog.state() == &CatalogState::Open
                     && self.remove_missing_pending.is_none()
@@ -17598,6 +17630,7 @@ impl Loupe {
     fn command_checked(&self, command: Command) -> Option<bool> {
         let shell = &self.settings.shell;
         match command {
+            Command::LibraryMode(mode) => Some(self.tabs.mode() == mode),
             Command::ToggleMap => Some(self.tabs.active().is_some_and(|tab| tab.map.shown)),
             Command::ToggleAnchor => Some(self.anchor_at_pointer),
             Command::FineDetails => Some(self.fine_details),
@@ -17648,6 +17681,7 @@ impl Loupe {
                     self.open_with_mode(&path, true, Some(ViewMode::Grid));
                 }
             }
+            Command::LibraryMode(mode) => self.choose_library_mode(mode),
             Command::SearchCatalog => self.open_catalog_search(ctx),
             Command::RemoveFromCatalog => self.ask_to_remove_missing(),
             Command::ReloadFolder
@@ -18329,6 +18363,11 @@ impl Loupe {
     /// One menu item: its text, its key on the right, checked when it is a check or radio item
     /// that is on, disabled where it does nothing.
     fn menu_item(&self, ui: &mut egui::Ui, item: MenuItem, commands: &mut Vec<Command>) {
+        if matches!(item.command, Command::LibraryMode(_))
+            && self.catalog.state() == &CatalogState::Off
+        {
+            return;
+        }
         let mut button = egui::Button::new(command_text(item.command));
         if let Some(key) = menu_key(item, &self.key_map) {
             button = button.shortcut_text(key_text(key));
@@ -18692,11 +18731,8 @@ impl Loupe {
     fn library_action(&mut self, action: LibraryAction) {
         match action {
             LibraryAction::ShowMode(mode) => {
-                if self.catalog.state() == &CatalogState::Open
-                    && !self.library_mode_held()
-                    && !self.dialog_open()
-                {
-                    self.show_library_mode(mode);
+                if self.library_mode_choice_enabled() {
+                    self.choose_library_mode(mode);
                 }
             }
             LibraryAction::Open(folder) => {
@@ -19257,7 +19293,9 @@ impl Loupe {
         let mut dialog_consumes_keys = self.import_dialog.is_some() && !self.import_hidden;
         let mut start_import = false;
         let search_took_key = std::mem::take(&mut self.search_took_key);
-        if std::mem::take(&mut self.search_catalog_key) && !self.dialog_open() && !self.in_preview()
+        if std::mem::take(&mut self.search_catalog_key)
+            && !self.dialog_open()
+            && self.command_enabled(Command::SearchCatalog)
         {
             if self.search_edited_at.is_some() {
                 self.apply_search_when_due(&ctx, true);
@@ -26859,6 +26897,7 @@ fn prepare_loupe(
         catalog_index.set_profiles(settings.external_programs.clone());
         let mut loupe = Loupe {
             catalog,
+            restore_library_mode_at_start: false,
             catalog_queries,
             library_catalog: LibraryCatalog::default(),
             library_catalog_number: 0,
@@ -27102,6 +27141,7 @@ fn prepare_loupe(
         };
         if loupe.settings.catalog {
             loupe.catalog.begin_turn_on();
+            loupe.restore_library_mode_at_start = loupe.catalog.state() == &CatalogState::Opening;
             if let Some(text) = catalog_state_text(loupe.catalog.state()) {
                 loupe.tasks.add_error(&text, ClockTime::now());
             }
@@ -40154,6 +40194,266 @@ mod tests {
                 assert!(visible_menu_label(&shapes, tooltip).is_some(), "{tooltip}");
             }
 
+            fn start_catalog_window(ctx: &egui::Context, dir: &Path) -> Loupe {
+                let path = dir.join("settings.txt");
+                let (settings, problems) = rawstride::load_settings(&path);
+                assert!(problems.is_empty(), "{problems:?}");
+                super::prepare_loupe(
+                    super::Config::default(),
+                    crate::LoupeStartup {
+                        monitor_profile: super::load_monitor_profile(Ok(None)),
+                        settings,
+                        settings_path: Some(path),
+                        key_map: Default::default(),
+                        keys_path: None,
+                        library: Default::default(),
+                        journal: None,
+                        field_values: Default::default(),
+                        field_values_path: None,
+                        template_folder: None,
+                        catalog_path: Some(dir.join("catalog.sqlite")),
+                    },
+                )
+                .unwrap()(ctx)
+            }
+
+            fn wait_for_catalog_opened(loupe: &mut Loupe) {
+                let limit = Instant::now() + Duration::from_secs(10);
+                while loupe.catalog.state() == &CatalogState::Opening {
+                    loupe.poll_catalog();
+                    assert!(
+                        Instant::now() < limit,
+                        "waiting for catalog_opened, catalog state {:?}",
+                        loupe.catalog.state()
+                    );
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    loupe.catalog.state(),
+                    &CatalogState::Open,
+                    "waiting for catalog_opened"
+                );
+            }
+
+            fn save_catalog_start_mode(dir: &Path, enabled: bool) {
+                rawstride::save_settings(
+                    &dir.join("settings.txt"),
+                    &rawstride::Settings {
+                        catalog: enabled,
+                        shell: ShellSettings {
+                            library_mode: crate::LibraryMode::Catalog,
+                            ..ShellSettings::default()
+                        },
+                        ..rawstride::Settings::default()
+                    },
+                )
+                .unwrap();
+            }
+
+            #[test]
+            fn the_chosen_mode_is_saved_and_restored_after_catalog_opened() {
+                use crate::LibraryMode;
+
+                let mut window = Window::new("start-saved-mode");
+                let path = window.dir.0.join("settings.txt");
+                window.loupe.settings_path = Some(path.clone());
+                window.loupe.settings.catalog = true;
+                window.open();
+                window.click_library_row("Catalog");
+                assert_eq!(
+                    rawstride::load_settings(&path).0.shell.library_mode,
+                    LibraryMode::Catalog
+                );
+                assert!(window.loupe.catalog.turn_off().is_empty());
+
+                let mut next = start_catalog_window(&window.ctx, &window.dir.0);
+                assert_eq!(next.tabs, crate::Tabs::default());
+                wait_for_catalog_opened(&mut next);
+                assert_eq!(next.tabs.mode(), LibraryMode::Catalog);
+                assert_eq!(next.active_catalog_kind(), Some(CatalogKind::AllPhotos));
+                assert_eq!(next.tabs.tabs().len(), 1);
+            }
+
+            #[test]
+            fn a_mode_choice_before_catalog_opened_is_kept() {
+                use crate::LibraryMode;
+
+                let dir = TestFolder(folder("start-choose-folders", &[]));
+                save_catalog_start_mode(&dir.0, true);
+                let mut loupe = start_catalog_window(&egui::Context::default(), &dir.0);
+                assert_eq!(loupe.catalog.state(), &CatalogState::Opening);
+                // Dispatch the choice itself. In the UI the switch and View items are held
+                // while the catalog is opening.
+                loupe.choose_library_mode(LibraryMode::Folders);
+                wait_for_catalog_opened(&mut loupe);
+                assert_eq!(loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(
+                    rawstride::load_settings(&dir.0.join("settings.txt"))
+                        .0
+                        .shell
+                        .library_mode,
+                    LibraryMode::Folders
+                );
+            }
+
+            #[test]
+            fn a_folder_opened_before_catalog_opened_is_kept() {
+                use crate::LibraryMode;
+
+                let dir = TestFolder(folder("start-open-folder", &[]));
+                save_catalog_start_mode(&dir.0, true);
+                let mut loupe = start_catalog_window(&egui::Context::default(), &dir.0);
+                assert_eq!(loupe.catalog.state(), &CatalogState::Opening);
+                loupe.open(&dir.0, false);
+                assert_eq!(
+                    loupe.tabs.active().unwrap().folder.as_deref(),
+                    Some(dir.0.as_path())
+                );
+                wait_for_catalog_opened(&mut loupe);
+                assert_eq!(loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(
+                    loupe.tabs.active().unwrap().folder.as_deref(),
+                    Some(dir.0.as_path())
+                );
+                assert_eq!(loupe.settings.shell.library_mode, LibraryMode::Catalog);
+            }
+
+            #[test]
+            fn turning_the_catalog_on_in_settings_does_not_restore_the_start_mode() {
+                use crate::{CatalogDraft, LibraryMode};
+
+                let dir = TestFolder(folder("start-catalog-off", &[]));
+                save_catalog_start_mode(&dir.0, false);
+                let mut loupe = start_catalog_window(&egui::Context::default(), &dir.0);
+                assert_eq!(loupe.catalog.state(), &CatalogState::Off);
+                loupe.save_catalog_page(CatalogDraft::new(true, &[]), &[], false);
+                loupe.poll_catalog();
+                assert_eq!(loupe.catalog.state(), &CatalogState::Open);
+                assert_eq!(loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(loupe.settings.shell.library_mode, LibraryMode::Catalog);
+            }
+
+            #[test]
+            fn the_folder_picked_by_open_folder_does_not_change_the_saved_mode() {
+                use crate::LibraryMode;
+
+                let mut window = Window::new("start-forced-folders");
+                let path = window.dir.0.join("settings.txt");
+                window.loupe.settings_path = Some(path.clone());
+                window.open();
+                window.click_library_row("Catalog");
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                // Ctrl+O hands the native dialog's answer to this same open.
+                window.loupe.open(&window.dir.0, true);
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(
+                    window.loupe.settings.shell.library_mode,
+                    LibraryMode::Catalog
+                );
+                assert_eq!(
+                    rawstride::load_settings(&path).0.shell.library_mode,
+                    LibraryMode::Catalog
+                );
+            }
+
+            #[test]
+            fn startup_keeps_folders_when_the_library_switch_dialog_or_preview_holds_it() {
+                use crate::{DeleteStep, ImportTabs, LibraryMode, MoveRun, SettingsPage, ViewMode};
+
+                type HoldStartup = fn(&mut Loupe);
+                let cases: [(&str, HoldStartup); 5] = [
+                    ("move", |loupe| {
+                        loupe.moves.running = Some(MoveRun::Undo(Vec::new()))
+                    }),
+                    ("delete", |loupe| {
+                        loupe.delete = DeleteStep::Preparing {
+                            images: Vec::new(),
+                            id: None,
+                        };
+                    }),
+                    ("import", |loupe| {
+                        loupe.import_tabs = Some(ImportTabs::new(Vec::new()))
+                    }),
+                    ("dialog", |loupe| {
+                        loupe.open_settings_window(SettingsPage::General)
+                    }),
+                    ("preview", |loupe| loupe.tabs.set_mode(ViewMode::Loupe)),
+                ];
+                for (name, hold) in cases {
+                    let dir = TestFolder(folder(&format!("start-held-{name}"), &[]));
+                    save_catalog_start_mode(&dir.0, true);
+                    let mut loupe = start_catalog_window(&egui::Context::default(), &dir.0);
+                    hold(&mut loupe);
+                    wait_for_catalog_opened(&mut loupe);
+                    assert_eq!(loupe.tabs.mode(), LibraryMode::Folders, "{name}");
+                    assert_eq!(
+                        loupe.settings.shell.library_mode,
+                        LibraryMode::Catalog,
+                        "{name}"
+                    );
+                }
+            }
+
+            #[test]
+            fn view_folders_restores_folder_tabs_with_the_library_hidden() {
+                use crate::LibraryMode;
+
+                let mut window = Window::new("view-folders-hidden");
+                let path = window.dir.0.join("settings.txt");
+                let (ctx, loupe) = (&window.ctx, &mut window.loupe);
+                loupe.settings_path = Some(path.clone());
+                loupe.catalog.turn_on();
+                loupe.settings.shell.columns_hidden = true;
+                let second = window.dir.0.join("Other");
+                std::fs::create_dir(&second).unwrap();
+                loupe.open(&second, true);
+                let titles = loupe.tabs.titles();
+                loupe.run_command(ctx, Command::LibraryMode(LibraryMode::Catalog));
+                assert_eq!(
+                    loupe.command_checked(Command::LibraryMode(LibraryMode::Catalog)),
+                    Some(true)
+                );
+                for label in ["View", "Folders"] {
+                    let pos = super::menu_label_position(ctx, loupe, label);
+                    super::click(ctx, loupe, pos, egui::PointerButton::Primary);
+                }
+                assert_eq!(loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(loupe.tabs.titles(), titles);
+                assert_eq!(
+                    loupe.tabs.active().unwrap().folder.as_deref(),
+                    Some(second.as_path())
+                );
+                assert_eq!(
+                    loupe.command_checked(Command::LibraryMode(LibraryMode::Folders)),
+                    Some(true)
+                );
+                assert_eq!(
+                    rawstride::load_settings(&path).0.shell.library_mode,
+                    LibraryMode::Folders
+                );
+            }
+
+            #[test]
+            fn view_has_no_library_mode_items_when_the_catalog_is_off() {
+                let mut window = Window::new("view-catalog-off");
+                let (ctx, loupe) = (&window.ctx, &mut window.loupe);
+                let pos = super::menu_label_position(ctx, loupe, "View");
+                super::click(ctx, loupe, pos, egui::PointerButton::Primary);
+                let shapes = draw_frame(ctx, loupe, Vec::new());
+                assert!(visible_menu_label(&shapes, "Side Columns").is_some());
+                assert!(visible_menu_label(&shapes, "Folders").is_none());
+                assert_eq!(
+                    shapes
+                        .iter()
+                        .filter(|shape| {
+                            visible_menu_label(std::slice::from_ref(*shape), "Catalog").is_some()
+                        })
+                        .count(),
+                    1,
+                    "only the Catalog menu heading is shown"
+                );
+            }
+
             #[test]
             fn turning_the_catalog_off_in_settings_closes_its_tabs_and_shows_folders() {
                 use crate::{CatalogDraft, LibraryMode};
@@ -47356,7 +47656,7 @@ mod tests {
                             return;
                         };
                         let first = search.window.loupe.tabs.active_index();
-                        search.command(Command::SearchCatalog);
+                        search.add_catalog_search_tab("alder");
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
                         let second = search.window.loupe.tabs.active_index();
@@ -47415,7 +47715,7 @@ mod tests {
                             return;
                         };
                         let first = search.window.loupe.tabs.active_index();
-                        search.command(Command::SearchCatalog);
+                        search.add_catalog_search_tab("alder");
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
                         let second = search.window.loupe.tabs.active_index();
@@ -48519,13 +48819,32 @@ mod tests {
                             self.window.finish();
                         }
 
+                        // Multi-tab tests need a separate tab with an independently editable
+                        // query. Search the Catalog now reuses the All Photos tab.
+                        fn add_catalog_search_tab(&mut self, text: &str) {
+                            let loupe = &mut self.window.loupe;
+                            let mut filter = MetaFilter::default();
+                            filter.set_search(text);
+                            loupe
+                                .tabs
+                                .open_catalog(
+                                    CatalogKind::Search,
+                                    rawstride::Filter::default(),
+                                    filter,
+                                    loupe.settings.shell.sort,
+                                    Default::default(),
+                                    (0, 0),
+                                )
+                                .unwrap();
+                            loupe.load_active_tab();
+                            loupe.mark_catalog_query();
+                        }
+
                         fn add_same_search_tab(&mut self) {
-                            self.press(
-                                egui::Key::K,
-                                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                            );
+                            let text = self.tab().meta_filter.search().to_owned();
+                            self.add_catalog_search_tab(&text);
+                            self.draw_frame(Vec::new());
                             self.wait_for_reply();
-                            self.press(egui::Key::Enter, egui::Modifiers::NONE);
                         }
 
                         fn turn_catalog_on_in_settings(&mut self) {
@@ -49001,13 +49320,15 @@ mod tests {
                         stars: i8,
                         turn: u16,
                     ) {
+                        use crate::LibraryMode;
+
                         let Some(mut search) = SearchWindow::with_writes(name, false) else {
                             return;
                         };
                         search.open_hits("birch");
-                        let first = search.window.loupe.tabs.active_index();
+                        let first = search.search().id;
                         search.add_same_search_tab();
-                        let second = search.window.loupe.tabs.active_index();
+                        let second = search.search().id;
                         let path = search.paths[1].clone();
                         assert_eq!(search.tab().files.to_vec(), std::slice::from_ref(&path));
                         search.assert_known(1);
@@ -49015,7 +49336,7 @@ mod tests {
                         search.click_at(text_clip(&shapes, "sample-birch.jpg").center());
 
                         search.press(key, modifiers);
-                        search.command(Command::NextTab);
+                        search.command(Command::LibraryMode(LibraryMode::Folders));
                         assert!(search.tab().catalog.is_none());
                         assert!(!search.tab().files.holds(&path));
                         assert!(search.window.loupe.metadata.write_pending(&path));
@@ -49024,20 +49345,21 @@ mod tests {
                             !search.window.loupe.metadata.write_pending(&path)
                         });
 
-                        for index in [first, second] {
-                            let tab = &search.window.loupe.tabs.tabs()[index];
+                        for id in [first, second] {
+                            let tab = search.window.loupe.tabs.catalog_tab_by_id(id).unwrap();
                             let known = &tab.catalog.as_ref().unwrap().details[&path];
                             assert_eq!(known.rating.stars, Some(stars));
                             assert_eq!(known.turn, Some(turn));
                         }
-                        for index in [first, second] {
-                            search.command(Command::NextTab);
-                            assert_eq!(search.window.loupe.tabs.active_index(), index);
+                        search.command(Command::LibraryMode(LibraryMode::Catalog));
+                        for id in [second, first] {
+                            assert_eq!(search.search().id, id);
                             assert_eq!(
                                 search.window.loupe.metadata.current_rating(&path).stars,
                                 Some(stars)
                             );
                             assert_eq!(search.window.loupe.metadata.orientation(&path), Some(turn));
+                            search.command(Command::NextTab);
                         }
                     }
 
@@ -49920,6 +50242,8 @@ mod tests {
 
                     #[test]
                     fn folder_writes_reach_a_catalog_hit_with_other_path_case() {
+                        use crate::LibraryMode;
+
                         let Some(mut search) =
                             SearchWindow::with_writes("catalog-case-write", true)
                         else {
@@ -49930,7 +50254,7 @@ mod tests {
                         let source = search.paths[0].clone();
                         assert_ne!(hit, source);
                         assert!(hit.is_file());
-                        let catalog = search.window.loupe.tabs.active_index();
+                        let catalog = search.search().id;
                         // The folder tab names the folder as the disk spells it ("Photos"); the
                         // catalog stores it as "PHOTOS".
                         search.window.loupe.open(source.parent().unwrap(), true);
@@ -49953,8 +50277,8 @@ mod tests {
                             search.window.loupe.metadata.current_rating(&source).stars,
                             Some(2)
                         );
-                        search.command(Command::PreviousTab);
-                        assert_eq!(search.window.loupe.tabs.active_index(), catalog);
+                        search.command(Command::LibraryMode(LibraryMode::Catalog));
+                        assert_eq!(search.search().id, catalog);
                         until(|| {
                             search.draw_frame(Vec::new());
                             title(search.tab(), &hit) == Some("Field notes")
@@ -50048,6 +50372,8 @@ mod tests {
 
                     #[test]
                     fn go_to_folder_from_grid_and_preview_opens_or_reuses_the_folder_tab() {
+                        use crate::LibraryMode;
+
                         let Some(mut search) =
                             SearchWindow::with_folders("catalog-go-to-folder", true)
                         else {
@@ -50069,8 +50395,14 @@ mod tests {
                         search.command(Command::SelectAll);
                         search.open_from_folder("sample");
                         search.wait_for_reply();
-                        let catalog_tab = search.window.loupe.tabs.active_index();
-                        let original = &search.window.loupe.tabs.tabs()[initial_tab];
+                        let catalog_tab = search.search().id;
+                        let original = search
+                            .window
+                            .loupe
+                            .tabs
+                            .tabs_all()
+                            .find(|tab| tab.folder.as_deref() == search.paths[0].parent())
+                            .unwrap();
                         assert!(original.meta_filter.is_active());
                         let alder = original.files.position_of(&search.paths[0]);
                         assert!(original.selection.is_marked(alder.unwrap()));
@@ -50084,13 +50416,16 @@ mod tests {
                         );
                         assert_eq!(search.tab().mode, ViewMode::Grid);
                         assert!(
-                            search.window.loupe.tabs.tabs()[catalog_tab]
-                                .catalog
+                            search
+                                .window
+                                .loupe
+                                .tabs
+                                .catalog_tab_by_id(catalog_tab)
                                 .is_some()
                         );
 
-                        search.command(Command::PreviousTab);
-                        assert_eq!(search.window.loupe.tabs.active_index(), catalog_tab);
+                        search.command(Command::LibraryMode(LibraryMode::Catalog));
+                        assert_eq!(search.search().id, catalog_tab);
                         let shapes = search.draw_frame(Vec::new());
                         let pos = text_clip(&shapes, "sample-alder.jpg").center();
                         for pressed in [true, false] {
@@ -50117,8 +50452,11 @@ mod tests {
                                 .is_empty()
                         );
                         assert!(
-                            search.window.loupe.tabs.tabs()[catalog_tab]
-                                .catalog
+                            search
+                                .window
+                                .loupe
+                                .tabs
+                                .catalog_tab_by_id(catalog_tab)
                                 .is_some()
                         );
                     }
@@ -51318,7 +51656,9 @@ mod tests {
                     }
 
                     #[test]
-                    fn search_catalog_shortcut_opens_in_grid_and_does_nothing_in_preview() {
+                    fn search_catalog_shortcut_ignores_preview_and_focuses_all_photos_in_catalog() {
+                        use crate::LibraryMode;
+
                         let Some(mut search) = SearchWindow::new("search-key") else {
                             return;
                         };
@@ -51349,15 +51689,24 @@ mod tests {
                         );
                         egui::Popup::close_all(&search.window.ctx);
 
-                        search.command(Command::SearchCatalog);
-                        assert_eq!(search.tab().mode, ViewMode::Grid);
-                        assert!(search.tab().catalog.is_some());
-                        search.command(Command::CloseTab);
+                        search.command(Command::ToggleView);
                         assert_eq!(search.tab().mode, ViewMode::Grid);
                         search.type_search("alder");
                         search.finish_delay();
                         search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                        let path = search.window.dir.0.join("settings.txt");
+                        search.window.loupe.settings_path = Some(path.clone());
                         search.press(egui::Key::K, modifiers);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        assert_eq!(search.search().kind, CatalogKind::AllPhotos);
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        assert_eq!(
+                            rawstride::load_settings(&path).0.shell.library_mode,
+                            LibraryMode::Catalog
+                        );
+                        search.draw_frame(Vec::new());
+                        let id = search.window.loupe.search_box_id.unwrap();
+                        assert!(search.window.ctx.memory(|memory| memory.has_focus(id)));
                         search.wait_for_reply();
                         assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                         search.assert_known(0);
@@ -51368,16 +51717,19 @@ mod tests {
                         let Some(mut search) = SearchWindow::new("search-key-pending") else {
                             return;
                         };
-                        let folder = search.window.loupe.tabs.active_index();
                         search.type_search("alder");
                         assert!(search.window.loupe.search_edited_at.is_some());
                         assert_eq!(search.tab().meta_filter.search(), "");
                         search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
                         assert_eq!(search.tab().meta_filter.search(), "alder");
-                        assert_eq!(
-                            search.window.loupe.tabs.tabs()[folder].meta_filter.search(),
-                            "alder"
-                        );
+                        let folder = search
+                            .window
+                            .loupe
+                            .tabs
+                            .tabs_all()
+                            .find(|tab| tab.folder.is_some())
+                            .unwrap();
+                        assert_eq!(folder.meta_filter.search(), "alder");
                         search.wait_for_reply();
                         assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
                     }
@@ -51429,7 +51781,7 @@ mod tests {
                     }
 
                     #[test]
-                    fn held_catalog_shortcut_opens_one_tab_and_preserves_search_text() {
+                    fn repeating_catalog_shortcut_reuses_all_photos_and_preserves_search_text() {
                         for (name, start_in_grid) in [
                             ("search-key-held-in-box", false),
                             ("search-key-held-in-grid", true),
@@ -51442,8 +51794,7 @@ mod tests {
                             if start_in_grid {
                                 search.press(egui::Key::Enter, egui::Modifiers::NONE);
                             }
-                            let tab_count = search.window.loupe.tabs.tabs().len();
-
+                            let mut all_photos = None;
                             for repeat in [false, true, true, true] {
                                 search.draw_frame(vec![egui::Event::Key {
                                     key: egui::Key::K,
@@ -51452,12 +51803,62 @@ mod tests {
                                     repeat,
                                     modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
                                 }]);
-                                assert_eq!(search.window.loupe.tabs.tabs().len(), tab_count + 1);
-                                assert!(search.tab().catalog.is_some());
+                                assert_eq!(search.window.loupe.tabs.tabs().len(), 1);
+                                assert_eq!(search.search().kind, CatalogKind::AllPhotos);
+                                assert_eq!(
+                                    *all_photos.get_or_insert(search.search().id),
+                                    search.search().id
+                                );
                                 assert_eq!(search.tab().meta_filter.search(), "alder");
                                 assert_eq!(search.window.loupe.search_edit, "alder");
                             }
                         }
+                    }
+
+                    #[test]
+                    fn search_catalog_keeps_the_all_photos_search_when_the_source_is_empty() {
+                        use crate::LibraryMode;
+
+                        let Some(mut search) = SearchWindow::new("search-carry-nonempty") else {
+                            return;
+                        };
+                        search.open_from_folder("alder");
+                        search.wait_for_reply();
+                        let all_photos = search.search().id;
+                        search.command(Command::LibraryMode(LibraryMode::Folders));
+                        search.window.loupe.set_search("");
+                        search.command(Command::SearchCatalog);
+                        assert_eq!(search.search().id, all_photos);
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+
+                        search.open_kind(CatalogKind::LastImport);
+                        search.window.loupe.set_search("birch");
+                        search.command(Command::SearchCatalog);
+                        assert_eq!(search.search().id, all_photos);
+                        assert_eq!(search.tab().meta_filter.search(), "birch");
+                    }
+
+                    #[test]
+                    fn search_catalog_is_held_with_the_library_switch_in_folders() {
+                        use crate::{ImportTabs, LibraryMode};
+
+                        let Some(mut search) = SearchWindow::new("search-held-in-folders") else {
+                            return;
+                        };
+                        search.type_search("alder");
+                        search.finish_delay();
+                        search.window.loupe.import_tabs = Some(ImportTabs::new(Vec::new()));
+                        assert!(!search.window.loupe.command_enabled(Command::SearchCatalog));
+                        assert!(
+                            !search
+                                .window
+                                .loupe
+                                .command_enabled(Command::LibraryMode(LibraryMode::Catalog))
+                        );
+                        search.press(egui::Key::K, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+                        assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        assert_eq!(search.window.loupe.search_edit, "alder");
                     }
 
                     #[test]
@@ -52022,7 +52423,7 @@ mod tests {
                     }
 
                     #[test]
-                    fn empty_search_clears_the_catalog_without_querying() {
+                    fn clearing_search_shows_all_photos_again() {
                         let Some(mut search) = SearchWindow::new("search-empty") else {
                             return;
                         };
@@ -52030,8 +52431,14 @@ mod tests {
                         search.wait_for_reply();
                         search.type_search("");
                         search.finish_delay();
-                        assert!(search.tab().files.is_empty());
-                        search.assert_no_query();
+                        search.wait_for_latest_reply();
+                        assert_eq!(search.tab().files.len(), search.paths.len());
+                        assert!(
+                            search
+                                .paths
+                                .iter()
+                                .all(|path| search.tab().files.holds(path))
+                        );
                     }
 
                     #[test]
@@ -52055,12 +52462,15 @@ mod tests {
                             return;
                         };
                         search.open_from_folder("alder");
-                        let before = search.window.loupe.tabs.tabs()[0].files.to_vec();
+                        let closed = search.search().id;
                         search.command(Command::CloseTab);
                         search.wait_for_reply();
                         assert_eq!(search.window.loupe.tabs.tabs().len(), 1);
-                        assert!(search.tab().catalog.is_none());
-                        assert_eq!(search.tab().files.to_vec(), before);
+                        assert_eq!(search.search().kind, CatalogKind::AllPhotos);
+                        assert_ne!(search.search().id, closed);
+                        assert!(search.tab().files.is_empty());
+                        search.wait_for_answer("the replacement All Photos tab's answer");
+                        assert_eq!(search.tab().files.len(), search.paths.len());
                     }
 
                     #[test]
@@ -52492,20 +52902,21 @@ mod tests {
 
                     #[test]
                     fn switching_back_to_catalog_hits_loads_known_metadata_immediately() {
+                        use crate::LibraryMode;
+
                         let Some(mut search) = SearchWindow::new("search-switch") else {
                             return;
                         };
                         search.open_from_folder("alder");
                         search.wait_for_reply();
-                        search.command(Command::PreviousTab);
+                        search.command(Command::LibraryMode(LibraryMode::Folders));
                         assert!(search.tab().catalog.is_none());
-                        search.command(Command::NextTab);
+                        search.command(Command::LibraryMode(LibraryMode::Catalog));
                         search.assert_known(0);
                     }
 
                     #[test]
-                    fn catalog_show_all_empties_hits_and_drops_the_pending_answer_without_querying()
-                    {
+                    fn catalog_show_all_drops_the_pending_answer_and_queries_all_photos() {
                         let Some(mut search) = SearchWindow::new("search-show-all") else {
                             return;
                         };
@@ -52527,31 +52938,30 @@ mod tests {
                         search.click_label("View");
                         search.click_label("Filter");
                         search.click_label("Show All");
-                        assert!(search.tab().files.is_empty());
                         assert!(!search.tab().meta_filter.is_active());
                         assert_eq!(search.window.loupe.catalog_query_running, running);
-                        assert!(search.window.loupe.catalog_query_queue.is_empty());
+                        assert_eq!(search.window.loupe.catalog_query_queue.len(), 1);
                         search.wait_for_reply();
-                        assert!(search.tab().files.is_empty());
-                        search.assert_no_query();
+                        search.wait_for_answer("all photos after Show All");
+                        assert_eq!(search.tab().files.len(), search.paths.len());
                     }
 
                     #[test]
-                    fn clearing_a_word_before_its_answer_keeps_the_catalog_empty() {
+                    fn clearing_a_word_before_its_answer_restores_all_photos() {
                         let Some(mut search) = SearchWindow::new("search-clear-in-flight") else {
                             return;
                         };
                         search.command(Command::SearchCatalog);
                         search.draw_frame(Vec::new());
-                        search.assert_no_query();
+                        search.wait_for_reply();
                         search.type_search("alder");
                         search.finish_delay();
                         search.type_search("");
                         search.finish_delay();
-                        assert!(search.window.loupe.catalog_query_queue.is_empty());
+                        assert_eq!(search.window.loupe.catalog_query_queue.len(), 1);
                         search.wait_for_reply();
-                        assert!(search.tab().files.is_empty());
-                        search.assert_no_query();
+                        search.wait_for_answer("all photos after the search was cleared");
+                        assert_eq!(search.tab().files.len(), search.paths.len());
                     }
 
                     #[test]
@@ -52585,9 +52995,8 @@ mod tests {
                         };
                         search.open_from_folder("alder");
                         let alder = search.window.loupe.tabs.active_index();
-                        search.command(Command::SearchCatalog);
-                        search.type_search("birch");
-                        search.finish_delay();
+                        search.add_catalog_search_tab("birch");
+                        search.draw_frame(Vec::new());
                         let birch = search.window.loupe.tabs.active_index();
                         assert_ne!(alder, birch);
 

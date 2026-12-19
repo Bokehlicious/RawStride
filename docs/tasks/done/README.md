@@ -623,3 +623,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: two sets of tabs, every walk over both |
 | [T624](T624-catalog-answers-by-id.md) | ADR 0030 K9: catalog answers find their tab by id, in either set |
 | [T619](T619-the-switch-folders-catalog.md) | ADR 0030 K9: the switch Folders \| Catalog drawn, and when it is held |
+| [T620](T620-mode-at-start-search-view-menu.md) | ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog |

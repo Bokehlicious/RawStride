@@ -99,7 +99,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - With the catalog on, the library has a switch Folders | Catalog at its top. Folders shows the
   folders, favorites and recent folders with their folder tabs; Catalog shows only the Catalog
   section with its catalog tabs. Each keeps its own tabs, and the switch waits while a move, a
-  delete or an import runs, or while the catalog cannot be used.
+  delete or an import runs, or while the catalog cannot be used. View ▸ Folders and View ▸ Catalog
+  do the same, also with the library column hidden. RawStride starts in the mode last chosen,
+  in Catalog with All Photos, unless a folder was opened or something else was started first.
+- Catalog ▸ Search the Catalog switches to Catalog and puts the cursor in All Photos' search box,
+  carrying over the shown tab's search text, instead of opening a new catalog tab.
 
 ### Fixed
 

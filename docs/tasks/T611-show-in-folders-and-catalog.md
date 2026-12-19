@@ -1,4 +1,4 @@
-# T611. ADR 0030 K9: Show in Folders and Show in Catalog — Blocked: waits for T620
+# T611. ADR 0030 K9: Show in Folders and Show in Catalog — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), K-Q132: Go to Folder is renamed **Show in Folders**
   (it switches to Folders and opens the folder with the image current), and **Show in Catalog** is
@@ -70,3 +70,4 @@
 | 2026-12-18 | Blocked | Cold read: Show in Catalog not shown with the catalog off, checked when chosen, a pending current image; Show in Folders switches first; every opening route named, the command line held until the catalog settles; the import decided at the first `Placed`, Last Import after the first hand-over, hidden folder tabs still filled; `keymap.rs` dropped (no key action); the tests' places and the four other Go to Folder tests named; waits and load run |
 | 2026-12-18 | Blocked | Chain review: a reused tab that already lists the image makes it current at once |
 | 2026-12-19 | Blocked | Split (owner, 2026-12-19, after T609 took over an hour with five review points): this task keeps points 1, 2 and 6 (the two commands and the glossary); opening from outside and the search's scope (points 3 and 5) to T621; the import (point 4) to T622. The notes above stand for its points; waits for T620 and its own cold read |
+| 2026-12-19 | Blocked | T620 done; waits for its own cold read |
