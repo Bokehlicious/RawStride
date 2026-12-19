@@ -618,6 +618,17 @@ this file. Sorted by what the user does.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
 
+### Importing in Catalog
+
+- **An import gets no folder tab when the catalog fails during it.** *You notice:* you import in
+  Catalog into a catalog folder, and the catalog stops working while the import runs; the images
+  are copied but no folder tab shows them, and when the import ends RawStride shows Folders
+  without the import's folder open. Open the folder to see them. *Details:* the switch is held
+  during an import, so Catalog stays shown and `import_placed` keeps its Catalog branch
+  (`import_in_catalog`); after `Done`, `follow_library_mode` shows Folders. ADR 0030 K-Q129 and
+  T622 point 4 cover only the catalog turned off in Settings, which shows Folders at once. (T622's
+  review, 2026-12-19.)
+
 ## Exports on thumbnails (ADR 0030 K8c)
 
 Each item starts with what a user notices, in plain words; the details and where it came from

@@ -3377,6 +3377,18 @@ struct Loupe {
     /// Whether the running import's destination has been looked up for `import_catalog`, so a
     /// refusal is not tried again at each `Placed` (T465).
     import_catalog_looked: bool,
+    /// Whether the running import stays in Catalog (ADR 0030 K-Q129, T622): `None` until its
+    /// first `Placed` chooses (`choose_import_mode`), and again where `import_catalog` is cleared.
+    import_in_catalog: Option<bool>,
+    /// The folders the running import placed images in while it stayed in Catalog, without a tab
+    /// opened for them; each is opened at its next group once Catalog is no longer shown (K-Q129,
+    /// T622 point 4). Cleared where `import_catalog` is.
+    import_catalog_folders: Vec<PathBuf>,
+    /// The catalog write number of the `BeginImport` of an import that stays in Catalog, until
+    /// that write's result comes (`poll_catalog`): Ok opens Last Import while Catalog is shown
+    /// (K-Q129, T622). Kept apart from `import_catalog`, since the result may come after the
+    /// import's `Done`.
+    last_import_write: Option<u64>,
 }
 
 type VolumeCache = HashMap<(char, String), bool>;
@@ -3478,6 +3490,16 @@ struct ImportCatalog {
     directory: PathBuf,
     roots: Vec<IndexRoot>,
     number: Option<i64>,
+}
+
+impl ImportCatalog {
+    /// Whether the destination lies inside one of the connected catalog folders (ADR 0030
+    /// K-Q129, T622); a destination above one, or in a folder not connected, does not.
+    fn destination_in_root(&self) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.volume_key == self.volume_key && lies_under(&self.path, &root.path))
+    }
 }
 
 /// The placed images that lie in a catalog folder, grouped by that folder in the order first
@@ -5781,7 +5803,15 @@ impl Loupe {
         }
         let mut refresh = false;
         let mut images_changed = false;
+        let mut open_last_import = false;
         for (number, result) in writes.batches {
+            // An import that stays in Catalog: Last Import once its `BeginImport` is in, while
+            // Catalog is shown; after an error it is not opened (ADR 0030 K-Q129, T622). Checked
+            // again below that it never switches the set.
+            if self.last_import_write == Some(number) {
+                self.last_import_write = None;
+                open_last_import = result.is_ok() && self.tabs.mode() == LibraryMode::Catalog;
+            }
             if self.catalog_root_write_pending == Some(number) {
                 self.catalog_root_write_pending = None;
                 self.catalog_places = None;
@@ -5844,6 +5874,16 @@ impl Loupe {
         images_changed |= self.catalog_index.take_images_committed();
         if images_changed {
             self.catalog_images_changed();
+        }
+        // A late result never switches the set: not while Last Import is open only in the hidden
+        // Folders set, which `open_catalog_kind_on` would show once the switch is free (T622
+        // point 5).
+        if open_last_import
+            && self.catalog.state() == &CatalogState::Open
+            && self.tabs.mode() == LibraryMode::Catalog
+            && !self.catalog_kind_only_hidden(&CatalogKind::LastImport)
+        {
+            self.open_catalog_kind(CatalogKind::LastImport);
         }
         if self.catalog.poll_opening() {
             let restore_mode = std::mem::take(&mut self.restore_library_mode_at_start);
@@ -8439,12 +8479,9 @@ impl Loupe {
         None
     }
 
+    /// Opens the import dialog in the mode shown, Catalog as well as Folders (ADR 0030 K-Q129,
+    /// T622): where the import goes is chosen at its first `Placed` (`choose_import_mode`).
     fn open_import(&mut self) {
-        if self.folders_open_held() {
-            self.pending_folders_opens.push_back(FoldersOpen::Import);
-            return;
-        }
-        self.show_library_mode(LibraryMode::Folders);
         if self.import_dialog.is_some() {
             self.import_hidden = false;
             return;
@@ -9401,37 +9438,79 @@ impl Loupe {
     /// An import's `Placed` event: the images inside a catalog folder are handed to the catalog's
     /// index (T465), then the destination tabs get them (`import_placed`). Nothing is handed over
     /// while the catalog is not open at this `Placed`: it may have been turned off, become in use
-    /// or failed since the import's first one.
+    /// or failed since the import's first one. At the import's first `Placed`, before its tabs
+    /// get the images, the mode it goes on in is chosen (`choose_import_mode`).
     fn import_shot_placed(&mut self, ctx: &egui::Context, images: &[PathBuf]) {
         self.import_catalog_place();
+        // The write number of a `BeginImport` the catalog has taken at this `Placed`.
+        let mut begun = None;
         if self.catalog.state() == &CatalogState::Open
             && let Some(import) = &self.import_catalog
         {
             let groups = import_catalog_files(import, images);
-            if !groups.is_empty()
-                && let Some(number) = import.number.or_else(|| self.begin_catalog_import())
-            {
-                for (root, files) in groups {
-                    self.catalog_index.add_files(root, files, number);
+            if !groups.is_empty() {
+                let number = match import.number {
+                    Some(number) => Some(number),
+                    None => self.begin_catalog_import().map(|(number, write)| {
+                        begun = Some(write);
+                        number
+                    }),
+                };
+                if let Some(number) = number {
+                    for (root, files) in groups {
+                        self.catalog_index.add_files(root, files, number);
+                    }
                 }
             }
         }
+        self.choose_import_mode(begun);
         self.import_placed(ctx, images);
     }
 
-    fn begin_catalog_import(&mut self) -> Option<i64> {
+    /// A new catalog import's `BeginImport` (T465): its import number and the catalog write's
+    /// number, or `None` when the catalog refuses the write at once.
+    fn begin_catalog_import(&mut self) -> Option<(i64, u64)> {
         let number = self.last_catalog_import.checked_add(1)?;
         self.last_catalog_import = number;
-        if let Err(error) = self
+        let write = match self
             .catalog
             .write(vec![CatalogChange::BeginImport { number }])
         {
-            self.add_catalog_write_error(error, self.catalog_index.running());
-            self.catalog_index.stop();
-            return None;
-        }
+            Ok(write) => write,
+            Err(error) => {
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+                return None;
+            }
+        };
         self.import_catalog.as_mut()?.number = Some(number);
-        Some(number)
+        Some((number, write))
+    }
+
+    /// At the running import's first `Placed` (ADR 0030 K-Q129, T622): in Catalog the import
+    /// stays there only when its destination lies inside a connected catalog folder
+    /// (`ImportCatalog::destination_in_root`), the catalog has taken its `BeginImport` at this
+    /// `Placed` (`begun`, that write's number), and Last Import is not open only in the hidden
+    /// Folders set, which `open_catalog_kind_on` could not show while the import holds the switch.
+    /// The write's number then waits for its result (`last_import_write`). Otherwise Folders is
+    /// shown at this `Placed` and the import goes on there. In Folders nothing changes.
+    fn choose_import_mode(&mut self, begun: Option<u64>) {
+        if self.import_in_catalog.is_some() {
+            return;
+        }
+        let stays = self.tabs.mode() == LibraryMode::Catalog
+            && begun.is_some()
+            && self
+                .import_catalog
+                .as_ref()
+                .is_some_and(ImportCatalog::destination_in_root)
+            && !self.catalog_kind_only_hidden(&CatalogKind::LastImport);
+        self.import_in_catalog = Some(stays);
+        if stays {
+            self.last_import_write = begun;
+        } else {
+            self.show_library_mode(LibraryMode::Folders);
+        }
     }
 
     fn clear_catalog_import_number(&mut self) {
@@ -9445,6 +9524,8 @@ impl Loupe {
         self.import_tabs = None;
         self.import_catalog = None;
         self.import_catalog_looked = false;
+        self.import_in_catalog = None;
+        self.import_catalog_folders.clear();
     }
 
     /// Once per import, at its first `Placed` while the catalog is open (ADR 0030 §3.4, K3f,
@@ -9516,22 +9597,48 @@ impl Loupe {
     /// (`ImportTabs::shown`), settling while its ratings are not read yet
     /// (`refilter_when_ratings_change` keeps it again once they are). So two new folders in a row
     /// both become active in turn when the user has not moved, and the last one stays active. The
-    /// import dialog is not hidden.
+    /// import dialog is not hidden. An import that stays in Catalog (`import_in_catalog`, ADR 0030
+    /// K-Q129, T622) opens and activates no folder tab: only the tabs on its folders, those of the
+    /// hidden Folders set among them, are filled, and its folders are kept
+    /// (`import_catalog_folders`). Once Catalog is no longer shown (the catalog turned off during
+    /// the import) it goes on as in Folders, a kept folder counting as first at its next group, so
+    /// it is opened rather than read as a tab the user closed (T622 point 4).
     fn import_placed(&mut self, ctx: &egui::Context, images: &[PathBuf]) {
+        if self.import_in_catalog == Some(true) && self.tabs.mode() != LibraryMode::Catalog {
+            self.import_in_catalog = Some(false);
+        }
         let Some(import) = self.import_tabs.as_mut() else {
             return;
         };
         let first_pending = !import.position_kept();
         let groups = import.place(images);
+        if self.import_in_catalog == Some(true) {
+            for group in &groups {
+                // The import can have placed edit files in this folder (T415).
+                self.forget_editor_files(&group.folder);
+                self.fill_import_tabs(ctx, group);
+                if group.first {
+                    self.import_catalog_folders.push(group.folder.clone());
+                }
+            }
+            return;
+        }
         for (index, group) in groups.iter().enumerate() {
             let now = self.import_position();
             let unmoved = self
                 .import_tabs
                 .as_ref()
                 .is_some_and(|import| import.unmoved(now.as_ref()));
-            let make_active = group.first && ((first_pending && index == 0) || unmoved);
+            let kept = self
+                .import_catalog_folders
+                .iter()
+                .position(|folder| same_folder(folder, &group.folder))
+                .map(|kept| self.import_catalog_folders.remove(kept))
+                .is_some();
+            let first = group.first || kept;
+            let make_active = first && ((first_pending && index == 0) || unmoved);
             let has_tab = self.tabs.index_of_folder(&group.folder).is_some();
-            match placed_tabs(has_tab, group.first, make_active) {
+            match placed_tabs(has_tab, first, make_active) {
                 PlacedTabs::Fill => {
                     // The import can have placed edit files in this folder (T415).
                     self.forget_editor_files(&group.folder);
@@ -12076,8 +12183,8 @@ impl Loupe {
         self.sync_search_edit();
     }
 
-    /// Until T622, imports go into the Folders set; so does an external open that is not a
-    /// catalog tab (`open_from_outside`, T621). Both wait while the switch is held.
+    /// An external open that is not a catalog tab goes into the Folders set (`open_from_outside`,
+    /// T621) and waits while the switch is held. An import's dialog does not (K-Q129, T622).
     fn folders_open_held(&self) -> bool {
         self.tabs.mode() == LibraryMode::Catalog && self.library_mode_held()
     }
@@ -12092,16 +12199,12 @@ impl Loupe {
         while !self.dialog_open()
             && let Some(open) = self.pending_folders_opens.pop_front()
         {
-            match open {
-                FoldersOpen::Path {
-                    path,
-                    new_tab,
-                    mode,
-                } => {
-                    self.open_with_mode(&path, new_tab, mode);
-                }
-                FoldersOpen::Import => self.open_import(),
-            }
+            let FoldersOpen::Path {
+                path,
+                new_tab,
+                mode,
+            } = open;
+            self.open_with_mode(&path, new_tab, mode);
         }
     }
 
@@ -24470,7 +24573,6 @@ enum FoldersOpen {
         new_tab: bool,
         mode: Option<ViewMode>,
     },
-    Import,
 }
 
 /// What was clicked in the library, done after the column is drawn (`Loupe::library_action`).
@@ -27356,6 +27458,9 @@ fn prepare_loupe(
             import_catalog: None,
             last_catalog_import: 0,
             import_catalog_looked: false,
+            import_in_catalog: None,
+            import_catalog_folders: Vec::new(),
+            last_import_write: None,
         };
         if loupe.settings.catalog {
             loupe.catalog.begin_turn_on();
@@ -40718,13 +40823,16 @@ mod tests {
                 );
                 window.click_library_row("Catalog");
                 assert_eq!(active_catalog_tab(&window), before);
+                // In Catalog, Import opens its dialog at once, also while a move holds the
+                // switch, and the mode stays Catalog (ADR 0030 K-Q129, T622).
                 window.loupe.moves.running = Some(MoveRun::Undo(Vec::new()));
                 window.loupe.run_command(&window.ctx, Command::Import);
                 assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
-                assert!(window.loupe.import_dialog.is_none());
+                assert!(window.loupe.import_dialog.is_some());
+                assert!(window.loupe.pending_folders_opens.is_empty());
                 window.loupe.moves.running = None;
                 window.library_frame(Vec::new());
-                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
                 assert!(window.loupe.import_dialog.is_some());
             }
 
@@ -54981,11 +55089,38 @@ mod tests {
                         &mut self,
                         template: Option<rawstride_metadata::template_file::TemplateFile>,
                     ) -> Option<(CatalogPlace, Vec<PathBuf>)> {
+                        self.import_for_real_into("Photos", template, |_| {})
+                    }
+
+                    /// `import_for_real` into `destination`, a folder in the test's folder, with
+                    /// `prepare` run on the window once the catalog folders are stored and before
+                    /// the worker starts (the mode shown, its tabs; T622). The images land in
+                    /// `destination\a\b`.
+                    fn import_for_real_into(
+                        &mut self,
+                        destination: &str,
+                        template: Option<rawstride_metadata::template_file::TemplateFile>,
+                        prepare: impl FnOnce(&mut Self),
+                    ) -> Option<(CatalogPlace, Vec<PathBuf>)> {
+                        self.import_for_real_hooked(destination, template, prepare, |_| {})
+                    }
+
+                    /// `import_for_real_into` with `after_done` run on the window once the
+                    /// import's Done has come and before `finish()` polls the catalog's writes
+                    /// (T622 point 5).
+                    fn import_for_real_hooked(
+                        &mut self,
+                        destination: &str,
+                        template: Option<rawstride_metadata::template_file::TemplateFile>,
+                        prepare: impl FnOnce(&mut Self),
+                        after_done: impl FnOnce(&mut Self),
+                    ) -> Option<(CatalogPlace, Vec<PathBuf>)> {
                         let place = self.photos()?;
                         let archive = self.archive();
                         self.open();
                         self.store(&place);
                         self.store(&archive);
+                        prepare(self);
                         let card = self.dir.0.join(r"Archive\Card\DCIM\100TEST");
                         std::fs::create_dir_all(&card).unwrap();
                         for name in ["first.jpg", "second.jpg"] {
@@ -54993,7 +55128,7 @@ mod tests {
                         }
                         let form = crate::ImportForm {
                             source: self.dir.0.join(r"Archive\Card").display().to_string(),
-                            dest: self.dir.0.join("Photos").display().to_string(),
+                            dest: self.dir.0.join(destination).display().to_string(),
                             folder: "a/b".into(),
                             name: "{name}".into(),
                             incremental: false,
@@ -55012,8 +55147,9 @@ mod tests {
                             self.loupe.poll_import_worker(&self.ctx);
                             self.loupe.import_destination.is_none()
                         });
+                        after_done(self);
                         self.finish();
-                        let folder = self.dir.0.join(r"Photos\a\b");
+                        let folder = self.dir.0.join(destination).join(r"a\b");
                         let images = ["first.jpg", "second.jpg"].map(|name| folder.join(name));
                         assert!(images.iter().all(|image| image.is_file()));
                         Some((place, images.to_vec()))
@@ -55079,6 +55215,295 @@ mod tests {
                         return;
                     };
                     assert_eq!(window.last_import(&place), ["first.jpg", "second.jpg"]);
+                }
+
+                // --- In Catalog, an import into a catalog folder opens Last Import (ADR 0030
+                // K-Q129, T622) ---
+
+                impl Window {
+                    /// The tabs of both sets that are Last Import.
+                    fn last_import_tabs(&self) -> usize {
+                        self.loupe
+                            .tabs
+                            .tabs_all()
+                            .filter(|tab| {
+                                tab.catalog
+                                    .as_ref()
+                                    .is_some_and(|search| search.kind == CatalogKind::LastImport)
+                            })
+                            .count()
+                    }
+
+                    /// The shown tab on `folder`, which must be the active one, and whether it
+                    /// lists every one of `images`.
+                    fn active_folder_holds(&self, folder: &Path, images: &[PathBuf]) -> bool {
+                        let tab = self.loupe.tabs.active().unwrap();
+                        assert_eq!(tab.folder.as_deref(), Some(folder));
+                        images.iter().all(|image| tab.files.holds(image))
+                    }
+
+                    /// Polls the catalog and its queries as each frame does, without drawing
+                    /// one, until the active tab, Last Import, has its query answered, no follow
+                    /// due, sent, running or held, and lists `names` (T609, T622). The follow
+                    /// interval must be zero (`catalog_follow_interval`).
+                    fn wait_for_last_import_follow(&mut self, names: &[&str]) {
+                        let start = Instant::now();
+                        loop {
+                            {
+                                let Window { ctx, loupe, .. } = self;
+                                loupe.poll_catalog();
+                                loupe.poll_catalog_queries();
+                                loupe.send_catalog_queries(ctx);
+                                loupe.send_catalog_follow(ctx);
+                            }
+                            let loupe = &self.loupe;
+                            let tab = loupe.tabs.active().unwrap();
+                            let search = tab.catalog.as_ref().unwrap();
+                            assert_eq!(search.kind, CatalogKind::LastImport);
+                            let idle = search.request == search.answered
+                                && !search.follow_due
+                                && !search.follow_sent
+                                && loupe.catalog_query_running.is_none()
+                                && loupe.catalog_follow_deferred.is_empty();
+                            let listed: Vec<String> = (0..tab.files.len())
+                                .map(|index| {
+                                    tab.files
+                                        .catalog_identity(index)
+                                        .unwrap()
+                                        .file_name
+                                        .to_owned()
+                                })
+                                .collect();
+                            if idle && listed == names {
+                                break;
+                            }
+                            assert!(
+                                start.elapsed() < Duration::from_secs(10),
+                                "timed out waiting for Last Import's query and follow to answer \
+                                 with {names:?}; saw request {}, answered {}, due {}, sent {}, \
+                                 running {:?}, held {}, files {listed:?}",
+                                search.request,
+                                search.answered,
+                                search.follow_due,
+                                search.follow_sent,
+                                loupe.catalog_query_running,
+                                loupe.catalog_follow_deferred.len(),
+                            );
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                }
+
+                #[test]
+                fn in_catalog_an_import_into_a_catalog_folder_stays_and_opens_last_import() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("catalog-mode-import");
+                    window.loupe.catalog_follow_interval = Duration::ZERO;
+                    let folder = window.dir.0.join(r"Photos\a\b");
+                    let prepared = folder.clone();
+                    let Some((_, images)) =
+                        window.import_for_real_into("Photos", None, move |window| {
+                            // A tab of the Folders set on the images' folder, then Catalog shown.
+                            std::fs::create_dir_all(&prepared).unwrap();
+                            window.loupe.open(&prepared, true);
+                            assert_eq!(
+                                window.loupe.tabs.active().unwrap().folder.as_ref(),
+                                Some(&prepared)
+                            );
+                            window.click_library_row("Catalog");
+                            assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                            assert_eq!(window.last_import_tabs(), 0);
+                        })
+                    else {
+                        return;
+                    };
+                    // `import_for_real` waited for the import's Done, then `finish()` polled the
+                    // catalog's writes, among them the `BeginImport` result, which opened Last
+                    // Import.
+                    let loupe = &window.loupe;
+                    assert_eq!(loupe.tabs.mode(), LibraryMode::Catalog);
+                    assert_eq!(window.last_import_tabs(), 1);
+                    // No folder tab was opened: the Folders set keeps its two, and the one on the
+                    // images' folder, hidden, has them.
+                    assert!(loupe.tabs.tabs().iter().all(|tab| tab.folder.is_none()));
+                    let folder_tabs: Vec<_> = loupe
+                        .tabs
+                        .tabs_all()
+                        .filter(|tab| tab.folder.is_some())
+                        .collect();
+                    assert_eq!(folder_tabs.len(), 2);
+                    let hidden = folder_tabs
+                        .iter()
+                        .find(|tab| tab.folder.as_ref() == Some(&folder))
+                        .unwrap();
+                    assert!(images.iter().all(|image| hidden.files.holds(image)));
+                    window.wait_for_last_import_follow(&["first.jpg", "second.jpg"]);
+                }
+
+                #[test]
+                fn in_catalog_an_import_outside_the_catalog_folders_opens_in_folders() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("catalog-mode-import-outside");
+                    let Some((_, images)) =
+                        window.import_for_real_into("Outside", None, |window| {
+                            std::fs::create_dir(window.dir.0.join("Outside")).unwrap();
+                            window.click_library_row("Catalog");
+                            assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        })
+                    else {
+                        return;
+                    };
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                    let folder = window.dir.0.join(r"Outside\a\b");
+                    assert!(window.active_folder_holds(&folder, &images));
+                    assert_eq!(window.last_import_tabs(), 0);
+                }
+
+                #[test]
+                fn in_catalog_an_import_with_last_import_only_in_folders_opens_in_folders() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("catalog-mode-import-last-import-in-folders");
+                    let Some((_, images)) = window.import_for_real_into("Photos", None, |window| {
+                        window.loupe.open_catalog_kind(CatalogKind::LastImport);
+                        assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                        assert_eq!(window.last_import_tabs(), 1);
+                        window.click_library_row("Catalog");
+                        assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        assert!(
+                            window
+                                .loupe
+                                .catalog_kind_only_hidden(&CatalogKind::LastImport)
+                        );
+                    }) else {
+                        return;
+                    };
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                    let folder = window.dir.0.join(r"Photos\a\b");
+                    assert!(window.active_folder_holds(&folder, &images));
+                    assert_eq!(window.last_import_tabs(), 1);
+                }
+
+                #[test]
+                fn in_folders_an_import_into_a_catalog_folder_opens_its_folder() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("folders-mode-import");
+                    let Some((place, images)) = window.import_for_real(None) else {
+                        return;
+                    };
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                    let folder = window.dir.0.join(r"Photos\a\b");
+                    assert!(window.active_folder_holds(&folder, &images));
+                    assert_eq!(window.last_import_tabs(), 0);
+                    assert_eq!(window.last_import(&place), ["first.jpg", "second.jpg"]);
+                }
+
+                /// A destination above a catalog folder whose images land inside it, so the
+                /// catalog takes the import's `BeginImport`, is not a destination inside one
+                /// (`ImportCatalog::destination_in_root`).
+                #[test]
+                fn in_catalog_an_import_above_a_catalog_folder_opens_in_folders() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("catalog-mode-import-above");
+                    let Some((_, images)) =
+                        window.import_for_real_into("Outside", None, |window| {
+                            let inner = window.dir.0.join(r"Outside\a");
+                            std::fs::create_dir_all(&inner).unwrap();
+                            let inner = catalog_place(&inner).unwrap();
+                            window.store(&inner);
+                            window.click_library_row("Catalog");
+                            assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        })
+                    else {
+                        return;
+                    };
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                    let folder = window.dir.0.join(r"Outside\a\b");
+                    assert!(window.active_folder_holds(&folder, &images));
+                    assert_eq!(window.last_import_tabs(), 0);
+                    // The images were handed to the catalog: its `BeginImport` was written.
+                    let inner = catalog_place(&window.dir.0.join(r"Outside\a")).unwrap();
+                    assert_eq!(window.last_import(&inner), ["first.jpg", "second.jpg"]);
+                }
+
+                /// T622 point 4: the catalog turned off during an import that stayed in Catalog
+                /// shows Folders, and the folder that already got images opens at its next one.
+                #[test]
+                fn an_import_that_stayed_in_catalog_opens_its_folder_once_folders_is_shown() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("catalog-mode-import-turned-off");
+                    let Some(place) = window.photos() else { return };
+                    window.open();
+                    window.store(&place);
+                    window.click_library_row("Catalog");
+                    let destination = window.dir.0.join("Photos");
+                    let folder = destination.join("Day");
+                    let first = folder.join("first.jpg");
+                    window.import(destination, std::slice::from_ref(&first));
+                    assert_eq!(window.loupe.import_in_catalog, Some(true));
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                    assert!(window.loupe.tabs.index_of_folder(&folder).is_none());
+                    window.finish();
+                    // Turned off in Settings while the import runs: Folders is shown.
+                    let stored = window.loupe.catalog.roots().unwrap();
+                    let draft = CatalogDraft::new(false, &stored);
+                    window.loupe.save_catalog_page(draft, &stored, true);
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                    assert!(window.loupe.tabs.index_of_folder(&folder).is_none());
+                    let second = folder.join("second.jpg");
+                    window.place_image(&second);
+                    window
+                        .loupe
+                        .import_shot_placed(&window.ctx, std::slice::from_ref(&second));
+                    assert_eq!(window.loupe.tabs.mode(), LibraryMode::Folders);
+                    assert!(window.active_folder_holds(&folder, &[first, second]));
+                }
+
+                /// T622 point 5: a late Ok result while Last Import is open only in the hidden
+                /// Folders set opens nothing and does not switch the set.
+                #[test]
+                fn a_late_result_with_last_import_only_in_folders_keeps_catalog() {
+                    use crate::LibraryMode;
+
+                    let mut window = Window::new("catalog-mode-import-late-result");
+                    let Some(_) = window.import_for_real_hooked(
+                        "Photos",
+                        None,
+                        |window| {
+                            window.click_library_row("Catalog");
+                            assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                        },
+                        |window| {
+                            // After the import's Done, before its `BeginImport` result.
+                            assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                            assert!(window.loupe.last_import_write.is_some());
+                            window.loupe.show_library_mode(LibraryMode::Folders);
+                            window.loupe.open_catalog_kind(CatalogKind::LastImport);
+                            window.loupe.show_library_mode(LibraryMode::Catalog);
+                            assert_eq!(window.loupe.tabs.mode(), LibraryMode::Catalog);
+                            assert!(
+                                window
+                                    .loupe
+                                    .catalog_kind_only_hidden(&CatalogKind::LastImport)
+                            );
+                        },
+                    ) else {
+                        return;
+                    };
+                    let loupe = &window.loupe;
+                    assert_eq!(loupe.tabs.mode(), LibraryMode::Catalog);
+                    assert!(loupe.last_import_write.is_none());
+                    assert!(loupe.tabs.tabs().iter().all(|tab| {
+                        tab.catalog
+                            .as_ref()
+                            .is_none_or(|search| search.kind != CatalogKind::LastImport)
+                    }));
+                    assert_eq!(window.last_import_tabs(), 1);
                 }
             }
         }

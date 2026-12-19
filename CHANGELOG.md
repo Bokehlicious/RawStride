@@ -107,6 +107,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   there with the image current. In Catalog, a folder or an image opened with File ▸ Open
   Folder… or dropped on the window opens as its folder's catalog tab when it lies in a catalog
   folder (an image current, in the preview); anything else switches to Folders and opens there.
+  In Catalog, Import… opens the import window without leaving Catalog. An import into a
+  catalog folder stays in Catalog and opens Last Import, which fills as the images are copied;
+  any other import switches to Folders and opens its folders there, as before.
 - Catalog ▸ Search the Catalog switches to Catalog and puts the cursor in All Photos' search box,
   carrying over the shown tab's search text, instead of opening a new catalog tab.
 

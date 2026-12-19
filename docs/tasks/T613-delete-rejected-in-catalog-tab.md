@@ -1,4 +1,4 @@
-# T613. ADR 0030 K9: Delete Rejected Images in a catalog tab — Blocked: waits for T622
+# T613. ADR 0030 K9: Delete Rejected Images in a catalog tab — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 K-Q124 ("apart from where the images come from, a catalog tab and a folder tab
   behave the same") and K-Q153 (owner, 2026-12-18): Image ▸ Delete Rejected Images works in a
@@ -85,3 +85,4 @@
 | 2026-12-19 | Blocked | From T612's cold read (owner, 2026-12-19, ADR 0030 K-Q160, K-Q161): point 6, the Recycle Bin's capacity checked for the whole delete per drive (what is shown when it is over: the owner's, asked at this task's cold read); T615's delete measurement run also on 20,000 images in 2,000 folders (a new ignored test); "as T612 and T615 left it" |
 | 2026-12-19 | Blocked | T615 split (owner, 2026-12-19): the delete's measurement and its timing function are T616's |
 | 2026-12-19 | Blocked | Split (owner, 2026-12-19, after T609 took over an hour with five review points): the Recycle Bin's capacity for the whole delete (old point 6, K-Q160), the measurement on 20,000 images (K-Q161) and K9's closing measurements and hand check to T623. The notes above stand for its points; waits for T622 and its own cold read |
+| 2026-12-19 | Blocked | T622 done; waits for its own cold read |
