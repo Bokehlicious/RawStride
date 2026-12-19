@@ -1,4 +1,4 @@
-# T613. ADR 0030 K9: Delete Rejected Images in a catalog tab — Blocked: waits for its second cold read
+# T613. ADR 0030 K9: Delete Rejected Images in a catalog tab — Blocked: waits for the owner's answer on point 7
 
 - **Why:** ADR 0030 K-Q124 ("apart from where the images come from, a catalog tab and a folder tab
   behave the same") and K-Q153 (owner, 2026-12-18): Image ▸ Delete Rejected Images works in a
@@ -10,7 +10,8 @@
   T622 → T613 (this task) → T623.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/main.rs`,
   `crates/rawstride/src/deletes.rs`, `crates/rawstride/src/deletes_text.rs`,
-  `crates/rawstride/src/tabs.rs` (reading the reject flags), `crates/rawstride/src/catalog_query.rs`
+  `crates/rawstride/src/tab_files.rs` (only if a helper for the flags is needed; the flags are
+  already public through `TabFiles::catalog_entry(index).flags`), `crates/rawstride/src/catalog_query.rs`
   (the partner lookup's request, point 2), `crates/rawstride/src/lib.rs` (exports only),
   `tools/check.ps1` (the skipped list), `docs/test-inventory.md`.
 - **Model:** Opus — the delete runs across folders and threads (`DeleteStep`), and the catalog
@@ -38,27 +39,49 @@
      alone does not do this: it answers "not rejected" for a path it does not hold.
      - **A partner not in the tab's list** (K-Q173; for example the JPEG of a RAW when the search
        finds only RAW files): the partners are known only from the worker's prepare answer
-       (`image_partners` in `still_rejected`). After that answer, the partners not in the tab's
-       list are looked up in one request to the catalog worker (`Reader::hit_details`, a `HitKey`
-       of the target's volume and stored folder with the partner's file name; rejected when
-       `stars == Some(-1)`), and the confirmation opens when it answers. Either through
-       `CatalogRequest::Details` with its answer routed to the delete (not to a tab:
-       `apply_catalog_details` drops an answer whose numbers do not match the tab,
-       `details_match`) or through a new request kind in `catalog_query.rs`. A partner the
-       catalog does not have, an error, or a catalog no longer `Open` counts as not rejected,
-       and the image is refused as today (B-Q16). The delete waits in a step or field of
-       `DeleteStep` for this answer; Cancel and the catalog's closing end it as `Preparing` does.
-     - **While `Running`**, the reject flags of the targets and their partners are those recorded
-       when the confirmation opened (a map by path); only the cache can change the result then,
-       so no tab is read in each frame (All Photos can hold 500,000 hits).
+       (`image_partners` in `still_rejected`). `still_rejected` is split: the targets still
+       rejected are kept before the lookup, `refuse_unrejected_partners` runs after its answer
+       (its doc comment's "not possible after point 3" no longer holds and is corrected). When the
+       cache knows a partner (as above) the cache decides; only partners it does not know are
+       looked up, in one request to the catalog worker of a **new request kind** in
+       `catalog_query.rs`, for example `CatalogRequest::Partners { path, number, keys }` answered
+       by `CatalogAnswer::Partners { number, result: DetailsResult }`: queued beside the details
+       requests but never replaced by another request (unlike `Details`, which `send` replaces
+       for the same tab, so the active tab's own details would take the delete's place), matched
+       in `poll_catalog_queries` by a number the delete owns, and never handed to
+       `apply_catalog_details`. The keys: the target's stored identity (`catalog_identity_of`) for
+       volume and folder, with the partner's file name as the worker gives it; `hit_details`
+       matches the name exactly, so a name differing in case is not found (refused, which is
+       safe); a partner is rejected when `stars == Some(-1)`. `hit_details` reads every value of
+       each key, so a lookup of thousands of partners is one slow request; that cost is accepted.
+     - **The wait** is a new `DeleteStep` variant, for example `DeleteStep::LookingUp { prepared,
+       number }`, so `busy()` holds the switch and a second Delete or Delete Rejected gets
+       `delete_running_text` as today; `follow_deletes`' match and its repaint condition include
+       it. Like `Preparing` it has no window and so no Cancel. When its answer comes:
+       `delete_tab_active()` false → `delete_idle()`, nothing shown, as `delete_prepared` does;
+       otherwise the plan as today. When the catalog is not `Open` when the prepare answers,
+       nothing is sent and every partner to look up counts as not rejected; an error answer, or a
+       partner the catalog does not have, counts the same, and the image is refused as today
+       (B-Q16).
+     - **While `Running`**, the result of the reject check is recorded per path (each target and
+       each partner, looked-up partners included, keyed by `same_path_key` so `partners_of` finds
+       it) when `Confirming` begins. While `Running` a path is rejected by the cache when the
+       cache knows it or a write is pending for it, otherwise by that recorded result: the cache
+       can forget a path no longer shown (`trim_active_catalog_details`), and no tab is read in
+       each frame (All Photos can hold 500,000 hits).
   3. **The targets** in a catalog tab are the tab's hits as the query lists them (`tab.files`,
      not `visible`: an image rejected just now under a filter that hides it is still a target;
      its search and filter run in SQL, K-Q55), exports hidden under their original left out as
-     today. Images on a disk that is not connected and Missing images are left out and not
-     counted; no text says how many (K-Q153). "The ratings are not read yet" does not apply to a
-     catalog tab. The targets are fixed, as paths, when the command is chosen
-     (`DeleteStep::Preparing`; catalog answers are held from then on, `catalog_answer_held`): a
-     follow answer (T609) or an image added later does not add to them. A file gone from disk
+     today. Images on a disk that is not connected (`tab.files.is_offline_at(index)`) and Missing
+     images (`catalog_entry(index).flags.missing()`, or marked Missing during the session,
+     `search.missing`) are left out and not counted (K-Q153 for the disk not connected; Missing
+     and that no text says how many are the reviewer's reading, as other catalog commands do).
+     In a Missing tab the command therefore always gives `no_rejected_in_tab_text`. An unreadable
+     hit is a target when the reject check says rejected, as any other hit. "The ratings are not
+     read yet" does not apply to a catalog tab. `delete_folder` stays `None` for a catalog tab
+     (`delete_rejected` sets it from `tab.folder` today), or `delete_tab_active` fails. The
+     targets are fixed, as paths, when the command is chosen (`DeleteStep::Preparing`; catalog
+     answers are held from then on, `catalog_answer_held`): a follow answer (T609) or an image added later does not add to them. A file gone from disk
      is refused as today (`DeleteRefusal::Missing`). The delete carries its tab's catalog id
      (`delete_catalog_id`); the switch is held while the delete is not `Idle`
      (`library_mode_held`, `delete.busy()`), so the tab cannot be hidden by it. When the delete's
@@ -88,49 +111,85 @@
      Images, in a folder tab or a catalog tab, would move more than 1,000 images (`plan.images`),
      the first confirmation's Delete does not start the delete but shows a second one in the same
      window: a new function `delete_many_confirm_text(images)` in `deletes_text.rs`, for example
-     "You are about to move 4210 images to the Recycle Bin. Are you sure?", with Delete and
-     Cancel, Cancel focused (as `delete_focus_cancel`); its Delete starts the delete as the first
-     one does today, Cancel ends it as Cancel does today. At or under 1,000, and for a Delete of
-     marked images, nothing changes. The limit is one constant named in `deletes.rs`.
+     "You are about to move 4210 images to the Recycle Bin. Are you sure?", and Delete and Cancel,
+     nothing else (not the refused or partner lines). A RAW+JPEG pair is one image, as
+     `plan.images` counts it (`plan_delete` leaves the JPEG out of the images), in folder and
+     catalog tabs alike. How (`draw_delete_window`, today Delete → `Running` at once):
+     - a field such as `delete_many_confirmed: bool`, cleared in `delete_idle`, not a new
+       `DeleteStep` variant (every `matches!(.., Confirming(_))` stays as it is);
+     - the first Delete over the limit sets it, sets `delete_focus_cancel = true` and asks for a
+       repaint, nothing else; the second confirmation's buttons have their own `push_id`s (not
+       `delete-confirmation-delete`/`-cancel`), so a double click or a held Enter on the first
+       Delete cannot press the second; `delete_button` is the second Delete's id;
+     - Escape, a click outside and Enter unless the second Delete has the focus cancel, as today;
+       its Delete starts the delete as the first one does today.
+     The limit: `pub const MANY_DELETE_LIMIT: usize = 1000` and
+     `pub fn needs_second_confirmation(images: usize) -> bool` in `deletes.rs`, used only when
+     `delete_rejected` is set. At or under 1,000, and for a Delete of marked images, nothing
+     changes.
 - **Tests to add:**
   - in `deletes_text.rs`: every case of `delete_rejected_confirm_text` (1 image in 1 folder, 1 image
     with several files, several images in 1 folder, several images in several folders),
     `no_rejected_in_tab_text` and `delete_many_confirm_text`;
   - in `deletes.rs`: the limit of point 7 (1,000 images: one confirmation; 1,001: two);
-  - in `main.rs`, `mod catalog_window` (the existing test
-    `delete_rejected_menu_does_not_open_a_catalog_confirmation` is in
-    `catalog_window::connected::search`; its fixtures `SearchWindow::with_folders(_, true)` for two
-    folders, `add_offline_image` and `open_catalog_with_offline` for an offline image,
-    `write_changes`, and `catalog_follow_interval` for the follow are used, not new ones): a
-    catalog tab over two made-up folders with rejected and other images, one rejected image
-    offline and one Missing: Delete Rejected Images through the menu bar opens the confirmation
-    with the right counts and folder count (the offline and Missing images not counted); a
-    rejection written in the tab just before is counted (the cache's rating wins over the flag),
-    and an image un-rejected in the cache while its catalog flag still says rejected is not; a
-    tab with no rejected image shows `no_rejected_in_tab_text`; a follow answer adding a rejected
-    image while the confirmation is open does not change `plan.images`; the item is greyed while
-    the catalog is not open; the same from the Map view; the tab's query not yet answered gives
-    `catalog_command_dropped_text`. Partners (K-Q173), with a RAW and JPEG pair as
-    `deleting_a_catalog_hit_recycles_its_raw_and_jpeg` makes one and a search that finds only the
-    RAW: its JPEG rejected in the catalog puts the RAW in the plan with the JPEG as its partner;
-    its JPEG not rejected refuses the RAW (`partner_not_rejected_text`). Point 7: a plan of 1,001
-    images (set as `DeleteStep::Confirming` by the test, no files needed) whose Delete shows the
-    second confirmation without starting the delete, and its Cancel goes to `Idle`. Rename or
-    replace `delete_rejected_menu_does_not_open_a_catalog_confirmation` (K-Q153 changes what it
-    asserted) and say so in the report.
+  - in `main.rs`, `mod catalog_window`, beside the existing test
+    `delete_rejected_menu_does_not_open_a_catalog_confirmation` in
+    `catalog_window::connected::search`. Its `SearchWindow` holds three real images
+    (`sample-alder.jpg` and `cedar.jpg` in `Photos`, `sample-birch.jpg` in `Photos\Other\Photos`
+    with `with_folders(_, true)`); the prepare needs the files on disk. The tests add the
+    records and files they need with `write_changes` and `stamp_file`, as the existing tests do:
+    - **counts:** a tab with rejected and other images in both folders, one rejected image
+      offline and one Missing. Offline: `add_offline_image` marks `paths[2]` Missing in the
+      catalog and adds an offline copy rated 5, so a further `write_changes` sets that copy to
+      -1. Missing in a tab that is not the Missing tab: a listed file deleted from disk and
+      marked with `mark_missing`, as the existing Missing tests do. Delete Rejected Images through
+      the menu bar opens the confirmation with the right counts and folder count, the offline and
+      Missing images not counted;
+    - **the reject check:** one target the cache does not know (forgotten with
+      `forget_catalog_details`, or chosen before its details arrive) is counted by its flag; a
+      rejection written in the tab just before is counted, and an image un-rejected in the cache
+      while its catalog flag still says rejected is not. These two write XMP, so they use
+      `SearchWindow::with_writes` (it needs ExifTool and skips without it, as the existing write
+      tests do) and wait until the write is done (`!metadata.write_pending(path)`, with
+      `current_rating` as expected) before the command is chosen: `current_rating` changes at
+      once and proves nothing, and a write that fails is rolled back;
+    - a tab with no rejected image, and a Missing tab, show `no_rejected_in_tab_text`; the tab's
+      query not yet answered gives `catalog_command_dropped_text`; the item is greyed while the
+      catalog is not open; the same from the Map view;
+    - **the follow:** a follow answer adding a rejected image while the confirmation is open
+      does not change `plan.images` (`send_catalog_follow` needs `follow_due`, which
+      `write_changes` sets, `catalog_follow_interval` at zero, and a search with a condition, as
+      `open_hits` makes);
+    - **partners (K-Q173):** an `.ARW` beside a JPEG, both on disk and both in the catalog (the
+      ARW upserted with `stamp_file` and `write_changes`, rated -1; this differs from
+      `deleting_a_catalog_hit_recycles_its_raw_and_jpeg`, whose ARW is on disk only), and a
+      search that finds only the ARW (a File Type condition; "alder" finds both). The cache
+      must not know the JPEG (the fixture opens a folder tab on `Photos` first). Its JPEG
+      rejected in the catalog puts the ARW in the plan with the JPEG as its partner; its JPEG not
+      rejected refuses the ARW (`partner_not_rejected_text`);
+    - **point 7:** in a catalog tab and in a folder tab, a plan of 1,001 images set as
+      `DeleteStep::Confirming` by the test, with `delete_rejected = true` and
+      `delete_catalog_id`/`delete_folder` set so `delete_tab_active` holds, its paths in the
+      test's own folder and not on disk, so a regression that starts `Running` can move
+      nothing: its Delete shows the second confirmation and the step stays `Confirming`; its
+      Cancel goes to `Idle`.
+    Rename or replace `delete_rejected_menu_does_not_open_a_catalog_confirmation` (it now passes
+    only because the item is greyed; K-Q153 changes what it asserted) and say so in the report.
   - **No test without `#[ignore]` clicks Delete** in a confirmation that would start the delete:
     that puts files in the real Recycle Bin (ADR 0018 B-Q15). They check `DeleteStep::Confirming`
     (`plan.images`, the files, the folder count), then Cancel and wait for `Idle`. The waits name
     what they wait for and the state they saw (`docs/TESTING.md` §4.8): `DeleteStep::Confirming`
     (the metadata worker's prepare answer, and the catalog worker's partner answer when there is
-    one); for the rejection written just before, the cache showing it
-    (`current_rating(path).stars == Some(-1)`) before the command is chosen; for the follow
+    one); for the rejection written just before, the write done (`!metadata.write_pending(path)`)
+    before the command is chosen; for the follow
     answer, `catalog_follow_deferred` holding the tab's answer (held while the delete is not
     `Idle`, `catalog_answer_held`), then after Cancel the follow merged.
   - an `#[ignore]` test, run by hand in the review (ADR 0018 B-Q15, as
     `deleting_a_catalog_hit_recycles_its_raw_and_jpeg`), that a confirmed Delete Rejected in a
-    catalog tab puts the rejected RAW and JPEG in the Recycle Bin and they leave the tab:
-    `Confirming`, Delete, `Idle`, then `window.finish()` before checking the tab;
+    catalog tab puts the rejected RAW and JPEG in the Recycle Bin and they leave the tab, the ARW
+    catalogued and rejected as in the partner tests (with an ARW on disk only it is a partner the
+    catalog lacks, so the image is refused and nothing is recycled): `Confirming`, Delete,
+    `Idle`, then `window.finish()` before checking the tab;
     `$skippedIgnoredTests` gets its name.
 - **Not in this task:** the Recycle Bin's capacity for the whole delete and the measurement on
   20,000 images (T623, K-Q175); a cap on the number of images (K-Q172: none; K-Q174 adds only the
@@ -152,3 +211,4 @@
 | 2026-12-19 | Blocked | Split (owner, 2026-12-19, after T609 took over an hour with five review points): the Recycle Bin's capacity for the whole delete (old point 6, K-Q160), the measurement on 20,000 images (K-Q161) and K9's closing measurements and hand check to T623. The notes above stand for its points; waits for T622 and its own cold read |
 | 2026-12-19 | Blocked | T622 done; waits for its own cold read |
 | 2026-12-19 | Blocked | Cold read (one fresh agent); the reviewer read the code behind findings 1, 3, 4, 6 and 14 and checked every name now in the text. Owner, 2026-12-19, recorded in ADR 0030: K-Q173 (a partner not in the list is looked up in the catalog; not found or failed counts as not rejected), K-Q174 (over 1,000 images a second confirmation, folder and catalog tabs; replaces K-Q172's "no warning" there), K-Q175 (T623's point 2). Written in: point 1 (`catalog_queries.is_ok()`, `read_error` in `delete_rejected`, `ratings_ready` skipped, a query not answered gives `catalog_command_dropped_text`); point 2 (the reject check through `rating_known`/pending, else `HitFlags`, since `current_rating` answers "not rejected" for an unknown path; the partner lookup after the prepare's answer, `catalog_query.rs` added to Files; the flags recorded when the confirmation opens, so `Running` reads no tab); point 3 (`tab.files`, not `visible`; targets fixed at `Preparing`; "hidden by the switch" removed, the switch is held while `delete.busy()`; the clause on images that left the catalog replaced by `DeleteRefusal::Missing`); point 4 (both places of `no_rejected_text`); point 5 (only Delete Rejected, folders of `plan.images`); point 6 (no undo; `forget_deleted`); point 7 new (K-Q174). Tests: no test without `#[ignore]` clicks Delete (B-Q15); the partner cases, Missing, un-rejected in the cache, the query not answered, point 7; the existing fixtures named; each wait named. Why: K-Q154 replaced (it covers Ctrl+A and Apply to All Marked). Waits for a second cold read, since the text changed this much |
+| 2026-12-19 | Blocked | Cold read 2 (one fresh agent); the reviewer read the code behind A, B, F and the fixtures, and checked every name added. Several findings were errors in the reviewer's own text of the row above (B: "Cancel and the catalog's closing end it as `Preparing` does", while `Preparing` has no window; the RAW+JPEG fixture, whose ARW is on disk only). Corrected: Files (`tab_files.rs` for the flags, not `tabs.rs`); point 2 (a new request kind `Partners`, since `send` replaces a waiting `Details` of the same tab; `still_rejected` split; the cache decides for a partner it knows; the keys from `catalog_identity_of`, exact file names, the lookup's cost; a new `DeleteStep` variant for the wait, no Cancel, the tab or catalog gone; the check's result recorded per path when `Confirming` begins, used while `Running` when the cache has forgotten a path); point 3 (Missing and offline defined; a Missing tab; unreadable hits; `delete_folder` `None`); point 7 (a field, not a variant; own `push_id`s against a double click or held Enter; Escape and Enter; the second window shows only its text; a pair is one image; `MANY_DELETE_LIMIT` and `needs_second_confirmation`, only for Delete Rejected). Tests: the fixture's three images and how offline and Missing are made; the reject check with `with_writes` waiting for `write_pending`; the flag path; the partner pair with the ARW catalogued and a File Type search; point 7 in both tab kinds with paths not on disk; the `#[ignore]` test's ARW catalogued. ADR 0030 K-Q172: the 20,000 measurement is T623's |
