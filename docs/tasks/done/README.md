@@ -621,3 +621,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T608](T608-no-cap-measured-on-500000.md) | ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 |
 | [T609](T609-catalog-tab-follows-changes.md) | ADR 0030 K9: a catalog tab follows the catalog without F5 |
 | [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: two sets of tabs, every walk over both |
+| [T624](T624-catalog-answers-by-id.md) | ADR 0030 K9: catalog answers find their tab by id, in either set |

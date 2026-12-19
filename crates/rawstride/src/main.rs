@@ -5955,16 +5955,19 @@ impl Loupe {
                 })
         };
         // A tab of the place open only in the hidden set is shown with its set and activated
-        // (K-Q125, owner 2026-12-19), with one load below, as `show_library_mode` would load it.
+        // (K-Q125, owner 2026-12-19), with one load below, `load_activated_tab`, as
+        // `show_library_mode` loads it; another tab of the shown set loads as before.
         let in_hidden = !self.tabs.tabs().iter().any(is_kind) && self.tabs.tabs_all().any(is_kind);
         if in_hidden {
             self.tabs.switch_mode();
         }
         let existing = self.tabs.tabs().iter().position(is_kind);
         if let Some(index) = existing {
-            let switched = in_hidden || index != self.tabs.active_index();
+            let switched = index != self.tabs.active_index();
             if self.tabs.activate(index) {
-                if switched {
+                if in_hidden {
+                    self.load_activated_tab();
+                } else if switched {
                     self.load_active_tab();
                 }
                 if let CatalogKind::Month { year, month } = &kind
@@ -6082,12 +6085,18 @@ impl Loupe {
         }
     }
 
-    fn catalog_request_tab(&self, id: u64, number: u64) -> Option<usize> {
-        self.tabs.tabs().iter().position(|tab| {
-            tab.catalog
-                .as_ref()
-                .is_some_and(|search| search.id == id && search.request == number)
-        })
+    /// Whether catalog tab `id` is open in either set (K-Q125) and its latest request is
+    /// `number`: an answer to it is still wanted. Found by id, never by an index.
+    fn catalog_request_tab(&self, id: u64, number: u64) -> bool {
+        self.tabs
+            .catalog_tab_by_id(id)
+            .and_then(|tab| tab.catalog.as_ref())
+            .is_some_and(|search| search.request == number)
+    }
+
+    /// Whether the active tab is catalog tab `id`; a hidden tab never is (K-Q125).
+    fn is_active_catalog_tab(&self, id: u64) -> bool {
+        self.tabs.active_catalog_id() == Some(id)
     }
 
     fn pending_catalog_sort(&self, search: &CatalogSearch) -> Option<SortOrder> {
@@ -6112,15 +6121,33 @@ impl Loupe {
             })
     }
 
-    /// Updates the search state by index without loading or visibly switching tabs.
-    fn update_catalog_search(&mut self, index: usize, update: impl FnOnce(&mut CatalogSearch)) {
-        let active = self.tabs.active_index();
-        if self.tabs.activate(index) {
-            if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut()) {
-                update(search);
-            }
-            self.tabs.activate(active);
+    /// Updates the search state of catalog tab `id`, in either set, without activating it.
+    fn update_catalog_search(&mut self, id: u64, update: impl FnOnce(&mut CatalogSearch)) {
+        if let Some(search) = self
+            .tabs
+            .catalog_tab_by_id_mut(id)
+            .and_then(|tab| tab.catalog.as_mut())
+        {
+            update(search);
         }
+    }
+
+    /// A worker's query answer for catalog tab `id` that arrives after the catalog was turned off
+    /// or can no longer be used is dropped (ADR 0030 K-Q133): a tab still waiting for it is
+    /// answered and, when active, shows the text a search shows then
+    /// (`catalog_unavailable_message`), never "Searching…". Returns whether it was dropped.
+    fn drop_answer_without_catalog(&mut self, id: u64, number: u64) -> bool {
+        if self.catalog.state() == &CatalogState::Open {
+            return false;
+        }
+        if !self.catalog_request_tab(id, number) {
+            return true;
+        }
+        self.update_catalog_search(id, |search| search.answered = number);
+        if self.is_active_catalog_tab(id) {
+            self.catalog_unavailable_message();
+        }
+        true
     }
 
     fn catalog_unavailable_message(&mut self) {
@@ -6146,15 +6173,12 @@ impl Loupe {
         let dirty = std::mem::take(&mut self.catalog_query_dirty);
         let order = self.settings.shell.sort;
         for id in dirty {
-            // The tab is looked for in both sets (K-Q125); `index` is its place in the shown
-            // set, none for a hidden tab. Setting a hidden tab's files and search by its id is
-            // T624's: until then a hidden tab's request is built here but neither answered here
-            // nor sent (`catalog_request_tab` looks in the shown set).
-            let Some((index, tab, search)) =
-                self.tabs.tabs_all_indexed().find_map(|(index, tab)| {
-                    let search = tab.catalog.as_ref().filter(|search| search.id == id)?;
-                    Some((index, tab, search))
-                })
+            // The tab is found by its id in both sets (K-Q125, T624): a hidden tab's request is
+            // kept, sent and answered as a shown one's; only the active tab loads and shows.
+            let Some((tab, search)) = self
+                .tabs
+                .catalog_tab_by_id(id)
+                .and_then(|tab| Some((tab, tab.catalog.as_ref()?)))
             else {
                 continue;
             };
@@ -6162,23 +6186,21 @@ impl Loupe {
             self.catalog_query_queue
                 .retain(|(request, _)| request.tab != id);
             let number = search.request;
+            let active = self.is_active_catalog_tab(id);
             if search.kind == CatalogKind::Search
                 && !tab.meta_filter.is_active()
                 && !tab.filter.is_active()
             {
-                let Some(index) = index else {
-                    continue;
-                };
                 if self
                     .tabs
-                    .set_catalog_files(index, order, rawstride::CatalogFiles::default(), (0, 0))
+                    .set_catalog_files_by_id(id, order, rawstride::CatalogFiles::default(), (0, 0))
                     .is_err()
                 {
                     self.message = Some(too_many_files_text().into());
                     continue;
                 }
-                self.update_catalog_search(index, |search| search.answered = number);
-                if index == self.tabs.active_index() {
+                self.update_catalog_search(id, |search| search.answered = number);
+                if active {
                     self.load_tab(false);
                     self.loupe_follows_visible();
                     if self.catalog.state() != &CatalogState::Open {
@@ -6204,9 +6226,9 @@ impl Loupe {
                     },
                     order,
                 ));
-            } else if let Some(index) = index {
-                self.update_catalog_search(index, |search| search.answered = number);
-                if index == self.tabs.active_index() {
+            } else {
+                self.update_catalog_search(id, |search| search.answered = number);
+                if active {
                     self.catalog_unavailable_message();
                 }
             }
@@ -6217,12 +6239,14 @@ impl Loupe {
             .is_none_or(|(_, _, _, follow)| follow)
             && let Some((request, order)) = self.catalog_query_queue.pop_front()
         {
-            let Some(index) = self.catalog_request_tab(request.tab, request.number) else {
+            if !self.catalog_request_tab(request.tab, request.number) {
                 continue;
-            };
+            }
             if self.catalog.state() != &CatalogState::Open {
-                self.update_catalog_search(index, |search| search.answered = request.number);
-                if index == self.tabs.active_index() {
+                self.update_catalog_search(request.tab, |search| {
+                    search.answered = request.number;
+                });
+                if self.is_active_catalog_tab(request.tab) {
                     self.catalog_unavailable_message();
                 }
                 ctx.request_repaint();
@@ -6262,7 +6286,9 @@ impl Loupe {
     }
 
     /// Marks every catalog tab due a follow query: a commit added, changed or removed images
-    /// (ADR 0030 K-Q152, T609). Only the active tab sends it; another tab follows when activated.
+    /// (ADR 0030 K-Q152, T609), in both sets. Only the active tab sends it; another tab follows
+    /// when activated, a hidden one when its set is shown, with no follow of the switch's own
+    /// (ADR 0030 K-Q125, T624).
     fn catalog_images_changed(&mut self) {
         for (_, search) in self.tabs.catalog_tabs_mut() {
             search.follow_changed();
@@ -6348,53 +6374,53 @@ impl Loupe {
     /// closed) is dropped, and one sent before a move or a delete took images out of the tab is
     /// thrown away and the follow is due again (K-Q152); an error is not shown, the list is kept
     /// and the follow is due again after the interval; one that comes while answers are held
-    /// waits, replacing a held one of the same tab.
+    /// waits, replacing a held one of the same tab. The tab is found by its id in both sets
+    /// (K-Q125, T624), so a tab hidden since the follow was sent ends its follow and merges the
+    /// answer.
     fn apply_follow_answer(&mut self, answer: QueryAnswer) {
         let now = Instant::now();
-        let mut index = self.catalog_request_tab(answer.tab, answer.number);
+        let mut wanted = self.catalog_request_tab(answer.tab, answer.number);
         if let Some(search) = self
             .tabs
-            .tabs_mut()
-            .iter_mut()
-            .filter_map(|tab| tab.catalog.as_mut())
-            .find(|search| search.id == answer.tab)
+            .catalog_tab_by_id_mut(answer.tab)
+            .and_then(|tab| tab.catalog.as_mut())
         {
-            if index.is_none() {
+            if !wanted {
                 search.follow_dropped();
             } else if search.follow_thrown_away(now) {
                 // Read before a move's or delete's catalog write (K-Q152).
-                index = None;
+                wanted = false;
             } else {
                 search.follow_came(now, answer.result.is_err());
             }
         }
-        let Some(index) = index else {
-            return;
-        };
-        if answer.result.is_err() {
+        if !wanted || answer.result.is_err() {
             return;
         }
         if self.catalog_follow_held() {
             self.catalog_follow_deferred.insert(answer.tab, answer);
             return;
         }
-        self.merge_follow_answer(index, answer);
+        self.merge_follow_answer(answer);
     }
 
-    /// Merges a follow answer into tab `index` (`Tabs::follow_catalog_files`). For the active tab
-    /// the contact sheet keeps its first fully shown row (the anchor, T242), the thumbnails move
-    /// with their files (`active_changed`), a Map view following all places keeps its view
-    /// (K-Q156), and the preview and the metadata window follow as after a query answer. A kept
-    /// image whose path changed form loads the tab again, so its values are known by the new
-    /// path. The value lists are kept.
-    fn merge_follow_answer(&mut self, index: usize, answer: QueryAnswer) {
+    /// Merges a follow answer into its catalog tab, found by id in either set
+    /// (`Tabs::follow_catalog_files_by_id`). For the active tab the contact sheet keeps its first
+    /// fully shown row (the anchor, T242), the thumbnails move with their files
+    /// (`active_changed`), a Map view following all places keeps its view (K-Q156), and the
+    /// preview and the metadata window follow as after a query answer. A kept image whose path
+    /// changed form loads the tab again, so its values are known by the new path. The value
+    /// lists are kept.
+    fn merge_follow_answer(&mut self, answer: QueryAnswer) {
+        let id = answer.tab;
         let Ok((files, not_connected, missing)) = answer.result else {
             return;
         };
-        let active = index == self.tabs.active_index();
+        let active = self.is_active_catalog_tab(id);
         let window_offline = active && self.metadata_window_goes_offline(&files);
         if active {
             self.anchor_from_note();
+            let index = self.tabs.active_index();
             let drawn = self
                 .map_drawn_view
                 .filter(|(tab, _)| *tab == index)
@@ -6414,8 +6440,8 @@ impl Loupe {
         let cwd = std::env::current_dir().ok();
         let merged = {
             let rating_of = tab_rating(&self.metadata, cwd.as_deref());
-            self.tabs.follow_catalog_files(
-                index,
+            self.tabs.follow_catalog_files_by_id(
+                id,
                 files,
                 (not_connected, missing),
                 &answer.kept_missing,
@@ -6549,14 +6575,19 @@ impl Loupe {
         });
     }
 
+    /// A Details answer (T607) for catalog tab `id`, found by id in either set (K-Q125, T624): a
+    /// tab hidden since its request ends that request (`state.running`) and keeps the details;
+    /// only the active tab hands them to the metadata cache.
     fn apply_catalog_details(&mut self, id: u64, number: u64, result: DetailsResult) {
-        let Some(index) = self.tabs.tabs().iter().position(|tab| {
-            tab.catalog
-                .as_ref()
-                .is_some_and(|search| rawstride::details_match(search, id, number))
-        }) else {
+        if !self
+            .tabs
+            .catalog_tab_by_id(id)
+            .and_then(|tab| tab.catalog.as_ref())
+            .is_some_and(|search| rawstride::details_match(search, id, number))
+        {
             return;
-        };
+        }
+        let active = self.is_active_catalog_tab(id);
         let Some(state) = self
             .catalog_detail_states
             .get_mut(&id)
@@ -6572,8 +6603,7 @@ impl Loupe {
             return;
         };
         state.retry_at = None;
-        let active = index == self.tabs.active_index();
-        let Some(tab) = self.tabs.tabs_mut().get_mut(index) else {
+        let Some(tab) = self.tabs.catalog_tab_by_id_mut(id) else {
             return;
         };
         let mut seeds = Vec::new();
@@ -6934,15 +6964,15 @@ impl Loupe {
             .collect();
         for (id, held_path) in ready {
             if let Some((answer, order)) = self.catalog_query_deferred.remove(&id)
-                && let Some(index) = self.catalog_request_tab(answer.tab, answer.number)
+                && self.catalog_request_tab(answer.tab, answer.number)
             {
-                self.apply_ready_catalog_answer(answer, order, index, held_path);
+                self.apply_ready_catalog_answer(answer, order, held_path);
             }
         }
         if !self.catalog_follow_deferred.is_empty() && !self.catalog_follow_held() {
             for (_, answer) in std::mem::take(&mut self.catalog_follow_deferred) {
-                if let Some(index) = self.catalog_request_tab(answer.tab, answer.number) {
-                    self.merge_follow_answer(index, answer);
+                if self.catalog_request_tab(answer.tab, answer.number) {
+                    self.merge_follow_answer(answer);
                 }
             }
         }
@@ -6966,6 +6996,7 @@ impl Loupe {
                     if let Some((_, _, order, _)) = self
                         .catalog_query_running
                         .take_if(|(_, _, _, follow)| !*follow)
+                        && !self.drop_answer_without_catalog(answer.tab, answer.number)
                     {
                         self.apply_catalog_answer(answer, order);
                     }
@@ -7093,12 +7124,14 @@ impl Loupe {
         }
     }
 
+    /// A query answer, for its tab found by id in either set (K-Q125, T624). One for a closed tab
+    /// or an older request is dropped. Only the active tab's answer can be held.
     fn apply_catalog_answer(&mut self, answer: QueryAnswer, order: SortOrder) {
         self.catalog_value_lists.clear();
-        let Some(index) = self.catalog_request_tab(answer.tab, answer.number) else {
+        if !self.catalog_request_tab(answer.tab, answer.number) {
             return;
-        };
-        let held_path = if index == self.tabs.active_index() {
+        }
+        let held_path = if self.is_active_catalog_tab(answer.tab) {
             match self.catalog_answer_action(&answer) {
                 CatalogAnswerAction::Defer => {
                     self.catalog_query_deferred
@@ -7110,26 +7143,28 @@ impl Loupe {
         } else {
             None
         };
-        self.apply_ready_catalog_answer(answer, order, index, held_path);
+        self.apply_ready_catalog_answer(answer, order, held_path);
     }
 
+    /// Applies a query answer to its tab, found by id in either set; whether it is the active tab
+    /// is decided by that id (K-Q125, T624).
     fn apply_ready_catalog_answer(
         &mut self,
         answer: QueryAnswer,
         order: SortOrder,
-        index: usize,
         held_path: Option<PathBuf>,
     ) {
         self.catalog_value_lists.clear();
-        let active = index == self.tabs.active_index();
+        let id = answer.tab;
+        let active = self.is_active_catalog_tab(id);
         match answer.result {
             Ok((files, not_connected, missing)) => {
                 let window_offline = active && self.metadata_window_goes_offline(&files);
                 let result =
                     self.tabs
-                        .set_catalog_files(index, order, files, (not_connected, missing));
+                        .set_catalog_files_by_id(id, order, files, (not_connected, missing));
                 let now = Instant::now();
-                self.update_catalog_search(index, |search| {
+                self.update_catalog_search(id, |search| {
                     search.answered = answer.number;
                     search.query_came(now);
                 });
@@ -7162,7 +7197,7 @@ impl Loupe {
                     self.tasks.add_error(&line, ClockTime::now());
                     self.catalog_search_error = Some(line);
                 }
-                self.update_catalog_search(index, |search| {
+                self.update_catalog_search(id, |search| {
                     search.answered = answer.number;
                     search.error = Some(catalog_search_error_text(&error));
                 });
@@ -11081,7 +11116,7 @@ impl Loupe {
     /// The once-a-frame check of placing (ADR 0028 L5-Q5, T595), after the frame's keys: placing
     /// ends on every tab that is not the active one, and on the active one when it no longer
     /// shows the map with the placing image current and visible (`Tab::check_placing`). Not in
-    /// `Tabs::activate`, which `update_catalog_search` also uses for a moment.
+    /// `Tabs::activate`.
     fn check_placing(&mut self) {
         // Over both sets; only the shown active tab counts as active (K-Q125).
         for (is_active, tab) in self.tabs.tabs_all_mut_with_active() {
@@ -40739,11 +40774,12 @@ mod tests {
                             self.wait_for_answer("the catalog's answer to the latest request");
                         }
 
-                        /// Sends what is waiting and waits until every catalog tab has applied the
-                        /// answer to its latest request, so its files can be read: an answer to an
-                        /// older request is dropped, and a request made while another runs waits in
-                        /// the queue. An answer the shell holds back (`catalog_query_deferred`) has
-                        /// not updated the files and is not counted.
+                        /// Sends what is waiting and waits until every catalog tab of both sets
+                        /// (`tabs_all`, T624) has applied the answer to its latest request, so its
+                        /// files can be read: an answer to an older request is dropped, and a
+                        /// request made while another runs waits in the queue. An answer the shell
+                        /// holds back (`catalog_query_deferred`) has not updated the files and is
+                        /// not counted.
                         fn wait_for_answer(&mut self, what: &str) {
                             let Window { ctx, loupe, .. } = &mut self.window;
                             until_named(what, || {
@@ -40754,8 +40790,7 @@ mod tests {
                                     && loupe.catalog_query_running.is_none()
                                     && loupe
                                         .tabs
-                                        .tabs()
-                                        .iter()
+                                        .tabs_all()
                                         .filter_map(|tab| tab.catalog.as_ref())
                                         .all(|search| search.answered == search.request)
                             });
@@ -41414,6 +41449,226 @@ mod tests {
                         search.wait_for_follow("m2.jpg is in the files after the move", |names| {
                             names.iter().any(|name| name == "m2.jpg")
                         });
+                    }
+
+                    use rawstride::LibraryMode;
+
+                    /// A tab's images by file name, in tab order, for a tab that may be hidden.
+                    fn catalog_names(tab: &rawstride::Tab) -> Vec<String> {
+                        (0..tab.files.len())
+                            .map(|index| {
+                                tab.files
+                                    .catalog_identity(index)
+                                    .unwrap()
+                                    .file_name
+                                    .to_owned()
+                            })
+                            .collect()
+                    }
+
+                    impl SearchWindow {
+                        /// Shows the catalog's set and opens All Photos in its empty first tab,
+                        /// at index 0, the index of the folders' active tab (T624). Returns the
+                        /// tab's catalog id.
+                        fn open_all_photos_in_catalog_mode(&mut self) -> u64 {
+                            self.window.loupe.show_library_mode(LibraryMode::Catalog);
+                            self.open_kind(CatalogKind::AllPhotos);
+                            assert_eq!(self.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                            assert_eq!(self.window.loupe.tabs.active_index(), 0);
+                            self.search().id
+                        }
+
+                        /// Sends the active catalog tab's query again (F5) and checks that it
+                        /// runs; its answer is not polled. Returns the request's number.
+                        fn send_f5(&mut self) -> u64 {
+                            self.press(egui::Key::F5, egui::Modifiers::NONE);
+                            let request = self.search().request;
+                            assert_eq!(
+                                self.window
+                                    .loupe
+                                    .catalog_query_running
+                                    .map(|(tab, number, _, follow)| (tab, number, follow)),
+                                Some((self.search().id, request, false)),
+                                "F5 sent the tab's query"
+                            );
+                            assert_ne!(self.search().answered, request);
+                            request
+                        }
+
+                        /// Polls the catalog's answers until no query runs: the running query's
+                        /// answer has come and has been applied or dropped (T624).
+                        fn wait_until_no_query_runs(&mut self, what: &str) {
+                            let start = Instant::now();
+                            loop {
+                                let loupe = &mut self.window.loupe;
+                                loupe.poll_catalog_queries();
+                                if loupe.catalog_query_running.is_none() {
+                                    break;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "timed out waiting for {what}; saw running {:?}",
+                                    loupe.catalog_query_running,
+                                );
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                        }
+
+                        /// Catalog tab `id`'s follow state, due and sent, in either set.
+                        fn follow_state(&self, id: u64) -> (bool, bool) {
+                            let tabs = &self.window.loupe.tabs;
+                            let search = tabs.catalog_tab_by_id(id).unwrap().catalog.as_ref();
+                            let search = search.unwrap();
+                            (search.follow_due, search.follow_sent)
+                        }
+
+                        /// One frame's sends of queries and follows, without drawing.
+                        fn send_queries_and_follow(&mut self) {
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            loupe.send_catalog_queries(ctx);
+                            loupe.send_catalog_follow(ctx);
+                        }
+                    }
+
+                    /// T624: a catalog answer for a hidden catalog tab whose index is the shown
+                    /// active index lands in that hidden tab, found by its id, and not in the
+                    /// shown folder tab.
+                    #[test]
+                    fn a_catalog_answer_for_a_hidden_tab_lands_there_and_not_in_the_shown_view() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "t624-hidden-answer",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        let id = search.open_all_photos_in_catalog_mode();
+                        let before = search.names();
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        let request = search.send_f5();
+
+                        search.window.loupe.show_library_mode(LibraryMode::Folders);
+                        assert_eq!(search.window.loupe.tabs.active_index(), 0);
+                        assert!(search.tab().catalog.is_none());
+                        let shown = search.tab().files.to_vec();
+                        search.wait_for_answer("the hidden catalog tab's answer to F5");
+
+                        let tabs = &search.window.loupe.tabs;
+                        let hidden: Vec<_> = tabs.tabs_all().skip(tabs.tabs().len()).collect();
+                        assert_eq!(hidden.len(), 1);
+                        let found = hidden[0].catalog.as_ref().unwrap();
+                        assert_eq!((found.id, found.answered), (id, request));
+                        let names = catalog_names(hidden[0]);
+                        assert!(holds_in_order(&names, &before, &["m2.jpg"]), "{names:?}");
+                        assert!(
+                            search.tab().catalog.is_none(),
+                            "the shown tab stays a folder tab"
+                        );
+                        assert_eq!(search.tab().files.to_vec(), shown);
+                    }
+
+                    /// T624, K-Q125: a catalog change marks a hidden catalog tab due a follow,
+                    /// which it does not send while hidden; it sends it once its set is shown,
+                    /// and the switch sends no query of its own.
+                    #[test]
+                    fn a_hidden_catalog_tab_sends_its_follow_only_once_shown() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "t624-hidden-follow",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        let id = search.open_all_photos_in_catalog_mode();
+                        let request = search.search().request;
+                        search.window.loupe.show_library_mode(LibraryMode::Folders);
+                        assert_eq!(search.follow_state(id), (false, false), "none due before");
+
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        assert_eq!(
+                            search.follow_state(id),
+                            (true, false),
+                            "the change marks it"
+                        );
+                        search.send_queries_and_follow();
+                        assert!(
+                            search.window.loupe.catalog_query_running.is_none(),
+                            "a hidden tab sends no follow"
+                        );
+                        assert_eq!(search.follow_state(id), (true, false));
+
+                        search.window.loupe.show_library_mode(LibraryMode::Catalog);
+                        search.send_queries_and_follow();
+                        assert_eq!(
+                            search
+                                .window
+                                .loupe
+                                .catalog_query_running
+                                .map(|(tab, _, _, follow)| (tab, follow)),
+                            Some((id, true)),
+                            "the shown tab sends its follow"
+                        );
+                        search.wait_for_follow("m2.jpg is in the files once shown", |names| {
+                            names.iter().any(|name| name == "m2.jpg")
+                        });
+                        assert_eq!(search.search().request, request, "no query of the user's");
+                    }
+
+                    /// T624: an answer that arrives after its catalog tab was closed is dropped,
+                    /// also when another set's tab is active at the closed tab's index.
+                    #[test]
+                    fn an_answer_after_its_catalog_tab_was_closed_is_dropped() {
+                        let Some(mut search) = SearchWindow::new("t624-closed-answer") else {
+                            return;
+                        };
+                        let id = search.open_all_photos_in_catalog_mode();
+                        search.send_f5();
+                        search.command(Command::CloseTab);
+                        assert!(search.window.loupe.tabs.catalog_tab_by_id(id).is_none());
+                        search.window.loupe.show_library_mode(LibraryMode::Folders);
+                        assert_eq!(search.window.loupe.tabs.active_index(), 0);
+                        let shown = search.tab().files.to_vec();
+
+                        search.wait_until_no_query_runs("the closed tab's answer");
+                        let tabs = &search.window.loupe.tabs;
+                        assert!(tabs.tabs_all().all(|tab| tab.catalog.is_none()));
+                        assert!(search.tab().catalog.is_none());
+                        assert_eq!(search.tab().files.to_vec(), shown);
+                    }
+
+                    /// T624, K-Q133: an answer that arrives after the catalog was turned off is
+                    /// dropped; its tab is answered and shows the catalog-off text, never
+                    /// "Searching the catalog…".
+                    #[test]
+                    fn an_answer_after_the_catalog_was_turned_off_is_dropped_with_the_off_text() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "t624-off-answer",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        let id = search.open_all_photos_in_catalog_mode();
+                        let before = search.names();
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        let request = search.send_f5();
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+
+                        search.wait_until_no_query_runs(
+                            "the answer to the query sent before the catalog was turned off",
+                        );
+                        let found = search.search();
+                        assert_eq!((found.id, found.answered), (id, request));
+                        assert_eq!(search.names(), before, "the answer is dropped");
+                        let off_text = rawstride::catalog_search_off_text();
+                        assert_eq!(search.window.loupe.message.as_deref(), Some(off_text));
+                        search.draw_frame(Vec::new());
+                        let line = &search.window.loupe.next_status.line;
+                        assert!(line.contains(off_text), "{line}");
+                        assert!(
+                            !line.contains(rawstride::catalog_searching_text()),
+                            "{line}"
+                        );
                     }
 
                     #[test]

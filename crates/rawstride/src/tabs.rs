@@ -497,6 +497,27 @@ impl Tabs {
             .chain(self.hidden.iter_mut().map(|tab| (false, tab)))
     }
 
+    /// The catalog tab with catalog id `id`, in either set (K-Q125): a catalog worker's answer
+    /// finds its tab by id, never by an index that may belong to the other set.
+    pub fn catalog_tab_by_id(&self, id: u64) -> Option<&Tab> {
+        self.tabs_all()
+            .find(|tab| tab.catalog.as_ref().is_some_and(|search| search.id == id))
+    }
+
+    /// `catalog_tab_by_id`, changeable.
+    pub fn catalog_tab_by_id_mut(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs_all_mut()
+            .find(|tab| tab.catalog.as_ref().is_some_and(|search| search.id == id))
+    }
+
+    /// The catalog id of the active tab, when it is a catalog tab. Only the shown set's active
+    /// tab is active, so a hidden catalog tab never is, whatever its index.
+    pub fn active_catalog_id(&self) -> Option<u64> {
+        self.active()
+            .and_then(|tab| tab.catalog.as_ref())
+            .map(|search| search.id)
+    }
+
     /// Opens a folder in the active tab.
     pub fn open_in_active(
         &mut self,
@@ -587,6 +608,38 @@ impl Tabs {
             tab.load_catalog_files(order, files, counts)?;
         }
         Ok(())
+    }
+
+    /// `set_catalog_files` for the catalog tab with catalog id `id`, in either set
+    /// (`catalog_tab_by_id`): how the shell applies a catalog answer.
+    pub fn set_catalog_files_by_id(
+        &mut self,
+        id: u64,
+        order: SortOrder,
+        files: CatalogFiles,
+        counts: (u64, u64),
+    ) -> Result<(), TooManyFiles> {
+        if let Some(tab) = self.catalog_tab_by_id_mut(id) {
+            tab.load_catalog_files(order, files, counts)?;
+        }
+        Ok(())
+    }
+
+    /// `follow_catalog_files` for the catalog tab with catalog id `id`, in either set
+    /// (`catalog_tab_by_id`): how the shell merges a follow answer.
+    pub fn follow_catalog_files_by_id(
+        &mut self,
+        id: u64,
+        files: CatalogFiles,
+        counts: (u64, u64),
+        kept_missing: &[HitKey],
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> Result<Option<FollowMerge>, TooManyFiles> {
+        match self.catalog_tab_by_id_mut(id) {
+            Some(tab) => tab.follow_catalog(files, counts, kept_missing, ratings_ready, rating_of),
+            None => Ok(None),
+        }
     }
 
     /// Merges a follow answer into catalog tab `index` (`Tab::follow_catalog`, T609).
@@ -3425,6 +3478,42 @@ mod tests {
             .filter_map(|tab| Some(tab.catalog.as_ref()?.id))
             .collect();
         assert_eq!(ids, [1, 2]);
+    }
+
+    /// T624: a catalog tab is found by its id in the hidden set although its index there is the
+    /// shown set's active index, and it never counts as the active tab.
+    #[test]
+    fn catalog_tab_by_id_mut_finds_a_hidden_tab_at_the_shown_active_index() {
+        let mut tabs = Tabs::default();
+        tabs.switch_mode();
+        open_search(&mut tabs, catalog_hits(&files("hit", 2)));
+        assert_eq!(tabs.active_index(), 0);
+        assert_eq!(tabs.active_catalog_id(), Some(1));
+        tabs.switch_mode();
+        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 0)
+            .unwrap();
+        assert_eq!(tabs.mode(), LibraryMode::Folders);
+        assert_eq!(tabs.active_index(), 0);
+        let shown = tabs.tabs().to_vec();
+
+        assert_eq!(tabs.active_catalog_id(), None);
+        let hidden_tab = tabs.catalog_tab_by_id_mut(1).unwrap();
+        assert_eq!(hidden_tab.catalog.as_ref().unwrap().id, 1);
+        hidden_tab.current = 1;
+        tabs.set_catalog_files_by_id(
+            1,
+            SortOrder::default(),
+            catalog_hits(&files("new", 1)),
+            (0, 0),
+        )
+        .unwrap();
+        assert!(tabs.catalog_tab_by_id(2).is_none());
+
+        // The shown folder tab at the same index is untouched.
+        assert_eq!(tabs.tabs(), shown);
+        let hidden_tab = hidden(&tabs)[0];
+        assert_eq!(hidden_tab.catalog.as_ref().unwrap().id, 1);
+        assert_eq!(hidden_tab.files.to_vec(), files("new", 1));
     }
 
     #[test]

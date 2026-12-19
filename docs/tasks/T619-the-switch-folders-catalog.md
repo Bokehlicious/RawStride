@@ -1,4 +1,4 @@
-# T619. ADR 0030 K9: the switch Folders | Catalog drawn, and when it is held — Blocked: waits for T624
+# T619. ADR 0030 K9: the switch Folders | Catalog drawn, and when it is held — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), the owner's walkthrough: one window in three
   states. The catalog off: as today. The catalog on, Folders: the same. The catalog on, Catalog:
