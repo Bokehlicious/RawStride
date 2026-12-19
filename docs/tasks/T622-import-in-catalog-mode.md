@@ -33,6 +33,18 @@
      Last Import is not opened; the catalog's write error shows in Tasks as today, and the images
      stay in their folders (owner, 2026-12-19). A refusal at once (`begin_catalog_import` returns
      None) is point 2: Folders.
+  4. **Catalog no longer shown during the import** (owner, 2026-12-19, T622's review): an import
+     that stayed in Catalog goes on as in Folders from its first `Placed` after Catalog is no
+     longer shown (the catalog turned off in Settings: `save_catalog_page` calls
+     `close_catalog_mode_tabs`, which shows Folders while the import runs). Its folders then get
+     folder tabs as in Folders, also a folder that already got images while the import stayed in
+     Catalog: `placed_tabs` reads a folder without a tab whose first group is past as `Closed`
+     (the user closed its tab), which such a folder is not; it is opened at its next group
+     (`open_import_folder`) instead.
+  5. **A late result never switches the set:** the Ok result of point 3 opens Last Import only
+     while Catalog is shown and Last Import is not open only in the hidden Folders set
+     (`catalog_kind_only_hidden`); otherwise nothing is opened. Once the import's `Done` has
+     released the switch, `open_catalog_kind_on` would show the Folders set for it.
 - **Tests to add:** in `main.rs`, with the catalog import fixture (`import_for_real`). It imports
   into `Photos` with the folder template `a/b`, so the images land in `Photos\a\b`, and it calls
   `photos()` and starts the worker itself: the fixture may be changed so a test can choose the
@@ -47,6 +59,18 @@
   - in Catalog mode with Last Import open only in the Folders set, the import switches to
     Folders and opens as today;
   - in Folders mode an import is as today.
+  - in Catalog mode, an import into a folder above a catalog folder, whose images land inside that
+    catalog folder (so `BeginImport` is written), switches to Folders and opens as today (for
+    example a catalog folder `Outside\a` stored in the fixture's `prepare`, the destination
+    `Outside`); the fixture may be changed for it, its current callers unchanged.
+  - point 4: an import that stayed in Catalog, then Folders shown before its next `Placed` in a
+    folder that already got images, opens that folder's tab in Folders with them. The worker
+    cannot be paused between its events, so this test may call `import_planned` and
+    `import_shot_placed` (or `import_placed`) directly with paths, without the import's thread.
+  - point 5: in Catalog, an import into a catalog folder stays; after its `Done` and before
+    `finish()` the test shows Folders, opens Last Import there and shows Catalog again; after
+    `finish()` the mode is still Catalog and the Catalog set has no Last Import tab. The fixture
+    may get a second hook, run after `Done` and before `finish()`, its current callers unchanged.
   - Changed by the owner's decision: the import half of
     `opening_a_folder_or_import_from_catalog_first_shows_folders` now asserts that in Catalog,
     while a move holds the switch, Import opens the dialog at once and the mode stays Catalog;
@@ -71,3 +95,5 @@
 | 2026-12-19 | Blocked | Cold read 2. Points 1–2 and the write result of point 3 hold against the code (`import_shot_placed`, `catalog_shell` write numbers through `poll_catalog`, `show_library_mode` not held, T609 following fills Last Import). Stopped it: (1) the test of a filled hidden Folders tab cannot pass as written: `import_for_real` places the images in `Photos\a\b` (folder template `a/b`), so a tab on the destination `Photos` is never filled; (2) a test cannot put the window in Catalog before the import, since `import_for_real` calls `photos()` (`create_dir(..).unwrap()`) and starts the worker itself, so the fixture must change; (3) needs the owner: the fallback on a failed `BeginImport` result is not "as today": folders placed before it are `Closed` (`placed_tabs`), `import_destination` is the base folder, not the images' folder, and the result can come after `Done` has cleared `import_tabs`. Also: the follow answer needs frames after `finish()` with `catalog_follow_interval` at zero. Second cold read stopped it: written again from the start or split (reviewing.md §12 point 4), after the owner's answer |
 | 2026-12-19 | Open | Owner, 2026-12-19, recorded in ADR 0030 K-Q129: a confirmation of `BeginImport` that fails later keeps the program in Catalog without Last Import, the write error in Tasks as today; a refusal at once goes to Folders. The owner chose to correct this text, not to write it again, and to set it Open without a third cold read. Written in (checked against the code by the reviewer: `import_for_real` and its three callers, `photos()`, `finish()` polling `poll_catalog`): point 3's failure; the fixture may change for the mode and the destination; the hidden Folders tab on `Photos\a\b`; frames after `finish()` until the follow answer |
 | 2026-12-19 | Open | Reviewer, after the owner's objection, read the code behind each claim of the text (not only the names): `poll_import_worker` (Done clears `import_destination`, then `import_ended` clears `import_catalog` and so the waiting number), `import_shot_placed`, `begin_catalog_import` (the write number thrown away today), `tabs_of_folder_mut` (both sets), `import_for_real` (polls only the import worker; `finish()` polls `poll_catalog`). Corrected: the `BeginImport` result may come after `Done` (in the fixture always), so its number is kept apart from `import_catalog`, and Last Import opens only while Catalog is shown; the fixture may prepare the window after `photos()` and before the worker starts |
+| 2026-12-19 | Ready for review | Task agent. `main.rs`: `open_import` neither switches nor queues (`FoldersOpen::Import` removed, it had no other use); `choose_import_mode` at the first `Placed` (`import_in_catalog`, `ImportCatalog::destination_in_root`, `catalog_kind_only_hidden`), else `show_library_mode(Folders)`; `begin_catalog_import` also answers the write number, kept in `last_import_write` (not cleared at `Done`) and matched in `poll_catalog`, Ok opening Last Import only while Catalog is shown; `import_placed` in Catalog only fills tabs (`fill_import_tabs`). Tests: `import_for_real_into` (destination, prepare), four new tests, import half of `opening_a_folder_or_import_from_catalog_first_shows_folders` changed as written; test inventory. check.ps1 all OK: 4851 passed, 0 failed, 151 ignored; no clippy warnings. `Mode: ordinary`, `PW_TESTDATA: set`, `Tested state: HEAD b90775da44f022c39b502df8d5b2436998a9af48`, `Tested state: files 68825a211e8a1796492b57828d54c7d14a3f8945c0f7171b924a564f80a514d0`, `Tested state: unchanged during the run` |
+| 2026-12-19 | Open | Review. check.ps1 by the reviewer all OK (4851 passed, 0 failed, 151 ignored; no clippy warnings; `Tested state` as the row above). An extra code review (one fresh agent, asked for by the owner since the cold reads did not finish the text) found no bug against points 1–3; read against the code by the reviewer. Sent back, owner 2026-12-19, recorded in ADR 0030 K-Q129: (1) the catalog turned off during an import that stayed in Catalog showed Folders, but later images opened no folder tab (`import_placed` kept the Catalog branch; `placed_tabs` reads the already placed folder as `Closed`): point 4; (2) a late Ok result with Last Import open only in the hidden set switched to Folders through `open_catalog_kind_on`: point 5; (3) `destination_in_root` had no test (the Outside test passes on empty groups): its test added. The agent's uncommitted code stays and is continued. Nits, left as they are: the changed test's name, the follow wait polling without drawing frames (consistent with §4.8) |
