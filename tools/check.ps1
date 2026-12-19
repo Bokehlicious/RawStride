@@ -324,6 +324,7 @@ try {
             'deleting_a_catalog_hit_recycles_its_raw_and_jpeg'
             'deleting_rejected_catalog_images_recycles_the_raw_and_jpeg'
             'timing_of_a_delete_of_10000_images_in_1000_folders'
+            'timing_of_a_delete_of_20000_images_in_2000_folders'
             'timing_of_a_delete_of_100_images_in_the_recycle_bin'
         )
         $testArguments += @('--profile', 'opt-checked', '--', '--ignored')

@@ -112,12 +112,12 @@ the owner accepted outright are in ADR 0018 §2.7.)
   for it fails after the delete (noise, not loss); a folder read already sent may put a deleted
   path back into the metadata cache (the tab's list is the source); a `_rejected` folder reached
   under another spelling is not matched by `same_path`, so a later Ctrl+Z on it fails safely.
-- **A very large delete can push older items out of the Recycle Bin for good.** *You notice:*
-  after deleting very many images at once, things deleted earlier (also images from earlier in
-  the same delete) are gone from the Recycle Bin. *Details:* the Recycle Bin's capacity is checked
-  per image's group, never for the whole delete; when the delete is larger than the bin, Windows
-  empties its oldest items. Checked for the whole delete per drive in T623 (ADR 0030 K-Q160,
-  owner, 2026-12-19).
+- **A delete just under the Recycle Bin's size can still push older items out of it.**
+  *You notice:* after a delete that RawStride let through, a few things deleted earlier are gone
+  from the Recycle Bin. *Details:* the whole delete is compared with each drive's bin capacity
+  (T623, ADR 0030 K-Q160), but the sum counts the files' sizes, while the bin also counts their
+  space on disk and its own small file per item; what the bin already holds is not counted
+  (owner, 2026-12-19, ADR 0030 K-Q175).
 - **A sidecar made at the very moment of a delete can be left behind.** *You notice:* after a
   delete, an XMP or other sidecar that another program wrote into the folder during the delete is
   still there. *Details:* the delete keeps the folder's listing between images on NTFS (T612) and

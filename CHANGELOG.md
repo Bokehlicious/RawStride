@@ -116,6 +116,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Photos the whole archive). The confirmation says how many images in how many folders; images on
   a disk that is not connected and missing images are left out. A RAW+JPEG partner that the tab
   does not show is checked in the catalog, and the image is kept when the partner is not rejected.
+- A delete larger than the drive's Recycle Bin is refused as a whole before the confirmation, and
+  the status line names the drive and both sizes, so a large delete no longer pushes older items,
+  or images from earlier in the same delete, out of the Recycle Bin for good.
 
 ### Fixed
 

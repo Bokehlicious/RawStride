@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use rawstride_metadata::{DeleteError, DeleteRefusal, PreparedDelete};
+use rawstride_metadata::{DeleteError, DeleteRefusal, DriveTotal, PreparedDelete};
 
 use crate::deletes_text::partner_not_rejected_text;
 
@@ -48,6 +48,8 @@ pub struct DeletePlan {
     pub images: Vec<PathBuf>,
     pub files: usize,
     pub bytes: u64,
+    /// Resolved volume roots in order of first kept group.
+    pub drives: Vec<DriveTotal>,
     pub partners: Vec<PathBuf>,
     pub refused: Vec<(PathBuf, String)>,
 }
@@ -66,6 +68,7 @@ pub fn plan_delete(prepared: Vec<PreparedDelete>, is_image: impl Fn(&Path) -> bo
         images: Vec::new(),
         files: 0,
         bytes: 0,
+        drives: Vec::new(),
         partners: Vec::new(),
         refused: Vec::new(),
     };
@@ -78,6 +81,19 @@ pub fn plan_delete(prepared: Vec<PreparedDelete>, is_image: impl Fn(&Path) -> bo
             Ok(group) => {
                 plan.images.push(answer.image);
                 plan.bytes = plan.bytes.saturating_add(group.bytes);
+                if let Some(total) = plan
+                    .drives
+                    .iter_mut()
+                    .find(|t| same_path(&t.drive, &group.drive))
+                {
+                    total.bytes = total.bytes.saturating_add(group.bytes);
+                } else {
+                    plan.drives.push(DriveTotal {
+                        drive: group.drive,
+                        bytes: group.bytes,
+                        capacity: group.capacity,
+                    });
+                }
                 for file in group.files {
                     let key = same_path_key(&file);
                     if !kept_files.contains(&key) {
@@ -524,10 +540,45 @@ mod tests {
         PreparedDelete {
             image: path(image),
             result: Ok(DeleteGroup {
+                drive: path("D:/"),
+                capacity: u64::MAX,
                 files: files.iter().map(|file| path(file)).collect(),
                 bytes,
             }),
         }
+    }
+
+    #[test]
+    fn drive_totals_count_only_kept_groups_in_plan_order() {
+        let mut other = ok("D:/mount/b.jpg", &["D:/mount/b.jpg"], 7);
+        let group = other.result.as_mut().unwrap();
+        group.drive = path("C:/");
+        group.capacity = 10;
+        let plan = plan_delete(
+            vec![
+                ok("D:/a.ARW", &["D:/a.ARW", "D:/a.jpg"], 5),
+                refused("D:/missing.jpg", DeleteRefusal::Missing),
+                other,
+                ok("D:/a.jpg", &["D:/a.jpg"], 3),
+                ok("D:/c.jpg", &["D:/c.jpg"], 4),
+            ],
+            is_image,
+        );
+        assert_eq!(
+            plan.drives,
+            [
+                DriveTotal {
+                    drive: path("D:/"),
+                    bytes: 9,
+                    capacity: u64::MAX
+                },
+                DriveTotal {
+                    drive: path("C:/"),
+                    bytes: 7,
+                    capacity: 10
+                },
+            ]
+        );
     }
 
     fn error(file: &str, reason: DeleteRefusal) -> DeleteError {
@@ -580,6 +631,11 @@ mod tests {
                 images: vec![path("D:/x/a.ARW"), path("D:/x/b.ARW")],
                 files: 3,
                 bytes: 55_000_000,
+                drives: vec![DriveTotal {
+                    drive: path("D:/"),
+                    bytes: 55_000_000,
+                    capacity: u64::MAX
+                }],
                 partners: Vec::new(),
                 refused: Vec::new(),
             }
@@ -604,6 +660,11 @@ mod tests {
                 images: vec![path("D:/x/IMG_001.ARW")],
                 files: 3,
                 bytes: 40_000_000,
+                drives: vec![DriveTotal {
+                    drive: path("D:/"),
+                    bytes: 40_000_000,
+                    capacity: u64::MAX
+                }],
                 partners: Vec::new(),
                 refused: Vec::new(),
             }

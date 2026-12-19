@@ -228,12 +228,27 @@ pub fn drive_allows_delete(path: &Path) -> Result<(), DeleteRefusal> {
 /// returns the group's total size in bytes. Nothing is changed on disk. An empty list is `Ok(0)`.
 /// The error names the caller's path as given.
 pub fn check_group(files: &[PathBuf]) -> Result<u64, DeleteError> {
-    imp::inspect(files, true).map(|(_, total)| total)
+    imp::inspect(files, true).map(|(_, total)| total.bytes)
+}
+
+/// File sizes for one resolved volume root and its Recycle Bin capacity, in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DriveTotal {
+    pub drive: PathBuf,
+    pub bytes: u64,
+    pub capacity: u64,
+}
+
+/// First drive in plan order whose delete exceeds its capacity (ADR 0030 K-Q175).
+/// Existing bin contents do not count.
+pub fn first_over_capacity(totals: &[DriveTotal]) -> Option<&DriveTotal> {
+    totals.iter().find(|total| total.bytes > total.capacity)
 }
 
 /// The checks of [`check_group`] without the check that no other program holds a file open, for
 /// the confirmation before a delete (the view cores still hold the current image open then).
-pub fn inspect_group(files: &[PathBuf]) -> Result<u64, DeleteError> {
+/// An empty group has no drive and zero bytes and capacity.
+pub fn inspect_group(files: &[PathBuf]) -> Result<DriveTotal, DeleteError> {
     imp::inspect(files, false).map(|(_, total)| total)
 }
 
@@ -295,7 +310,7 @@ mod imp {
     };
 
     use super::{
-        BinSettings, DRIVE_FIXED, DeleteError, DeleteRefusal, MAX_PATH_UNITS, Prepared,
+        BinSettings, DRIVE_FIXED, DeleteError, DeleteRefusal, DriveTotal, MAX_PATH_UNITS, Prepared,
         RecycleBinStandIn, decide, guid_of,
     };
 
@@ -342,9 +357,9 @@ mod imp {
         drive_of(&normal).map(|_| ())
     }
 
-    /// `path` resolved (`canonicalize`) and in the normal form, and the capacity of its drive's
+    /// `path` resolved (`canonicalize`) and in the normal form, its volume root and the capacity of its drive's
     /// Recycle Bin in bytes (ADR 0018 §2.6; T185 points 4 and 4a).
-    pub(super) fn drive_of(path: &Path) -> Result<(PathBuf, u64), DeleteRefusal> {
+    pub(super) fn drive_of(path: &Path) -> Result<(PathBuf, PathBuf, u64), DeleteRefusal> {
         let canonical = std::fs::canonicalize(path).map_err(|e| failed(&e))?;
         let canonical = normal_form(&canonical)?;
         let root = volume_root(&canonical)?;
@@ -364,7 +379,7 @@ mod imp {
             None => (Ok(false), Err(String::new())),
         };
         let capacity = decide(drive_type, has_dcim, guid.as_deref(), policy, settings)?;
-        Ok((canonical, capacity))
+        Ok((canonical, root, capacity))
     }
 
     /// `path` in the form `SHFileOperationW` takes (T185 point 4a): a verbatim disk path
@@ -397,9 +412,9 @@ mod imp {
     pub(super) fn inspect(
         files: &[PathBuf],
         lock_check: bool,
-    ) -> Result<(Vec<Prepared>, u64), DeleteError> {
+    ) -> Result<(Vec<Prepared>, DriveTotal), DeleteError> {
         let Some(first) = files.first() else {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), DriveTotal::default()));
         };
 
         // Each path absolute and in the normal form, all in one folder, none twice.
@@ -430,11 +445,11 @@ mod imp {
             normals.push(normal);
         }
         let Some((folder, _)) = folder else {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), DriveTotal::default()));
         };
 
         // The drive, judged by the folder it really is (a junction or link resolved).
-        let (canonical, capacity) =
+        let (canonical, drive, capacity) =
             drive_of(&folder).map_err(|reason| DeleteError::new(first, reason))?;
 
         // Each file.
@@ -478,7 +493,14 @@ mod imp {
                 },
             ));
         }
-        Ok((prepared, total))
+        Ok((
+            prepared,
+            DriveTotal {
+                drive,
+                bytes: total,
+                capacity,
+            },
+        ))
     }
 
     pub(super) fn delete_group(files: &[PathBuf]) -> Result<(), DeleteError> {
@@ -792,7 +814,7 @@ mod imp {
 mod imp {
     use std::path::{Path, PathBuf};
 
-    use super::{DeleteError, DeleteRefusal, Prepared};
+    use super::{DeleteError, DeleteRefusal, DriveTotal, Prepared};
 
     pub(super) fn drive_allows_delete(_path: &Path) -> Result<(), DeleteRefusal> {
         Err(DeleteRefusal::Unsupported)
@@ -801,7 +823,7 @@ mod imp {
     pub(super) fn inspect(
         files: &[PathBuf],
         _lock_check: bool,
-    ) -> Result<(Vec<Prepared>, u64), DeleteError> {
+    ) -> Result<(Vec<Prepared>, DriveTotal), DeleteError> {
         Err(unsupported(files))
     }
 
@@ -819,6 +841,27 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_totals_above_capacity_are_refused_in_plan_order() {
+        let mut totals = [
+            DriveTotal {
+                drive: "D:/".into(),
+                bytes: 9,
+                capacity: 10,
+            },
+            DriveTotal {
+                drive: "C:/".into(),
+                bytes: 20,
+                capacity: 20,
+            },
+        ];
+        assert_eq!(first_over_capacity(&totals), None);
+        totals[1].bytes += 1;
+        assert_eq!(first_over_capacity(&totals), Some(&totals[1]));
+        totals[0].bytes = 11;
+        assert_eq!(first_over_capacity(&totals), Some(&totals[0]));
+    }
 
     fn settings(nuke_on_delete: u32, max_capacity: u32) -> Result<BinSettings, String> {
         Ok(BinSettings {
@@ -1039,7 +1082,7 @@ mod tests {
         );
         for result in [
             check_group(std::slice::from_ref(&file)),
-            inspect_group(std::slice::from_ref(&file)),
+            inspect_group(std::slice::from_ref(&file)).map(|total| total.bytes),
         ] {
             let error = result.unwrap_err();
             assert_eq!(error.file, file);
@@ -1137,7 +1180,7 @@ mod tests {
         #[test]
         fn an_empty_group_is_nothing_to_check() {
             assert_eq!(check_group(&[]), Ok(0));
-            assert_eq!(inspect_group(&[]), Ok(0));
+            assert_eq!(inspect_group(&[]), Ok(DriveTotal::default()));
             assert_eq!(delete_group(&[]), Ok(()));
         }
 
@@ -1194,7 +1237,7 @@ mod tests {
                 checked,
                 Err(DeleteError::new(&files[1], DeleteRefusal::OpenElsewhere))
             );
-            assert_eq!(inspected, Ok(size_of(&files)));
+            assert_eq!(inspected.map(|total| total.bytes), Ok(size_of(&files)));
             assert!(all_exist(&files));
         }
 
@@ -1310,11 +1353,12 @@ mod tests {
             let target_drive = drive_allows_delete(&dir.0);
             let link_drive = drive_allows_delete(&link);
             let checked = check_group(&through);
-            let (prepared, _) = imp::inspect(&through, true).unwrap();
+            let (prepared, total) = imp::inspect(&through, true).unwrap();
             let target = imp::normal_form(&std::fs::canonicalize(&dir.0).unwrap()).unwrap();
             let _ = std::fs::remove_dir(&link);
 
             assert_eq!(link_drive, target_drive);
+            assert_eq!(total.drive, imp::volume_root(&target).unwrap());
             assert_eq!(checked, Ok(size_of(&files)));
             // The call would get the target's paths; the error would name the caller's.
             for (file, prepared) in through.iter().zip(&prepared) {

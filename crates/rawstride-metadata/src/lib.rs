@@ -63,7 +63,7 @@ pub use editor_crop::EditorCrop;
 pub use exiftool::{ExifTool, MIN_EXIFTOOL_VERSION, ToolVersion, exiftool_program};
 pub use filter_values::FilterValues;
 pub use focus_point::{FocusPoint, reads_focus_point};
-pub use recycle::{DeleteError, DeleteRefusal};
+pub use recycle::{DeleteError, DeleteRefusal, DriveTotal, first_over_capacity};
 pub use relocate::{MoveError, Moved};
 pub use value::{Position, PositionOrigin, PositionSource, position_origin, same_position};
 pub use worker::{

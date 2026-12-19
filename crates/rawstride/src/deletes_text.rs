@@ -31,6 +31,18 @@ pub fn delete_confirm_text(images: usize, files: usize, bytes: u64) -> String {
     }
 }
 
+/// The entire delete is refused when it exceeds one drive's capacity (K-Q175).
+pub fn delete_too_large_text(bytes: u64, capacity: u64, drive: &std::path::Path) -> String {
+    let size = format_bytes(bytes);
+    let limit = format_bytes(capacity);
+    let root = drive.to_string_lossy();
+    let drive = root.trim_end_matches(['\\', '/']);
+    format!(
+        "The delete is {size} on {drive}, but its Recycle Bin holds {limit}. Nothing was moved. \
+         Delete fewer images at a time, for example a folder at a time."
+    )
+}
+
 /// Delete Rejected Images in a catalog tab can span several folders (K-Q153).
 pub fn delete_rejected_confirm_text(
     images: usize,
@@ -180,6 +192,15 @@ mod tests {
         assert_eq!(
             delete_rejected_confirm_text(1204, 2311, 500, 37),
             "Move 1204 rejected images (2311 files, 500 B) in 37 folders to the Recycle Bin? You can restore them from the Recycle Bin in Windows."
+        );
+    }
+
+    #[test]
+    fn an_oversized_delete_names_the_drive_and_both_sizes() {
+        assert_eq!(
+            delete_too_large_text(3 * 1024 * 1024, 2048, std::path::Path::new("D:\\")),
+            "The delete is 3.0 MB on D:, but its Recycle Bin holds 2.0 KB. Nothing was moved. \
+             Delete fewer images at a time, for example a folder at a time."
         );
     }
 

@@ -16760,6 +16760,15 @@ impl Loupe {
             self.delete_idle();
             return;
         }
+        if let Some(total) = rawstride_metadata::first_over_capacity(&plan.drives) {
+            self.message = Some(rawstride::delete_too_large_text(
+                total.bytes,
+                total.capacity,
+                &total.drive,
+            ));
+            self.delete_idle();
+            return;
+        }
         if self.delete_rejected && self.delete_catalog_id.is_some() {
             self.delete_folders = plan
                 .images
@@ -33184,6 +33193,59 @@ mod tests {
         }
 
         #[test]
+        fn oversized_delete_stays_idle_in_folder_and_catalog_tabs() {
+            let dir = folder("delete-over-capacity", &[]);
+            for catalog in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut loupe, paths) = contact_sheet(&ctx, &dir);
+                if catalog {
+                    loupe
+                        .tabs
+                        .open_catalog(
+                            crate::CatalogKind::AllPhotos,
+                            crate::Filter::default(),
+                            crate::MetaFilter::default(),
+                            SortOrder::default(),
+                            rawstride::CatalogFiles::default(),
+                            (0, 0),
+                        )
+                        .unwrap();
+                }
+                let drive = PathBuf::from("D:/mounted/");
+                for bytes in [11, 6] {
+                    let tab = loupe.tabs.active().unwrap();
+                    loupe.delete_folder = tab.folder.clone();
+                    loupe.delete_catalog_id = tab.catalog.as_ref().map(|search| search.id);
+                    loupe.message = None;
+                    loupe.delete = crate::DeleteStep::Preparing {
+                        images: paths.to_vec(),
+                        id: Some(1),
+                    };
+                    let prepared = paths
+                        .iter()
+                        .map(|image| rawstride_metadata::PreparedDelete {
+                            image: image.clone(),
+                            result: Ok(rawstride_metadata::DeleteGroup {
+                                files: vec![image.clone()],
+                                bytes,
+                                drive: drive.clone(),
+                                capacity: 10,
+                            }),
+                        })
+                        .collect();
+                    loupe.delete_prepared(prepared, 1, &mut crate::VolumeCache::new());
+                    assert!(matches!(loupe.delete, crate::DeleteStep::Idle));
+                    assert_eq!(
+                        loupe.message,
+                        Some(rawstride::delete_too_large_text(2 * bytes, 10, &drive))
+                    );
+                    assert!(paths.iter().all(|path| path.is_file()));
+                }
+            }
+            remove_folder(&dir);
+        }
+
+        #[test]
         fn still_rejected_resolves_tab_paths_and_keeps_the_first_exact_partner_list() {
             let dir = folder("delete-rejected-lookups", &[]);
             let ctx = egui::Context::default();
@@ -33206,6 +33268,8 @@ mod tests {
                 image: image.clone(),
                 result: Ok(rawstride_metadata::DeleteGroup {
                     files: vec![image.clone(), partner],
+                    drive: "D:/".into(),
+                    capacity: 10,
                     bytes: 1,
                 }),
             };
@@ -33213,6 +33277,8 @@ mod tests {
                 image: dir.join("missing.ARW"),
                 result: Ok(rawstride_metadata::DeleteGroup {
                     files: Vec::new(),
+                    drive: "D:/".into(),
+                    capacity: 10,
                     bytes: 0,
                 }),
             };
@@ -33252,6 +33318,7 @@ mod tests {
                     .map(|letter| dir.join(format!("{letter}.jpg")))
                     .collect();
                 loupe.delete = crate::DeleteStep::Confirming(rawstride::DeletePlan {
+                    drives: Vec::new(),
                     images: vec![image],
                     files: 12,
                     bytes: 12,
@@ -50580,6 +50647,35 @@ mod tests {
 
                     #[cfg(windows)]
                     #[test]
+                    fn delete_under_capacity_from_the_image_menu_can_be_cancelled() {
+                        let Some(mut search) = SearchWindow::new("delete-under-capacity") else {
+                            return;
+                        };
+                        search.open_hits("alder");
+                        let jpeg = search.paths[0].clone();
+                        assert!(jpeg.is_file());
+                        search.click_label("Image");
+                        search.click_label("Delete to Recycle Bin");
+                        search.wait_delete_state(
+                            "DeleteStep::Confirming after worker prepare",
+                            |s| matches!(s.window.loupe.delete, DeleteStep::Confirming(_)),
+                        );
+                        search.click_label(rawstride::delete_cancel_text());
+                        search.wait_delete_state("DeleteStep::Idle after Cancel", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Idle)
+                        });
+                        assert!(jpeg.is_file());
+                    }
+
+                    #[cfg(windows)]
+                    #[test]
+                    #[ignore = "delete timing with a temporary fixture; run by hand"]
+                    fn timing_of_a_delete_of_20000_images_in_2000_folders() {
+                        measure_catalog_delete(10, 2000, true);
+                    }
+
+                    #[cfg(windows)]
+                    #[test]
                     #[ignore = "delete timing with a temporary fixture; run by hand"]
                     fn timing_of_a_delete_of_10000_images_in_1000_folders() {
                         measure_catalog_delete(10, 1000, true);
@@ -54323,6 +54419,7 @@ mod tests {
                         // folder's confirmation, with the query already sent through the UI.
                         search.window.loupe.delete =
                             DeleteStep::Confirming(rawstride::DeletePlan {
+                                drives: Vec::new(),
                                 images: vec![search.paths[0].clone()],
                                 files: 1,
                                 bytes: 1,

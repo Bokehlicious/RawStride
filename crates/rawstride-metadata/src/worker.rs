@@ -194,11 +194,13 @@ impl PositionsCancel {
 }
 
 /// One image's group for a delete (T186): its files as [`relocate::companions`] gives them, the
-/// image first, and their total size in bytes from [`recycle::inspect_group`].
+/// image first, with its size, resolved volume root and bin capacity from [`recycle::inspect_group`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteGroup {
     pub files: Vec<PathBuf>,
     pub bytes: u64,
+    pub drive: PathBuf,
+    pub capacity: u64,
 }
 
 /// The answer for one image of [`MetadataWorker::prepare_delete`] (T186): the image as sent, and
@@ -1682,7 +1684,7 @@ trait DeleteFiles {
     fn list(&self, folder: &Path) -> io::Result<FolderListing>;
     fn modified(&self, folder: &Path) -> io::Result<SystemTime>;
     fn is_ntfs(&self, folder: &Path) -> bool;
-    fn inspect(&self, group: &[PathBuf]) -> std::result::Result<u64, DeleteError>;
+    fn inspect(&self, group: &[PathBuf]) -> std::result::Result<recycle::DriveTotal, DeleteError>;
     fn delete(&self, group: &[PathBuf]) -> std::result::Result<(), DeleteError>;
 }
 
@@ -1705,7 +1707,7 @@ impl DeleteFiles for DiskDeleteFiles {
         fileops::is_ntfs_volume(folder)
     }
 
-    fn inspect(&self, group: &[PathBuf]) -> std::result::Result<u64, DeleteError> {
+    fn inspect(&self, group: &[PathBuf]) -> std::result::Result<recycle::DriveTotal, DeleteError> {
         recycle::inspect_group(group)
     }
 
@@ -1742,8 +1744,17 @@ fn prepare_delete(
                     .as_ref()
                     .map_err(|error| companion_error(&image, error))?;
                 let files = listing.companions(&image, &extensions, &suffixes);
-                let bytes = disk.inspect(&files)?;
-                Ok(DeleteGroup { files, bytes })
+                let recycle::DriveTotal {
+                    drive,
+                    bytes,
+                    capacity,
+                } = disk.inspect(&files)?;
+                Ok(DeleteGroup {
+                    files,
+                    bytes,
+                    drive,
+                    capacity,
+                })
             })();
             prepared.push((index, PreparedDelete { image, result }));
         }
@@ -3581,8 +3592,15 @@ mod tests {
                 self.ntfs
             }
 
-            fn inspect(&self, group: &[PathBuf]) -> std::result::Result<u64, DeleteError> {
-                Ok(group.len() as u64 * 10)
+            fn inspect(
+                &self,
+                group: &[PathBuf],
+            ) -> std::result::Result<recycle::DriveTotal, DeleteError> {
+                Ok(recycle::DriveTotal {
+                    drive: "D:/".into(),
+                    bytes: group.len() as u64 * 10,
+                    capacity: u64::MAX,
+                })
             }
 
             fn delete(&self, group: &[PathBuf]) -> std::result::Result<(), DeleteError> {
@@ -3626,6 +3644,8 @@ mod tests {
                     PreparedDelete {
                         image: image.to_path_buf(),
                         result: Ok(DeleteGroup {
+                            drive: "D:/".into(),
+                            capacity: u64::MAX,
                             bytes: files.len() as u64 * 10,
                             files: files.into_iter().map(Path::to_path_buf).collect(),
                         }),
@@ -3968,12 +3988,15 @@ mod tests {
             let prepared = prepare_result(&mut worker, &[jpg.clone(), raw.clone()]);
 
             let raw_group = vec![raw.clone(), dop.clone(), xmp.clone()];
+            let volume = recycle::inspect_group(&raw_group).unwrap();
             assert_eq!(
                 prepared,
                 vec![
                     PreparedDelete {
                         image: jpg.clone(),
                         result: Ok(DeleteGroup {
+                            drive: volume.drive.clone(),
+                            capacity: volume.capacity,
                             files: vec![jpg.clone()],
                             bytes: size_of(std::slice::from_ref(&jpg)),
                         }),
@@ -3981,6 +4004,8 @@ mod tests {
                     PreparedDelete {
                         image: raw.clone(),
                         result: Ok(DeleteGroup {
+                            drive: volume.drive.clone(),
+                            capacity: volume.capacity,
                             bytes: size_of(&raw_group),
                             files: raw_group,
                         }),
@@ -4002,6 +4027,7 @@ mod tests {
                 start_without_exiftool("prepare-missing", Some(test_setup(journal.path())));
 
             let prepared = prepare_result(&mut worker, &[missing.clone(), jpg.clone()]);
+            let volume = recycle::inspect_group(std::slice::from_ref(&jpg)).unwrap();
 
             assert_eq!(
                 prepared,
@@ -4018,6 +4044,8 @@ mod tests {
                     PreparedDelete {
                         image: jpg.clone(),
                         result: Ok(DeleteGroup {
+                            drive: volume.drive.clone(),
+                            capacity: volume.capacity,
                             files: vec![jpg.clone()],
                             bytes: size_of(std::slice::from_ref(&jpg)),
                         }),
@@ -4036,11 +4064,14 @@ mod tests {
             let prepared = prepare_result(&mut worker, std::slice::from_ref(&raw));
 
             let group = vec![raw.clone(), dop.clone()];
+            let volume = recycle::inspect_group(&group).unwrap();
             assert_eq!(
                 prepared,
                 vec![PreparedDelete {
                     image: raw.clone(),
                     result: Ok(DeleteGroup {
+                        drive: volume.drive.clone(),
+                        capacity: volume.capacity,
                         bytes: size_of(&group),
                         files: group,
                     }),

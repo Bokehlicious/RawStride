@@ -7550,6 +7550,8 @@ pub(crate) mod tests {
             PreparedDelete {
                 image: image.clone(),
                 result: Ok(rawstride_metadata::DeleteGroup {
+                    drive: "D:/".into(),
+                    capacity: u64::MAX,
                     files: vec![image.clone(), sidecar.clone()],
                     bytes: 1234,
                 }),
