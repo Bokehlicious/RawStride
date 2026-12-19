@@ -116,7 +116,7 @@ the owner accepted outright are in ADR 0018 §2.7.)
   after deleting very many images at once, things deleted earlier (also images from earlier in
   the same delete) are gone from the Recycle Bin. *Details:* the Recycle Bin's capacity is checked
   per image's group, never for the whole delete; when the delete is larger than the bin, Windows
-  empties its oldest items. Checked for the whole delete per drive in T613 (ADR 0030 K-Q160,
+  empties its oldest items. Checked for the whole delete per drive in T623 (ADR 0030 K-Q160,
   owner, 2026-12-19).
 - **A sidecar made at the very moment of a delete can be left behind.** *You notice:* after a
   delete, an XMP or other sidecar that another program wrote into the folder during the delete is

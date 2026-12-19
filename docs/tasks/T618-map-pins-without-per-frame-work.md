@@ -7,7 +7,7 @@
   image's id and position, about 12 MB for 500,000"), a frame where nothing changed does no work
   over every pin, and a click or right-click on clusters built before the tab's list or positions
   changed does nothing until they are built again. T617 gives the tab a value that changes with
-  what the pins come from. Chain (ADR 0030 K9, after it): T602 → … → T613 → T617 → T618 (this
+  what the pins come from. Chain (ADR 0030 K9, after it): T602 → … → T613 → T623 → T617 → T618 (this
   task).
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/map_state.rs` (`MapPin`,
   `MapImages`, `map_images`, `cluster_files`), `crates/rawstride/src/map_clusters.rs`

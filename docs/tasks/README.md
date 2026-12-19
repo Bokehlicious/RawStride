@@ -91,15 +91,20 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: the switch Folders \| Catalog, each mode's own tabs | Open | Opus |
-| [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders, Show in Catalog, opening from outside, an import | Blocked: waits for T610 | Opus |
-| [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for T611 | Opus |
-| [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed | Blocked: waits for T613 | Opus |
+| [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: two sets of tabs, catalog answers found by id | Blocked: waits for its cold read | Opus |
+| [T619](T619-the-switch-folders-catalog.md) | ADR 0030 K9: the switch Folders \| Catalog drawn, and when it is held | Blocked: waits for T610 | Opus |
+| [T620](T620-mode-at-start-search-view-menu.md) | ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog | Blocked: waits for T619 | Opus |
+| [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders and Show in Catalog | Blocked: waits for T620 | Opus |
+| [T621](T621-opening-from-outside-in-catalog.md) | ADR 0030 K9: in Catalog, a folder opened from outside opens as a catalog tab | Blocked: waits for T611 | Opus |
+| [T622](T622-import-in-catalog-mode.md) | ADR 0030 K9: in Catalog, an import into a catalog folder opens Last Import | Blocked: waits for T621 | Opus |
+| [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for T622 | Opus |
+| [T623](T623-recycle-bin-capacity-whole-delete.md) | ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete | Blocked: waits for T613 and the owner's decision | Opus |
+| [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed | Blocked: waits for T623 | Opus |
 | [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: waits for T617 | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T619 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T624 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
