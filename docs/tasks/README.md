@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for the owner's answer on point 7 | Opus |
+| [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Open | Opus |
 | [T623](T623-recycle-bin-capacity-whole-delete.md) | ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete | Blocked: waits for T613 and its cold read | Opus |
 | [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed | Blocked: waits for T623 | Opus |
 | [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: waits for T617 | Opus |
