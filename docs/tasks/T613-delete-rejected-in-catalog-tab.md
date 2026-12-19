@@ -69,8 +69,8 @@
     `Idle`, and `window.finish()` before checking the tab; the failure messages say what was
     waited for, not a fixed text; `docs/TESTING.md` §4.8);
   - an `#[ignore]` test `timing_of_a_delete_of_20000_images_in_2000_folders` in `main.rs` that
-    calls T615's `delete_timing(10, 2_000, true)`, 10 found in each of 2,000 folders with the
-    stand-in (K-Q161; possible once T608 has removed the cap),
+    calls T616's timing function with 10 found in each of 2,000 folders and the stand-in
+    (K-Q161; possible once T608 has removed the cap),
     its name in `$skippedIgnoredTests`;
   - an `#[ignore]` test, run by hand in the review (ADR 0018 B-Q15, as
     `deleting_a_catalog_hit_recycles_its_raw_and_jpeg`), that a confirmed Delete Rejected in a
@@ -81,7 +81,7 @@
 - **Rules:** `docs/tasks/README.md` (rule 13 for the texts). No new dependencies.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat`
   shows only the files above and this task's own. Then, as K9's last step: the reviewer reruns
-  T608's measurements (tab, map), T609's merge measurement and T615's delete measurement on the
+  T608's measurements (tab, map), T609's merge measurement and T616's delete measurement on the
   finished chain, also on 20,000 images (K-Q161), runs `latency.ps1` with the owner (T608 point
   4), and the owner hand-checks K9 against ADR 0030 §5.8's walkthrough.
 
@@ -93,3 +93,4 @@
 | 2026-12-18 | Blocked | Cold read: renumbered T613; the delete's scaling moved to a new T612 (one listing per folder, linear lookups, a measurement); one reject check for every step of the delete; a partner outside the list; the targets are the tab's hits; the guards and states named; the command's reach (no preview); digits as today; "the progress" dropped; the Recycle Bin test ignored and run by hand; waits, failure texts and load run; waits for T612 |
 | 2026-12-18 | Blocked | Chain review: moved after T611 (T612 now before T608); the targets fixed as paths at the confirmation; the delete reads its tab by catalog id, also hidden; Undo by path; the measurements rerun and `latency.ps1` before the hand check |
 | 2026-12-19 | Blocked | From T612's cold read (owner, 2026-12-19, ADR 0030 K-Q160, K-Q161): point 6, the Recycle Bin's capacity checked for the whole delete per drive (what is shown when it is over: the owner's, asked at this task's cold read); T615's delete measurement run also on 20,000 images in 2,000 folders (a new ignored test); "as T612 and T615 left it" |
+| 2026-12-19 | Blocked | T615 split (owner, 2026-12-19): the delete's measurement and its timing function are T616's |

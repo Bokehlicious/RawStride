@@ -318,3 +318,5 @@ New ways of working are tried on one task or chain before they become a rule in 
      or written again from the start, not read a third time.
   5. After a rewrite from a cold read, the reviewer checks the changed points against the code
      before the next cold read.
+  6. A task's text without its log stays under about 8 kB; a larger one is split before its cold
+     read.

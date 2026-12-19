@@ -713,7 +713,7 @@ tab.
 | K-Q167 | A sidecar made by another program right after one of RawStride's own deletes (raised by T612's third cold read) | A file made within the same clock tick (about 15 ms) after an own delete does not change the folder's stored time and is left in the folder; accepted, a known limit (owner, 2026-12-19) |
 | K-Q168 | The confirmation's list of partners (raised by T615's cold read) | At most 10 names, then the number of the others: "These image files of the same name go along: {names} and {n} more." (owner, 2026-12-19) |
 | K-Q169 | A stand-in for the Recycle Bin in the measurement (raised by T615's cold read) | Kept in the program, hidden, used only by the ignored measurement, limited to the temporary folder and turned off when it ends; recorded as the one exception in ADR 0018 §2.6 (owner, 2026-12-19) |
-| K-Q170 | The real Recycle Bin's cost (raised by T615's cold read) | T615 adds a run by hand of 100 images with the real Recycle Bin, so the owner's limits know the cost per image (owner, 2026-12-19) |
+| K-Q170 | The real Recycle Bin's cost (raised by T615's cold read) | The delete's measurement (T615, since its split T616) adds a run by hand of 100 images with the real Recycle Bin, so the owner's limits know the cost per image (owner, 2026-12-19) |
 
 ### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
 

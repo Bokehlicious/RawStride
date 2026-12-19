@@ -1,0 +1,70 @@
+# T615. ADR 0030 K9: the delete's lookups on the window thread — Blocked: waits for T612
+
+- **Why:** ADR 0030 K-Q153, K-Q154: a delete over the whole archive. Several lookups of a delete
+  on the window thread compare every path with every other, so 10,000 images cost about 10⁸
+  comparisons. This task makes them linear in their inputs (K-Q165) and shortens the
+  confirmation's list of partners (K-Q168). The measurement is T616 (K-Q161). Chain: … → T612 →
+  T615 (this task) → T616 → T608 → … → T613.
+- **Crates:** `rawstride`. **Files:** `crates/rawstride/src/deletes.rs`,
+  `crates/rawstride/src/deletes_text.rs`, `crates/rawstride/src/moves.rs`,
+  `crates/rawstride/src/metadata.rs`, `crates/rawstride/src/ratings.rs`,
+  `crates/rawstride/src/orientations.rs`, `crates/rawstride/src/lib.rs` (exports only),
+  `crates/rawstride/src/main.rs`, `docs/test-inventory.md`.
+- **Model:** Opus — the delete's state machine; a wrong match deletes or keeps the wrong file.
+- **What:** (the design is the agent's; these are the requirements)
+  1. **Each lookup matches exactly what it matches today.** Some compare paths exactly (`Path`
+     equality: `DeleteBatch::sent`, `skip`, `answered`, `partners_of`, `image_folders`,
+     `MetadataCache::forget_deleted`, the capture batch's rows), others with `deletes::same_path`
+     (`plan_delete`, `DeleteBatch::finish`, `UndoMoves::forget_deleted`, the filter in
+     `deletes_done`, `still_rejected`). A rewritten lookup keeps its kind: an exact key is a
+     `PathBuf`, never text from `display()`; a `same_path` key holds exactly the lower-cased
+     component strings `same_path` compares, through one helper. `same_path` is not changed.
+     Where a lookup takes the first match, or the first entry in a given state, it still finds
+     that same entry.
+  2. **Linear in their inputs:** `plan_delete`; `DeleteBatch`'s `sent`, `skip`, `answered`,
+     `finish` and `to_send`; `UndoMoves::forget_deleted`; `MetadataCache::forget_deleted` and
+     `is_pending` (also the rating and turn queues' `is_pending`, `prune` and `pending_paths` in
+     `ratings.rs` and `orientations.rs`, K-Q165); and in `main.rs` `still_rejected`,
+     `partners_of`, `image_folders` and the filter in `deletes_done`. Rules that must hold:
+     - `finish`: a failed image that another group took along is dropped, and a failed group's
+       `deleted` still count as gone, also when that `deleted` holds the group's own image;
+     - `UndoMoves::forget_deleted`: the second pass works per step, as today; Undo names images by
+       path;
+     - `to_send` does not look at the whole batch on every poll; an entry not sent at `QueueFull`
+       comes again, an entry once sent never does, and the batch's order is kept with an entry
+       waiting for a write;
+     - the rating and turn queues can hold several sent writes of one path.
+     `mark_missing` and `is_catalog_offline` on the failure path stay as they are (K-Q165, a known
+     limit).
+  3. **The partner list** (K-Q168). The confirmation passes `delete_partners_text` at most the first
+     10 names and the number of partners, so it does not build every name each frame. The text is
+     as today, and when there are more partners than names given, one template inside the function
+     adds their number: "These image files of the same name go along: {names} and {n} more."
+     (README rule 13). This is the only change a user sees.
+- **Tests to add:**
+  - `deletes.rs`: the `same_path` key's equality agrees with `same_path` for paths differing in
+    case, separators and a `\\server\share` prefix; a path twice in different states finds the same
+    entry as today; `finish` with a failed group whose `deleted` holds its own image; `to_send`
+    over 10,000 entries looks at no more than it can send plus those waiting, returns again what
+    was not sent and never what was sent;
+  - `moves.rs`: `forget_deleted` with the same `from` in two steps keeps the other step's entries;
+  - `metadata.rs`, `ratings.rs`, `orientations.rs`: the rewritten functions agree with today's
+    answers, also with two sent writes of one path;
+  - `deletes_text.rs`: a new test with 1, 10 and 11 partners; the existing test's calls change only
+    to the new arguments, with the same texts;
+  - `main.rs`: `still_rejected` and `partners_of` give today's answers; the confirmation's partner
+    text with more than 10 partners in a folder tab and in a catalog tab;
+  - every other existing delete test passes with its assertions unchanged.
+- **Not in this task:** the worker's listings (T612); the measurement (T616); several images per
+  request (K-Q159); the Recycle Bin's capacity for the whole delete (T613).
+- **Rules:** `docs/tasks/README.md` (rule 13), `AGENTS.md` §3. No new dependencies.
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above and
+  this task's own.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-19 | Blocked | Added from T612's cold read (owner, 2026-12-19, ADR 0030 K-Q158–K-Q161), with what that read found; waits for its cold read |
+| 2026-12-19 | Blocked | Cold reads 1–2 (owner's decisions K-Q165, K-Q168): the kind of key per lookup; `ratings.rs`, `orientations.rs` and `lib.rs` added; `to_send`'s rules; `finish`'s and `forget_deleted`'s rules; the partner list's text. The earlier texts are in `git log -p` of this file |
+| 2026-12-19 | Blocked | Split and made smaller (owner, 2026-12-19, `reviewing.md` §12 "Cold reads that end"): the stand-in and the measurements moved to T616; requirements only. Waits for T612 (whose code it builds on), then one last cold read |
