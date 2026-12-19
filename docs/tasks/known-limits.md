@@ -576,6 +576,22 @@ this file. Sorted by what the user does.
   than 10,000 hits, the status line's counts include the exports hidden under their originals.
   *Details:* they count the search's hits. (T569, 2026-12-14.) Gone when K9 removes the limit of
   10,000.
+- **A key over marked images waits while you are in another tab.** *You notice:* you press a
+  rating, label or turn key over many marked images in a catalog tab and switch to another tab
+  before "Reading the ratings of the marked images" has finished; nothing happens until you come
+  back to that tab. Closing the tab drops the command with "The search changed before the command
+  could run." *Details:* the values are fetched and the command run only for the active tab
+  (`send_catalog_details`, `finish_catalog_commands`). (T607's review, 2026-12-19.)
+- **A marked image that has left the catalog is skipped without a word.** *You notice:* a key
+  over marked images in a catalog tab does not change an image that was removed from the catalog
+  after the search, and nothing says so. *Details:* its details answer was `None`; the row stays
+  listed until the next search (T607, point 2), and `finish_catalog_commands` leaves it out.
+  (T607's review, 2026-12-19.)
+- **No note that an export is unchanged after a turn that waited.** *You notice:* turning many
+  marked images in a catalog tab, whose cells show their exports, gives no note that the exports
+  themselves are not turned, when the turn first had to wait for the images' values. *Details:*
+  `rotate_paths` gets `all_writable = false` from `finish_catalog_commands`, so
+  `rotated_export_unchanged_text` is not shown. (T607's review, 2026-12-19.)
 
 ### Settings ▸ Catalog
 

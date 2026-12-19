@@ -8,10 +8,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use rawstride_catalog::{CatalogError, Query, Reader, Scope, SortBy};
+use rawstride_catalog::{CatalogError, HitDetails, HitKey, Query, Reader, Scope, SortBy};
 
 use crate::catalog_tab::{
-    CatalogFiles, CatalogKind, catalog_files, catalog_hit_keys, month_capture_range,
+    CatalogFiles, CatalogKind, CatalogSearch, catalog_files, month_capture_range,
 };
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
@@ -93,8 +93,7 @@ pub fn run_query_with(
     };
     let not_connected = if list_offline { 0 } else { hits.not_connected };
     let missing = hits.missing;
-    let details = reader.hit_details(&catalog_hit_keys(&hits)?)?;
-    let mut files = catalog_files(hits, details, &letters)?;
+    let mut files = catalog_files(hits, &letters)?;
     files.not_unique = not_unique;
     let offline_keys: HashSet<_> = files
         .files
@@ -129,6 +128,12 @@ pub fn run_query_with(
 pub enum CatalogRequest {
     /// A catalog tab's search; a newer one replaces one still waiting.
     Query(QueryRequest),
+    Details {
+        path: PathBuf,
+        tab: u64,
+        number: u64,
+        keys: Vec<HitKey>,
+    },
     /// The value counts for a field in the tab's shown kind, run in the order sent. A request
     /// with the same field, catalog path and kind gives the waiting request its number.
     /// The window can discard counts still waiting when their lists are invalidated.
@@ -142,11 +147,22 @@ pub enum CatalogRequest {
     Library { path: PathBuf, number: u64 },
 }
 
+pub type DetailsResult = Result<Vec<(HitKey, Option<HitDetails>)>, CatalogError>;
+
+pub fn details_match(search: &CatalogSearch, tab: u64, number: u64) -> bool {
+    search.id == tab && search.request == number && search.answered == number
+}
+
 /// An answer from the catalog worker.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // Keep the worker's query result by value.
 pub enum CatalogAnswer {
     Query(QueryAnswer),
+    Details {
+        tab: u64,
+        number: u64,
+        result: DetailsResult,
+    },
     ValueCounts {
         field: Field,
         number: u64,
@@ -170,6 +186,7 @@ struct WaitingCounts {
 struct Pending {
     query: Option<QueryRequest>,
     value_counts: VecDeque<WaitingCounts>,
+    details: VecDeque<CatalogRequest>,
     library: Option<(PathBuf, u64)>,
     closed: bool,
 }
@@ -181,7 +198,7 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// The waiting query first, then value counts in the order sent, then the library.
+    /// The waiting query first, then details, value counts and the library.
     fn recv(&self) -> Option<CatalogRequest> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut pending = self
@@ -190,6 +207,7 @@ impl Inbox {
                 !pending.closed
                     && pending.query.is_none()
                     && pending.value_counts.is_empty()
+                    && pending.details.is_empty()
                     && pending.library.is_none()
             })
             .unwrap_or_else(PoisonError::into_inner);
@@ -200,6 +218,7 @@ impl Inbox {
             .query
             .take()
             .map(CatalogRequest::Query)
+            .or_else(|| pending.details.pop_front())
             .or_else(|| {
                 pending
                     .value_counts
@@ -233,6 +252,18 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
                 result,
             })
         }
+        CatalogRequest::Details {
+            path,
+            tab,
+            number,
+            keys,
+        } => CatalogAnswer::Details {
+            tab,
+            number,
+            result: Reader::open(&path)
+                .and_then(|reader| reader.hit_details(&keys))
+                .map(|details| keys.into_iter().zip(details).collect()),
+        },
         CatalogRequest::ValueCounts {
             field,
             path,
@@ -312,6 +343,15 @@ impl CatalogQueries {
             .unwrap_or_else(PoisonError::into_inner);
         match request {
             CatalogRequest::Query(request) => pending.query = Some(request),
+            request @ CatalogRequest::Details { tab, .. } => {
+                if let Some(waiting) = pending.details.iter_mut().find(|waiting| {
+                    matches!(waiting, CatalogRequest::Details { tab: id, .. } if *id == tab)
+                }) {
+                    *waiting = request;
+                } else {
+                    pending.details.push_back(request);
+                }
+            }
             CatalogRequest::Library { path, number } => pending.library = Some((path, number)),
             CatalogRequest::ValueCounts {
                 field,
@@ -850,6 +890,111 @@ mod tests {
         drop(queries);
         join_worker(thread);
         assert!(woke.try_recv().is_err());
+    }
+
+    #[test]
+    fn details_answer_the_requested_keys_in_order_including_a_removed_image() {
+        let dir = TestDir::new();
+        let path = dir.catalog(vec![image("disk", "a.jpg"), image("disk", "b.jpg")]);
+        let key = |name: &str| HitKey {
+            volume_key: "disk".into(),
+            folder: "photos".into(),
+            file_name: name.into(),
+        };
+        let keys = vec![key("b.jpg"), key("a.jpg"), key("b.jpg")];
+        let writer = Writer::start(&path).unwrap();
+        let removed = key("a.jpg");
+        writer
+            .write(vec![Change::Remove {
+                volume_key: removed.volume_key,
+                folder: removed.folder,
+                file_name: removed.file_name,
+            }])
+            .unwrap()
+            .recv()
+            .unwrap()
+            .unwrap();
+        writer.close().unwrap();
+        let (wake, woke) = mpsc::channel();
+        let queries = CatalogQueries::start(Box::new(move || wake.send(()).unwrap())).unwrap();
+        queries.send(CatalogRequest::Details {
+            path,
+            tab: 4,
+            number: 12,
+            keys: keys.clone(),
+        });
+        woke.recv_timeout(TIMEOUT)
+            .expect("details answer for the requested keys");
+        let Some(CatalogAnswer::Details {
+            tab,
+            number,
+            result,
+        }) = queries.try_recv()
+        else {
+            panic!("expected a details answer");
+        };
+        assert_eq!((tab, number), (4, 12));
+        let (answered, details): (Vec<_>, Vec<_>) = result.unwrap().into_iter().unzip();
+        assert_eq!(answered, keys);
+        assert!(details[0].is_some());
+        assert_eq!(details[0], details[2]);
+        assert!(details[1].is_none());
+    }
+
+    #[test]
+    fn details_from_an_older_query_no_longer_match_the_tab() {
+        let mut search = CatalogSearch {
+            id: 8,
+            request: 12,
+            answered: 12,
+            ..Default::default()
+        };
+        assert!(details_match(&search, 8, 12));
+        search.request = 13;
+        assert!(!details_match(&search, 8, 12));
+        search.answered = 13;
+        assert!(!details_match(&search, 8, 12));
+        assert!(details_match(&search, 8, 13));
+    }
+
+    #[test]
+    fn newer_waiting_details_replace_the_same_tabs_request_behind_the_query() {
+        let dir = TestDir::new();
+        let path = dir.catalog(Vec::new());
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+        queries.send(query(path.clone(), 1, 1));
+        active.recv_timeout(TIMEOUT).expect("initial query starts");
+        for (tab, number) in [(2, 1), (3, 5), (2, 2)] {
+            queries.send(CatalogRequest::Details {
+                path: path.clone(),
+                tab,
+                number,
+                keys: vec![],
+            });
+        }
+        queries.send(query(path, 1, 2));
+        for number in [1, 2] {
+            release.send(()).unwrap();
+            woke.recv_timeout(TIMEOUT)
+                .expect("query answers before waiting details");
+            assert_eq!(query_answer(&queries).number, number);
+        }
+        for expected in [(2, 2), (3, 5)] {
+            release.send(()).unwrap();
+            woke.recv_timeout(TIMEOUT).expect("waiting details answer");
+            let answer = queries.try_recv();
+            assert!(
+                matches!(answer, Some(CatalogAnswer::Details { tab, number, result: Ok(_) })
+                if (tab, number) == expected),
+                "{answer:?}"
+            );
+        }
+        drop(queries);
+        join_worker(thread);
     }
 
     #[test]

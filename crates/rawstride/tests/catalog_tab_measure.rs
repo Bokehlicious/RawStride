@@ -372,7 +372,7 @@ fn run(
     let start = Instant::now();
     let hits = reader.hit_list(query).expect("query the catalog");
     let keys = catalog_hit_keys(&hits).expect("keys for the listed hits");
-    let details = reader.hit_details(&keys).expect("read the listed values");
+    let _details = reader.hit_details(&keys).expect("read the listed values");
     let query_seconds = start.elapsed().as_secs_f64();
     assert_eq!(
         hits.not_connected, 0,
@@ -383,7 +383,7 @@ fn run(
     let total = hits.total;
 
     let start = Instant::now();
-    let files = catalog_files(hits, details, letters).expect("build catalog files");
+    let files = catalog_files(hits, letters).expect("build catalog files");
     let files_seconds = start.elapsed().as_secs_f64();
     assert!(
         files.files.offline_paths().next().is_none(),

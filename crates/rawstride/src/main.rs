@@ -107,6 +107,10 @@ use rawstride::{
     preview_only_marked, thumb_button_hover_text,
 };
 use rawstride::{
+    CATALOG_DETAILS_LIMIT, CatalogDetails, DetailsResult, catalog_command_dropped_text,
+    catalog_reading_marked_text, offline_folder_text,
+};
+use rawstride::{
     CATALOG_HIT_LIMIT, CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch,
     QueryAnswer, QueryRequest, catalog_folder_not_connected_text, catalog_hidden_exports,
     catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_capped_text,
@@ -141,7 +145,6 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, FileList, SavedLibrary, TabFiles, TooManyFiles};
-use rawstride::{CatalogDetails, offline_folder_text};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -243,7 +246,7 @@ use rawstride::{
 use rawstride::{reading_metadata_text, unreadable_images_text};
 #[cfg(debug_assertions)]
 use rawstride::{set as set_style_lab, values_text};
-use rawstride_catalog::{CatalogError, Change as CatalogChange, RootCounts, RootRow};
+use rawstride_catalog::{CatalogError, Change as CatalogChange, HitKey, RootCounts, RootRow};
 use rawstride_imagecheck::RawImageCheck;
 use rawstride_map::{
     CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme, WorldPoint, to_lat_lon,
@@ -2751,6 +2754,91 @@ struct MoveVolumeWrite {
     old_name: String,
 }
 
+#[derive(Clone, Copy)]
+enum CatalogCommand {
+    Rate(RatingKey),
+    Turn(bool),
+    CaptureTime,
+}
+
+struct WaitingCatalogCommand {
+    paths: Vec<PathBuf>,
+    remaining: VecDeque<(HitKey, PathBuf)>,
+    loaded: HashMap<PathBuf, CatalogDetails>,
+    absent: HashSet<PathBuf>,
+    total: usize,
+}
+
+struct RunningDetails {
+    targets: HashMap<HitKey, PathBuf>,
+    for_command: bool,
+}
+
+#[derive(Default)]
+struct CatalogDetailState {
+    number: u64,
+    shown: HashMap<HitKey, PathBuf>,
+    running: Option<RunningDetails>,
+    retry_at: Option<Instant>,
+    commands: VecDeque<(CatalogCommand, WaitingCatalogCommand)>,
+}
+
+fn detail_key(tab: &Tab, index: usize) -> Option<HitKey> {
+    let identity = tab.files.catalog_identity(index)?;
+    Some(HitKey {
+        volume_key: identity.volume_key.to_owned(),
+        folder: identity.folder.to_owned(),
+        file_name: identity.file_name.to_owned(),
+    })
+}
+
+fn catalog_seed(
+    path: PathBuf,
+    detail: CatalogDetails,
+) -> (PathBuf, Rating, Option<u16>, Option<String>) {
+    (path, detail.rating, detail.turn, detail.xmp_capture_time)
+}
+
+/// The first position of each of `paths` in `files`, found in one pass over the list (T607).
+/// `TabFiles::position` scans the images of the path's folder, so looking up the many marked
+/// images of one folder one by one takes time quadratic in the folder's hits.
+fn positions_in<'a>(
+    files: &TabFiles,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> HashMap<PathBuf, usize> {
+    let mut found = HashMap::new();
+    let mut wanted: HashMap<&std::ffi::OsStr, Vec<&Path>> = HashMap::new();
+    for path in paths {
+        match path.file_name() {
+            Some(name) => wanted.entry(name).or_default().push(path),
+            None => {
+                if let Some(index) = files.position(path) {
+                    found.insert(path.to_path_buf(), index);
+                }
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return found;
+    }
+    for index in 0..files.len() {
+        let Some(candidates) = files
+            .file_name(index)
+            .and_then(|name| Path::new(name).file_name())
+            .and_then(|name| wanted.get(name))
+        else {
+            continue;
+        };
+        let Some(path) = files.path(index) else {
+            continue;
+        };
+        if let Some(wanted) = candidates.iter().find(|wanted| **wanted == path.as_path()) {
+            found.entry(wanted.to_path_buf()).or_insert(index);
+        }
+    }
+    found
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
@@ -2764,6 +2852,8 @@ struct Loupe {
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
     catalog_query_running: Option<(u64, u64, SortOrder)>,
     catalog_query_deferred: HashMap<u64, (QueryAnswer, SortOrder)>,
+    catalog_detail_states: HashMap<u64, CatalogDetailState>,
+    catalog_command_details: HashSet<PathBuf>,
     /// Value lists for the filter window of a catalog tab (ADR 0030 K-Q122), per field.
     /// Emptied on a change of shown kind, a query answer, F5 or when toggling the catalog.
     catalog_value_lists: HashMap<FilterField, CatalogValueList>,
@@ -6112,6 +6202,405 @@ impl Loupe {
         }
     }
 
+    fn note_catalog_rows(&mut self, indexes: &[usize]) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let Some(search) = tab.catalog.as_ref() else {
+            return;
+        };
+        if search.request != search.answered {
+            return;
+        }
+        let state = self.catalog_detail_states.entry(search.id).or_default();
+        if state.number != search.request {
+            if !state.commands.is_empty() {
+                self.message = Some(catalog_command_dropped_text().to_owned());
+            }
+            *state = CatalogDetailState {
+                number: search.request,
+                ..CatalogDetailState::default()
+            };
+        }
+        state.shown = indexes
+            .iter()
+            .copied()
+            .chain(std::iter::once(tab.current))
+            .filter_map(|index| Some((detail_key(tab, index)?, tab.files.path(index)?)))
+            .collect();
+    }
+
+    fn send_catalog_details(&mut self, ctx: &egui::Context) {
+        let mut dropped_command = false;
+        self.catalog_detail_states.retain(|id, state| {
+            let keep = self.tabs.tabs().iter().any(|tab| {
+                tab.catalog
+                    .as_ref()
+                    .is_some_and(|search| search.id == *id && search.request == state.number)
+            });
+            dropped_command |= !keep && !state.commands.is_empty();
+            keep
+        });
+        if dropped_command {
+            self.message = Some(catalog_command_dropped_text().to_owned());
+            ctx.request_repaint();
+        }
+        self.trim_active_catalog_details();
+        if self.catalog_queries_pending() || self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        self.finish_catalog_commands(ctx);
+        let Some(search) = self.tabs.active().and_then(|tab| tab.catalog.as_ref()) else {
+            return;
+        };
+        let Some(state) = self.catalog_detail_states.get_mut(&search.id) else {
+            return;
+        };
+        if search.request != search.answered || state.running.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(retry) = state.retry_at.filter(|retry| *retry > now) {
+            ctx.request_repaint_after(retry.duration_since(now));
+            return;
+        }
+        let (Ok(queries), Some(path)) = (&self.catalog_queries, self.catalog.path()) else {
+            return;
+        };
+        let for_command = !state.commands.is_empty();
+        let targets: HashMap<_, _> = if let Some((_, command)) = state.commands.front() {
+            command
+                .remaining
+                .iter()
+                .take(CATALOG_DETAILS_LIMIT)
+                .cloned()
+                .collect()
+        } else {
+            state
+                .shown
+                .iter()
+                .filter(|(key, path)| {
+                    !search.details.contains_key(*path)
+                        && !search.absent_details.contains(*key)
+                        && !self.metadata.write_pending(path)
+                })
+                .map(|(key, path)| (key.clone(), path.clone()))
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        queries.send(CatalogRequest::Details {
+            path: path.to_owned(),
+            tab: search.id,
+            number: state.number,
+            keys: targets.keys().cloned().collect(),
+        });
+        state.running = Some(RunningDetails {
+            targets,
+            for_command,
+        });
+    }
+
+    fn apply_catalog_details(&mut self, id: u64, number: u64, result: DetailsResult) {
+        let Some(index) = self.tabs.tabs().iter().position(|tab| {
+            tab.catalog
+                .as_ref()
+                .is_some_and(|search| rawstride::details_match(search, id, number))
+        }) else {
+            return;
+        };
+        let Some(state) = self
+            .catalog_detail_states
+            .get_mut(&id)
+            .filter(|s| s.number == number)
+        else {
+            return;
+        };
+        let Some(mut running) = state.running.take() else {
+            return;
+        };
+        let Ok(rows) = result else {
+            state.retry_at = Some(Instant::now() + Duration::from_secs(2));
+            return;
+        };
+        state.retry_at = None;
+        let active = index == self.tabs.active_index();
+        let Some(tab) = self.tabs.tabs_mut().get_mut(index) else {
+            return;
+        };
+        let mut seeds = Vec::new();
+        let positions = positions_in(&tab.files, running.targets.values().map(PathBuf::as_path));
+        for (key, hit) in rows {
+            let Some(path) = running.targets.remove(&key) else {
+                continue;
+            };
+            let Some(&index) = positions.get(&path) else {
+                continue;
+            };
+            if detail_key(tab, index).as_ref() != Some(&key) {
+                continue;
+            }
+            let Some(search) = &mut tab.catalog else {
+                return;
+            };
+            if let Some(hit) = hit {
+                let detail = CatalogDetails::from_hit(&hit);
+                if running.for_command {
+                    if let Some((_, command)) = state.commands.front_mut() {
+                        command.loaded.insert(path, detail);
+                    }
+                } else if !self.metadata.write_pending(&path) && !search.written.contains(&path) {
+                    if !search.details.contains_key(&path) {
+                        search.detail_order.push_back(path.clone());
+                    }
+                    search.details.insert(path.clone(), detail.clone());
+                    tab.filter_values.record_known(&path, hit.values);
+                    if let Some(entry) = tab.files.catalog_entry(index) {
+                        tab.filter_values.set_known_position(&path, entry.position);
+                    }
+                    if active {
+                        seeds.push(catalog_seed(path, detail));
+                    }
+                }
+            } else {
+                search.absent_details.insert(key);
+                if running.for_command
+                    && let Some((_, command)) = state.commands.front_mut()
+                {
+                    command.absent.insert(path);
+                }
+            }
+        }
+        if running.for_command
+            && let Some((_, command)) = state.commands.front_mut()
+        {
+            let count = command.remaining.len().min(CATALOG_DETAILS_LIMIT);
+            command.remaining.drain(..count);
+        }
+        self.metadata.add_catalog_details(seeds);
+        if active {
+            self.trim_active_catalog_details();
+        }
+    }
+
+    fn trim_active_catalog_details(&mut self) {
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let Some(search) = &mut tab.catalog else {
+            return;
+        };
+        let shown: HashSet<&Path> = self
+            .catalog_detail_states
+            .get(&search.id)
+            .filter(|state| state.number == search.request)
+            .into_iter()
+            .flat_map(|state| state.shown.values().map(PathBuf::as_path))
+            .collect();
+        let mut removed =
+            search.trim_details(|path| shown.contains(path) || self.metadata.write_pending(path));
+        for path in &removed {
+            tab.filter_values.forget_catalog_details(path);
+        }
+        self.catalog_command_details.retain(|path| {
+            if self.metadata.write_pending(path) {
+                true
+            } else {
+                if !search.details.contains_key(path) {
+                    removed.insert(path.clone());
+                }
+                false
+            }
+        });
+        self.metadata.forget_catalog_details(&removed);
+    }
+
+    fn finish_catalog_commands(&mut self, ctx: &egui::Context) {
+        let Some(id) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.catalog.as_ref())
+            .map(|search| search.id)
+        else {
+            return;
+        };
+        while let Some((action, command)) =
+            self.catalog_detail_states.get_mut(&id).and_then(|state| {
+                state
+                    .commands
+                    .front()
+                    .filter(|(_, command)| command.remaining.is_empty())?;
+                state.commands.pop_front()
+            })
+        {
+            let positions = self.tabs.active().map_or_else(HashMap::new, |tab| {
+                positions_in(&tab.files, command.paths.iter().map(PathBuf::as_path))
+            });
+            let paths: Vec<_> = command
+                .paths
+                .into_iter()
+                .filter(|path| !command.absent.contains(path))
+                .filter(|path| {
+                    self.tabs.active().is_some_and(|tab| {
+                        let Some(search) = tab.catalog.as_ref() else {
+                            return false;
+                        };
+                        // A rating the cache knows from another tab (a folder tab open on a
+                        // folder in the hits) was never asked for, so it is in neither map.
+                        positions
+                            .get(path)
+                            .is_some_and(|&index| !tab.files.is_offline_at(index))
+                            && (search.details.contains_key(path)
+                                || command.loaded.contains_key(path)
+                                || self.metadata.rating_known(path)
+                                || self.metadata.write_pending(path))
+                    })
+                })
+                .collect();
+            let seeds = paths
+                .iter()
+                .filter_map(|path| {
+                    if self.metadata.rating_known(path) {
+                        return None;
+                    }
+                    let detail = command.loaded.get(path)?.clone();
+                    self.catalog_command_details.insert(path.clone());
+                    Some(catalog_seed(path.clone(), detail))
+                })
+                .collect::<Vec<_>>();
+            self.metadata.add_catalog_details(seeds);
+            match action {
+                CatalogCommand::Rate(key) => {
+                    let (scroll, moves) = self.rate_paths(key, paths);
+                    if let Some(Some(position)) = scroll {
+                        self.scroll_request = Some(position);
+                    }
+                    self.queue_moves(MoveKind::Reject, moves);
+                }
+                CatalogCommand::Turn(clockwise) => self.rotate_paths(ctx, clockwise, paths, false),
+                CatalogCommand::CaptureTime => self.open_capture_window_for(paths),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// The images a command over `paths` runs on now (K-Q154): all of them when their values
+    /// are known and no earlier command of the catalog tab waits; `None` when the command waits
+    /// for their values, behind an earlier one, or was dropped. When the values cannot be
+    /// fetched (the catalog is not open), the images without known values are left out and the
+    /// status line says why: a command never starts from values it does not know.
+    fn catalog_command_targets(
+        &mut self,
+        action: CatalogCommand,
+        paths: Vec<PathBuf>,
+    ) -> Option<Vec<PathBuf>> {
+        let Some(tab) = self.tabs.active() else {
+            return Some(paths);
+        };
+        let Some(search) = tab.catalog.as_ref() else {
+            return Some(paths);
+        };
+        if paths.is_empty() {
+            return Some(paths);
+        }
+        let positions = positions_in(&tab.files, paths.iter().map(PathBuf::as_path));
+        let mut absent = HashSet::new();
+        let remaining: VecDeque<_> = paths
+            .iter()
+            .filter_map(|path| {
+                let key = detail_key(tab, *positions.get(path)?)?;
+                if search.absent_details.contains(&key) {
+                    absent.insert(path.clone());
+                    return None;
+                }
+                (!self.metadata.rating_known(path)).then(|| (key, path.clone()))
+            })
+            .collect();
+        let waiting = self
+            .catalog_detail_states
+            .get(&search.id)
+            .is_some_and(|state| state.number == search.request && !state.commands.is_empty());
+        if remaining.is_empty() && absent.is_empty() && !waiting {
+            return Some(paths);
+        }
+        if search.request != search.answered {
+            self.message = Some(catalog_command_dropped_text().to_owned());
+            return None;
+        }
+        let fetchable = self.catalog_queries.is_ok() && self.catalog.state() == &CatalogState::Open;
+        if !fetchable && !waiting {
+            let unknown: HashSet<&PathBuf> = remaining.iter().map(|(_, path)| path).collect();
+            if !unknown.is_empty() {
+                self.message = Some(self.catalog_unavailable_text());
+            }
+            return Some(
+                paths
+                    .iter()
+                    .filter(|path| !unknown.contains(path) && !absent.contains(*path))
+                    .cloned()
+                    .collect(),
+            );
+        }
+        let loaded = paths
+            .iter()
+            .filter_map(|path| Some((path.clone(), search.details.get(path)?.clone())))
+            .collect();
+        let state = self.catalog_detail_states.entry(search.id).or_default();
+        if state.number != search.request {
+            *state = CatalogDetailState {
+                number: search.request,
+                ..CatalogDetailState::default()
+            };
+        }
+        let total = paths.len();
+        state.commands.push_back((
+            action,
+            WaitingCatalogCommand {
+                paths,
+                remaining,
+                loaded,
+                absent,
+                total,
+            },
+        ));
+        None
+    }
+
+    /// Why a catalog tab's values cannot be fetched now.
+    fn catalog_unavailable_text(&self) -> String {
+        match (&self.catalog_queries, self.catalog.state()) {
+            (Err(error), _) => catalog_search_error_text(error),
+            (_, CatalogState::Off) => catalog_search_off_text().to_owned(),
+            (_, state) => {
+                catalog_state_text(state).unwrap_or_else(|| catalog_being_updated_text().to_owned())
+            }
+        }
+    }
+
+    /// Keeps the values of `paths`, written by a command in the active catalog tab, in the
+    /// tab's details until its next query answer (T607), so the star filter, a switch of tabs
+    /// and a later details answer all see what RawStride wrote.
+    fn keep_catalog_written(&mut self, paths: &[PathBuf]) {
+        let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut()) else {
+            return;
+        };
+        for path in paths {
+            search.written.insert(path.clone());
+            if !search.details.contains_key(path) {
+                search.detail_order.push_back(path.clone());
+                search.details.insert(
+                    path.clone(),
+                    CatalogDetails {
+                        rating: self.metadata.current_rating(path),
+                        turn: self.metadata.orientation(path),
+                        xmp_capture_time: self.metadata.xmp_capture_time(path).map(str::to_owned),
+                    },
+                );
+            }
+        }
+    }
+
     fn catalog_answer_held(&self) -> bool {
         self.moves.busy()
             || !matches!(self.delete, DeleteStep::Idle)
@@ -6213,6 +6702,13 @@ impl Loupe {
                     if let Some((_, _, order)) = self.catalog_query_running.take() {
                         self.apply_catalog_answer(answer, order);
                     }
+                }
+                CatalogAnswer::Details {
+                    tab,
+                    number,
+                    result,
+                } => {
+                    self.apply_catalog_details(tab, number, result);
                 }
                 CatalogAnswer::ValueCounts {
                     field,
@@ -7040,6 +7536,7 @@ impl Loupe {
             .filter(|window| filter_window_tab_matches(window, &self.tabs))
             .map(|window| &window.draft);
         let (exif, mut iptc) = filter_read_scopes(&tab.meta_filter, draft);
+        let catalog = tab.catalog.is_some();
         let map_needs_folder =
             tab.mode == ViewMode::Grid && tab.map.shown && iptc != ReadScope::Folder;
         if self.metadata.filter_read_in_flight()
@@ -7053,7 +7550,38 @@ impl Loupe {
         if exif == ReadScope::None && iptc == ReadScope::None {
             return;
         }
-        let (filter_order, folder_order) = {
+        let (filter_order, folder_order) = if catalog {
+            // Only the written images still to be read are looked up, in one pass: this runs
+            // every frame, and a lookup by path scans the folder's images (T607).
+            let pending = tab_pending(&self.metadata, cwd);
+            let written: Vec<_> = tab.filter_values.written_paths().collect();
+            let unread: Vec<_> = written
+                .iter()
+                .copied()
+                .filter(|path| {
+                    tab.filter_values.wants_iptc(path, &pending)
+                        || !tab
+                            .filter_values
+                            .exif_wanted(&[path.to_path_buf()])
+                            .is_empty()
+                })
+                .collect();
+            let offline: HashSet<PathBuf> = if unread.is_empty() {
+                HashSet::new()
+            } else {
+                positions_in(&tab.files, unread)
+                    .into_iter()
+                    .filter(|&(_, index)| tab.files.is_offline_at(index))
+                    .map(|(path, _)| path)
+                    .collect()
+            };
+            let paths: Vec<_> = written
+                .into_iter()
+                .filter(|path| !offline.contains(*path))
+                .map(Path::to_owned)
+                .collect();
+            (Some(paths.clone()), Some(paths))
+        } else {
             let ratings_ready = self.ratings_ready();
             let rating_of = tab_rating(&self.metadata, cwd);
             let mut filter_order = (exif == ReadScope::Filter || iptc == ReadScope::Filter)
@@ -7293,6 +7821,17 @@ impl Loupe {
             return;
         };
         let Some(search) = &tab.catalog else { return };
+        if let Some((_, command)) = self
+            .catalog_detail_states
+            .get(&search.id)
+            .filter(|state| state.number == search.request)
+            .and_then(|state| state.commands.front())
+        {
+            parts.push(catalog_reading_marked_text(
+                command.total - command.remaining.len(),
+                command.total,
+            ));
+        }
         if search.request != search.answered {
             parts.push(catalog_searching_text().to_owned());
         }
@@ -9120,7 +9659,9 @@ impl Loupe {
                 .into_iter()
                 .map(|(path, known)| (path, known.rating, known.turn, known.xmp_capture_time))
                 .collect();
-            self.metadata.begin_known(tab.files.to_vec(), known)
+            self.metadata
+                .begin_known(catalog.detail_order.into_iter().collect(), known)?;
+            Ok(tab.files.to_vec())
         } else {
             self.metadata
                 .begin_load(tab.files.to_vec(), &mut self.metadata_worker)
@@ -9890,6 +10431,19 @@ impl Loupe {
                     1,
                 );
                 let visible_files = tab.visible.get(positions.clone()).unwrap_or(&[]);
+                if tab.catalog.is_some() {
+                    let screen_rows = (viewport.height() / row_stride).ceil().max(1.0) as usize;
+                    let nearby = visible_range(
+                        shown,
+                        column_count,
+                        row_height,
+                        GRID_SPACING as u32,
+                        viewport.min.y,
+                        viewport.height(),
+                        screen_rows,
+                    );
+                    self.note_catalog_rows(tab.visible.get(nearby).unwrap_or(&[]));
+                }
                 self.request_stored_thumbnails(visible_files, &ctx);
                 self.request_stored_exports(visible_files, &ctx);
                 self.thumb_worker
@@ -13954,6 +14508,9 @@ impl Loupe {
 
             // Thumbnails for the cells in view plus a margin. The preview lets its image
             // prepare first, using the status of the last drawn preview frame.
+            let shown = filmstrip_range(count, offset, width, 0);
+            let detail_range = filmstrip_range(count, offset, width, shown.len());
+            self.note_catalog_rows(list.get(detail_range).unwrap_or(&[]));
             let keep = filmstrip_range(count, offset, width, FILMSTRIP_MARGIN);
             let keep_files = list.get(keep).unwrap_or(&[]);
             // Only these cells are copied out of the tab (file index, path, marks), not its
@@ -14214,12 +14771,16 @@ impl Loupe {
         let Some(tab) = self.tabs.active().filter(|tab| tab.position().is_some()) else {
             return (Vec::new(), 0);
         };
+        // By index: a lookup by path scans the folder's images (T607).
         let (offline, connected): (Vec<_>, Vec<_>) = tab
             .selection
             .targets(&tab.visible, tab.current, tab.mode)
             .into_iter()
+            .partition(|&index| tab.files.is_offline_at(index));
+        let connected = connected
+            .into_iter()
             .filter_map(|index| tab.files.path(index))
-            .partition(|path| offline_in(tab, path));
+            .collect();
         (connected, offline.len())
     }
 
@@ -14263,6 +14824,20 @@ impl Loupe {
         if paths.is_empty() {
             return (None, Vec::new());
         }
+        let Some(paths) = self.catalog_command_targets(CatalogCommand::Rate(action), paths) else {
+            return (None, Vec::new());
+        };
+        self.rate_paths(action, paths)
+    }
+
+    fn rate_paths(
+        &mut self,
+        action: RatingKey,
+        paths: Vec<PathBuf>,
+    ) -> (Option<Option<usize>>, MoveImages) {
+        if paths.is_empty() {
+            return (None, Vec::new());
+        }
         // The targets as the metadata cache keys them, with their ratings before the key.
         let before: Vec<(PathBuf, Rating)> =
             if action == RatingKey::Reject && self.settings.shell.move_to_subfolders {
@@ -14282,6 +14857,7 @@ impl Loupe {
             };
         match self.metadata.set_ratings(&paths, action) {
             Ok(_) => {
+                self.keep_catalog_written(&paths);
                 let moves = before
                     .into_iter()
                     .filter(|(path, _)| self.metadata.current_rating(path).stars == Some(-1))
@@ -14312,16 +14888,36 @@ impl Loupe {
         if targets.is_empty() {
             return;
         }
+        let count = targets.len();
+        if let Some(targets) =
+            self.catalog_command_targets(CatalogCommand::Turn(clockwise), targets)
+        {
+            let all_writable = skipped == 0 && all.len() == count && targets.len() == count;
+            self.rotate_paths(ctx, clockwise, targets, all_writable);
+        }
+    }
+
+    fn rotate_paths(
+        &mut self,
+        ctx: &egui::Context,
+        clockwise: bool,
+        targets: Vec<PathBuf>,
+        all_writable: bool,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
         match self.metadata.turn(&targets, clockwise) {
             Ok(asks) => {
-                if skipped == 0
-                    && targets.len() == all.len()
+                self.keep_catalog_written(&targets);
+                if all_writable
                     && let Some(tab) = self.tabs.active()
                     && tab.mode == ViewMode::Grid
                 {
+                    let positions = positions_in(&tab.files, targets.iter().map(PathBuf::as_path));
                     let mut shown = targets
                         .iter()
-                        .filter_map(|target| tab.files.position_of(target))
+                        .filter_map(|target| positions.get(target).copied())
                         .filter(|&index| self.cell_shows_export(index));
                     if let Some(first) = shown.next() {
                         let count = 1 + shown.count();
@@ -15339,8 +15935,7 @@ impl Loupe {
                 skipped += 1;
                 continue;
             }
-            let has_other =
-                has_other_position(tab.filter_values.position(&path), latitude, longitude);
+            let has_other = has_other_position(tab.image_position(&path), latitude, longitude);
             let path = match &cwd {
                 Some(cwd) => resolve_path(cwd, &path),
                 None => path,
@@ -15569,9 +16164,9 @@ impl Loupe {
             [] => RemoveKnown::Nothing,
             [only] if Some(only) == current.as_ref() => RemoveKnown::Current,
             _ => RemoveKnown::Several {
-                any_pin: targets.iter().any(|path| {
-                    matches!(tab.filter_values.position(path), ImagePosition::At { .. })
-                }),
+                any_pin: targets
+                    .iter()
+                    .any(|path| matches!(tab.image_position(path), ImagePosition::At { .. })),
             },
         }
     }
@@ -16317,6 +16912,12 @@ impl Loupe {
     /// current one is offline (ADR 0030 K-Q90).
     fn open_capture_window(&mut self) {
         let paths = self.connected_targets();
+        if let Some(paths) = self.catalog_command_targets(CatalogCommand::CaptureTime, paths) {
+            self.open_capture_window_for(paths);
+        }
+    }
+
+    fn open_capture_window_for(&mut self, paths: Vec<PathBuf>) {
         let Some(tab) = self.tabs.active() else {
             return;
         };
@@ -17998,6 +18599,9 @@ impl Loupe {
 
     fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>, filmstrip_drawn: bool) {
         let ctx = ui.ctx().clone();
+        if self.in_preview() && !filmstrip_drawn {
+            self.note_catalog_rows(&[]);
+        }
         let failures = self.metadata.poll(&mut self.metadata_worker);
         // The embedded orientations read for turns that waited for them (T237).
         self.follow_embedded_reads(&ctx);
@@ -21820,6 +22424,11 @@ fn search_counts(
     if !tab.meta_filter.is_active() {
         return None;
     }
+    if tab.catalog.is_some() {
+        return Some(rawstride::filter_values::TabValues::catalog_counts(
+            tab.files.len(),
+        ));
+    }
     let files: Vec<_> = tab
         .star_label_list(ratings_ready, rating_of)
         .into_iter()
@@ -24266,7 +24875,7 @@ fn draw_inspector(
 fn image_location(metadata: &MetadataCache, tab: Option<&Tab>, path: &Path) -> LocationState {
     let catalog = tab
         .filter(|tab| tab.files.is_offline(path))
-        .map(|tab| tab.filter_values.position(path));
+        .map(|tab| tab.image_position(path));
     location_state(metadata.inspector_state(path), catalog)
 }
 
@@ -25150,6 +25759,7 @@ impl eframe::App for Loupe {
             self.apply_search_when_due(&ctx, false);
         }
         self.send_catalog_queries(&ctx);
+        self.send_catalog_details(&ctx);
         if !self.catalog_query_deferred.is_empty()
             && self.compare.is_none()
             && !self.catalog_answer_held()
@@ -25744,6 +26354,8 @@ fn prepare_loupe(
             catalog_query_dirty: HashSet::new(),
             catalog_query_queue: VecDeque::new(),
             catalog_query_running: None,
+            catalog_detail_states: HashMap::new(),
+            catalog_command_details: HashSet::new(),
             catalog_query_deferred: HashMap::new(),
             catalog_value_lists: HashMap::new(),
             catalog_value_kind: None,
@@ -26497,6 +27109,54 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn positions_in_finds_every_path_in_one_pass_as_position_does() {
+        use rawstride::CatalogEntry;
+
+        // 10,000 hits of one folder, the case K9's cap allows: the lookup of all of them is one
+        // pass over the list, not a scan of the folder for each. Another folder, offline, holds
+        // the same names, and the first path is listed twice.
+        let folder = std::env::temp_dir().join("positions-in");
+        let other = folder.join("other");
+        let rows = (0..10_000)
+            .map(|index| {
+                (
+                    folder.join(format!("row-{index:04}.jpg")),
+                    "disk",
+                    "one",
+                    true,
+                )
+            })
+            .chain((0..10).map(|index| {
+                (
+                    other.join(format!("row-{index:04}.jpg")),
+                    "away",
+                    "two",
+                    false,
+                )
+            }))
+            .chain([(folder.join("row-0000.jpg"), "disk", "one", true)]);
+        let files =
+            rawstride::catalog_files_at_for_test(rows.map(|(path, volume, folder, connected)| {
+                (path, volume, folder, connected, CatalogEntry::default())
+            }));
+        assert_eq!(files.len(), 10_011);
+        let paths = files.to_vec();
+        let missing = folder.join("missing.jpg");
+        let asked: Vec<_> = paths
+            .iter()
+            .chain([&missing])
+            .map(PathBuf::as_path)
+            .collect();
+        let found = super::positions_in(&files, asked);
+        for path in &paths {
+            assert_eq!(found.get(path).copied(), files.position(path), "{path:?}");
+        }
+        assert_eq!(found.get(&paths[0]).copied(), Some(0));
+        assert!(!found.contains_key(&missing));
+        assert_eq!(found.len(), 10_010);
     }
 
     #[cfg(windows)]
@@ -34499,8 +35159,6 @@ mod tests {
             }
 
             fn catalog_hits(paths: &[PathBuf; 2], lon: f64) -> CatalogFiles {
-                use rawstride::meta_filter::{Field, ImageValues, Value};
-
                 let files = rawstride::catalog_files_at_for_test(
                     paths
                         .iter()
@@ -34523,26 +35181,8 @@ mod tests {
                             )
                         }),
                 );
-                let details = (0..files.len())
-                    .map(|index| {
-                        let mut values =
-                            ImageValues::new(files.file_name(index).unwrap().to_str().unwrap());
-                        values.set_iptc(vec![(Field::Title, Value::Text("elsewhere".into()))]);
-                        values.set_exif(Vec::new());
-                        rawstride_catalog::HitDetails {
-                            stars: Some(3),
-                            label: None,
-                            orientation: None,
-                            xmp_capture_time: None,
-                            unreadable: false,
-                            missing: false,
-                            values,
-                        }
-                    })
-                    .collect();
                 CatalogFiles {
                     files,
-                    details,
                     listed: 2,
                     found: 2,
                     ..Default::default()
@@ -34619,7 +35259,6 @@ mod tests {
 
                 let mut different_hits = hits(&online);
                 different_hits.files.take(1);
-                different_hits.details.truncate(1);
                 different_hits.found = 1;
                 different_hits.listed = 1;
                 apply_hits(&mut window, different_hits);
@@ -39160,6 +39799,36 @@ mod tests {
                     assert!(!loupe.next_status.line.contains(opening));
                 }
 
+                /// Whether the active catalog tab has no details request running or waiting
+                /// command, and every shown row's details came (or the row left the catalog).
+                /// Details wait behind any query, so with a query waiting there is nothing to
+                /// wait for yet.
+                fn shown_details_settled(loupe: &Loupe) -> bool {
+                    let Some(search) = loupe.tabs.active().and_then(|tab| tab.catalog.as_ref())
+                    else {
+                        return true;
+                    };
+                    if search.request != search.answered
+                        || loupe.catalog.state() != &CatalogState::Open
+                        || loupe.catalog_queries_pending()
+                    {
+                        return true;
+                    }
+                    loupe
+                        .catalog_detail_states
+                        .get(&search.id)
+                        .filter(|state| state.number == search.request)
+                        .is_none_or(|state| {
+                            state.running.is_none()
+                                && state.commands.is_empty()
+                                && state.shown.iter().all(|(key, path)| {
+                                    search.details.contains_key(path)
+                                        || search.absent_details.contains(key)
+                                        || loupe.metadata.write_pending(path)
+                                })
+                        })
+                }
+
                 /// `until` with the same limit, whose timeout names what it waited for.
                 fn until_named(what: &str, mut condition: impl FnMut() -> bool) {
                     let start = Instant::now();
@@ -39268,7 +39937,7 @@ mod tests {
                 }
 
                 mod search {
-                    use super::{Window, until, until_named};
+                    use super::{Window, shown_details_settled, until, until_named};
                     use crate::inspector::ExifSubmit;
                     use crate::{
                         CameraAnswer, CatalogDraft, Command, DeleteStep, FilterDraft, FilterField,
@@ -39583,6 +40252,7 @@ mod tests {
                                 loupe.poll_catalog_queries();
                                 loupe.catalog_query_running.is_none()
                             });
+                            self.wait_for_shown_details();
                         }
 
                         /// `wait_for_reply` that goes on until the latest request is answered.
@@ -39614,6 +40284,32 @@ mod tests {
                                         .filter_map(|tab| tab.catalog.as_ref())
                                         .all(|search| search.answered == search.request)
                             });
+                            self.wait_for_shown_details();
+                        }
+
+                        /// Notes the active catalog tab's first rows as shown, as the frame after
+                        /// an answer does, and waits until they have their details (T607): the
+                        /// answer no longer carries them, so a key or a rating read waits for
+                        /// them. No frame is drawn, so no thumbnail is asked for.
+                        fn wait_for_shown_details(&mut self) {
+                            /// More than the test window's first screen and its margin.
+                            const FIRST_ROWS: usize = 100;
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            let Some(tab) = loupe.tabs.active().filter(|tab| tab.catalog.is_some())
+                            else {
+                                return;
+                            };
+                            let rows: Vec<_> =
+                                tab.visible.iter().copied().take(FIRST_ROWS).collect();
+                            loupe.note_catalog_rows(&rows);
+                            until_named(
+                                "the shown rows' details are in and no details request is running",
+                                || {
+                                    loupe.send_catalog_details(ctx);
+                                    loupe.poll_catalog_queries();
+                                    shown_details_settled(loupe)
+                                },
+                            );
                         }
 
                         fn wait_for_library_answer(&mut self) {
@@ -39941,6 +40637,7 @@ mod tests {
                                 },
                                 order,
                             );
+                            self.wait_for_shown_details();
                         }
                     }
 
@@ -46198,6 +46895,297 @@ mod tests {
                     }
 
                     #[test]
+                    fn catalog_scroll_fetches_details_and_rating_all_preserves_stored_labels() {
+                        let Some(mut search) = SearchWindow::new("catalog-details-scroll") else {
+                            return;
+                        };
+                        const COUNT: usize = 3_000;
+                        let mut record = search.record(0);
+                        let letter = rawstride::catalog_place(search.paths[0].parent().unwrap())
+                            .unwrap()
+                            .letter;
+                        record.volume_key = "catalog-details-test-disk".into();
+                        record.title = Some("shearwater".into());
+                        let label = |index| if index % 2 == 0 { "Blue" } else { "Red" };
+                        search.write_changes(
+                            (0..COUNT)
+                                .map(|index| {
+                                    let mut row = record.clone();
+                                    row.file_name = format!("row-{index:04}.jpg");
+                                    row.capture_time = Some(index as i64);
+                                    row.stars = Some(2);
+                                    row.label = Some(label(index).into());
+                                    Change::Upsert(row)
+                                })
+                                .collect(),
+                        );
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        search.window.loupe.set_search("shearwater");
+                        search.answer_catalog_with_offline(&[]);
+                        assert_eq!(search.tab().files.len(), COUNT);
+                        assert_eq!(search.tab().files.offline_count(), COUNT);
+                        let first = search.tab().files.path(search.tab().visible[0]).unwrap();
+                        let last = search
+                            .tab()
+                            .files
+                            .path(*search.tab().visible.last().unwrap())
+                            .unwrap();
+                        let id = search.search().id;
+                        // Frames are drawn while waiting: a scroll reaches its row over the
+                        // following frames, and each frame notes the rows it shows.
+                        let wait_for_row = |search: &mut SearchWindow, row: &Path, what| {
+                            until_named(what, || {
+                                search.draw_frame(Vec::new());
+                                let Window { ctx, loupe, .. } = &mut search.window;
+                                loupe.send_catalog_details(ctx);
+                                loupe.poll_catalog_queries();
+                                loupe.metadata.shown_rating(row).is_some()
+                                    && loupe
+                                        .catalog_detail_states
+                                        .get(&id)
+                                        .is_some_and(|state| state.running.is_none())
+                            });
+                        };
+                        search.draw_frame(Vec::new());
+                        wait_for_row(
+                            &mut search,
+                            &first,
+                            "the first row's details are in the cache and no details request is running",
+                        );
+                        assert!(search.window.loupe.metadata.shown_rating(&last).is_none());
+                        assert!(!search.search().details.contains_key(&last));
+
+                        search.window.loupe.scroll_request = Some(COUNT - 1);
+                        search.draw_frame(Vec::new());
+                        wait_for_row(
+                            &mut search,
+                            &last,
+                            "the last row's details are in the cache and no details request is running",
+                        );
+                        assert_eq!(
+                            search
+                                .window
+                                .loupe
+                                .metadata
+                                .shown_rating(&last)
+                                .unwrap()
+                                .stars,
+                            Some(2)
+                        );
+                        {
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            loupe.follow_filter_values(ctx);
+                            assert!(loupe.filter_read_paths.is_empty());
+                            assert!(!loupe.metadata.filter_read_in_flight());
+                            assert!(loupe.capture_reads.capture_in_flight.is_empty());
+                        }
+
+                        let drive = Drive {
+                            volume_key: Some(record.volume_key),
+                            ..Drive::new(letter, DriveKind::Fixed, None)
+                        };
+                        search.window.loupe.refresh_catalog_tab();
+                        search.answer_catalog_with_offline(&[drive]);
+                        assert_eq!(search.tab().visible.len(), COUNT);
+                        assert_eq!(search.tab().files.offline_count(), 0);
+                        let uncached = search.tab().files.path(COUNT / 2).unwrap();
+                        assert!(!search.search().details.contains_key(&uncached));
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        assert_eq!(search.tab().selection.count(), COUNT);
+                        search.press(egui::Key::Num3, egui::Modifiers::NONE);
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        until_named("all 3,000 pending rating writes to be queued", || {
+                            loupe.poll_catalog_queries();
+                            loupe.send_catalog_details(ctx);
+                            loupe.metadata.pending_rating_writes() == COUNT
+                        });
+                        for path in loupe.tabs.active().unwrap().files.paths() {
+                            let name = path.file_stem().unwrap().to_str().unwrap();
+                            let index =
+                                name.strip_prefix("row-").unwrap().parse::<usize>().unwrap();
+                            let rating = loupe.metadata.current_rating(&path);
+                            assert_eq!(rating.stars, Some(3), "{name}");
+                            assert_eq!(rating.label.as_deref(), Some(label(index)), "{name}");
+                        }
+                    }
+
+                    /// A catalog tab of `count` made-up hits on a connected volume, all with two
+                    /// stars and the label Blue; only the first rows' details have come.
+                    fn connected_made_up_hits(name: &str, count: usize) -> Option<SearchWindow> {
+                        let mut search = SearchWindow::new(name)?;
+                        let mut record = search.record(0);
+                        let letter = rawstride::catalog_place(search.paths[0].parent().unwrap())
+                            .unwrap()
+                            .letter;
+                        record.volume_key = format!("{name}-disk");
+                        record.title = Some("shearwater".into());
+                        search.write_changes(
+                            (0..count)
+                                .map(|index| {
+                                    let mut row = record.clone();
+                                    row.file_name = format!("row-{index:04}.jpg");
+                                    row.capture_time = Some(index as i64);
+                                    row.stars = Some(2);
+                                    row.label = Some("Blue".into());
+                                    Change::Upsert(row)
+                                })
+                                .collect(),
+                        );
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        search.window.loupe.set_search("shearwater");
+                        let drive = Drive {
+                            volume_key: Some(record.volume_key),
+                            ..Drive::new(letter, DriveKind::Fixed, None)
+                        };
+                        search.answer_catalog_with_offline(&[drive]);
+                        assert_eq!(search.tab().visible.len(), count);
+                        assert_eq!(search.tab().files.offline_count(), 0);
+                        Some(search)
+                    }
+
+                    /// Waits, without drawing (so no write answer is taken), until the active
+                    /// catalog tab's waiting commands have run.
+                    fn wait_for_catalog_commands(search: &mut SearchWindow) {
+                        let id = search.search().id;
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        until_named(
+                            "the waiting commands have run and no details request is running",
+                            || {
+                                loupe.poll_catalog_queries();
+                                loupe.send_catalog_details(ctx);
+                                loupe.catalog_detail_states.get(&id).is_some_and(|state| {
+                                    state.commands.is_empty() && state.running.is_none()
+                                })
+                            },
+                        );
+                    }
+
+                    fn catalog_commands_waiting(search: &SearchWindow) -> usize {
+                        let search_state = search.search();
+                        search
+                            .window
+                            .loupe
+                            .catalog_detail_states
+                            .get(&search_state.id)
+                            .map_or(0, |state| state.commands.len())
+                    }
+
+                    #[test]
+                    fn a_marked_hit_whose_rating_another_tab_knows_is_rated_after_the_wait() {
+                        const COUNT: usize = 300;
+                        let Some(mut search) =
+                            connected_made_up_hits("catalog-details-known-elsewhere", COUNT)
+                        else {
+                            return;
+                        };
+                        let id = search.search().id;
+                        // The last row was never shown, so the tab has not asked for it; its
+                        // rating is in the cache as a folder tab open on its folder leaves it.
+                        let known = search.tab().files.path(COUNT - 1).unwrap();
+                        assert!(!search.search().details.contains_key(&known));
+                        search.window.loupe.metadata.add_catalog_details([(
+                            known.clone(),
+                            rawstride_metadata::Rating {
+                                stars: Some(4),
+                                label: Some("Green".into()),
+                            },
+                            None,
+                            None,
+                        )]);
+                        assert!(search.window.loupe.metadata.rating_known(&known));
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        assert_eq!(search.tab().selection.count(), COUNT);
+                        search.press(egui::Key::Num3, egui::Modifiers::NONE);
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        assert!(
+                            loupe
+                                .catalog_detail_states
+                                .get(&id)
+                                .is_some_and(|state| !state.commands.is_empty()),
+                            "the command waits for the marked images' values"
+                        );
+                        until_named(
+                            "the waiting command has run and no details request is running",
+                            || {
+                                loupe.poll_catalog_queries();
+                                loupe.send_catalog_details(ctx);
+                                loupe.catalog_detail_states.get(&id).is_some_and(|state| {
+                                    state.commands.is_empty() && state.running.is_none()
+                                })
+                            },
+                        );
+                        assert_eq!(loupe.metadata.pending_rating_writes(), COUNT);
+                        let rating = loupe.metadata.current_rating(&known);
+                        assert_eq!(rating.stars, Some(3));
+                        assert_eq!(rating.label.as_deref(), Some("Green"));
+                    }
+
+                    #[test]
+                    fn a_key_with_the_catalog_off_leaves_out_marked_hits_without_values() {
+                        const COUNT: usize = 300;
+                        let Some(mut search) =
+                            connected_made_up_hits("catalog-details-catalog-off", COUNT)
+                        else {
+                            return;
+                        };
+                        let first = search.tab().files.path(search.tab().visible[0]).unwrap();
+                        let last = search.tab().files.path(COUNT - 1).unwrap();
+                        assert!(search.search().details.contains_key(&first));
+                        assert!(!search.window.loupe.metadata.rating_known(&last));
+                        let known = search
+                            .tab()
+                            .files
+                            .paths()
+                            .filter(|path| search.window.loupe.metadata.rating_known(path))
+                            .count();
+                        assert!(known > 0 && known < COUNT, "{known}");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        assert!(search.window.loupe.catalog.turn_off().is_empty());
+                        search.press(egui::Key::Num3, egui::Modifiers::NONE);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(
+                            loupe.message.as_deref(),
+                            Some(rawstride::catalog_search_off_text())
+                        );
+                        assert_eq!(catalog_commands_waiting(&search), 0);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.metadata.pending_rating_writes(), known);
+                        let rating = loupe.metadata.current_rating(&first);
+                        assert_eq!(rating.stars, Some(3));
+                        assert_eq!(rating.label.as_deref(), Some("Blue"));
+                        assert!(!loupe.metadata.write_pending(&last));
+                    }
+
+                    #[test]
+                    fn a_key_whose_values_are_known_waits_behind_an_earlier_waiting_command() {
+                        const COUNT: usize = 300;
+                        let Some(mut search) =
+                            connected_made_up_hits("catalog-details-command-order", COUNT)
+                        else {
+                            return;
+                        };
+                        let current = search.tab().current;
+                        let first = search.tab().files.path(current).unwrap();
+                        assert!(search.search().details.contains_key(&first));
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        search.press(egui::Key::Num3, egui::Modifiers::NONE);
+                        assert_eq!(catalog_commands_waiting(&search), 1);
+                        // The current image alone: its values are known, yet the key runs after
+                        // the three stars that wait, so it is not overwritten by them.
+                        search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                        assert_eq!(search.tab().selection.count(), 0);
+                        search.press(egui::Key::Num5, egui::Modifiers::NONE);
+                        assert_eq!(catalog_commands_waiting(&search), 2);
+                        wait_for_catalog_commands(&mut search);
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.metadata.pending_rating_writes(), COUNT);
+                        assert_eq!(loupe.metadata.current_rating(&first).stars, Some(5));
+                        let last = search.tab().files.path(COUNT - 1).unwrap();
+                        let loupe = &search.window.loupe;
+                        assert_eq!(loupe.metadata.current_rating(&last).stars, Some(3));
+                    }
+
+                    #[test]
                     fn catalog_search_shows_the_cap_until_reload_lists_all_hits() {
                         let Some(mut search) = SearchWindow::new("catalog-hit-cap") else {
                             return;
@@ -46288,6 +47276,96 @@ mod tests {
                             );
                         }
                         assert!(search.tab().visible.is_empty());
+                    }
+
+                    #[test]
+                    fn values_written_by_a_waiting_command_stay_until_the_next_answer() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-written-kept", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("jpg");
+                        assert_eq!(search.tab().files.len(), 3);
+                        let path = search.paths[0].clone();
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        assert_eq!(search.tab().selection.count(), 3);
+                        {
+                            // As if the row had left the 5,000 cache: neither the tab nor the
+                            // metadata cache holds its values, so the key waits for them.
+                            let loupe = &mut search.window.loupe;
+                            let tab = loupe.tabs.active_mut().unwrap();
+                            tab.catalog.as_mut().unwrap().details.remove(&path);
+                            loupe.metadata.forget_catalog_details(
+                                &std::collections::HashSet::from([path.clone()]),
+                            );
+                            assert!(!loupe.metadata.rating_known(&path));
+                            // No frame is drawn, so the row is not asked for as shown first.
+                            loupe.rate(rawstride::RatingKey::Stars(2));
+                        }
+                        assert_eq!(catalog_commands_waiting(&search), 1);
+                        wait_for_catalog_commands(&mut search);
+                        until_named("the three rating writes to end", || {
+                            search.draw_frame(Vec::new());
+                            let metadata = &search.window.loupe.metadata;
+                            search
+                                .paths
+                                .iter()
+                                .all(|path| !metadata.write_pending(path))
+                        });
+                        // Frames trim the tab's values after the writes ended.
+                        search.draw_frame(Vec::new());
+                        let kept = |search: &SearchWindow| {
+                            let loupe = &search.window.loupe;
+                            assert!(loupe.metadata.rating_known(&path));
+                            assert_eq!(loupe.metadata.current_rating(&path).stars, Some(2));
+                            assert_eq!(search.search().details[&path].rating.stars, Some(2));
+                            assert!(search.search().written.contains(&path));
+                        };
+                        kept(&search);
+
+                        // A details answer asked before the catalog read the file again holds
+                        // the old value; it does not replace the written one.
+                        assert_eq!(search.record(0).stars, Some(3));
+                        {
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            let tab = loupe.tabs.active().unwrap();
+                            let catalog = tab.catalog.as_ref().unwrap();
+                            let key =
+                                crate::detail_key(tab, tab.files.position(&path).unwrap()).unwrap();
+                            let (id, number) = (catalog.id, catalog.request);
+                            let Ok(queries) = &loupe.catalog_queries else {
+                                panic!("the catalog worker runs");
+                            };
+                            queries.send(crate::CatalogRequest::Details {
+                                path: loupe.catalog.path().unwrap().to_owned(),
+                                tab: id,
+                                number,
+                                keys: vec![key.clone()],
+                            });
+                            loupe.catalog_detail_states.get_mut(&id).unwrap().running =
+                                Some(crate::RunningDetails {
+                                    targets: std::collections::HashMap::from([(key, path.clone())]),
+                                    for_command: false,
+                                });
+                            until_named("the details answer of the written row", || {
+                                loupe.poll_catalog_queries();
+                                loupe.send_catalog_details(ctx);
+                                loupe.catalog_detail_states[&id].running.is_none()
+                            });
+                        }
+                        kept(&search);
+
+                        // The star filter does not let the written row back in.
+                        search.click_label("All ratings");
+                        search.click_label("3 stars");
+                        assert!(search.tab().visible.is_empty());
+                        for _ in 0..3 {
+                            search.draw_frame(Vec::new());
+                        }
+                        search.window.loupe.refilter_active(None);
+                        assert!(search.tab().visible.is_empty());
+                        kept(&search);
                     }
 
                     #[test]
@@ -46433,6 +47511,68 @@ mod tests {
                         search.command(Command::NextTab);
                         assert!(!is_visible(search.tab()));
                         assert!(search.tab().files.holds(&path));
+                        search.assert_no_query();
+                    }
+
+                    #[test]
+                    fn a_capture_shift_of_marked_hits_out_of_a_capture_date_filter_hides_them() {
+                        let Some(mut search) =
+                            SearchWindow::with_writes("catalog-capture-filter", false)
+                        else {
+                            return;
+                        };
+                        let original = "2024:03:15 10:00:00";
+                        let seconds = day_number(2024, 3, 15).unwrap() * SECONDS_PER_DAY + 36000;
+                        let mut tool = ExifTool::start().unwrap();
+                        let mut changes = Vec::new();
+                        for (index, path) in search.paths.iter().enumerate() {
+                            let result = tool
+                                .execute(&[
+                                    "-overwrite_original".into(),
+                                    format!("-EXIF:DateTimeOriginal={original}"),
+                                    path.display().to_string(),
+                                ])
+                                .unwrap();
+                            assert!(result.contains("1 image files updated"), "{result}");
+                            let mut record = search.record(index);
+                            let stamp = stamp_file(path, &record.folder).unwrap();
+                            record.size = stamp.size;
+                            record.mtime_ns = stamp.mtime_ns;
+                            record.capture_time = Some(seconds);
+                            changes.push(Change::Upsert(record));
+                        }
+                        search.write_changes(changes);
+                        // A search tab, not a month: the capture-date row is the user's filter.
+                        search.open_hits("jpg");
+                        let row = rawstride::month_capture_row(2024, 3).unwrap();
+                        let loupe = &mut search.window.loupe;
+                        assert!(crate::set_tab_rows(&mut loupe.tabs, vec![row]));
+                        loupe.mark_catalog_query();
+                        search.wait_for_answer("the search with the capture-date filter");
+                        assert_eq!(search.tab().visible.len(), 3);
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        assert_eq!(search.tab().selection.count(), 3);
+                        search.click_label("Image");
+                        search.click_label("Adjust Capture Time…");
+                        until(|| {
+                            search.draw_frame(Vec::new());
+                            let dialog = search.window.loupe.capture_window.as_ref().unwrap();
+                            dialog.window.reading().is_none()
+                        });
+                        let dialog = search.window.loupe.capture_window.as_mut().unwrap();
+                        let mut inputs = dialog.window.inputs().clone();
+                        inputs.shift_fields[0] = "31".into();
+                        assert!(dialog.window.update_inputs(inputs));
+                        search.click_label("Apply");
+                        // As in a folder tab, each image whose new date leaves March leaves the
+                        // list once its values have been read again.
+                        until_named("the three shifted images to leave the list", || {
+                            search.draw_frame(Vec::new());
+                            search.tab().visible.is_empty()
+                        });
+                        for path in &search.paths {
+                            assert!(search.tab().files.holds(path));
+                        }
                         search.assert_no_query();
                     }
 

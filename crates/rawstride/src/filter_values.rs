@@ -192,6 +192,7 @@ struct Entry {
     image: ImageValues,
     position: ImagePosition,
     known: bool,
+    written: bool,
     state: ReadState,
     reread: bool,
     embedded: Option<ExifSummary>,
@@ -254,6 +255,7 @@ impl TabValues {
                 image: named_image(path),
                 position: ImagePosition::Unknown,
                 known: false,
+                written: false,
                 state: ReadState::NotAsked,
                 reread: false,
                 embedded: None,
@@ -262,12 +264,16 @@ impl TabValues {
     }
     /// Installs both groups from a catalog hit, with no reads pending.
     pub fn record_known(&mut self, path: &Path, values: ImageValues) {
+        if self.entries.get(path).is_some_and(|entry| entry.written) {
+            return;
+        }
         self.entries.insert(
             path.to_owned(),
             Entry {
                 image: values,
                 position: ImagePosition::Unknown,
                 known: true,
+                written: false,
                 state: ReadState::NotAsked,
                 reread: false,
                 embedded: None,
@@ -275,6 +281,33 @@ impl TabValues {
             },
         );
     }
+    pub fn catalog_written(&mut self, path: &Path) {
+        self.entry(path).written = true;
+        self.forget_iptc(path);
+    }
+
+    /// The kept values of an image RawStride wrote in a catalog tab, also while it is read
+    /// again, as `values` gives a folder tab's (T607).
+    pub fn written_values(&self, path: &Path) -> Option<&ImageValues> {
+        self.entries
+            .get(path)
+            .filter(|entry| entry.written)
+            .map(|entry| &entry.image)
+    }
+
+    pub fn written_paths(&self) -> impl Iterator<Item = &Path> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.written)
+            .map(|(path, _)| path.as_path())
+    }
+
+    pub fn forget_catalog_details(&mut self, path: &Path) {
+        if self.entries.get(path).is_some_and(|entry| !entry.written) {
+            self.entries.remove(path);
+        }
+    }
+
     /// Drops all groups and pending reads on a fresh listing.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -299,7 +332,11 @@ impl TabValues {
 
     /// Sets the position supplied by a catalog hit.
     pub fn set_known_position(&mut self, path: &Path, position: ImagePosition) {
-        if let Some(entry) = self.entries.get_mut(path).filter(|entry| entry.known) {
+        if let Some(entry) = self
+            .entries
+            .get_mut(path)
+            .filter(|entry| entry.known && !entry.written)
+        {
             entry.position = position;
         }
     }
@@ -454,7 +491,7 @@ impl TabValues {
         let Some(e) = self.entries.get_mut(path) else {
             return;
         };
-        e.reread = e.image.is_read(Group::Iptc);
+        e.reread = e.written || e.image.is_read(Group::Iptc);
         e.state = ReadState::NotAsked;
         if e.position == ImagePosition::Unreadable {
             e.position = ImagePosition::Unknown;
@@ -486,6 +523,15 @@ impl TabValues {
                 )
             });
         (read, files.len(), unreadable)
+    }
+
+    /// Catalog hits were evaluated by the query worker.
+    pub fn catalog_counts(total: usize) -> SearchCounts {
+        SearchCounts {
+            done: total,
+            total,
+            unreadable: 0,
+        }
     }
 
     /// Counts images with usable IPTC values (including during a reread) or a final read failure.
@@ -549,6 +595,20 @@ impl TabValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_counts_are_complete_without_values() {
+        let values = TabValues::default();
+        assert!(values.entries.is_empty());
+        assert_eq!(
+            TabValues::catalog_counts(3_000),
+            SearchCounts {
+                done: 3_000,
+                total: 3_000,
+                unreadable: 0,
+            }
+        );
+    }
 
     #[test]
     fn camera_name_uses_trimmed_make_and_model() {

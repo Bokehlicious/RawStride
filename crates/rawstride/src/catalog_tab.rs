@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -107,6 +107,12 @@ pub struct CatalogSearch {
     pub disk_names: HashMap<String, String>,
     pub labels: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, CatalogDetails>,
+    pub detail_order: VecDeque<PathBuf>,
+    pub absent_details: HashSet<HitKey>,
+    /// Images a rating, label, reject or turn command of this tab wrote since its last query
+    /// answer (T607): their values stay in `details`, past the cap, and no details answer
+    /// replaces them until the next answer.
+    pub written: HashSet<PathBuf>,
     pub links: HashMap<PathBuf, Vec<HitLink>>,
     /// The next query answer should match the current image by its updated identity.
     pub moved: bool,
@@ -184,6 +190,24 @@ impl Tab {
 }
 
 impl CatalogSearch {
+    /// Discards the oldest details that neither the view nor a write needs; an image written in
+    /// this tab is kept.
+    pub fn trim_details(&mut self, keep: impl Fn(&Path) -> bool) -> HashSet<PathBuf> {
+        let mut removed = HashSet::new();
+        self.detail_order.retain(|path| {
+            if self.details.len() > CATALOG_DETAILS_LIMIT
+                && !self.written.contains(path)
+                && !keep(path)
+            {
+                self.details.remove(path);
+                removed.insert(path.clone());
+                false
+            } else {
+                self.details.contains_key(path)
+            }
+        });
+        removed
+    }
     pub fn offline_kind(&self, files: &TabFiles, path: &Path) -> Option<OfflineKind> {
         let folder = files.catalog_folder(files.position(path)?)?;
         (!folder.connected).then(|| {
@@ -225,11 +249,25 @@ pub struct CatalogDetails {
     pub xmp_capture_time: Option<String>,
 }
 
-/// The listed hits in query order, with the details at the same indexes.
+impl CatalogDetails {
+    pub fn from_hit(hit: &HitDetails) -> Self {
+        Self {
+            rating: Rating {
+                stars: hit.stars,
+                label: hit.label.clone(),
+            },
+            turn: hit.orientation,
+            xmp_capture_time: hit.xmp_capture_time.clone(),
+        }
+    }
+}
+
+pub const CATALOG_DETAILS_LIMIT: usize = 5_000;
+
+/// The listed hits in query order.
 #[derive(Debug)]
 pub struct CatalogFiles {
     pub files: TabFiles,
-    pub details: Vec<HitDetails>,
     pub links: HashMap<PathBuf, Vec<HitLink>>,
     pub listed: u64,
     pub found: u64,
@@ -243,7 +281,6 @@ impl Default for CatalogFiles {
     fn default() -> Self {
         Self {
             files: TabFiles::new_catalog(0),
-            details: Vec::new(),
             links: HashMap::new(),
             listed: 0,
             found: 0,
@@ -294,26 +331,20 @@ pub fn catalog_hit_keys(list: &HitList) -> Result<Vec<HitKey>, CatalogError> {
 
 pub fn catalog_files(
     list: HitList,
-    details: Vec<Option<HitDetails>>,
     letters: &HashMap<String, char>,
 ) -> Result<CatalogFiles, CatalogError> {
     let count = list.hits.len();
-    if details.len() != count {
-        return Err(CatalogError::InvalidRecord("hit details count".into()));
-    }
     let mut answer = CatalogFiles {
         files: TabFiles::new_catalog(count),
-        details: Vec::with_capacity(count),
         ..CatalogFiles::default()
     };
     let mut folders = vec![None; list.folders.len()];
     let mut links = list.links.into_iter().peekable();
     let capacity_error = |_| CatalogError::InvalidRecord("hit list index".into());
-    for (index, (hit, details)) in list.hits.into_iter().zip(details).enumerate() {
+    for (index, hit) in list.hits.into_iter().enumerate() {
         let hit_links = links
             .next_if(|(hit_index, _)| *hit_index as usize == index)
             .map(|(_, links)| links);
-        let Some(details) = details else { continue };
         let folder_index = hit.folder as usize;
         let slot = folders
             .get_mut(folder_index)
@@ -368,7 +399,6 @@ pub fn catalog_files(
                 },
             )
             .map_err(capacity_error)?;
-        answer.details.push(details);
         if let Some(links) = hit_links.filter(|links| !links.is_empty())
             && let Some(path) = answer.files.path(file_index)
         {
@@ -376,9 +406,7 @@ pub fn catalog_files(
         }
     }
     answer.listed = answer.files.len() as u64;
-    answer.found = list
-        .total
-        .saturating_sub((count - answer.files.len()) as u64);
+    answer.found = list.total;
     Ok(answer)
 }
 
@@ -524,65 +552,52 @@ mod tests {
     use crate::meta_filter::ImageValues;
     use rawstride_catalog::{Hit, HitEntry, HitFlags, HitFolder, HitVolume};
 
-    fn hit_list_for_test(hits: Vec<Hit>) -> (HitList, Vec<Option<HitDetails>>) {
+    fn hit_list_for_test(hits: Vec<Hit>) -> HitList {
         let mut list = HitList {
             total: hits.len() as u64,
             ..HitList::default()
         };
-        let details = hits
-            .into_iter()
-            .map(|hit| {
-                let volume = HitVolume {
-                    volume_key: hit.volume_key,
-                    connected: hit.connected,
-                };
-                let volume = list
-                    .volumes
-                    .iter()
-                    .position(|v| v == &volume)
-                    .unwrap_or_else(|| {
-                        list.volumes.push(volume);
-                        list.volumes.len() - 1
-                    });
-                let folder = HitFolder {
-                    volume: volume as u32,
-                    path: hit.folder,
-                };
-                let folder = list
-                    .folders
-                    .iter()
-                    .position(|f| f == &folder)
-                    .unwrap_or_else(|| {
-                        list.folders.push(folder);
-                        list.folders.len() - 1
-                    });
-                let flags = HitFlags::new(false, hit.unreadable, hit.stars == Some(-1));
-                if !hit.links.is_empty() {
-                    list.links.push((list.hits.len() as u32, hit.links));
-                }
-                list.hits.push(HitEntry {
-                    folder: folder as u32,
-                    file_name: hit.file_name,
-                    flags,
-                    position: hit.position,
+        for hit in hits {
+            let volume = HitVolume {
+                volume_key: hit.volume_key,
+                connected: hit.connected,
+            };
+            let volume = list
+                .volumes
+                .iter()
+                .position(|v| v == &volume)
+                .unwrap_or_else(|| {
+                    list.volumes.push(volume);
+                    list.volumes.len() - 1
                 });
-                Some(HitDetails {
-                    stars: hit.stars,
-                    label: hit.label,
-                    orientation: hit.orientation,
-                    xmp_capture_time: hit.xmp_capture_time,
-                    unreadable: hit.unreadable,
-                    missing: false,
-                    values: hit.values,
-                })
-            })
-            .collect();
-        (list, details)
+            let folder = HitFolder {
+                volume: volume as u32,
+                path: hit.folder,
+            };
+            let folder = list
+                .folders
+                .iter()
+                .position(|f| f == &folder)
+                .unwrap_or_else(|| {
+                    list.folders.push(folder);
+                    list.folders.len() - 1
+                });
+            let flags = HitFlags::new(false, hit.unreadable, hit.stars == Some(-1));
+            if !hit.links.is_empty() {
+                list.links.push((list.hits.len() as u32, hit.links));
+            }
+            list.hits.push(HitEntry {
+                folder: folder as u32,
+                file_name: hit.file_name,
+                flags,
+                position: hit.position,
+            });
+        }
+        list
     }
 
     fn from_hits(hits: Vec<Hit>, letters: &HashMap<String, char>) -> CatalogFiles {
-        let (list, details) = hit_list_for_test(hits);
-        catalog_files(list, details, letters).unwrap()
+        catalog_files(hit_list_for_test(hits), letters).unwrap()
     }
 
     fn exports_for_test(hits: Vec<Hit>) -> CatalogFiles {
@@ -938,7 +953,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn catalog_files_follow_hit_order_and_keep_offline_hits_with_their_values() {
+    fn catalog_files_follow_hit_order_and_keep_offline_hit_identities() {
         use crate::meta_filter::{Field, Value};
 
         let hit = |disk: &str, folder: &str, title: &str, stars, label: &str, turn, time: &str| {
@@ -982,61 +997,22 @@ mod tests {
             files.files.offline_paths().collect::<HashSet<_>>(),
             HashSet::from([offline, lost])
         );
-        assert_eq!(files.details.len(), 3);
         assert_eq!(files.files.len(), 3);
-        for (path, disk, folder, title, stars, label, turn, time) in [
-            (
-                &paths[0],
-                "first",
-                "a",
-                "Osprey",
-                4,
-                "Green",
-                6,
-                "2024:02:03 04:05:06",
-            ),
-            (
-                &paths[1],
-                "offline",
-                "b",
-                "Eagle",
-                2,
-                "Red",
-                1,
-                "2023:02:03 04:05:06",
-            ),
-            (
-                &paths[2],
-                "lost",
-                "",
-                "Hawk",
-                3,
-                "Blue",
-                8,
-                "2019:02:03 04:05:06",
-            ),
-        ] {
-            let index = files.files.position(path).unwrap();
-            let details = &files.details[index];
+        for (index, (disk, folder)) in [("first", "a"), ("offline", "b"), ("lost", "")]
+            .into_iter()
+            .enumerate()
+        {
             let identity = files.files.catalog_identity(index).unwrap();
-            assert_eq!(
-                details.values.value(Field::Title),
-                Some(&Value::Text(title.into()))
-            );
             assert_eq!(
                 (identity.volume_key, identity.folder, identity.file_name),
                 (disk, folder, "x.arw")
             );
-            assert_eq!(details.stars, Some(stars));
-            assert_eq!(details.label.as_deref(), Some(label));
-            assert_eq!(details.orientation, Some(turn));
-            assert_eq!(details.xmp_capture_time.as_deref(), Some(time));
         }
     }
 
     #[test]
-    fn catalog_files_skip_a_removed_hit_and_its_links() {
-        let (list, mut details) = hit_list_for_test(vec![
+    fn catalog_files_keep_both_hits_and_their_links_without_details() {
+        let list = hit_list_for_test(vec![
             catalog_hit(
                 "photos",
                 "removed.arw",
@@ -1048,19 +1024,18 @@ mod tests {
                 vec![editor_export("Editor", "kept.jpg", None)],
             ),
         ]);
-        details[0] = None;
-        let answer = catalog_files(list, details, &HashMap::new()).unwrap();
-        let path = offline_image_path("disk", "photos", "kept.arw");
-        assert_eq!(
-            answer.files.to_vec().as_slice(),
-            std::slice::from_ref(&path)
-        );
-        assert_eq!(answer.details.len(), 1);
+        let answer = catalog_files(list, &HashMap::new()).unwrap();
+        let first = offline_image_path("disk", "photos", "removed.arw");
+        let second = offline_image_path("disk", "photos", "kept.arw");
+        assert_eq!(answer.files.to_vec(), [first.clone(), second.clone()]);
         assert_eq!(
             answer.links,
-            HashMap::from([(path, vec![editor_export("Editor", "kept.jpg", None)])])
+            HashMap::from([
+                (first, vec![editor_export("Editor", "out.jpg", None)]),
+                (second, vec![editor_export("Editor", "kept.jpg", None)]),
+            ])
         );
-        assert_eq!((answer.listed, answer.found), (1, 1));
+        assert_eq!((answer.listed, answer.found), (2, 2));
     }
 
     fn editor_export(program: &str, file: &str, preserved: Option<&str>) -> HitLink {
@@ -1454,6 +1429,26 @@ mod tests {
         search.note_rating(absent, Rating::default());
         search.note_turn(absent, 8);
         assert_eq!(search.details, HashMap::from([(path, expected)]));
+    }
+
+    #[test]
+    fn trim_details_keeps_an_image_written_in_the_tab_past_the_cap() {
+        let paths: Vec<_> = (0..CATALOG_DETAILS_LIMIT + 2)
+            .map(|index| PathBuf::from(format!("catalog-{index}.jpg")))
+            .collect();
+        let mut search = CatalogSearch {
+            details: paths
+                .iter()
+                .map(|path| (path.clone(), CatalogDetails::default()))
+                .collect(),
+            detail_order: paths.iter().cloned().collect(),
+            written: HashSet::from([paths[0].clone()]),
+            ..CatalogSearch::default()
+        };
+        let removed = search.trim_details(|_| false);
+        assert_eq!(removed, HashSet::from([paths[1].clone(), paths[2].clone()]));
+        assert_eq!(search.details.len(), CATALOG_DETAILS_LIMIT);
+        assert!(search.details.contains_key(&paths[0]));
     }
 
     #[test]

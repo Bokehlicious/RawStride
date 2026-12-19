@@ -1,4 +1,4 @@
-# T612. ADR 0030 K9: a delete of many images across many folders — Blocked: waits for T607
+# T612. ADR 0030 K9: a delete of many images across many folders — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 K-Q153 and K-Q154 (owner, 2026-12-18): Delete Rejected in All Photos acts on
   the whole archive, and Delete over every marked image has no cap. The delete of ADR 0018 was
@@ -61,3 +61,4 @@
 |---|---|---|
 | 2026-12-18 | Blocked | Added from the cold read of T613 (then T612): one folder listing per image and the window thread's quadratic lookups; waits for T611 |
 | 2026-12-18 | Blocked | Chain review: moved before T608, so T608's measurements run on the scaled delete; waits for T607; Undo by path |
+| 2026-12-19 | Blocked | T607 Done; waits for its own cold read (`reviewing.md` §7) before Open: it was written from T613's |

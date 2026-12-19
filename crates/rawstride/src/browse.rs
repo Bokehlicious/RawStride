@@ -160,7 +160,8 @@ impl Tab {
         if !self.filter.is_active() {
             return (0..self.files.len()).collect();
         }
-        if !ratings_ready {
+        let catalog = self.catalog.is_some();
+        if !ratings_ready && !catalog {
             return Vec::new();
         }
         let unread: HashSet<_> = self.unread.iter().collect();
@@ -168,7 +169,9 @@ impl Tab {
             .paths()
             .enumerate()
             .filter(|(_, path)| {
-                !unread.contains(path) && matches(&self.filter, rating_of(path).as_ref())
+                let rating = rating_of(path);
+                !unread.contains(path)
+                    && (catalog && rating.is_none() || matches(&self.filter, rating.as_ref()))
             })
             .map(|(index, _)| index)
             .collect()
@@ -194,8 +197,9 @@ impl Tab {
     ) -> bool {
         let stars_active = self.filter.is_active();
         let metadata_active = self.meta_filter.is_active();
+        let catalog = self.catalog.is_some();
         let mut candidates = self.star_label_list(ratings_ready, rating_of);
-        let new_visible = if stars_active && !ratings_ready {
+        let new_visible = if stars_active && !ratings_ready && !catalog {
             if !self.exports_hidden.is_empty() {
                 let keep_marks: Vec<_> = self
                     .files
@@ -230,6 +234,15 @@ impl Tab {
                 }
                 let outcome = if !passes_stars {
                     Outcome::NoMatch
+                } else if metadata_active && catalog {
+                    self.filter_values
+                        .written_values(&path)
+                        .map_or(Outcome::Match, |values| {
+                            match self.meta_filter.outcome(values) {
+                                Outcome::Unknown => Outcome::Match,
+                                outcome => outcome,
+                            }
+                        })
                 } else if metadata_active {
                     self.filter_values
                         .values(&path)
@@ -990,6 +1003,52 @@ mod tests {
     use crate::sort::CaptureTime;
     use crate::tabs::{Tabs, ViewMode};
     use crate::{marked_text, no_match_text, position_text};
+
+    #[test]
+    fn catalog_filters_keep_sql_hits_and_evaluate_values_after_a_write() {
+        use crate::catalog_tab::{CatalogFiles, CatalogKind, catalog_files_for_test};
+        use crate::meta_filter::{Field, ImageValues, Value};
+
+        let mut tabs = Tabs::default();
+        let mut meta = crate::meta_filter::Filter::default();
+        meta.set_search("alder");
+        tabs.open_catalog(
+            CatalogKind::Search,
+            filter(StarFilter::Stars(3), LabelFilter::default()),
+            meta,
+            crate::sort::SortOrder::default(),
+            CatalogFiles {
+                files: catalog_files_for_test(&[
+                    ("disk", "", "a.jpg", crate::CatalogEntry::default()),
+                    ("disk", "", "b.jpg", crate::CatalogEntry::default()),
+                ]),
+                ..CatalogFiles::default()
+            },
+            (0, 0),
+        )
+        .unwrap();
+        let tab = tabs.active_mut().unwrap();
+        let path = tab.files.path(1).unwrap();
+        let mut values = ImageValues::new("b.jpg");
+        values.set_exif(Vec::new());
+        values.set_iptc(vec![(Field::Title, Value::Text("birch".into()))]);
+        tab.filter_values.record_known(&path, values);
+        assert_eq!(tab.star_label_list(false, &|_| None), [0, 1]);
+        tab.refilter(true, &|_| None, None);
+        assert_eq!(tab.visible, [0, 1]);
+
+        tab.filter_values.catalog_written(&path);
+        tab.filter_values.mark_in_flight(&vec![path.clone()]);
+        tab.filter_values.record_iptc(
+            &path,
+            Ok(&rawstride_metadata::FilterValues {
+                title: vec!["birch".into()],
+                ..Default::default()
+            }),
+        );
+        assert!(tab.refilter(true, &|_| None, None));
+        assert_eq!(tab.visible, [0]);
+    }
 
     fn name(index: usize) -> PathBuf {
         PathBuf::from(format!("IMG_{index:03}.ARW"))

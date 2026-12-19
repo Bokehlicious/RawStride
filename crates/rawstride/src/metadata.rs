@@ -726,12 +726,34 @@ impl MetadataCache {
         known: Vec<(PathBuf, Rating, Option<u16>, Option<String>)>,
     ) -> Result<Vec<PathBuf>, String> {
         let (files, cwd) = self.absolute_files(files, std::env::current_dir())?;
-        let paths = self.prepare_load(&files, false);
-        let mut ratings = HashMap::with_capacity(known.len());
+        self.prepare_load(&files, false);
+        self.add_catalog_details(known.into_iter().map(|(path, rating, turn, time)| {
+            (Self::absolute_file(path, &cwd), rating, turn, time)
+        }));
+        Ok(files)
+    }
+
+    /// Installs a batch from the catalog without starting a metadata worker read.
+    pub(crate) fn add_catalog_details(
+        &mut self,
+        known: impl IntoIterator<Item = (PathBuf, Rating, Option<u16>, Option<String>)>,
+    ) {
+        let known = known.into_iter();
+        let mut paths = Vec::new();
+        let mut ratings = HashMap::with_capacity(known.size_hint().0);
         let mut orientations = HashMap::new();
         let mut capture_times = HashMap::new();
         for (path, rating, turn, time) in known {
-            let path = Self::absolute_file(path, &cwd);
+            if !supports_rating(&path) {
+                continue;
+            }
+            paths.push(path.clone());
+            self.images.insert(
+                path.clone(),
+                ImageMetadata {
+                    state: LoadState::Loading,
+                },
+            );
             if let Some(turn) = turn {
                 orientations.insert(path.clone(), turn);
             }
@@ -744,7 +766,20 @@ impl MetadataCache {
         self.ratings.read(0, &ratings, &paths);
         self.orientations.read(0, &orientations, &paths);
         self.mark_ready(&paths, capture_times, HashMap::new());
-        Ok(files)
+    }
+
+    pub(crate) fn forget_catalog_details(&mut self, paths: &HashSet<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let paths: HashSet<&Path> = paths
+            .iter()
+            .filter(|path| !self.write_pending(path))
+            .map(PathBuf::as_path)
+            .collect();
+        self.images
+            .retain(|path, _| !paths.contains(path.as_path()));
+        self.prune(|path| !paths.contains(path));
     }
 
     fn prepare_load(&mut self, files: &[PathBuf], reload: bool) -> Vec<PathBuf> {
@@ -4617,6 +4652,49 @@ pub(crate) mod tests {
             cache.set_ratings(&paths[1..2], RatingKey::Stars(1)),
             Err(RatingRefused::Unsupported)
         );
+    }
+
+    #[test]
+    fn catalog_details_seed_metadata_and_evict_the_oldest_unshown_path() {
+        use rawstride::{CATALOG_DETAILS_LIMIT, CatalogDetails, CatalogSearch};
+
+        let mut cache = MetadataCache::default();
+        let mut search = CatalogSearch::default();
+        let paths: Vec<_> = (0..=CATALOG_DETAILS_LIMIT)
+            .map(|index| PathBuf::from(format!("catalog-{index}.jpg")))
+            .collect();
+        let rating = Rating {
+            stars: Some(3),
+            label: Some("Green".into()),
+        };
+        let time = "2024:02:03 04:05:06";
+        for path in &paths {
+            search.detail_order.push_back(path.clone());
+            search.details.insert(
+                path.clone(),
+                CatalogDetails {
+                    rating: rating.clone(),
+                    turn: Some(6),
+                    xmp_capture_time: Some(time.into()),
+                },
+            );
+        }
+        cache.add_catalog_details(
+            paths
+                .iter()
+                .map(|path| (path.clone(), rating.clone(), Some(6), Some(time.into()))),
+        );
+        let removed = search.trim_details(|path| path == paths[0]);
+        cache.forget_catalog_details(&removed);
+        assert_eq!(removed, HashSet::from([paths[1].clone()]));
+        assert_eq!(search.details.len(), CATALOG_DETAILS_LIMIT);
+        assert_eq!(cache.images.len(), CATALOG_DETAILS_LIMIT);
+        assert_eq!(cache.shown_rating(&paths[0]), Some(&rating));
+        assert_eq!(cache.orientation(&paths[0]), Some(6));
+        assert_eq!(cache.xmp_capture_time(&paths[0]), Some(time));
+        assert_eq!(cache.shown_rating(&paths[1]), None);
+        assert_eq!(cache.orientation(&paths[1]), None);
+        assert_eq!(cache.xmp_capture_time(&paths[1]), None);
     }
 
     #[test]

@@ -114,13 +114,13 @@ enum Position {
 fn visible_positions(tab: &Tab) -> impl Iterator<Item = (usize, PathBuf, Position)> {
     tab.visible.iter().filter_map(|&index| {
         let path = tab.files.path(index)?;
-        let position = position(tab, &path);
+        let position = to_map_position(tab.image_position_at(index, &path));
         Some((index, path, position))
     })
 }
 
-fn position(tab: &Tab, path: &Path) -> Position {
-    match tab.filter_values.position(path) {
+fn to_map_position(position: ImagePosition) -> Position {
+    match position {
         ImagePosition::At {
             latitude,
             longitude,
@@ -136,6 +136,28 @@ fn position(tab: &Tab, path: &Path) -> Position {
 }
 
 impl Tab {
+    pub fn image_position(&self, path: &Path) -> ImagePosition {
+        let position = self.filter_values.position(path);
+        if position == ImagePosition::Unknown
+            && self.catalog.is_some()
+            && let Some(index) = self.files.position_of(path)
+        {
+            return self.image_position_at(index, path);
+        }
+        position
+    }
+
+    fn image_position_at(&self, index: usize, path: &Path) -> ImagePosition {
+        let position = self.filter_values.position(path);
+        if position == ImagePosition::Unknown {
+            self.files
+                .catalog_entry(index)
+                .map_or(position, |entry| entry.position)
+        } else {
+            position
+        }
+    }
+
     /// Bring the map's own pin into view, using the Location section's coordinates if the
     /// map has not read this folder image's position yet.
     pub fn show_current_map_point(&mut self, latitude: f64, longitude: f64) {
@@ -143,7 +165,7 @@ impl Tab {
             match self
                 .files
                 .path(self.current)
-                .map(|path| position(self, &path))
+                .map(|path| to_map_position(self.image_position_at(self.current, &path)))
             {
                 Some(Position::Pin(point)) => Some(point),
                 _ => to_world(LatLon {
@@ -159,7 +181,7 @@ impl Tab {
 
 /// Whether to draw the filled or empty position mark for the original file.
 pub fn position_mark(tab: &Tab, path: &Path) -> Option<bool> {
-    match position(tab, path) {
+    match to_map_position(tab.image_position(path)) {
         Position::Pin(_) => Some(true),
         Position::Without => Some(false),
         Position::Unreadable | Position::Unknown => None,
@@ -289,10 +311,12 @@ impl Tab {
         if !self.map.shown || self.current == previous {
             return;
         }
-        self.map.follow_target = self
-            .files
-            .path(self.current)
-            .filter(|path| matches!(self.filter_values.position(path), ImagePosition::At { .. }));
+        self.map.follow_target = self.files.path(self.current).filter(|path| {
+            matches!(
+                self.image_position_at(self.current, path),
+                ImagePosition::At { .. }
+            )
+        });
     }
 }
 

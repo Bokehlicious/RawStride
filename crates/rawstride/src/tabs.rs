@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use rawstride_metadata::Rating;
 
-use crate::catalog_tab::{CatalogDetails, CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
+use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
 use crate::catalog_text::catalog_tab_title_text;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, ImagePosition, TabValues};
@@ -159,29 +159,10 @@ impl Tab {
         self.unread.clear();
         self.exports_hidden.clear();
         self.filter_values.clear();
-        let details = files
-            .details
-            .into_iter()
-            .zip(self.files.paths())
-            .enumerate()
-            .map(|(index, (details, path))| {
-                self.filter_values.record_known(&path, details.values);
-                if let Some(entry) = self.files.catalog_entry(index) {
-                    self.filter_values.set_known_position(&path, entry.position);
-                }
-                (
-                    path,
-                    CatalogDetails {
-                        rating: Rating {
-                            stars: details.stars,
-                            label: details.label,
-                        },
-                        turn: details.orientation,
-                        xmp_capture_time: details.xmp_capture_time,
-                    },
-                )
-            })
-            .collect::<HashMap<_, _>>();
+        catalog.details.clear();
+        catalog.detail_order.clear();
+        catalog.absent_details.clear();
+        catalog.written.clear();
         catalog.error = None;
         catalog.listed = files.listed;
         catalog.found = files.found;
@@ -194,13 +175,8 @@ impl Tab {
             catalog.missing.extend(self.files.paths());
         }
         catalog.labels = folder_labels(&self.files);
-        self.refilter(
-            true,
-            &|path| details.get(path).map(|file| file.rating.clone()),
-            None,
-        );
+        self.refilter(true, &|_| None, None);
         if let Some(catalog) = &mut self.catalog {
-            catalog.details = details;
             catalog.links = files.links;
             catalog.moved = false;
         }
@@ -493,6 +469,7 @@ impl Tabs {
                 tab.refilter(ratings_ready, rating_of, keep);
                 if let Some(catalog) = &mut tab.catalog {
                     catalog.details.retain(|path, _| !gone.contains(path));
+                    catalog.written.retain(|path| !gone.contains(path));
                     catalog.links.retain(|path, _| !gone.contains(path));
                     catalog.missing.retain(|path| !gone.contains(path));
                     catalog.labels = folder_labels(&tab.files);
@@ -758,7 +735,11 @@ impl Tabs {
     /// Invalidates the written image in every tab listing it.
     pub fn forget_iptc(&mut self, cwd: Option<&Path>, path: &Path) {
         self.for_filter_path(cwd, path, |tab, _, file| {
-            tab.filter_values.forget_iptc(file)
+            if tab.catalog.is_some() {
+                tab.filter_values.catalog_written(file);
+            } else {
+                tab.filter_values.forget_iptc(file);
+            }
         });
     }
 
@@ -1074,12 +1055,12 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::catalog_tab::CatalogDetails;
     use crate::catalog_tab::{catalog_files_at_for_test, month_capture_row};
     use crate::meta_filter::{Field, ImageValues, Value};
     use crate::shell_text::sorting_text;
     use crate::sort::SortKey;
     use crate::tab_files::CatalogEntry;
-    use rawstride_catalog::HitDetails;
 
     #[test]
     fn the_month_tab_title_follows_its_applied_capture_date_and_search() {
@@ -1122,32 +1103,35 @@ mod tests {
                 .iter()
                 .map(|path| (path.clone(), "disk", "", true, CatalogEntry::default())),
         );
-        let details = (0..files.len())
-            .map(|index| {
-                let mut values =
-                    ImageValues::new(files.file_name(index).unwrap().to_str().unwrap());
-                values.set_exif(vec![(Field::Camera, Value::Text("Catalog camera".into()))]);
-                values.set_iptc(vec![(Field::Title, Value::Text("fiskgjuse".into()))]);
-                HitDetails {
-                    stars: Some(4),
-                    label: Some("Green".into()),
-                    orientation: None,
-                    xmp_capture_time: None,
-                    unreadable: false,
-                    missing: false,
-                    values,
-                }
-            })
-            .collect();
         CatalogFiles {
             files,
-            details,
             ..CatalogFiles::default()
         }
     }
 
+    fn seed_catalog_hits(tab: &mut Tab) {
+        let catalog = tab.catalog.as_mut().unwrap();
+        for path in tab.files.paths() {
+            let mut values = ImageValues::new(path.file_name().unwrap().to_str().unwrap());
+            values.set_exif(vec![(Field::Camera, Value::Text("Catalog camera".into()))]);
+            values.set_iptc(vec![(Field::Title, Value::Text("fiskgjuse".into()))]);
+            tab.filter_values.record_known(&path, values);
+            catalog.detail_order.push_back(path.clone());
+            catalog.details.insert(
+                path,
+                CatalogDetails {
+                    rating: Rating {
+                        stars: Some(4),
+                        label: Some("Green".into()),
+                    },
+                    ..CatalogDetails::default()
+                },
+            );
+        }
+    }
+
     #[test]
-    fn catalog_tab_installs_positions_for_connected_and_offline_hits() {
+    fn catalog_tab_keeps_positions_for_connected_and_offline_hits() {
         use crate::catalog_tab::offline_image_path;
         use crate::filter_values::ImagePosition;
 
@@ -1181,8 +1165,8 @@ mod tests {
         .unwrap();
 
         let tab = tabs.active().unwrap();
-        for (path, position) in paths.iter().zip(positions) {
-            assert_eq!(tab.filter_values.position(path), position);
+        for (index, position) in positions.into_iter().enumerate() {
+            assert_eq!(tab.files.catalog_entry(index).unwrap().position, position);
         }
     }
 
@@ -1464,6 +1448,9 @@ mod tests {
             .unwrap();
         }
 
+        for tab in &mut tabs.tabs_mut()[1..] {
+            seed_catalog_hits(tab);
+        }
         assert!(!tabs.note_capture_written(Some(&cwd), &absolute, &time));
         for (index, path) in [(1, &relative), (2, &absolute), (3, &absolute)] {
             let tab = &tabs.tabs()[index];
@@ -1531,6 +1518,7 @@ mod tests {
         )
         .unwrap();
         let tab = tabs.active_mut().unwrap();
+        seed_catalog_hits(tab);
         assert!(tab.filter_values.exif_wanted(&paths).is_empty());
         assert!(tab.filter_values.iptc_chunk(&paths, &|_| false).is_empty());
         let original = tab.filter_values.values(path).unwrap().clone();
@@ -1589,6 +1577,9 @@ mod tests {
                 (0, 0),
             )
             .unwrap();
+        }
+        for tab in &mut tabs.tabs_mut()[1..] {
+            seed_catalog_hits(tab);
         }
         let tab = tabs.active_mut().unwrap();
         tab.current = 1;

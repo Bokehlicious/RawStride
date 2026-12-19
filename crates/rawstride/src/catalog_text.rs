@@ -668,9 +668,29 @@ pub fn catalog_search_failed_text(error: &CatalogError) -> String {
     format!("The catalog search failed: {error}")
 }
 
+pub fn catalog_reading_marked_text(done: usize, total: usize) -> String {
+    format!("Reading the ratings of the marked images: {done} of {total}.")
+}
+
+pub fn catalog_command_dropped_text() -> &'static str {
+    "The search changed before the command could run. Try again."
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_marked_command_texts_report_progress_and_a_changed_search() {
+        assert_eq!(
+            catalog_reading_marked_text(5000, 120000),
+            "Reading the ratings of the marked images: 5000 of 120000."
+        );
+        assert_eq!(
+            catalog_command_dropped_text(),
+            "The search changed before the command could run. Try again."
+        );
+    }
 
     #[test]
     fn the_catalog_explains_how_to_update_links_after_profiles_change() {
