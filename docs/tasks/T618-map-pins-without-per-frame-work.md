@@ -33,8 +33,17 @@
      images and the anchor; where the marking is replaced whole (`Selection::default()`), the
      list is too, so T617's value and the version together tell the change. `Selection`'s
      equality leaves the version out, so the existing tests comparing selections pass unchanged.
-  4. **What protects the user's files (owner, 2026-12-19).** When T617's value of the tab
-     differs from the one the shown clusters were built from, a click and a right-click on the
+     A cluster's style is worked out once per build, marking and current image and kept; a pan
+     or zoom frame that brings clusters into view works out only theirs (`ClusterIndex::members`
+     of a large cluster may still cost a pass over its members then; `rawstride-map` is not
+     changed, and the measurement shows what it costs).
+  4. **What protects the user's files (owner, 2026-12-19).** The built clusters also know which
+     tab they were built for, by a value that changes whenever the map's clusters are cleared
+     (`clear_map_clusters`: another tab, a tab closed, the map left), so two tabs whose T617
+     values happen to be equal are never taken for each other. `draw_map` takes the built
+     clusters before it asks for new ones, and keeps the T617 value of the build that the frame
+     drew and a click uses. When that build is for another tab, or its T617 value differs from
+     the tab's now, a click and a right-click on the
      map (`draw_map`'s click, `map_menu`, and so its Remove Position, which writes to the images
      the right-click marked) do nothing: no image is marked, made current or opened, no menu
      opens. When the values are equal, a cluster's places are the tab's places now, and the
@@ -48,12 +57,17 @@
      in it. No other test is changed.
 - **Tests to add:** (`docs/TESTING.md` §4.8 for what a test waits for)
   - The pins are not built again, and the cluster worker is not asked, in a frame where nothing
-    changed, a pan frame, or after Ctrl+A; they are after a sort by name and after a position
-    written. The test reads a count the code keeps for this, added for the test.
-  - In a folder tab sorted by name: the tab sorted again and, in the same frame, a click on a
-    cluster marks nothing; a right-click opens no menu. After the test has waited for the new
-    clusters (`MapClusters::building` false and the built value equal to the tab's), the same
-    click marks the cluster's images in their new places.
+    changed, a pan frame, or after Ctrl+A; they are after a sort that changes the order (name
+    ascending to descending; the same order again changes nothing) and after a position written.
+    The test reads a count the code keeps for this, added for the test.
+  - In a folder tab sorted by name ascending: the sort turned to descending, and a click on a
+    cluster in the first frame drawn after it (menu commands run after the drawing) marks
+    nothing, and a right-click opens no menu; the test checks by the kept T617 value that the
+    frame used the build from before the sort. After the test has waited for the new clusters
+    (`MapClusters::building` false and the kept value equal to the tab's), the same click marks
+    the cluster's images in their new places.
+  - Two folder tabs with the map open in the first: the first closed, and a click on the map in
+    the first frame of the tab now shown marks nothing in it.
   - The style of a cluster holding the current or a marked image is unchanged, and follows
     Ctrl+A and a click on another image in the next frame (the existing style tests may cover
     the first; the report says which).
@@ -77,3 +91,4 @@
 |---|---|---|
 | 2026-12-19 | Blocked | Written from T617's first cold read (T617's log); waits for T617 |
 | 2026-12-19 | Blocked | Cold read 1 found that no identity survives a sort, so "acts on exactly the images they were built from" could not be met without one; an identity task (T619) was written, and its cold read found it would need the owner's choices for every kind of list change. Owner, 2026-12-19: T619 struck; a click or right-click on clusters built before the list changed does nothing until they are built again (ADR 0028 L-Q22); tests reading a pin's path may be adapted too. Written again from the start (reviewing.md §12 point 4), with cold read 1's other findings: the style's per-frame work (`PinSelection::from_tab`, `ClusterIndex::members`) and a marking version; the strip under Not in this task. The changed points checked against the code by the reviewer (§12 point 5) |
+| 2026-12-19 | Blocked | From the cold read started before the rewrite (its findings that still hold): the built clusters also carry which tab they were built for (`clear_map_clusters`), since two tabs' T617 values can be equal and a click could otherwise mark another tab's images; `draw_map` takes the built clusters before it asks for new ones and keeps the build's value; the tests sort to another order and click in the first frame after it, and a test for a closed tab; a large cluster's members may still cost a pass when it comes into view (`rawstride-map` not changed). Not read again (§12 point 4)
