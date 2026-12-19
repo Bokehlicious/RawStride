@@ -25,9 +25,6 @@ stands in one place; the others point to it.
   what. When it is placed in `plans/adr-0018-0025-steps.md`, its item goes into the root
   `README.md`'s "Planned" list (features with an accepted ADR, in the plan's order) in the same
   commit.
-- **Owner decisions** (decisions, approved Q proposals, changed requirements) go into the ADR or
-  requirement they change, with the date, before the task is Done; the task log alone is not enough
-  (`AGENTS.md` §6).
 - **Not raised unasked:** D1 (the XMP namespace of `Cleared`, ADR 0007 §17,
   `plans/adr-0007-milestone-8-steps.md`); ADR 0017 U17-Q4–Q7; `public-release.md` R9 (the owner's
   test images are the owner's own, releasable after a metadata check; how to store them is the
@@ -64,6 +61,8 @@ line each ("none" when empty):
    `README.md`, ADRs not accepted (`grep -n "^- Status:" docs/adr/*.md`), and questions an earlier
    session left in a task's log or a step's row. Not §1's "Not raised unasked", not all of
    `backlog.md`.
+6. **The step under way:** its name, the number of tasks when its chain was written and now (its
+   row in `plans/`), and how many cold reads its tasks have had (their logs).
 
 The list asks nothing unless an item is due (a judgement in §12, a push asked for earlier). Then
 take up the owner's request.
@@ -108,6 +107,11 @@ take up the owner's request.
 3. **A failed hand-check point is reproduced first**: ask for the file names, the
    folder and the steps, try it on copies, and write a task only when the fault is seen or its cause
    is in the code.
+4. **The size of a step**, before its tasks are written: the reviewer lists what the user notices in the step and compares the step
+   with earlier ones. A step with more than one such thing, or more than about four or five tasks,
+   is proposed split into parts with their own hand checks (as K8a–K8c). A step that starts with a
+   measurement whose result is not known is split so that the measurement comes first and the
+   work it shows is written after it. The reviewer proposes the split unasked; the owner decides.
 
 ### The task file
 1. **Number** as `README.md`'s "Writing a task" says; **file** `docs/tasks/T246-<a-few-words>.md`
@@ -116,37 +120,27 @@ take up the owner's request.
 2. **Size**: one layer (a C++ shim or a core crate, or the shell in `pw-loupe`), about
    eight files at most, one result the owner can check by hand or a test can show. More is split; a
    latency measurement and a new panel are separate tasks.
-3. **Model**: a `Model:` line, `Sonnet` or `Opus` with a one-line reason, set with the
-   cold read and repeated in the "Open tasks" row.
-   - **Sonnet** only if all hold: one layer; about four files at most; files and functions named;
-     tests to add specified; no design choice left; the cold read found no gaps; no Opus case.
-   - **Opus** if any holds: the C++ shim or FFI; the safe write in `pw-metadata`; concurrency,
-     cancellation or state machines; more than one crate or about eight files; the cold read or
-     chain review found contradictions with the code; or the work is a review, an ADR, a cold read
-     or a chain review.
-4. **Limits and interface tests**: a comparison with a limit
+3. **Limits and interface tests**: a comparison with a limit
    says how exact it is (e.g. a tolerance and its value). A test of behaviour in the interface goes
    through the key, the menu or the drawing, not the inner function. A test that follows threads
    names what it waits for (`docs/TESTING.md` §4.8).
-5. **The interface's own style**: a task that adds or changes a
-   view, panel or row has a **Looks like** line naming the existing part it must look and behave
-   like, and its points name that part's drawing functions (`README.md` rule 14). The cold read
-   checks that the part fits.
-6. **Chains:** a split step is written as a chain at once, later tasks "Blocked: waits for T<nnn>"
-   until the one before is Done; the step's row in `plans/` names the whole chain. Write the last
-   task's file first: it finds gaps before code is written.
-7. **Codex tasks**: the owner may give a task to Codex. It has the usual `Model:` line
-   (the owner picks the Codex model; the task names none). Its Rules forbid `git commit`, `add`,
+4. **Looks like** (`README.md` rule 14): the line names the part and its drawing function; the
+   cold read checks that the part fits.
+5. **Chains:** a split step's chain is written at once as a list, `plans/<step>-chain.md`, a few
+   lines per task: what the user notices and what protects the user's files; the step's row in
+   `plans/` names the list. Write the last task's lines first: they find gaps before code is
+   written. Each task's file, number and `README.md` row are written only when the task before it
+   is Done, against the code as it then is (§12, "Tasks written against the code").
+6. **Codex tasks**: the owner may give a task to Codex. Its Rules forbid `git commit`, `add`,
    `stash`, `reset`, `checkout` and new branches (`README.md`, rule 8) and touching
    `docs/test-inventory.md`.
-8. Then the cold read (§7).
+7. Then the cold read (§7).
 
 ```markdown
 # T195. <Title> — Open
 
 - **Why:** …
 - **Crates:** … **Files:** …
-- **Model:** Sonnet | Opus — <the rule that decided it>
 - **Looks like:** <the existing part a new view, panel or row follows, and its drawing function>
 - **What:**
   1. …
@@ -172,13 +166,16 @@ Fields that do not apply are left out.
    waits for is guaranteed by the code (`docs/TESTING.md` §4.8).
 2. **A chain review**: a chain whose tasks work together across layers or in time (the
    metadata worker and the shell, moving or deleting files, the safe write, anything running while
-   the user works) is read whole by a fresh agent (asked for, §4) after the cold reads, before its
-   first task is Open: `AGENTS.md`, `README.md` and every task file of the chain. It answers what
-   happens between the tasks (order, two at once, a step failing halfway, an undo) and what no
-   single task covers.
-3. The reviewer fixes the text (or asks the owner) and notes it in the log: "Cold read: …" in the
-   task, "Chain review: …" in the chain's first task, with what was changed.
-4. **Before any task of a chain is set Open,** its log has these notes; if not, do them first.
+   the user works) is read whole by a fresh agent (asked for, §4) before its first task's file is
+   written: `AGENTS.md`, `README.md`, the ADR part, the chain's list (§6 point 5) and the code it
+   touches. It answers what happens between the tasks (order, two at once, a step failing
+   halfway, an undo) and what no single task covers. Its findings are written into the list as
+   requirements of the task they concern and carried into that task's file when it is written.
+   When a task is added to the chain or split (the owner's yes, §12), only that part is read again.
+3. The reviewer fixes the text (or asks the owner) and notes it: "Cold read: …" in the task's
+   log, "Chain review: …" in the chain's list, with what was changed.
+4. **Before any task of a chain is set Open,** its log has its cold read note and the chain's list
+   its chain review note; if not, do them first.
 5. **At the same time:** two tasks may run together only if they change different functions; each
    is reviewed and committed on its own. A **Codex task** runs alone: not while the
    reviewer or another agent edits files, and not before the previous task is committed. Codex works
@@ -196,8 +193,7 @@ Fields that do not apply are left out.
    (`/code-review` or a fresh agent, §4) before the owner is asked to approve; its findings and what
    was done with them go in the log's review row.
 4. **Files outside the task's list:** the task was too big or its list guessed; note it in the log
-   and split the next one. A Sonnet task that needs them, or where `check.ps1` fails
-   twice on the same thing, moves to Opus and the log says so.
+   and split the next one.
 5. **A Codex task** leaves `docs/test-inventory.md` as it is; the reviewer updates the crate's row and
    the total from `test-output.txt` and notes it in the Done row, without remarking on it.
 6. **The interface's own style**: a run that draws something new
@@ -208,7 +204,7 @@ Fields that do not apply are left out.
 ## 9. Done
 When the review approves the task and the checks of its "Done when" are all OK, the reviewer sets it
 Done and commits; the owner approved this commit in advance: do not ask.
-1. The task's owner decisions are in their ADR or requirement (§1).
+1. The task's owner decisions are in their ADR or requirement (`AGENTS.md` §6).
 2. **Leftovers:** everything the log calls left, not covered, noted or not changed gets a home: a new
    task (§10 point 4 says when); "Taken up when a step is written" in `plans/` (for a planned
    step); `known-limits.md` under its area, **only what a user can notice and what can confuse or
@@ -233,9 +229,11 @@ Done and commits; the owner approved this commit in advance: do not ask.
    Tests, tools, CI and documents get none. At a release the section is renamed (`docs/distribution.md`, "Making a
    release").
 5. **The next task is opened without asking**: the chain's next task is set Open in the
-   same commit if it waited only for this one and has its §7 notes.
+   same commit if it waited only for this one and has its §7 notes. When its file is not yet
+   written (§6 point 5), it is written from the chain's list and cold read (§7) without asking,
+   and set Open when the cold read found nothing that needs the owner.
 6. The step's row in `plans/`: "awaiting the owner's hand check" where one applies (§10).
-7. Commit (§2). The answer ends with the next task and its model, not with a question.
+7. Commit (§2). The answer ends with the next task, not with a question.
 
 ## 10. The Owner's Hand Check
 The order: the Done commit (§9), the owner's hand check where one applies, then a commit with its
@@ -304,24 +302,25 @@ New ways of working are tried on one task or chain before they become a rule in 
   step's goal. A proposal that changes what the walkthrough describes says so in its own line. The
   hand check follows the walkthrough. Judged after L7's hand check: kept if it caught a deviation
   before the tasks, otherwise struck.
-- **Cold reads that end** (owner, 2026-12-19, after T612 and T615 needed four and three cold
-  reads), tried on K9's remaining tasks. Judged when K9 is hand-checked: kept in §6–§7 if no task
-  needed a third cold read and the reviews found no more than before, otherwise changed or struck.
-  1. A task written from another task's cold read is checked against the code by the reviewer
-     (every function, type and file it names) before its first cold read.
-  2. A task states the requirements, the tests and what protects the user's files; the design
-     (signatures, types, the order of steps) is the task agent's, unless a requirement needs it.
-  3. A cold read reports only what stops the task, what could harm a user's files, and what needs
-     the owner's decision; smaller findings are left to the task agent (README rule 10) and the
-     review.
-  4. At most two cold reads per task; when a second still finds what stops it, the task is split
-     or written again from the start, not read a third time.
-  5. After a rewrite from a cold read, the reviewer checks the changed points against the code
-     before the next cold read.
-  6. A task's text without its log stays under about 8 kB; a larger one is split before its cold
-     read.
-  7. A cold read's finding that would add a task, a new mechanism or files in another area is
-     not written in by the reviewer: the reviewer shows the owner the simplest safe way first,
-     with what it costs the user, and the owner chooses. A task is not split twice in one
-     session without the owner's yes (owner, 2026-12-19, after T608's map follow-up grew from one
-     task to three).
+- **Tasks written against the code** (owner, 2026-12-19, after K9 grew from 12 tasks to 23 with
+  up to four cold reads a task; replaces "Cold reads that end" of the same day), tried on T623 and
+  K9b (T617, T618) and the step after them. Judged when that step is hand-checked: kept in §6–§7
+  if no task needed a second cold read and no step grew without the owner's yes, otherwise changed
+  or struck.
+  1. A task's file is written only when the task before it is Done, against the code as it then
+     is (§6 point 5).
+  2. A task states what the user notices, what must never happen to the user's files, the tests
+     that show it and the files it touches; about one page (4 kB) without its log. It names no
+     function, type or signature beyond what §6 point 4 asks for, and the reviewer reads
+     each name it gives in the code when writing it. The design is the task agent's.
+  3. One cold read per task. It looks through §7 point 1's questions but reports only what stops
+     the task, what could harm the user's files and what needs the owner's decision. When it finds
+     something that stops the task, the reviewer shows the owner the simplest safe way, with what
+     it costs the user, and the owner chooses; there is no second cold read.
+  4. A question to the owner is about what the user sees or the safety of the files, in plain
+     Swedish. Technical choices are the reviewer's and the task agent's. In every answer to the
+     owner, a statement about how RawStride, the repository or the work stands today gives where
+     the reviewer read it in that session (a file and line, or the command run); one without a
+     source is an assumption and is said to be one.
+  5. No task is added to a step or split without the owner's yes, and never because of an
+     estimate of how long it takes.
