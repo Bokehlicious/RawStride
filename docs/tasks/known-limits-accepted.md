@@ -597,6 +597,11 @@ under the headings below; not asked about again unless seen in use.
 - **Two connected disks with the same id.** *You notice:* a command on an image of such a disk is
   refused with "Volume not connected.", though the preview says the disk is not unique. *Details:*
   one refusal text (K-Q110). (T529.) A task only if seen in use.
+- **A delete of many thousand images takes minutes.** *You notice:* deleting 10,000 images takes
+  about 6 minutes, and the confirmation takes about 17 seconds to appear. *Details:* Windows'
+  Recycle Bin takes about 36 ms per image; RawStride's own work is a small part (T616's
+  measurement, 2026-12-19). Accepted with no limit (ADR 0030 K-Q172, owner, 2026-12-19); T613 and
+  its hand check confirm it on 20,000, and a task follows only if it is too slow in use.
 
 ### When the catalog is behind the disk
 

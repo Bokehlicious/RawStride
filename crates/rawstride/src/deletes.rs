@@ -313,7 +313,12 @@ impl DeleteBatch {
 
     /// Whether every image has its answer or was skipped.
     pub fn done(&self) -> bool {
-        self.remaining == 0
+        self.remaining() == 0
+    }
+
+    /// The images that still need an answer, excluding skipped images.
+    pub fn remaining(&self) -> usize {
+        self.remaining
     }
 
     /// The batch's result, in the batch's order. A failed answer whose image is among another

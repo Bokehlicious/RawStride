@@ -1,4 +1,4 @@
-# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T616
+# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Open
 
 - **Why:** ADR 0030 K-Q126 (owner, 2026-12-13, and 2026-12-18): the cap of 10,000 hits is removed.
   Measured on 500,000 made-up images: a tab with every hit opens in at most 2 s, its memory stays
@@ -103,3 +103,4 @@
 | 2026-12-19 | Blocked | From T607's review: `note_catalog_write` (per write answer) and `Tabs::note_capture_written` (per image) walk every row of every catalog tab, and `marked_subjects` and `metadata_subject` look up every marked image one by one (`TabFiles::position` scans its folder); T607 made its own commands' lookups one pass (`positions_in`). With the cap gone, a rating key over every marked image of 500,000 makes these quadratic; the report names their cost, and a limit missed because of them is the owner's choice |
 | 2026-12-19 | Blocked | T612 split (owner, 2026-12-19, ADR 0030 K-Q161): waits for T615, which follows T612; T614 is done |
 | 2026-12-19 | Blocked | T615 split (owner, 2026-12-19): the delete's measurement is T616; waits for T616 |
+| 2026-12-19 | Open | T616 done; the cold read and chain review notes above stand |

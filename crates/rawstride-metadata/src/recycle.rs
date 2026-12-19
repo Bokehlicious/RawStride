@@ -10,9 +10,9 @@
 //!   program holds a file open.
 //! - [`delete_group`] sends the group to the Recycle Bin in one Windows call (ADR 0018 §2.9).
 //!
-//! RawStride never deletes permanently: every case in which Windows would delete instead of using
-//! the Recycle Bin is refused before the call (ADR 0018 §2.6). It never empties the Recycle Bin and
-//! never deletes a folder.
+//! RawStride refuses permanent deletion (ADR 0018 §2.6), with one exception: the guarded
+//! measurement stand-in removes files directly within its temporary fixture. RawStride never
+//! empties the Recycle Bin or deletes a folder.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -248,6 +248,26 @@ pub fn delete_group(files: &[PathBuf]) -> Result<(), DeleteError> {
     imp::delete_group(files)
 }
 
+/// Enables direct file removal within a disposable directory under the system temporary folder
+/// until the returned guard is dropped. Only the delete measurement uses this in RawStride.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn stand_in_for_recycle_bin(fixture: &Path) -> Result<RecycleBinStandIn, DeleteRefusal> {
+    imp::install_stand_in(fixture)
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct RecycleBinStandIn(());
+
+#[cfg(windows)]
+impl Drop for RecycleBinStandIn {
+    fn drop(&mut self) {
+        imp::uninstall_stand_in();
+    }
+}
+
 /// The file name of `path`, or the whole path when it has none.
 fn name_of(path: &Path) -> String {
     match path.file_name() {
@@ -268,15 +288,47 @@ struct Prepared {
 mod imp {
     use std::io;
     use std::path::{Component, Path, PathBuf, Prefix};
+    use std::sync::{PoisonError, RwLock};
 
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
     };
 
     use super::{
-        BinSettings, DRIVE_FIXED, DeleteError, DeleteRefusal, MAX_PATH_UNITS, Prepared, decide,
-        guid_of,
+        BinSettings, DRIVE_FIXED, DeleteError, DeleteRefusal, MAX_PATH_UNITS, Prepared,
+        RecycleBinStandIn, decide, guid_of,
     };
+
+    static STAND_IN: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+    pub(super) fn install_stand_in(fixture: &Path) -> Result<RecycleBinStandIn, DeleteRefusal> {
+        let canonical = |path: &Path| {
+            std::fs::canonicalize(path)
+                .map_err(|error| failed(&error))
+                .and_then(|path| normal_form(&path))
+        };
+        let temp = canonical(&std::env::temp_dir())?;
+        let fixture = canonical(fixture)?;
+        if fixture == temp || !fixture.starts_with(&temp) || !fixture.is_dir() {
+            return Err(outside_fixture());
+        }
+        let mut active = STAND_IN.write().unwrap_or_else(PoisonError::into_inner);
+        if active.is_some() {
+            return Err(DeleteRefusal::Failed(
+                "the Recycle Bin stand-in is already active".to_owned(),
+            ));
+        }
+        *active = Some(fixture);
+        Ok(RecycleBinStandIn(()))
+    }
+
+    pub(super) fn uninstall_stand_in() {
+        *STAND_IN.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn outside_fixture() -> DeleteRefusal {
+        DeleteRefusal::Failed("the path is outside the temporary delete fixture".to_owned())
+    }
 
     /// The policy key that holds `NoRecycleFiles`, in both hives.
     const POLICY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
@@ -431,10 +483,32 @@ mod imp {
 
     pub(super) fn delete_group(files: &[PathBuf]) -> Result<(), DeleteError> {
         let (prepared, _) = inspect(files, true)?;
-        if prepared.is_empty() {
-            return Ok(());
+        delete_prepared(&prepared)
+    }
+
+    pub(super) fn delete_prepared(group: &[Prepared]) -> Result<(), DeleteError> {
+        let active = STAND_IN.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(fixture) = active.as_ref() {
+            return remove_in_fixture(group, fixture);
         }
-        recycle(&prepared)
+        drop(active);
+        recycle(group)
+    }
+
+    fn remove_in_fixture(group: &[Prepared], fixture: &Path) -> Result<(), DeleteError> {
+        // inspect has resolved the containing folder, even when it was reached through a
+        // junction or a short name. Check every path before removing the first file.
+        for file in group {
+            if !file.normal.starts_with(fixture) {
+                return Err(DeleteError::new(&file.given, outside_fixture()));
+            }
+        }
+        for file in group {
+            if let Err(error) = std::fs::remove_file(&file.normal) {
+                return deletion_result(group, || failed(&error));
+            }
+        }
+        Ok(())
     }
 
     /// Sends `group` to the Recycle Bin in one `SHFileOperationW` call, without any check first,
@@ -479,15 +553,23 @@ mod imp {
         let code = unsafe { SHFileOperationW(&mut operation) };
         let aborted = operation.fAnyOperationsAborted != 0;
 
+        deletion_result(group, || {
+            DeleteRefusal::Failed(if code == 0 && aborted {
+                "Windows stopped the operation".to_string()
+            } else {
+                format!("Windows could not move the files (code {code:#x})")
+            })
+        })
+    }
+
+    fn deletion_result(
+        group: &[Prepared],
+        reason: impl FnOnce() -> DeleteRefusal,
+    ) -> Result<(), DeleteError> {
         let (remaining, gone): (Vec<&Prepared>, Vec<&Prepared>) =
             group.iter().partition(|file| !is_gone(&file.normal));
         let Some(first_remaining) = remaining.first() else {
             return Ok(());
-        };
-        let reason = if code == 0 && aborted {
-            "Windows stopped the operation".to_string()
-        } else {
-            format!("Windows could not move the files (code {code:#x})")
         };
         let given = |files: &[&Prepared]| files.iter().map(|f| f.given.clone()).collect();
         let (left, deleted) = if gone.is_empty() {
@@ -497,7 +579,7 @@ mod imp {
         };
         Err(DeleteError {
             file: first_remaining.given.clone(),
-            reason: DeleteRefusal::Failed(reason),
+            reason: reason(),
             left,
             deleted,
         })
@@ -1239,6 +1321,83 @@ mod tests {
                 assert_eq!(&prepared.given, file);
                 assert_eq!(prepared.normal, target.join(file.file_name().unwrap()));
             }
+        }
+
+        #[test]
+        fn the_delete_stand_in_stays_inside_its_fixture_and_restores_the_windows_call() {
+            let fixture = TempFolder::new("stand-in");
+            let outside = TempFolder::new("stand-in-outside");
+            let inside_files = group(&fixture);
+            let outside_files = group(&outside);
+            let link = fixture.0.join("outside-link");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside.0)
+                .output()
+                .unwrap();
+            assert!(
+                status.status.success(),
+                "mklink /J failed: {}",
+                String::from_utf8_lossy(&status.stdout)
+            );
+            let through_link: Vec<_> = outside_files
+                .iter()
+                .map(|file| link.join(file.file_name().unwrap()))
+                .collect();
+            let guard = stand_in_for_recycle_bin(&fixture.0).unwrap();
+            assert!(stand_in_for_recycle_bin(&outside.0).is_err());
+            assert!(stand_in_for_recycle_bin(&std::env::temp_dir()).is_err());
+            let direct = delete_group(&outside_files).unwrap_err();
+            let through_link = delete_group(&through_link).unwrap_err();
+            std::fs::remove_dir(&link).unwrap();
+            for error in [direct, through_link] {
+                assert!(matches!(error.reason, DeleteRefusal::Failed(ref text)
+                    if text.contains("outside the temporary delete fixture")));
+                assert!(error.left.is_empty() && error.deleted.is_empty());
+            }
+            assert!(all_exist(&outside_files));
+
+            let alias = inside_files
+                .iter()
+                .map(|file| {
+                    fixture
+                        .0
+                        .with_file_name(fixture.0.file_name().unwrap().to_ascii_uppercase())
+                        .join(file.file_name().unwrap())
+                })
+                .collect::<Vec<_>>();
+            delete_group(&alias).unwrap();
+            assert!(inside_files.iter().all(|file| !file.exists()));
+
+            let first = fixture.file("partial.ARW");
+            let second = fixture.file("partial.XMP");
+            let third = fixture.file("partial.JPG");
+            let (prepared, _) =
+                imp::inspect(&[first.clone(), second.clone(), third.clone()], true).unwrap();
+            // Simulate another program opening the second file after the preflight.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(SHARE_READ_WRITE)
+                .open(&second)
+                .unwrap();
+            let result = imp::delete_prepared(&prepared);
+            drop(held);
+            let error = result.unwrap_err();
+            assert_eq!(error.file, second);
+            assert_eq!(error.left, vec![second, third]);
+            assert_eq!(error.deleted, vec![first]);
+
+            // Bypass the preflight with a nonexistent path, so the Windows branch can be
+            // exercised without sending any file to the Recycle Bin.
+            let missing = outside.0.join("never-created.ARW");
+            let prepared = [Prepared {
+                given: missing.clone(),
+                normal: missing,
+            }];
+            assert!(imp::delete_prepared(&prepared).is_err());
+            drop(guard);
+            assert_eq!(imp::delete_prepared(&prepared), Ok(()));
         }
 
         /// Runs `work` on a thread of its own and waits up to 30 seconds for its answer.

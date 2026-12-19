@@ -617,3 +617,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T607](T607-catalog-details-for-shown-rows.md) | ADR 0030 K9: a catalog tab fetches values for the rows shown |
 | [T612](T612-delete-of-many-images-scales.md) | ADR 0030 K9: the delete's worker reads each folder once |
 | [T615](T615-delete-lookups.md) | ADR 0030 K9: the delete's lookups on the window thread |
+| [T616](T616-delete-measurement.md) | ADR 0030 K9: the delete measured on 10,000 images |

@@ -47834,6 +47834,470 @@ mod tests {
                         assert!(recycle_bin_count(&jpeg) >= before + 2);
                     }
 
+                    #[cfg(windows)]
+                    #[test]
+                    #[ignore = "delete timing with a temporary fixture; run by hand"]
+                    fn timing_of_a_delete_of_10000_images_in_1000_folders() {
+                        measure_catalog_delete(10, 1000, true);
+                    }
+
+                    #[cfg(windows)]
+                    #[test]
+                    #[ignore = "puts fixture files in the real Recycle Bin (B-Q15); run by hand"]
+                    fn timing_of_a_delete_of_100_images_in_the_recycle_bin() {
+                        measure_catalog_delete(10, 10, false);
+                    }
+
+                    #[cfg(windows)]
+                    const DELETE_MEASUREMENT_SEARCH: &str = "t616match";
+                    #[cfg(windows)]
+                    const DELETE_MEASUREMENT_IMAGES_PER_FOLDER: usize = 50;
+
+                    #[cfg(windows)]
+                    fn delete_measurement_fixture(
+                        name: &str,
+                        hits_per_folder: usize,
+                        folders: usize,
+                    ) -> (Window, Vec<[PathBuf; 3]>) {
+                        let mut window = Window::with_journal(name, true);
+                        let root = window.photos().expect("the fixture needs a local drive");
+                        window.open();
+                        window.store(&root);
+                        let photos = window.dir.0.join("Photos");
+                        let jpeg = std::fs::read(photos.join("image.jpg")).unwrap();
+                        std::fs::remove_file(photos.join("image.jpg")).unwrap();
+                        let mut found = Vec::with_capacity(hits_per_folder * folders);
+                        let mut records =
+                            Vec::with_capacity(DELETE_MEASUREMENT_IMAGES_PER_FOLDER * folders);
+                        for folder_index in 0..folders {
+                            let folder = photos.join(format!("folder-{folder_index:04}"));
+                            std::fs::create_dir(&folder).unwrap();
+                            let place = rawstride::catalog_place(&folder).unwrap();
+                            for index in 0..DELETE_MEASUREMENT_IMAGES_PER_FOLDER {
+                                let hit = index < hits_per_folder;
+                                let prefix = if hit {
+                                    DELETE_MEASUREMENT_SEARCH
+                                } else {
+                                    "keep"
+                                };
+                                let stem = folder.join(format!("{prefix}-{index:02}"));
+                                let raw = stem.with_extension("ARW");
+                                let partner = stem.with_extension("JPG");
+                                let sidecar = rawstride_metadata::sidecar_path(&raw);
+                                std::fs::write(&raw, b"RAW stub").unwrap();
+                                std::fs::write(&partner, &jpeg).unwrap();
+                                std::fs::write(&sidecar, b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>")
+                                    .unwrap();
+                                let stamp = stamp_file(&raw, &place.path).unwrap();
+                                records.push(Change::Upsert(ImageRecord {
+                                    volume_key: place.volume_key.clone(),
+                                    folder: stamp.folder,
+                                    file_name: stamp.file_name,
+                                    size: stamp.size,
+                                    mtime_ns: stamp.mtime_ns,
+                                    sidecar_size: stamp.sidecar.map(|(size, _)| size),
+                                    sidecar_mtime_ns: stamp.sidecar.map(|(_, mtime)| mtime),
+                                    unreadable: false,
+                                    file_type: Some("ARW".into()),
+                                    stars: None,
+                                    label: None,
+                                    capture_time: None,
+                                    xmp_capture_time: None,
+                                    orientation: None,
+                                    camera: None,
+                                    lens: None,
+                                    focal_length: None,
+                                    aperture: None,
+                                    exposure_time: None,
+                                    iso: None,
+                                    title: None,
+                                    headline: None,
+                                    description: None,
+                                    copyright_notice: None,
+                                    city: None,
+                                    country: None,
+                                    location: None,
+                                    latitude: None,
+                                    longitude: None,
+                                    keywords: Vec::new(),
+                                    person_shown: Vec::new(),
+                                    creators: Vec::new(),
+                                    other_languages: Vec::new(),
+                                }));
+                                if hit {
+                                    found.push([raw, partner, sidecar]);
+                                }
+                            }
+                        }
+                        window.loupe.catalog.write(records).unwrap();
+                        let start = Instant::now();
+                        while window.loupe.catalog.has_pending_writes() {
+                            assert!(
+                                start.elapsed() < Duration::from_secs(10 * 60),
+                                "fixture catalog write timed out: awaiting the batch with {} RAW rows",
+                                DELETE_MEASUREMENT_IMAGES_PER_FOLDER * folders
+                            );
+                            window.loupe.poll_catalog();
+                            if window.loupe.catalog.has_pending_writes() {
+                                std::thread::sleep(crate::MOVE_POLL_INTERVAL);
+                            }
+                        }
+                        let errors: Vec<_> = window.loupe.tasks.errors().collect();
+                        assert!(errors.is_empty(), "{errors:?}");
+                        (window, found)
+                    }
+
+                    #[cfg(windows)]
+                    fn measure_catalog_delete(
+                        hits_per_folder: usize,
+                        folders: usize,
+                        stand_in: bool,
+                    ) {
+                        assert!(
+                            (1..=DELETE_MEASUREMENT_IMAGES_PER_FOLDER).contains(&hits_per_folder)
+                        );
+                        let hits = hits_per_folder * folders;
+                        let mode = if stand_in { "stand-in" } else { "Recycle Bin" };
+                        let mut confirmation = Vec::new();
+                        let mut deletion = Vec::new();
+                        let mut catalog = Vec::new();
+                        println!(
+                            "{mode}: {hits} images in {folders} folders, 50 RAWs with JPEG and XMP per folder, five fresh fixtures."
+                        );
+                        println!(
+                            "Window-thread polls paced at {:?}. Working set sampled every 5 ms.",
+                            crate::MOVE_POLL_INTERVAL
+                        );
+                        for run in 1..=5 {
+                            let name = format!("delete-timing-{hits}-{run}");
+                            // Keep the stand-in until after the window and its workers drop,
+                            // including when a timed step fails.
+                            let (_stand_in, mut window, found) = {
+                                let (window, found) =
+                                    delete_measurement_fixture(&name, hits_per_folder, folders);
+                                let guard = stand_in.then(|| {
+                                    rawstride_metadata::recycle::stand_in_for_recycle_bin(
+                                        &window.dir.0,
+                                    )
+                                    .unwrap()
+                                });
+                                (guard, window, found)
+                            };
+                            let Window { ctx, loupe, .. } = &mut window;
+                            loupe.open_catalog_search(ctx);
+                            loupe.set_search(DELETE_MEASUREMENT_SEARCH);
+                            // Never draw the grid or a preview in this fixture. Neither can
+                            // start a thumbnail read of a file the delete will need.
+                            let start = Instant::now();
+                            loop {
+                                loupe.send_catalog_queries(ctx);
+                                loupe.poll_catalog_queries();
+                                let search = loupe
+                                    .tabs
+                                    .active()
+                                    .and_then(|tab| tab.catalog.as_ref())
+                                    .expect("the measurement needs an active catalog search");
+                                if search.answered == search.request {
+                                    assert!(search.error.is_none(), "{:?}", search.error);
+                                    break;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10 * 60),
+                                    "measurement search timed out: answer {} for request {}",
+                                    search.answered,
+                                    search.request
+                                );
+                                std::thread::sleep(crate::MOVE_POLL_INTERVAL);
+                            }
+                            let tab = loupe.tabs.active().unwrap();
+                            assert_eq!(tab.files.len(), hits);
+                            assert_eq!(tab.catalog.as_ref().unwrap().found, hits as u64);
+                            loupe.run_command(ctx, Command::SelectAll);
+                            let before = (!stand_in).then(|| recycle_bin_count(&found[0][0]));
+                            println!("Run {run}: {hits} search hits, starting Delete.");
+                            confirmation.push(measure_delete_step(
+                                &mut window,
+                                "command to confirmation",
+                                hits,
+                                1,
+                                |Window { ctx, loupe, .. }| {
+                                    loupe.run_command(ctx, Command::DeleteToRecycleBin);
+                                },
+                                |loupe| !matches!(loupe.delete, DeleteStep::Preparing { .. }),
+                            ));
+                            let loupe = &window.loupe;
+                            let DeleteStep::Confirming(plan) = &loupe.delete else {
+                                panic!(
+                                    "expected the delete confirmation, status: {:?}",
+                                    loupe.message
+                                );
+                            };
+                            assert_eq!(plan.images.len(), hits);
+                            assert!(plan.refused.is_empty(), "{:?}", plan.refused.first());
+                            assert_eq!(plan.files, hits * 3);
+                            let button = (0..4)
+                                .find_map(|_| {
+                                    super::super::visible_menu_label(
+                                        &delete_measurement_dialog(&mut window, Vec::new()),
+                                        delete_button_text(),
+                                    )
+                                })
+                                .expect("the delete confirmation has a visible Delete button");
+                            deletion.push(measure_delete_step(
+                                &mut window,
+                                "Delete to done",
+                                hits,
+                                hits,
+                                |window| {
+                                    for pressed in [true, false] {
+                                        delete_measurement_dialog(
+                                            window,
+                                            super::super::pointer_event(button, pressed),
+                                        );
+                                    }
+                                    assert!(matches!(window.loupe.delete, DeleteStep::Running(_)));
+                                },
+                                |loupe| !loupe.delete.busy(),
+                            ));
+                            let tail = measure_delete_step(
+                                &mut window,
+                                "remaining catalog writes",
+                                hits,
+                                hits,
+                                |_| {},
+                                |loupe| !loupe.catalog.has_pending_writes(),
+                            );
+                            catalog.push(deletion.last().unwrap().with_tail(tail));
+                            let loupe = &window.loupe;
+                            assert_eq!(
+                                loupe.message.as_deref(),
+                                Some(crate::deleted_text(hits).as_str())
+                            );
+                            let errors: Vec<_> = loupe.tasks.errors().collect();
+                            assert!(errors.is_empty(), "{errors:?}");
+                            assert!(loupe.tabs.active().unwrap().files.is_empty());
+                            for file in found.iter().flatten() {
+                                assert!(
+                                    matches!(file.try_exists(), Ok(false)),
+                                    "a file in a deleted group was left at {}",
+                                    file.display()
+                                );
+                            }
+                            let reader = Reader::open(loupe.catalog.path().unwrap()).unwrap();
+                            let [counts]: [rawstride_catalog::RootCounts; 1] =
+                                reader.root_counts().unwrap().try_into().unwrap();
+                            assert_eq!(
+                                counts.images,
+                                ((DELETE_MEASUREMENT_IMAGES_PER_FOLDER - hits_per_folder) * folders)
+                                    as u64
+                            );
+                            assert_eq!(counts.missing, 0);
+                            if let Some(before) = before {
+                                assert!(
+                                    recycle_bin_count(&found[0][0]) >= before + (hits * 3) as i64
+                                );
+                            }
+                            drop(reader);
+                            let dir = window.dir.0.clone();
+                            drop(window);
+                            assert!(!dir.exists(), "the measurement fixture was left on disk");
+                        }
+                        print_delete_measurements("Command to confirmation", &confirmation);
+                        print_delete_measurements("Delete to done", &deletion);
+                        print_delete_measurements("Delete to catalog writes done", &catalog);
+                    }
+
+                    #[cfg(windows)]
+                    fn delete_measurement_dialog(
+                        Window { ctx, loupe, .. }: &mut Window,
+                        events: Vec<egui::Event>,
+                    ) -> Vec<egui::epaint::ClippedShape> {
+                        ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(1000.0, 700.0),
+                                )),
+                                events,
+                                ..Default::default()
+                            },
+                            |_| loupe.draw_delete_window(ctx),
+                        )
+                        .shapes
+                    }
+
+                    #[cfg(windows)]
+                    struct DeleteMeasurement {
+                        started: Instant,
+                        elapsed: Duration,
+                        polls: usize,
+                        work: Duration,
+                        peak: usize,
+                    }
+
+                    #[cfg(windows)]
+                    impl DeleteMeasurement {
+                        fn with_tail(&self, tail: Self) -> Self {
+                            Self {
+                                started: self.started,
+                                elapsed: (tail.started + tail.elapsed) - self.started,
+                                polls: self.polls + tail.polls,
+                                work: self.work + tail.work,
+                                peak: self.peak.max(tail.peak),
+                            }
+                        }
+                    }
+
+                    #[cfg(windows)]
+                    fn measure_delete_step(
+                        window: &mut Window,
+                        step: &str,
+                        images: usize,
+                        expected_answers: usize,
+                        start_action: impl FnOnce(&mut Window),
+                        done: impl Fn(&crate::Loupe) -> bool,
+                    ) -> DeleteMeasurement {
+                        use std::sync::mpsc::{self, RecvTimeoutError};
+
+                        let interval = crate::MOVE_POLL_INTERVAL;
+                        let limit = Duration::from_secs(10 * 60);
+                        std::thread::scope(|scope| {
+                            let initial = delete_measurement_working_set();
+                            let (stop, sample) = mpsc::channel::<()>();
+                            let sampler = scope.spawn(move || {
+                                let mut peak = initial;
+                                while sample.recv_timeout(Duration::from_millis(5))
+                                    == Err(RecvTimeoutError::Timeout)
+                                {
+                                    peak = peak.max(delete_measurement_working_set());
+                                }
+                                peak
+                            });
+                            let start = Instant::now();
+                            start_action(window);
+                            let Window { ctx, loupe, .. } = window;
+                            let mut polls = 0;
+                            let mut work = Duration::ZERO;
+                            while !done(loupe) {
+                                let answers = match &loupe.delete {
+                                    DeleteStep::Preparing { .. } => 0,
+                                    DeleteStep::Running(batch) => images - batch.remaining(),
+                                    _ => images,
+                                };
+                                assert!(
+                                    start.elapsed() < limit,
+                                    "{step} timed out after {limit:?}: {answers}/{expected_answers} answers, \
+                                     {polls} polls, pending catalog writes: {}, status: {:?}",
+                                    loupe.catalog.has_pending_writes(),
+                                    loupe.message
+                                );
+                                if polls != 0 {
+                                    std::thread::sleep(interval);
+                                }
+                                let poll_started = Instant::now();
+                                loupe.poll_catalog();
+                                loupe.poll_catalog_queries();
+                                loupe.metadata.poll(&mut loupe.metadata_worker);
+                                loupe.follow_moves(ctx);
+                                loupe.follow_deletes(ctx);
+                                let writes = std::mem::take(&mut loupe.own_writes);
+                                loupe.catalog_after_write(writes);
+                                loupe.send_catalog_queries(ctx);
+                                work += poll_started.elapsed();
+                                polls += 1;
+                            }
+                            let elapsed = start.elapsed();
+                            let final_sample = delete_measurement_working_set();
+                            drop(stop);
+                            let peak = sampler.join().unwrap().max(final_sample);
+                            DeleteMeasurement {
+                                started: start,
+                                elapsed,
+                                polls,
+                                work,
+                                peak,
+                            }
+                        })
+                    }
+
+                    #[cfg(windows)]
+                    fn print_delete_measurements(step: &str, values: &[DeleteMeasurement]) {
+                        let describe = |name: &str, samples: Vec<f64>| {
+                            let mut sorted = samples.clone();
+                            sorted.sort_by(f64::total_cmp);
+                            println!(
+                                "{step}, {name}: {samples:.3?} (median {:.3}, least {:.3}, most {:.3})",
+                                sorted[2], sorted[0], sorted[4]
+                            );
+                        };
+                        describe(
+                            "elapsed s",
+                            values
+                                .iter()
+                                .map(|value| value.elapsed.as_secs_f64())
+                                .collect(),
+                        );
+                        describe(
+                            "polls",
+                            values.iter().map(|value| value.polls as f64).collect(),
+                        );
+                        describe(
+                            "poll work s",
+                            values
+                                .iter()
+                                .map(|value| value.work.as_secs_f64())
+                                .collect(),
+                        );
+                        describe(
+                            "peak working set MiB",
+                            values
+                                .iter()
+                                .map(|value| value.peak as f64 / 1_048_576.0)
+                                .collect(),
+                        );
+                    }
+
+                    #[cfg(windows)]
+                    fn delete_measurement_working_set() -> usize {
+                        use std::ffi::c_void;
+
+                        // PROCESS_MEMORY_COUNTERS from psapi.h.
+                        #[repr(C)]
+                        #[derive(Default)]
+                        struct ProcessMemoryCounters {
+                            size: u32,
+                            page_fault_count: u32,
+                            peak_working_set: usize,
+                            working_set: usize,
+                            quota_peak_paged_pool: usize,
+                            quota_paged_pool: usize,
+                            quota_peak_non_paged_pool: usize,
+                            quota_non_paged_pool: usize,
+                            pagefile_usage: usize,
+                            peak_pagefile_usage: usize,
+                        }
+                        #[link(name = "kernel32")]
+                        unsafe extern "system" {
+                            fn GetCurrentProcess() -> *mut c_void;
+                            fn K32GetProcessMemoryInfo(
+                                process: *mut c_void,
+                                counters: *mut ProcessMemoryCounters,
+                                size: u32,
+                            ) -> i32;
+                        }
+                        let size = size_of::<ProcessMemoryCounters>() as u32;
+                        let mut counters = ProcessMemoryCounters {
+                            size,
+                            ..Default::default()
+                        };
+                        // SAFETY: the pseudo handle stays valid and counters is writable for size bytes.
+                        let success = unsafe {
+                            K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size)
+                        };
+                        assert_ne!(success, 0, "{}", std::io::Error::last_os_error());
+                        counters.working_set
+                    }
+
                     fn recycle_bin_count(path: &Path) -> i64 {
                         use std::os::windows::ffi::OsStrExt;
                         use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
