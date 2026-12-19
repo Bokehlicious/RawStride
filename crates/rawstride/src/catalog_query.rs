@@ -20,8 +20,6 @@ use crate::library_catalog::{CatalogRow, catalog_rows, disk_name};
 use crate::library_text::catalog_library_disk_name;
 use crate::meta_filter::{Field, Filter as MetaFilter};
 
-/// Maximum number of hits listed in a catalog tab (ADR 0030 K-Q59).
-pub const CATALOG_HIT_LIMIT: usize = 10_000;
 pub(crate) const LIST_OFFLINE_IMAGES: bool = true;
 
 #[derive(Debug)]
@@ -34,7 +32,6 @@ pub struct QueryRequest {
     pub filter: Filter,
     pub sort: SortBy,
     pub descending: bool,
-    pub limit: usize,
 }
 
 #[derive(Debug)]
@@ -83,7 +80,8 @@ pub fn run_query_with(
         sort: request.sort,
         descending: request.descending,
         connected: &connected,
-        limit: Some(request.limit),
+        // Every hit is listed (ADR 0030 K-Q126).
+        limit: None,
     };
     let list_offline = list_offline && !matches!(scope, Scope::Missing | Scope::Unreadable);
     let hits = if list_offline {
@@ -477,7 +475,6 @@ mod tests {
             filter: Filter::default(),
             sort: SortBy::Name,
             descending: false,
-            limit: CATALOG_HIT_LIMIT,
         }
     }
 
@@ -572,7 +569,6 @@ mod tests {
         assert_eq!(not_connected, 2);
         assert_eq!(missing, 1);
         assert!(files.files.offline_paths().next().is_none());
-        assert_eq!((files.listed, files.found), (1, 1));
 
         let (files, not_connected, missing) =
             run_query_with(&reader, &request, &drives, true).unwrap();
@@ -591,10 +587,7 @@ mod tests {
             [conflict, offline].into()
         );
         assert_eq!(files.not_unique, ["duplicate".to_owned()].into());
-        assert_eq!(
-            (files.listed, files.found, not_connected, missing),
-            (3, 3, 0, 1)
-        );
+        assert_eq!((not_connected, missing), (0, 1));
     }
 
     #[test]
@@ -716,79 +709,36 @@ mod tests {
     }
 
     #[test]
-    fn run_query_caps_connected_hits_but_keeps_their_total() {
+    fn a_query_over_12000_hits_lists_all_12000() {
+        use crate::tab_files::FileList;
+
+        const COUNT: usize = 12_000;
         let dir = TestDir::new();
-        let path = dir.catalog(vec![
-            image("online", "b.jpg"),
-            image("offline", "a.jpg"),
-            image("online", "c.jpg"),
-        ]);
+        let path = dir.catalog(
+            (0..COUNT)
+                .map(|index| image("online", &format!("{index:05}.jpg")))
+                .collect(),
+        );
         let reader = Reader::open(&path).unwrap();
-        let mut request = request(path, 1, 1);
+        let request = request(path, 1, 1);
         let drives = [drive('E', "online")];
         let folder = folder_on_letter('E', "photos");
-
-        request.limit = 1;
-        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, false).unwrap();
-        assert_eq!(files.files.to_vec(), [folder.join("b.jpg")]);
-        assert_eq!((files.listed, files.found, not_connected), (1, 2, 1));
-
-        request.limit = 2;
-        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, false).unwrap();
-        assert_eq!(
-            files.files.to_vec(),
-            [folder.join("b.jpg"), folder.join("c.jpg")]
-        );
-        assert_eq!((files.listed, files.found, not_connected), (2, 2, 1));
-    }
-
-    #[test]
-    fn run_query_caps_the_newest_hits_across_disks_and_in_an_offline_whole_disk_folder() {
-        let dir = TestDir::new();
-        let dated = |disk, name, capture| {
-            let Change::Upsert(mut image) = image(disk, name) else {
-                unreachable!()
-            };
-            image.capture_time = Some(capture);
-            Change::Upsert(image)
-        };
-        let path = dir.catalog(vec![
-            dated("online", "b.jpg", 2),
-            dated("offline", "z.jpg", 3),
-            dated("offline", "a.jpg", 1),
-        ]);
-        let reader = Reader::open(&path).unwrap();
-        let mut request = request(path, 1, 1);
-        let drives = [drive('E', "online")];
-        let newest = offline_image_path("offline", "photos", "z.jpg");
-        let b = folder_on_letter('E', "photos").join("b.jpg");
-
-        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
-        assert_eq!(
-            files.files.to_vec(),
-            [
-                offline_image_path("offline", "photos", "a.jpg"),
-                b.clone(),
-                newest.clone()
-            ]
-        );
-        assert_eq!((files.listed, files.found, not_connected), (3, 3, 0));
-
-        request.limit = 2;
-        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
-        assert_eq!(files.files.to_vec(), [b, newest.clone()]);
-        assert_eq!((files.listed, files.found, not_connected), (2, 3, 0));
-
-        request.kind = CatalogKind::Folder {
-            volume_key: "offline".into(),
-            folder: String::new(),
-            name: "Archive".into(),
-        };
-        request.limit = 1;
-        let (files, not_connected, _) = run_query_with(&reader, &request, &drives, true).unwrap();
-        assert_eq!(files.files.to_vec(), [newest]);
-        assert_eq!((files.listed, files.found, not_connected), (1, 2, 0));
-        assert!(files.folder_disconnected);
+        for list_offline in [false, true] {
+            let (files, not_connected, missing) =
+                run_query_with(&reader, &request, &drives, list_offline).unwrap();
+            assert_eq!(files.files.len(), COUNT, "{list_offline}");
+            assert_eq!(
+                files.files.path(0),
+                Some(folder.join("00000.jpg")),
+                "{list_offline}"
+            );
+            assert_eq!(
+                files.files.path(COUNT - 1),
+                Some(folder.join("11999.jpg")),
+                "{list_offline}"
+            );
+            assert_eq!((not_connected, missing), (0, 0), "{list_offline}");
+        }
     }
 
     #[test]
@@ -832,8 +782,7 @@ mod tests {
                         .map(|_| folder_on_letter('E', "photos").join(name))
                         .collect::<Vec<_>>()
                 );
-                assert_eq!(files.found, previous.found);
-                assert_eq!(files.found, drives.len() as u64);
+                assert_eq!(files.files.len(), previous.files.len());
                 assert_eq!(not_connected, previous_not_connected);
                 assert_eq!(not_connected, 2 - drives.len() as u64);
             }

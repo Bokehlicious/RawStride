@@ -164,8 +164,6 @@ impl Tab {
         catalog.absent_details.clear();
         catalog.written.clear();
         catalog.error = None;
-        catalog.listed = files.listed;
-        catalog.found = files.found;
         (catalog.not_connected, catalog.missing_hits) = counts;
         catalog.folder_disconnected = files.folder_disconnected;
         catalog.missing.clear();
@@ -1210,37 +1208,6 @@ mod tests {
             );
             assert!(!tab.catalog.as_ref().unwrap().moved);
         }
-    }
-
-    #[test]
-    fn catalog_tab_stores_listed_and_found_counts() {
-        let mut tabs = Tabs::default();
-        let order = SortOrder {
-            key: SortKey::Name,
-            descending: false,
-        };
-        let paths = files("shoot", 2);
-        let mut hits = catalog_hits(&paths[..1]);
-        hits.listed = 1;
-        hits.found = 2;
-        tabs.open_catalog(
-            CatalogKind::Search,
-            Filter::default(),
-            MetaFilter::default(),
-            order,
-            hits,
-            (0, 0),
-        )
-        .unwrap();
-        let search = tabs.active().unwrap().catalog.as_ref().unwrap();
-        assert_eq!((search.listed, search.found), (1, 2));
-
-        let mut hits = catalog_hits(&paths);
-        hits.listed = 2;
-        hits.found = 2;
-        tabs.set_catalog_files(0, order, hits, (0, 0)).unwrap();
-        let search = tabs.active().unwrap().catalog.as_ref().unwrap();
-        assert_eq!((search.listed, search.found), (2, 2));
     }
 
     #[test]

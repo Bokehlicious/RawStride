@@ -618,3 +618,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T612](T612-delete-of-many-images-scales.md) | ADR 0030 K9: the delete's worker reads each folder once |
 | [T615](T615-delete-lookups.md) | ADR 0030 K9: the delete's lookups on the window thread |
 | [T616](T616-delete-measurement.md) | ADR 0030 K9: the delete measured on 10,000 images |
+| [T608](T608-no-cap-measured-on-500000.md) | ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 |

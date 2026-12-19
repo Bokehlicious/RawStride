@@ -111,14 +111,6 @@ use rawstride::{
     catalog_reading_marked_text, offline_folder_text,
 };
 use rawstride::{
-    CATALOG_HIT_LIMIT, CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch,
-    QueryAnswer, QueryRequest, catalog_folder_not_connected_text, catalog_hidden_exports,
-    catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_capped_text,
-    catalog_search_error_text, catalog_search_failed_text, catalog_search_hint_text,
-    catalog_search_no_hits_text, catalog_search_not_connected_text, catalog_search_off_text,
-    catalog_search_updating_text, catalog_searching_text, month_capture_row, sort_by,
-};
-use rawstride::{
     COLLAPSED_WIDTH, ColumnState, Command, EditorProfile, ExternalProgram, MAX_EXTERNAL_PROGRAMS,
     MENUS, MenuEntry, MenuItem, Palette, ProfileTexts, RatingKey, STATUS_TEXT_SIZE, SettingsPage,
     SettingsText, ShellAction, ShellSettings, ShellText, StartWindow, SubmenuKind, THEMES, Theme,
@@ -145,6 +137,14 @@ use rawstride::{
     sorting_text,
 };
 use rawstride::{CaptureTime, FileList, SavedLibrary, TabFiles, TooManyFiles};
+use rawstride::{
+    CatalogAnswer, CatalogKind, CatalogQueries, CatalogRequest, CatalogSearch, QueryAnswer,
+    QueryRequest, catalog_folder_not_connected_text, catalog_hidden_exports,
+    catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_error_text,
+    catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
+    catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
+    catalog_searching_text, month_capture_row, sort_by,
+};
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
     ClockTime, ImportRow, ImportStep, PendingWrite, Tasks, TasksText, error_entry_text,
@@ -2843,7 +2843,6 @@ struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
     catalog: CatalogShell,
-    catalog_hit_limit: usize,
     catalog_queries: Result<CatalogQueries, CatalogError>,
     library_catalog: LibraryCatalog,
     library_catalog_number: u64,
@@ -6155,7 +6154,6 @@ impl Loupe {
                         filter: tab.filter,
                         sort: sort_by(order.key),
                         descending: order.descending,
-                        limit: self.catalog_hit_limit,
                     },
                     order,
                 ));
@@ -7834,10 +7832,6 @@ impl Loupe {
         }
         if search.request != search.answered {
             parts.push(catalog_searching_text().to_owned());
-        }
-        if search.found > search.listed {
-            // Until K9 removes the cap, these counts include hidden export hits.
-            parts.push(catalog_search_capped_text(search.listed, search.found));
         }
         let offline = tab.files.offline_count();
         if offline != 0 {
@@ -26358,7 +26352,6 @@ fn prepare_loupe(
         catalog_index.set_profiles(settings.external_programs.clone());
         let mut loupe = Loupe {
             catalog,
-            catalog_hit_limit: CATALOG_HIT_LIMIT,
             catalog_queries,
             library_catalog: LibraryCatalog::default(),
             library_catalog_number: 0,
@@ -35286,8 +35279,6 @@ mod tests {
                 );
                 CatalogFiles {
                     files,
-                    listed: 2,
-                    found: 2,
                     ..Default::default()
                 }
             }
@@ -35362,8 +35353,6 @@ mod tests {
 
                 let mut different_hits = hits(&online);
                 different_hits.files.take(1);
-                different_hits.found = 1;
-                different_hits.listed = 1;
                 apply_hits(&mut window, different_hits);
                 assert_eq!(window.tab().map.followed.as_ref(), Some(&online[0]));
                 assert_eq!(window.tab().map.view, Some(origin));
@@ -40501,45 +40490,6 @@ mod tests {
                     }
 
                     #[test]
-                    fn all_photos_caps_the_newest_hits_before_sorting_by_name() {
-                        let Some(mut search) = SearchWindow::new("all-photos-cap") else {
-                            return;
-                        };
-                        let loupe = &mut search.window.loupe;
-                        loupe.catalog_hit_limit = 2;
-                        loupe.settings.shell.sort = SortOrder {
-                            key: SortKey::Capture,
-                            descending: true,
-                        };
-                        search.open_kind(CatalogKind::AllPhotos);
-                        let [newest, _, second] = search.paths.clone();
-                        assert_eq!(
-                            search.tab().files.to_vec(),
-                            [newest.clone(), second.clone()]
-                        );
-                        let loupe = &mut search.window.loupe;
-                        loupe.set_sort(
-                            &search.window.ctx,
-                            SortOrder {
-                                key: SortKey::Name,
-                                descending: false,
-                            },
-                        );
-                        search.draw_frame(Vec::new());
-                        search.wait_for_reply();
-                        assert_eq!(search.tab().files.to_vec(), [second, newest]);
-                        search.draw_frame(Vec::new());
-                        assert!(
-                            search
-                                .window
-                                .loupe
-                                .next_status
-                                .line
-                                .contains("Showing 2 of 3 images")
-                        );
-                    }
-
-                    #[test]
                     fn month_limits_hits_and_opens_filter_with_its_capture_date_row() {
                         let Some(mut search) = SearchWindow::new("catalog-month") else {
                             return;
@@ -40727,7 +40677,6 @@ mod tests {
                                 filter: tab.filter,
                                 sort: rawstride::sort_by(order.key),
                                 descending: order.descending,
-                                limit: loupe.catalog_hit_limit,
                             };
                             let reader = Reader::open(&request.path).unwrap();
                             let result = rawstride::run_query_with(&reader, &request, drives, true);
@@ -40786,7 +40735,6 @@ mod tests {
                             filter: Default::default(),
                             sort: rawstride_catalog::SortBy::Name,
                             descending: false,
-                            limit: 10,
                         };
                         let (_, not_connected, _) =
                             rawstride::run_query_with(&reader, &request, &[], true).unwrap();
@@ -43042,8 +42990,6 @@ mod tests {
                                         "a.jpg",
                                         rawstride::CatalogEntry::default(),
                                     )]),
-                                    listed: 1,
-                                    found: 1,
                                     ..Default::default()
                                 },
                                 (0, 0),
@@ -47289,48 +47235,6 @@ mod tests {
                     }
 
                     #[test]
-                    fn catalog_search_shows_the_cap_until_reload_lists_all_hits() {
-                        let Some(mut search) = SearchWindow::new("catalog-hit-cap") else {
-                            return;
-                        };
-                        search.window.loupe.catalog_hit_limit = 2;
-                        search.open_hits("jpg");
-                        assert_eq!(
-                            search.tab().files.to_vec(),
-                            [search.paths[2].clone(), search.paths[0].clone()]
-                        );
-                        search.draw_frame(Vec::new());
-                        assert!(
-                            search
-                                .window
-                                .loupe
-                                .next_status
-                                .line
-                                .contains("Showing 2 of 3 images")
-                        );
-
-                        search.window.loupe.catalog_hit_limit = 3;
-                        search.click_label("File");
-                        search.click_label("Reload Folder");
-                        search.draw_frame(Vec::new());
-                        let line = &search.window.loupe.next_status.line;
-                        assert!(line.contains("Searching the catalog…"));
-                        assert!(line.contains("Showing 2 of 3 images"));
-
-                        search.wait_for_reply();
-                        assert_eq!(
-                            search.tab().files.to_vec(),
-                            [
-                                search.paths[2].clone(),
-                                search.paths[0].clone(),
-                                search.paths[1].clone()
-                            ]
-                        );
-                        search.draw_frame(Vec::new());
-                        assert!(!search.window.loupe.next_status.line.contains("Showing"));
-                    }
-
-                    #[test]
                     fn rating_key_refilters_and_persists_in_both_catalog_tabs() {
                         let Some(mut search) = SearchWindow::with_writes("catalog-rate", false)
                         else {
@@ -48011,7 +47915,6 @@ mod tests {
                             }
                             let tab = loupe.tabs.active().unwrap();
                             assert_eq!(tab.files.len(), hits);
-                            assert_eq!(tab.catalog.as_ref().unwrap().found, hits as u64);
                             loupe.run_command(ctx, Command::SelectAll);
                             let before = (!stand_in).then(|| recycle_bin_count(&found[0][0]));
                             println!("Run {run}: {hits} search hits, starting Delete.");
@@ -51149,67 +51052,77 @@ mod tests {
                         assert_eq!(catalog.state(), &CatalogState::Open);
                     }
 
-                    /// 10,000 made-up records on a volume that is not connected, in 100 folders:
-                    /// 9,000 within 0.02 degrees of one of 50 places, 1,000 without a position.
-                    fn map_timing_records() -> (Vec<ImageRecord>, (f64, f64)) {
+                    /// The next number in [0, 1) of xorshift64.
+                    fn map_timing_next(seed: &mut u64) -> f64 {
+                        *seed ^= *seed << 13;
+                        *seed ^= *seed >> 7;
+                        *seed ^= *seed << 17;
+                        (*seed >> 11) as f64 / (1_u64 << 53) as f64
+                    }
+
+                    /// `count` made-up records on a volume that is not connected, 100 in each
+                    /// folder: nine in ten within 0.02 degrees of one of 50 places, one in ten
+                    /// without a position (for 10,000: 9,000 and 1,000 in 100 folders). The
+                    /// records are made one at a time, so a large count is never held at once;
+                    /// the same count gives the same records.
+                    fn map_timing_records(
+                        count: usize,
+                    ) -> (impl Iterator<Item = ImageRecord>, (f64, f64)) {
                         // xorshift64 with a fixed seed, so every run measures the same images.
                         let mut seed: u64 = 0x5eed_0580_0000_0001;
-                        let mut next = || {
-                            seed ^= seed << 13;
-                            seed ^= seed >> 7;
-                            seed ^= seed << 17;
-                            (seed >> 11) as f64 / (1_u64 << 53) as f64
-                        };
                         let places: Vec<(f64, f64)> = (0..50)
-                            .map(|_| (35.0 + 35.0 * next(), -10.0 + 40.0 * next()))
-                            .collect();
-                        let mut positioned = 0;
-                        let records = (0..10_000_usize)
-                            .map(|index| {
-                                // Each offset is below 0.014 degrees, so the distance is below 0.02.
-                                let position = (index % 10 != 9).then(|| {
-                                    let (lat, lon) = places[positioned % places.len()];
-                                    positioned += 1;
-                                    (lat + (next() - 0.5) * 0.028, lon + (next() - 0.5) * 0.028)
-                                });
-                                ImageRecord {
-                                    volume_key: "t580-made-up-volume".into(),
-                                    folder: format!("Trip {:02}", index / 100),
-                                    file_name: format!("IMG_{index:05}.jpg"),
-                                    size: 1_000_000,
-                                    mtime_ns: 0,
-                                    sidecar_size: None,
-                                    sidecar_mtime_ns: None,
-                                    unreadable: false,
-                                    file_type: Some("JPEG".into()),
-                                    stars: None,
-                                    label: None,
-                                    capture_time: Some(1_700_000_000 + index as i64),
-                                    xmp_capture_time: None,
-                                    orientation: None,
-                                    camera: None,
-                                    lens: None,
-                                    focal_length: None,
-                                    aperture: None,
-                                    exposure_time: None,
-                                    iso: None,
-                                    title: None,
-                                    headline: None,
-                                    description: None,
-                                    copyright_notice: None,
-                                    city: None,
-                                    country: None,
-                                    location: None,
-                                    latitude: position.map(|(lat, _)| lat),
-                                    longitude: position.map(|(_, lon)| lon),
-                                    keywords: Vec::new(),
-                                    person_shown: Vec::new(),
-                                    creators: Vec::new(),
-                                    other_languages: Vec::new(),
-                                }
+                            .map(|_| {
+                                let lat = 35.0 + 35.0 * map_timing_next(&mut seed);
+                                (lat, -10.0 + 40.0 * map_timing_next(&mut seed))
                             })
                             .collect();
-                        (records, places[0])
+                        let first_place = places[0];
+                        let mut positioned = 0;
+                        let records = (0..count).map(move |index| {
+                            // Each offset is below 0.014 degrees, so the distance is below 0.02.
+                            let position = (index % 10 != 9).then(|| {
+                                let (lat, lon) = places[positioned % places.len()];
+                                positioned += 1;
+                                let lat = lat + (map_timing_next(&mut seed) - 0.5) * 0.028;
+                                (lat, lon + (map_timing_next(&mut seed) - 0.5) * 0.028)
+                            });
+                            ImageRecord {
+                                volume_key: "t580-made-up-volume".into(),
+                                folder: format!("Trip {:02}", index / 100),
+                                file_name: format!("IMG_{index:05}.jpg"),
+                                size: 1_000_000,
+                                mtime_ns: 0,
+                                sidecar_size: None,
+                                sidecar_mtime_ns: None,
+                                unreadable: false,
+                                file_type: Some("JPEG".into()),
+                                stars: None,
+                                label: None,
+                                capture_time: Some(1_700_000_000 + index as i64),
+                                xmp_capture_time: None,
+                                orientation: None,
+                                camera: None,
+                                lens: None,
+                                focal_length: None,
+                                aperture: None,
+                                exposure_time: None,
+                                iso: None,
+                                title: None,
+                                headline: None,
+                                description: None,
+                                copyright_notice: None,
+                                city: None,
+                                country: None,
+                                location: None,
+                                latitude: position.map(|(lat, _)| lat),
+                                longitude: position.map(|(_, lon)| lon),
+                                keywords: Vec::new(),
+                                person_shown: Vec::new(),
+                                creators: Vec::new(),
+                                other_languages: Vec::new(),
+                            }
+                        });
+                        (records, first_place)
                     }
 
                     /// The map's rectangle, the sum of the cluster count texts inside it, and the
@@ -51309,7 +51222,8 @@ mod tests {
                     #[test]
                     #[ignore = "release performance measurement"]
                     fn timing_of_the_map_view_with_10000_hits() {
-                        let (records, first_place) = map_timing_records();
+                        let (records, first_place) = map_timing_records(10_000);
+                        let records: Vec<ImageRecord> = records.collect();
                         let mut openings = Vec::new();
                         let mut opening_frames = Vec::new();
                         let mut clicks = Vec::new();
@@ -51440,6 +51354,240 @@ mod tests {
                                 "{}",
                                 timing_line("Pan frame of 50 points at zoom 10", &zoomed)
                             );
+                        }
+                    }
+
+                    /// The process's working set and its peak, in bytes (a copy of
+                    /// `tests/catalog_tab_measure.rs`'s).
+                    #[cfg(windows)]
+                    fn working_set() -> Option<(u64, u64)> {
+                        use std::ffi::c_void;
+
+                        // PROCESS_MEMORY_COUNTERS of psapi.h.
+                        #[repr(C)]
+                        #[derive(Default)]
+                        struct ProcessMemoryCounters {
+                            cb: u32,
+                            page_fault_count: u32,
+                            peak_working_set_size: usize,
+                            working_set_size: usize,
+                            quota_peak_paged_pool_usage: usize,
+                            quota_paged_pool_usage: usize,
+                            quota_peak_non_paged_pool_usage: usize,
+                            quota_non_paged_pool_usage: usize,
+                            pagefile_usage: usize,
+                            peak_pagefile_usage: usize,
+                        }
+
+                        #[link(name = "kernel32")]
+                        unsafe extern "system" {
+                            fn GetCurrentProcess() -> *mut c_void;
+                            fn K32GetProcessMemoryInfo(
+                                process: *mut c_void,
+                                counters: *mut ProcessMemoryCounters,
+                                size: u32,
+                            ) -> i32;
+                        }
+
+                        let mut counters = ProcessMemoryCounters {
+                            cb: size_of::<ProcessMemoryCounters>() as u32,
+                            ..ProcessMemoryCounters::default()
+                        };
+                        // SAFETY: GetCurrentProcess takes no arguments and returns a pseudo handle
+                        // that is always valid in this process and is not closed.
+                        let process = unsafe { GetCurrentProcess() };
+                        // SAFETY: process is the current process's pseudo handle, and counters is
+                        // a writable PROCESS_MEMORY_COUNTERS whose size is in both its cb and the
+                        // size argument.
+                        let success = unsafe {
+                            K32GetProcessMemoryInfo(process, &raw mut counters, counters.cb)
+                        };
+                        assert_ne!(
+                            success,
+                            0,
+                            "K32GetProcessMemoryInfo: {}",
+                            std::io::Error::last_os_error()
+                        );
+                        Some((
+                            counters.working_set_size as u64,
+                            counters.peak_working_set_size as u64,
+                        ))
+                    }
+
+                    #[cfg(not(windows))]
+                    fn working_set() -> Option<(u64, u64)> {
+                        None
+                    }
+
+                    fn working_set_line(name: &str, measured: Option<(u64, u64)>) -> String {
+                        match measured {
+                            Some((now, peak)) => format!(
+                                "{name}: working set {now} bytes ({:.1} MB), peak {peak} bytes \
+                                 ({:.1} MB)",
+                                now as f64 / (1024.0 * 1024.0),
+                                peak as f64 / (1024.0 * 1024.0)
+                            ),
+                            None => format!("{name}: not measured on this platform"),
+                        }
+                    }
+
+                    #[test]
+                    #[ignore = "release performance measurement"]
+                    fn timing_of_the_map_view_with_500000_positions() {
+                        const IMAGES: usize = 500_000;
+                        const PINS: usize = 450_000;
+                        const OPENING_LIMIT: Duration = Duration::from_secs(1);
+                        let mut openings = Vec::new();
+                        let mut opening_frames = Vec::new();
+                        for run in 0..5 {
+                            let mut search = SearchWindow::new(&format!("map-timing-500000-{run}"))
+                                .expect(
+                                    "the temporary drive has no volume key: nothing was measured",
+                                );
+                            // The records are made batch by batch, not all held for the run.
+                            let (mut records, first_place) = map_timing_records(IMAGES);
+                            let write_start = Instant::now();
+                            loop {
+                                let batch: Vec<Change> =
+                                    records.by_ref().take(1_000).map(Change::Upsert).collect();
+                                if batch.is_empty() {
+                                    break;
+                                }
+                                search.write_changes(batch);
+                            }
+                            println!(
+                                "Window {}: {IMAGES} made-up images written in {:.1} s",
+                                run + 1,
+                                write_start.elapsed().as_secs_f64()
+                            );
+                            // `open_kind` waits at most 10 s for the query (`until_named`).
+                            search.open_kind(CatalogKind::Folder {
+                                volume_key: "t580-made-up-volume".into(),
+                                folder: String::new(),
+                                name: "Made-up volume".into(),
+                            });
+                            assert_eq!(search.tab().files.len(), IMAGES);
+                            let images = rawstride::map_images(search.tab());
+                            assert_eq!(images.pins.len(), PINS);
+                            assert_eq!(images.without, IMAGES - PINS);
+                            drop(images);
+                            let sea = rawstride::map_draw::map_colours(
+                                search.window.loupe.settings.shell.theme,
+                            )
+                            .sea;
+                            let last = run == 4;
+                            let before_map = last.then(working_set).flatten();
+
+                            let deadline = Instant::now() + Duration::from_secs(120);
+                            let start = Instant::now();
+                            search.command(Command::ToggleMap);
+                            let mut frames = 0;
+                            let rect = loop {
+                                let (_, shapes) = search.drawn_frame(Vec::new());
+                                frames += 1;
+                                let counts = map_cluster_counts(&shapes, sea);
+                                if let Some(MapClusterCounts {
+                                    rect, sum: 450_000, ..
+                                }) = counts.as_ref()
+                                {
+                                    break *rect;
+                                }
+                                let seen = counts.as_ref().map(|counts| counts.sum);
+                                let building = search
+                                    .window
+                                    .loupe
+                                    .map_clusters
+                                    .as_ref()
+                                    .map(|clusters| clusters.building());
+                                assert!(
+                                    Instant::now() < deadline,
+                                    "the map never drew clusters summing to 450,000 within 120 s: \
+                                     the last frame's clusters summed to {seen:?} (None: no map \
+                                     drawn), a cluster build running: {building:?} (None: no \
+                                     cluster worker), after {frames} frames"
+                                );
+                            };
+                            openings.push(start.elapsed());
+                            opening_frames.push(frames);
+                            println!(
+                                "Window {}: opening the map {} in {frames} frames",
+                                run + 1,
+                                milliseconds(start.elapsed())
+                            );
+                            if !last {
+                                continue;
+                            }
+                            let with_map = working_set();
+
+                            let idle: Vec<_> =
+                                (0..5).map(|_| search.drawn_frame(Vec::new()).0).collect();
+                            let fitted = search.timed_pan(rect.center());
+                            let tab = search.window.loupe.tabs.active_mut().unwrap();
+                            tab.map.view = Some(rawstride::KeptView {
+                                centre: rawstride_map::to_world(rawstride_map::LatLon {
+                                    lat: first_place.0,
+                                    lon: first_place.1,
+                                })
+                                .unwrap(),
+                                zoom: 10.0,
+                            });
+                            search.draw_frame(Vec::new());
+                            let zoomed = search.timed_pan(rect.center());
+
+                            println!(
+                                "Map view, 500,000 made-up images in 5,000 folders on a volume \
+                                 not connected (450,000 with a position in 50 places, 50,000 \
+                                 without), window 1000×700 points, pixels_per_point {}; a drawn \
+                                 frame is draw_frame and tessellation, without the GPU",
+                                search.window.ctx.pixels_per_point()
+                            );
+                            let mut sorted = openings.clone();
+                            sorted.sort();
+                            let median = sorted[2];
+                            println!(
+                                "{} (frames: {opening_frames:?}); median {} (limit {}): {}",
+                                timing_line(
+                                    "Opening the map until 450,000 in clusters, 5 fresh windows",
+                                    &openings
+                                ),
+                                milliseconds(median),
+                                milliseconds(OPENING_LIMIT),
+                                if median > OPENING_LIMIT {
+                                    "over the limit"
+                                } else {
+                                    "within the limit"
+                                }
+                            );
+                            println!("{}", timing_line("Frame with nothing changed", &idle));
+                            println!(
+                                "{}",
+                                timing_line("Pan frame of 50 points at the fitted zoom", &fitted)
+                            );
+                            println!(
+                                "{}",
+                                timing_line("Pan frame of 50 points at zoom 10", &zoomed)
+                            );
+                            println!(
+                                "{}",
+                                working_set_line(
+                                    "Last window, after open_kind and before ToggleMap",
+                                    before_map
+                                )
+                            );
+                            println!(
+                                "{}",
+                                working_set_line(
+                                    "Last window, with the map open and its clusters drawn",
+                                    with_map
+                                )
+                            );
+                            if let (Some((before, _)), Some((after, _))) = (before_map, with_map) {
+                                let added = after as i64 - before as i64;
+                                println!(
+                                    "What the map adds to the working set: {added} bytes ({:.1} MB)",
+                                    added as f64 / (1024.0 * 1024.0)
+                                );
+                            }
                         }
                     }
                 }

@@ -1,6 +1,8 @@
 //! A catalog tab with 250,000 hits (ADR 0030 K5k, T479): the time of `Reader::hit_list`
 //! and `Reader::hit_details`, `catalog_files` and `Tabs::open_catalog`, the memory the tab
-//! holds, and the time of value counts over the catalog and over one disk.
+//! holds, and the time of value counts over the catalog and over one disk. And an All Photos
+//! tab with every one of 500,000 hits (ADR 0030 K-Q126, T608): the query to the open tab, the
+//! memory of the tab and of marking every image, and one details read of 200 keys.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,9 +12,13 @@ use std::{
     time::Instant,
 };
 
+use rawstride::library::{Drive, DriveKind};
 use rawstride::meta_filter::{Condition, Field, Filter as MetaFilter, Row};
-use rawstride::{CatalogKind, Filter, SortKey, SortOrder, Tabs, catalog_files, catalog_hit_keys};
-use rawstride_catalog::{Change, ImageRecord, Query, Reader, Scope, SortBy, Writer};
+use rawstride::{
+    CatalogKind, FileList, Filter, QueryRequest, SortKey, SortOrder, Tab, Tabs, ViewMode,
+    catalog_files, catalog_hit_keys, run_query_with, sort_by,
+};
+use rawstride_catalog::{Change, HitKey, ImageRecord, Query, Reader, Scope, SortBy, Writer};
 
 // From here to `write_made_up_catalog` the made-up images are a copy of
 // `crates/rawstride-catalog/tests/measure.rs`, the original: an integration test of another
@@ -194,11 +200,12 @@ fn write_catalog(
     random: &mut Generator,
     turns: &mut Generator,
     vocabulary: &[String],
+    folder_count: i64,
 ) {
     const EPOCH_TO_2005: i64 = 12_784;
     let start = Instant::now();
     let writer = Writer::start(path).expect("start the catalog writer");
-    for batch in 0..FOLDER_COUNT / FOLDERS_PER_BATCH {
+    for batch in 0..folder_count / FOLDERS_PER_BATCH {
         let mut changes = Vec::with_capacity((FOLDERS_PER_BATCH * IMAGES_PER_FOLDER) as usize);
         let first_folder = batch * FOLDERS_PER_BATCH;
         for k in first_folder..first_folder + FOLDERS_PER_BATCH {
@@ -229,7 +236,7 @@ fn write_catalog(
     let seconds = start.elapsed().as_secs_f64();
     println!(
         "Catalog write: {seconds:.3} s, {:.3} images/s",
-        IMAGE_COUNT as f64 / seconds
+        (folder_count * IMAGES_PER_FOLDER) as f64 / seconds
     );
 }
 
@@ -258,9 +265,9 @@ fn fresh_folder(name: &str) -> PathBuf {
     folder
 }
 
-/// Writes T454's 250,000 made-up images, with T472's orientation from a second generator, and
-/// returns the vocabulary.
-fn write_made_up_catalog(path: &Path) -> Vec<String> {
+/// Writes T454's made-up images, 100 in each of `folder_count` folders (2,500 for 250,000
+/// images), with T472's orientation from a second generator, and returns the vocabulary.
+fn write_made_up_catalog(path: &Path, folder_count: i64) -> Vec<String> {
     let mut random = Generator(0x5253_5443);
     let vocabulary = vocabulary(&mut random);
     let accented = vocabulary
@@ -270,7 +277,7 @@ fn write_made_up_catalog(path: &Path) -> Vec<String> {
     println!("Vocabulary: {accented} of 1000 words contain å, ä or ö");
 
     let mut turns = Generator(0x5253_5444);
-    write_catalog(path, &mut random, &mut turns, &vocabulary);
+    write_catalog(path, &mut random, &mut turns, &vocabulary, folder_count);
     vocabulary
 }
 
@@ -452,7 +459,7 @@ fn measure_value_counts(reader: &Reader, field: Field, name: &str, scope: Scope<
 #[ignore = "a time measurement, run by hand with --release"]
 fn catalog_tab_with_250000_hits() {
     let path = fresh_folder("catalog-tab-measure").join("catalog.sqlite");
-    write_made_up_catalog(&path);
+    write_made_up_catalog(&path, FOLDER_COUNT);
 
     // Both volumes are connected; no disk is touched, the paths are only built.
     let letters = HashMap::from([("volume-1".to_owned(), 'X'), ("volume-2".to_owned(), 'Y')]);
@@ -469,8 +476,8 @@ fn catalog_tab_with_250000_hits() {
         sort: SortBy::Capture,
         descending: true,
         connected: &connected,
-        // ADR 0030 K-Q59 caps a catalog tab at 10,000 hits.
-        limit: Some(10_000),
+        // A catalog tab lists every hit (ADR 0030 K-Q126).
+        limit: None,
     };
 
     let reader = Reader::open(&path).expect("open the catalog for the query");
@@ -485,10 +492,7 @@ fn catalog_tab_with_250000_hits() {
     for index in 0..5 {
         drop(held.take());
         let measured = run(&reader, &query, &letters, &meta_filter);
-        assert_eq!(
-            measured.hits, 10_000,
-            "only the first 10,000 hits are listed"
-        );
+        assert_eq!(measured.hits as u64, IMAGE_COUNT, "every hit is listed");
         assert_eq!(measured.total, IMAGE_COUNT, "every image is a hit");
         let sum = measured.query + measured.files + measured.tab;
         println!(
@@ -581,4 +585,271 @@ fn catalog_tab_with_250000_hits() {
         "Value counts Keywords on one disk median: {disk_keywords_median:.3} s (limit 1.000 s): {}",
         limit_status(disk_keywords_median > 1.000)
     );
+}
+
+const HALF_MILLION_FOLDERS: i64 = 5000;
+const HALF_MILLION: usize = 500_000;
+/// ADR 0030 K-Q126: a tab with every hit opens in at most 2 s and holds under 100 MB.
+const OPEN_LIMIT: f64 = 2.0;
+const TAB_MEMORY_LIMIT: i64 = 100 * 1024 * 1024;
+const DETAIL_KEYS: usize = 200;
+
+/// Made-up drives for the made-up volumes, so that `run_query_with` builds their paths on a
+/// letter of its own; no disk is touched.
+fn made_up_drives() -> Vec<Drive> {
+    [('X', "volume-1"), ('Y', "volume-2")]
+        .into_iter()
+        .map(|(letter, key)| Drive {
+            volume_key: Some(key.to_owned()),
+            ..Drive::new(letter, DriveKind::Fixed, None)
+        })
+        .collect()
+}
+
+/// The working set above `baseline`, printed with its name and the limit's status.
+fn print_memory(name: &str, baseline: Option<u64>, now: Option<u64>) -> Option<i64> {
+    match (baseline, now) {
+        (Some(baseline), Some(now)) => {
+            let difference = now as i64 - baseline as i64;
+            println!(
+                "{name}: {difference} bytes, {:.1} MB (limit {:.0} MB): {}",
+                megabytes(difference),
+                megabytes(TAB_MEMORY_LIMIT),
+                limit_status(difference > TAB_MEMORY_LIMIT)
+            );
+            Some(difference)
+        }
+        _ => {
+            println!("{name}: not measured on this platform");
+            None
+        }
+    }
+}
+
+/// The median and the largest of five memory figures, printed with the limit's status.
+fn print_memory_summary(name: &str, figures: &[Option<i64>]) {
+    let Some(figures) = figures.iter().copied().collect::<Option<Vec<i64>>>() else {
+        println!("{name}: not measured on this platform");
+        return;
+    };
+    let mut times: [f64; 5] = [0.0; 5];
+    for (slot, figure) in times.iter_mut().zip(&figures) {
+        *slot = *figure as f64;
+    }
+    let (median, largest) = median_and_longest(times);
+    println!(
+        "{name}: median {:.1} MB, largest {:.1} MB (limit {:.0} MB): {}",
+        median / (1024.0 * 1024.0),
+        largest / (1024.0 * 1024.0),
+        megabytes(TAB_MEMORY_LIMIT),
+        limit_status(median > TAB_MEMORY_LIMIT as f64)
+    );
+}
+
+/// Leaves the made-up catalog as `<folder>\RawStride\catalog.sqlite` when
+/// `RAWSTRIDE_K9_CATALOG` names a folder outside the repository, for `latency.ps1`: the program
+/// started with `LOCALAPPDATA` set to that folder opens it (`rawstride_catalog::default_path`).
+fn leave_catalog_for_latency(path: &Path) {
+    let Some(folder) = std::env::var_os("RAWSTRIDE_K9_CATALOG").filter(|value| !value.is_empty())
+    else {
+        println!("RAWSTRIDE_K9_CATALOG is not set: the made-up catalog is not left anywhere");
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    fs::create_dir_all(&folder).expect("create the RAWSTRIDE_K9_CATALOG folder");
+    let folder = folder
+        .canonicalize()
+        .expect("resolve the RAWSTRIDE_K9_CATALOG folder");
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("resolve the repository");
+    assert!(
+        !folder.starts_with(&repository),
+        "RAWSTRIDE_K9_CATALOG must name a folder outside the repository: {}",
+        folder.display()
+    );
+    let own = std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| PathBuf::from(value).canonicalize().ok());
+    assert!(
+        own.as_deref() != Some(folder.as_path()),
+        "RAWSTRIDE_K9_CATALOG must not be this user's own LOCALAPPDATA, whose catalog it would \
+         replace"
+    );
+    let target = folder.join("RawStride");
+    fs::create_dir_all(&target).expect("create the RawStride folder");
+    for name in ["catalog.sqlite-wal", "catalog.sqlite-shm"] {
+        match fs::remove_file(target.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => panic!("remove the old {name}: {error}"),
+        }
+    }
+    fs::copy(path, target.join("catalog.sqlite")).expect("copy the made-up catalog");
+    let wal = path.with_file_name("catalog.sqlite-wal");
+    if wal.exists() {
+        fs::copy(&wal, target.join("catalog.sqlite-wal")).expect("copy the catalog's WAL");
+    }
+    println!(
+        "Made-up catalog left as {}",
+        target.join("catalog.sqlite").display()
+    );
+}
+
+#[test]
+#[ignore = "a time measurement, run by hand with --release"]
+fn catalog_tab_with_500000_hits() {
+    let path = fresh_folder("catalog-tab-measure-500000").join("catalog.sqlite");
+    write_made_up_catalog(&path, HALF_MILLION_FOLDERS);
+    let drives = made_up_drives();
+    let order = SortOrder {
+        key: SortKey::Capture,
+        descending: true,
+    };
+    let request = QueryRequest {
+        kind: CatalogKind::AllPhotos,
+        path: path.clone(),
+        tab: 1,
+        number: 1,
+        meta_filter: MetaFilter::default(),
+        filter: Filter::default(),
+        sort: sort_by(order.key),
+        descending: order.descending,
+    };
+    // The working set before the catalog was opened: after the write, with no reader open.
+    let baseline = working_set();
+    if let Some((bytes, _)) = baseline {
+        println!("Working set before the catalog was opened: {bytes} bytes");
+    }
+
+    let mut open_times = [0.0; 5];
+    let mut detail_times = [0.0; 5];
+    let mut tab_memory = Vec::new();
+    let mut marked_memory = Vec::new();
+    let mut built_memory = Vec::new();
+    let mut held: Option<Tabs> = None;
+    for index in 0..5 {
+        drop(held.take());
+        let run = index + 1;
+
+        // The query to the open tab, as the catalog worker and the window do it.
+        let start = Instant::now();
+        let reader = Reader::open(&path).expect("open the catalog for the query");
+        // The program lists offline images too (`LIST_OFFLINE_IMAGES`).
+        let (files, not_connected, missing) =
+            run_query_with(&reader, &request, &drives, true).expect("query the catalog");
+        drop(reader);
+        let mut tabs = Tabs::default();
+        tabs.open_catalog(
+            request.kind.clone(),
+            request.filter,
+            request.meta_filter.clone(),
+            order,
+            files,
+            (not_connected, missing),
+        )
+        .expect("open the catalog tab");
+        open_times[index] = start.elapsed().as_secs_f64();
+        let tab = tabs.active_mut().expect("the catalog tab");
+        assert_eq!(tab.files.len(), HALF_MILLION, "every hit is listed");
+        assert_eq!(tab.visible.len(), HALF_MILLION, "every hit is shown");
+        assert_eq!(tab.files.offline_count(), 0, "every volume has a drive");
+        println!(
+            "Run {run}: query to the open tab {:.3} s, {} hits",
+            open_times[index],
+            tab.files.len()
+        );
+        let with_tab = working_set().map(|(bytes, _)| bytes);
+        tab_memory.push(print_memory(
+            &format!("Run {run}: memory of the tab"),
+            baseline.map(|(bytes, _)| bytes),
+            with_tab,
+        ));
+
+        // Ctrl+A marks every shown image.
+        let Tab {
+            selection, visible, ..
+        } = &mut *tab;
+        selection.all(visible);
+        assert_eq!(tab.selection.count(), HALF_MILLION, "every image is marked");
+        let marked = working_set().map(|(bytes, _)| bytes);
+        marked_memory.push(print_memory(
+            &format!("Run {run}: memory of the tab with every image marked"),
+            baseline.map(|(bytes, _)| bytes),
+            marked,
+        ));
+
+        // A command over the marked images builds their paths, as a rating key's targets.
+        tab.current = tab.visible.first().copied().expect("a shown image");
+        let targets = tab
+            .selection
+            .targets(&tab.visible, tab.current, ViewMode::Grid);
+        let paths: Vec<PathBuf> = targets
+            .iter()
+            .filter_map(|&index| tab.files.path(index))
+            .collect();
+        assert_eq!(paths.len(), HALF_MILLION, "a path for every marked image");
+        let built = working_set();
+        built_memory.push(print_memory(
+            &format!("Run {run}: memory with the marked images' paths built"),
+            baseline.map(|(bytes, _)| bytes),
+            built.map(|(bytes, _)| bytes),
+        ));
+        if let Some((_, peak)) = built {
+            println!(
+                "Run {run}: process peak working set (for information; it includes the catalog \
+                 write): {peak} bytes"
+            );
+        }
+        drop(paths);
+        drop(targets);
+
+        // One details read for 200 keys, as the shown cells ask for them.
+        let keys: Vec<HitKey> = (0..DETAIL_KEYS)
+            .filter_map(|index| tab.files.catalog_identity(index))
+            .map(|identity| HitKey {
+                volume_key: identity.volume_key.to_owned(),
+                folder: identity.folder.to_owned(),
+                file_name: identity.file_name.to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            keys.len(),
+            DETAIL_KEYS,
+            "a key for each of the first images"
+        );
+        let reader = Reader::open(&path).expect("open the catalog for the details");
+        let start = Instant::now();
+        let details = reader.hit_details(&keys).expect("read the details");
+        detail_times[index] = start.elapsed().as_secs_f64();
+        assert!(
+            details.iter().all(Option::is_some),
+            "every key has its details"
+        );
+        println!(
+            "Run {run}: hit_details for {DETAIL_KEYS} keys {:.3} s",
+            detail_times[index]
+        );
+        drop(reader);
+        held = Some(tabs);
+    }
+    drop(held);
+
+    let (open_median, open_slowest) = median_and_longest(open_times);
+    let (details_median, details_slowest) = median_and_longest(detail_times);
+    println!(
+        "Query to the open tab: median {open_median:.3} s, slowest {open_slowest:.3} s \
+         (limit {OPEN_LIMIT:.3} s): {}",
+        limit_status(open_median > OPEN_LIMIT)
+    );
+    println!(
+        "hit_details for {DETAIL_KEYS} keys: median {details_median:.3} s, slowest \
+         {details_slowest:.3} s"
+    );
+    print_memory_summary("Memory of the tab", &tab_memory);
+    print_memory_summary("Memory of the tab with every image marked", &marked_memory);
+    print_memory_summary("Memory with the marked images' paths built", &built_memory);
+    leave_catalog_for_latency(&path);
 }

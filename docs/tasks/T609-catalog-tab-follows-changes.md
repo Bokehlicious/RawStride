@@ -1,4 +1,4 @@
-# T609. ADR 0030 K9: a catalog tab follows the catalog without F5 — Blocked: waits for T608
+# T609. ADR 0030 K9: a catalog tab follows the catalog without F5 — Open
 
 - **Why:** ADR 0030 K-Q152 (owner, 2026-12-18; changes K-Q56): the tab follows the catalog
   without F5. Newly indexed images appear in their place in the sort order and removed ones leave;
@@ -92,3 +92,4 @@
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, K-Q152); waits for T608 |
 | 2026-12-18 | Blocked | Cold read: the trigger moved to the index's commits (`catalog_index.rs`, `catalog_shell.rs` added), thumbnail and marks batches left out; a follow query of its own kind, not raising `request`; per tab and active tab only, a repaint, the interval a field; the merge by identity with what happens to each part of the tab; Missing images and the Map view's fit decided by the owner (K-Q155, K-Q156); tests start from an index run and an own write; waits and load run |
 | 2026-12-18 | Blocked | Chain review: follow answers held while a move or delete is busy; an error answer ignored and the follow due again; the merge one `TabFiles` method taking the new folder table; a follow answer counts for T607's rows without details; a merge measurement on 500,000 |
+| 2026-12-19 | Open | T608 done; the cold read and chain review notes above stand |

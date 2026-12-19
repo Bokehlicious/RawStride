@@ -92,6 +92,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   confirmation, each of its images says so. The confirmation names at most ten of the image
   files of the same name that go along and says how many more there are, and its other checks
   no longer slow down with thousands of images.
+- A catalog tab lists every hit, not only the 10,000 newest; All Photos shows the whole archive,
+  and the status line no longer says "Showing N of M images".
 
 ### Fixed
 

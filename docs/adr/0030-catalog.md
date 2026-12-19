@@ -693,6 +693,12 @@ median of five on 500,000 made-up images, so the tab keeps 0.5 s of K-Q126's 2 s
 1.6–2.5 s (the search text `a` the slowest); T614 makes it faster before T608 measures the whole
 tab.
 
+**T608's measurement of K-Q126 (accepted by the owner, 2026-12-19).** On 500,000 made-up images
+the All Photos tab opens in 1.1 s (median of five; limit 2 s) and holds 53 MB, 61 MB with every
+image marked. With the paths of every marked image built, as a command over them builds them, it
+holds 103 MB, 3 MB over the 100 MB limit; the owner accepts this. The Map view over the same
+images is ADR 0028 L-Q22's. `latency.ps1` is run with the owner at the end of K9.
+
 | # | Question | Answer |
 |---|---|---|
 | K-Q152 | Changes while a catalog tab is open (**changes K-Q56**, from K-Q124's "the same") | The tab follows the catalog without F5: newly indexed images appear in their place in the sort order and removed ones leave; the marking, the current image and the scroll position stay, as in a folder tab when the folder watch sees new files (owner, 2026-12-18) |

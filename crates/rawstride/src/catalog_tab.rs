@@ -96,8 +96,6 @@ pub struct CatalogSearch {
     pub answered: u64,
     pub error: Option<String>,
     /// Hit counts from the last successful query.
-    pub listed: u64,
-    pub found: u64,
     pub not_connected: u64,
     pub missing_hits: u64,
     pub folder_disconnected: bool,
@@ -269,8 +267,6 @@ pub const CATALOG_DETAILS_LIMIT: usize = 5_000;
 pub struct CatalogFiles {
     pub files: TabFiles,
     pub links: HashMap<PathBuf, Vec<HitLink>>,
-    pub listed: u64,
-    pub found: u64,
     pub not_unique: HashSet<String>,
     pub disk_names: HashMap<String, String>,
     /// The folder's volume was disconnected, independently of its hit count.
@@ -282,8 +278,6 @@ impl Default for CatalogFiles {
         Self {
             files: TabFiles::new_catalog(0),
             links: HashMap::new(),
-            listed: 0,
-            found: 0,
             not_unique: HashSet::new(),
             disk_names: HashMap::new(),
             folder_disconnected: false,
@@ -405,8 +399,6 @@ pub fn catalog_files(
             answer.links.insert(path, links);
         }
     }
-    answer.listed = answer.files.len() as u64;
-    answer.found = list.total;
     Ok(answer)
 }
 
@@ -1035,7 +1027,6 @@ mod tests {
                 (second, vec![editor_export("Editor", "kept.jpg", None)]),
             ])
         );
-        assert_eq!((answer.listed, answer.found), (2, 2));
     }
 
     fn editor_export(program: &str, file: &str, preserved: Option<&str>) -> HitLink {
