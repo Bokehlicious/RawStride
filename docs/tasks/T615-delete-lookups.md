@@ -1,4 +1,4 @@
-# T615. ADR 0030 K9: the delete's lookups on the window thread — Blocked: waits for its last cold read
+# T615. ADR 0030 K9: the delete's lookups on the window thread — Open
 
 - **Why:** ADR 0030 K-Q153, K-Q154: a delete over the whole archive. Several lookups of a delete
   on the window thread compare every path with every other, so 10,000 images cost about 10⁸
@@ -22,7 +22,7 @@
      Where a lookup takes the first match, or the first entry in a given state, it still finds
      that same entry.
   2. **Linear in their inputs:** `plan_delete`; `DeleteBatch`'s `sent`, `skip`, `answered`,
-     `finish` and `to_send`; `UndoMoves::forget_deleted`; `MetadataCache::forget_deleted` and
+     `finish`, `to_send` and `done`; `UndoMoves::forget_deleted`; `MetadataCache::forget_deleted` and
      `is_pending` (also the rating and turn queues' `is_pending`, `prune` and `pending_paths` in
      `ratings.rs` and `orientations.rs`, K-Q165); and in `main.rs` `still_rejected`,
      `partners_of`, `image_folders` and the filter in `deletes_done`. Rules that must hold:
@@ -30,9 +30,11 @@
        `deleted` still count as gone, also when that `deleted` holds the group's own image;
      - `UndoMoves::forget_deleted`: the second pass works per step, as today; Undo names images by
        path;
-     - `to_send` does not look at the whole batch on every poll; an entry not sent at `QueueFull`
-       comes again, an entry once sent never does, and the batch's order is kept with an entry
-       waiting for a write;
+     - `to_send` and `done` do not look at the whole batch on every poll; `to_send`'s signature
+       may change (what "it can send" is: the entries the caller takes before `QueueFull`); an
+       entry not sent at `QueueFull` comes again, an entry once sent never does; an entry waiting
+       for a write is passed over, as today, and later entries still go; it goes later in its
+       place in the batch's order;
      - the rating and turn queues can hold several sent writes of one path.
      `mark_missing` and `is_catalog_offline` on the failure path stay as they are (K-Q165, a known
      limit).
@@ -46,14 +48,17 @@
     case, separators and a `\\server\share` prefix; a path twice in different states finds the same
     entry as today; `finish` with a failed group whose `deleted` holds its own image; `to_send`
     over 10,000 entries looks at no more than it can send plus those waiting, returns again what
-    was not sent and never what was sent;
+    was not sent and never what was sent; the existing tests' calls of `to_send` change only to
+    its new signature, with the same images expected;
   - `moves.rs`: `forget_deleted` with the same `from` in two steps keeps the other step's entries;
   - `metadata.rs`, `ratings.rs`, `orientations.rs`: the rewritten functions agree with today's
     answers, also with two sent writes of one path;
   - `deletes_text.rs`: a new test with 1, 10 and 11 partners; the existing test's calls change only
     to the new arguments, with the same texts;
   - `main.rs`: `still_rejected` and `partners_of` give today's answers; the confirmation's partner
-    text with more than 10 partners in a folder tab and in a catalog tab;
+    text with more than 10 partners in a folder tab and in a catalog tab (the catalog tab built
+    with `Tabs::open_catalog`, `DeleteStep::Confirming` set directly, one frame drawn; no
+    worker);
   - every other existing delete test passes with its assertions unchanged.
 - **Not in this task:** the worker's listings (T612); the measurement (T616); several images per
   request (K-Q159); the Recycle Bin's capacity for the whole delete (T613).
@@ -68,3 +73,4 @@
 | 2026-12-19 | Blocked | Added from T612's cold read (owner, 2026-12-19, ADR 0030 K-Q158–K-Q161), with what that read found; waits for its cold read |
 | 2026-12-19 | Blocked | Cold reads 1–2 (owner's decisions K-Q165, K-Q168): the kind of key per lookup; `ratings.rs`, `orientations.rs` and `lib.rs` added; `to_send`'s rules; `finish`'s and `forget_deleted`'s rules; the partner list's text. The earlier texts are in `git log -p` of this file |
 | 2026-12-19 | Blocked | Split and made smaller (owner, 2026-12-19, `reviewing.md` §12 "Cold reads that end"): the stand-in and the measurements moved to T616; requirements only. Waits for T612 (whose code it builds on), then one last cold read |
+| 2026-12-19 | Open | Cold read 3 (after the rewrite; the reviewer first checked every name against the code, `reviewing.md` §12 point 5): nothing harms a user's files, nothing needs the owner's decision. Fixed: `done` added to point 2 (it also reads the whole batch each poll); `to_send`'s signature may change, "what it can send" defined, a waiting entry passed over as today; the existing `to_send` tests' calls may change only to the new signature; the catalog tab's partner-text test built directly, without the worker. T612 Done, so nothing else waits |
