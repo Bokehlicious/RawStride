@@ -334,6 +334,9 @@ const OPEN_WINDOW_WIDTH: f32 = 420.0;
 const CAPTURE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How often a frame is asked for while the catalog's value counts are awaited (T478).
 const CATALOG_VALUES_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// A catalog tab's follow query goes no sooner than this after the tab's previous answer
+/// (ADR 0030 K-Q152, T609).
+const FOLLOW_INTERVAL: Duration = Duration::from_secs(2);
 /// How long an import with "Eject" waits for the watches on the card's drive to end before it
 /// starts anyway (ADR 0026 §3.2, T248); the window is blocked meanwhile, once per import.
 const EJECT_WATCH_WAIT: Duration = Duration::from_secs(2);
@@ -2849,8 +2852,18 @@ struct Loupe {
     library_catalog_rows: Option<Result<Vec<CatalogRow>, CatalogError>>,
     catalog_query_dirty: HashSet<u64>,
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
-    catalog_query_running: Option<(u64, u64, SortOrder)>,
+    /// The query on the worker: its tab, number, order and whether it is a follow query (T609).
+    /// A user's query may be sent while a follow runs; it then takes this place.
+    catalog_query_running: Option<(u64, u64, SortOrder, bool)>,
     catalog_query_deferred: HashMap<u64, (QueryAnswer, SortOrder)>,
+    /// Follow answers held while a move, a delete, the capture window, a metadata-window save or
+    /// a compare is busy (T609); a later one for the same tab replaces a held one.
+    catalog_follow_deferred: HashMap<u64, QueryAnswer>,
+    /// `FOLLOW_INTERVAL`; a field so the tests can set 0.
+    catalog_follow_interval: Duration,
+    /// The number of the last write of RawStride's own removes (a move, a delete) not committed
+    /// yet: no follow is sent until it is, so no answer is read before it (K-Q152, T609).
+    catalog_follow_after_write: Option<u64>,
     catalog_detail_states: HashMap<u64, CatalogDetailState>,
     catalog_command_details: HashSet<PathBuf>,
     /// Value lists for the filter window of a catalog tab (ADR 0030 K-Q122), per field.
@@ -3211,6 +3224,9 @@ struct Loupe {
     /// The Map view's own widgets over it in the last drawn frame, its controls' column and the
     /// attribution's link (T596): the pointer over them is not on the map's surface.
     map_covers: Vec<egui::Rect>,
+    /// The tab index and view of the Map view's last frame, so a follow answer can keep a view
+    /// that follows all places where it is (ADR 0030 K-Q156, T609).
+    map_drawn_view: Option<(usize, rawstride_map::MapView)>,
     /// The question of Set Position for Marked while it is asked (L5-Q3, T593).
     position_question: Option<PositionQuestion>,
     /// The question of Remove Position while its read runs and while it is asked (L5-Q6, T594).
@@ -5417,12 +5433,15 @@ impl Loupe {
             }
         }
         let (removes, reads) = plan_own_writes(&writes, &places.roots, &places.parents);
-        if !removes.is_empty()
-            && let Err(error) = self.catalog.write(removes)
-        {
-            self.add_catalog_write_error(error, self.catalog_index.running());
-            self.catalog_index.stop();
-            return;
+        if !removes.is_empty() {
+            match self.catalog.write(removes) {
+                Ok(number) => self.catalog_follow_after_write = Some(number),
+                Err(error) => {
+                    self.add_catalog_write_error(error, self.catalog_index.running());
+                    self.catalog_index.stop();
+                    return;
+                }
+            }
         }
         for (root, files) in reads {
             self.catalog_index.add_written(root, files);
@@ -5729,10 +5748,14 @@ impl Loupe {
             }
         }
         let mut refresh = false;
+        let mut images_changed = false;
         for (number, result) in writes.batches {
             if self.catalog_root_write_pending == Some(number) {
                 self.catalog_root_write_pending = None;
                 self.catalog_places = None;
+            }
+            if self.catalog_follow_after_write == Some(number) {
+                self.catalog_follow_after_write = None;
             }
             if self.catalog_volumes_write_pending == Some(number) {
                 self.catalog_volumes_write_pending = None;
@@ -5776,11 +5799,20 @@ impl Loupe {
                 }
             }
             refresh |= result.is_ok();
+            // A batch that only marks images Missing starts no follow (K-Q155).
+            images_changed |= result
+                .as_ref()
+                .is_ok_and(|report| report.upserted > 0 || report.removed > 0);
         }
         if refresh {
             self.request_library_catalog();
         }
         self.poll_catalog_after_writes(writes.errors);
+        // The index's commits of image records (T609).
+        images_changed |= self.catalog_index.take_images_committed();
+        if images_changed {
+            self.catalog_images_changed();
+        }
         if self.catalog.poll_opening() {
             if self.catalog.state() == &CatalogState::Open {
                 self.catalog_opened();
@@ -5993,8 +6025,10 @@ impl Loupe {
         deferred: &mut HashMap<u64, (QueryAnswer, SortOrder)>,
         dirty: &mut HashSet<u64>,
     ) {
-        // Invalidate the previous answer even when this change will send no query.
+        // Invalidate the previous answer even when this change will send no query. The user's
+        // query replaces a due follow, and a follow answer already sent no longer matches (T609).
         search.request = search.request.wrapping_add(1);
+        search.follow_replaced();
         search.error = None;
         deferred.remove(&search.id);
         dirty.insert(search.id);
@@ -6053,8 +6087,8 @@ impl Loupe {
             return Some(self.settings.shell.sort);
         }
         self.catalog_query_running
-            .filter(|&(id, number, _)| matches(id, number))
-            .map(|(_, _, order)| order)
+            .filter(|&(id, number, _, follow)| !follow && matches(id, number))
+            .map(|(_, _, order, _)| order)
             .or_else(|| {
                 self.catalog_query_queue
                     .iter()
@@ -6154,6 +6188,7 @@ impl Loupe {
                         filter: tab.filter,
                         sort: sort_by(order.key),
                         descending: order.descending,
+                        follow: None,
                     },
                     order,
                 ));
@@ -6164,7 +6199,10 @@ impl Loupe {
                 }
             }
         }
-        while self.catalog_query_running.is_none()
+        // A running follow does not hold back a user's query (T609).
+        while self
+            .catalog_query_running
+            .is_none_or(|(_, _, _, follow)| follow)
             && let Some((request, order)) = self.catalog_query_queue.pop_front()
         {
             let Some(index) = self.catalog_request_tab(request.tab, request.number) else {
@@ -6180,7 +6218,16 @@ impl Loupe {
             }
             match &self.catalog_queries {
                 Ok(queries) => {
-                    self.catalog_query_running = Some((request.tab, request.number, order));
+                    // The user's query replaces its tab's waiting follow (T609).
+                    if queries.cancel_follow(request.tab)
+                        && let Some((_, search)) = self
+                            .tabs
+                            .catalog_tabs_mut()
+                            .find(|(_, search)| search.id == request.tab)
+                    {
+                        search.follow_dropped();
+                    }
+                    self.catalog_query_running = Some((request.tab, request.number, order, false));
                     queries.drop_waiting_counts();
                     queries.send(CatalogRequest::Query(request));
                 }
@@ -6189,6 +6236,8 @@ impl Loupe {
                         tab: request.tab,
                         number: request.number,
                         result: Err(error.clone()),
+                        follow: false,
+                        kept_missing: Vec::new(),
                     };
                     self.apply_catalog_answer(answer, order);
                 }
@@ -6198,6 +6247,193 @@ impl Loupe {
             self.message = Some(removed_from_catalog_text(count));
             ctx.request_repaint();
         }
+    }
+
+    /// Marks every catalog tab due a follow query: a commit added, changed or removed images
+    /// (ADR 0030 K-Q152, T609). Only the active tab sends it; another tab follows when activated.
+    fn catalog_images_changed(&mut self) {
+        for (_, search) in self.tabs.catalog_tabs_mut() {
+            search.follow_changed();
+        }
+    }
+
+    /// Sends the active catalog tab's due follow query (T609) when no user's query waits or runs,
+    /// no sooner than `catalog_follow_interval` after the tab's previous answer; until then it asks
+    /// for a repaint when the interval ends, so it goes without input. It asks in the tab's own
+    /// order and carries the tab's images, so the answer can keep the Missing ones (K-Q155). An
+    /// empty search tab, which sends no query, needs none.
+    fn send_catalog_follow(&mut self, ctx: &egui::Context) {
+        if self.catalog_query_running.is_some()
+            || !self.catalog_query_queue.is_empty()
+            || !self.catalog_query_dirty.is_empty()
+            || self.catalog_follow_after_write.is_some()
+            || self.catalog.state() != &CatalogState::Open
+        {
+            return;
+        }
+        let (Ok(queries), Some(path)) = (&self.catalog_queries, self.catalog.path()) else {
+            return;
+        };
+        let interval = self.catalog_follow_interval;
+        let order = self.settings.shell.sort;
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let Some(search) = tab.catalog.as_mut() else {
+            return;
+        };
+        if search.kind == CatalogKind::Search
+            && !tab.meta_filter.is_active()
+            && !tab.filter.is_active()
+        {
+            search.follow_due = false;
+            return;
+        }
+        match search.follow_wait(Instant::now(), interval) {
+            None => return,
+            Some(wait) if !wait.is_zero() => {
+                ctx.request_repaint_after(wait);
+                return;
+            }
+            Some(_) => {}
+        }
+        let order = tab.sorted.unwrap_or(order);
+        let request = QueryRequest {
+            kind: search.kind.clone(),
+            path: path.to_owned(),
+            tab: search.id,
+            number: search.request,
+            meta_filter: tab.meta_filter.clone(),
+            filter: tab.filter,
+            sort: sort_by(order.key),
+            descending: order.descending,
+            follow: Some(tab.files.catalog_keys()),
+        };
+        search.follow_sending();
+        self.catalog_query_running = Some((request.tab, request.number, order, true));
+        queries.send(CatalogRequest::Query(request));
+    }
+
+    /// Asks for a frame when a held query answer or follow answer (T609) can be applied: the hold
+    /// may have ended in this frame after `poll_catalog_queries` ran, and nothing else may ask.
+    fn repaint_for_held_answers(&self, ctx: &egui::Context) {
+        let query = !self.catalog_query_deferred.is_empty()
+            && self.compare.is_none()
+            && !self.catalog_answer_held();
+        let follow = !self.catalog_follow_deferred.is_empty() && !self.catalog_follow_held();
+        if query || follow {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Follow answers wait while `catalog_answer_held` holds answers, and while a compare is open
+    /// (its images are held by path).
+    fn catalog_follow_held(&self) -> bool {
+        self.catalog_answer_held() || self.compare.is_some()
+    }
+
+    /// A follow answer (T609). One no longer matching the tab (a user's query since, or the tab
+    /// closed) is dropped, and one sent before a move or a delete took images out of the tab is
+    /// thrown away and the follow is due again (K-Q152); an error is not shown, the list is kept
+    /// and the follow is due again after the interval; one that comes while answers are held
+    /// waits, replacing a held one of the same tab.
+    fn apply_follow_answer(&mut self, answer: QueryAnswer) {
+        let now = Instant::now();
+        let mut index = self.catalog_request_tab(answer.tab, answer.number);
+        if let Some(search) = self
+            .tabs
+            .tabs_mut()
+            .iter_mut()
+            .filter_map(|tab| tab.catalog.as_mut())
+            .find(|search| search.id == answer.tab)
+        {
+            if index.is_none() {
+                search.follow_dropped();
+            } else if search.follow_thrown_away(now) {
+                // Read before a move's or delete's catalog write (K-Q152).
+                index = None;
+            } else {
+                search.follow_came(now, answer.result.is_err());
+            }
+        }
+        let Some(index) = index else {
+            return;
+        };
+        if answer.result.is_err() {
+            return;
+        }
+        if self.catalog_follow_held() {
+            self.catalog_follow_deferred.insert(answer.tab, answer);
+            return;
+        }
+        self.merge_follow_answer(index, answer);
+    }
+
+    /// Merges a follow answer into tab `index` (`Tabs::follow_catalog_files`). For the active tab
+    /// the contact sheet keeps its first fully shown row (the anchor, T242), the thumbnails move
+    /// with their files (`active_changed`), a Map view following all places keeps its view
+    /// (K-Q156), and the preview and the metadata window follow as after a query answer. A kept
+    /// image whose path changed form loads the tab again, so its values are known by the new
+    /// path. The value lists are kept.
+    fn merge_follow_answer(&mut self, index: usize, answer: QueryAnswer) {
+        let Ok((files, not_connected, missing)) = answer.result else {
+            return;
+        };
+        let active = index == self.tabs.active_index();
+        let window_offline = active && self.metadata_window_goes_offline(&files);
+        if active {
+            self.anchor_from_note();
+            let drawn = self
+                .map_drawn_view
+                .filter(|(tab, _)| *tab == index)
+                .map(|(_, view)| view);
+            if let Some(tab) = self.tabs.active_mut()
+                && tab.map.shown
+                && tab.map.view.is_none()
+                && let Some(view) = drawn
+            {
+                tab.map.view = Some(KeptView {
+                    centre: view.centre,
+                    zoom: view.zoom,
+                });
+            }
+        }
+        let ready = active && self.ratings_ready();
+        let cwd = std::env::current_dir().ok();
+        let merged = {
+            let rating_of = tab_rating(&self.metadata, cwd.as_deref());
+            self.tabs.follow_catalog_files(
+                index,
+                files,
+                (not_connected, missing),
+                &answer.kept_missing,
+                ready,
+                &rating_of,
+            )
+        };
+        let merged = match merged {
+            Ok(Some(merged)) => merged,
+            Ok(None) => return,
+            Err(TooManyFiles) => {
+                self.message = Some(too_many_files_text().into());
+                return;
+            }
+        };
+        if !active {
+            return;
+        }
+        // The links may have changed even when the list did not: hidden exports follow them.
+        self.exports_stale = true;
+        if merged.renamed {
+            let message = self.message.take();
+            if self.load_tab(false) {
+                self.message = message;
+            }
+        } else if merged.changed {
+            self.active_changed(false);
+        }
+        self.loupe_follows_visible();
+        self.follow_catalog_metadata_window(window_offline);
     }
 
     fn note_catalog_rows(&mut self, indexes: &[usize]) {
@@ -6689,6 +6925,13 @@ impl Loupe {
                 self.apply_ready_catalog_answer(answer, order, index, held_path);
             }
         }
+        if !self.catalog_follow_deferred.is_empty() && !self.catalog_follow_held() {
+            for (_, answer) in std::mem::take(&mut self.catalog_follow_deferred) {
+                if let Some(index) = self.catalog_request_tab(answer.tab, answer.number) {
+                    self.merge_follow_answer(index, answer);
+                }
+            }
+        }
         while let Some(answer) = self
             .catalog_queries
             .as_ref()
@@ -6696,8 +6939,20 @@ impl Loupe {
             .and_then(CatalogQueries::try_recv)
         {
             match answer {
+                CatalogAnswer::Query(answer) if answer.follow => {
+                    if self
+                        .catalog_query_running
+                        .is_some_and(|(tab, _, _, follow)| follow && tab == answer.tab)
+                    {
+                        self.catalog_query_running = None;
+                    }
+                    self.apply_follow_answer(answer);
+                }
                 CatalogAnswer::Query(answer) => {
-                    if let Some((_, _, order)) = self.catalog_query_running.take() {
+                    if let Some((_, _, order, _)) = self
+                        .catalog_query_running
+                        .take_if(|(_, _, _, follow)| !*follow)
+                    {
                         self.apply_catalog_answer(answer, order);
                     }
                 }
@@ -6754,10 +7009,14 @@ impl Loupe {
         Some(tab.catalog.as_ref()?.kind.shown(tab.meta_filter.rows()))
     }
 
+    /// Whether a user's query waits or runs. A follow query does not count: its answer neither
+    /// empties the value lists nor changes the tab's request (T609).
     fn catalog_queries_pending(&self) -> bool {
         !self.catalog_query_dirty.is_empty()
             || !self.catalog_query_queue.is_empty()
-            || self.catalog_query_running.is_some()
+            || self
+                .catalog_query_running
+                .is_some_and(|(_, _, _, follow)| !follow)
     }
 
     /// Drops waiting counts for a previous kind. Asks for counts in the active tab's
@@ -6855,7 +7114,11 @@ impl Loupe {
                 let result =
                     self.tabs
                         .set_catalog_files(index, order, files, (not_connected, missing));
-                self.update_catalog_search(index, |search| search.answered = answer.number);
+                let now = Instant::now();
+                self.update_catalog_search(index, |search| {
+                    search.answered = answer.number;
+                    search.query_came(now);
+                });
                 if let Err(TooManyFiles) = result {
                     self.message = Some(too_many_files_text().into());
                     return;
@@ -11222,6 +11485,9 @@ impl Loupe {
             covers.extend(link);
         }
         self.map_covers = covers;
+        // After Show All the map follows all places: no view of this frame is kept for a follow
+        // answer before the next frame's fit (K-Q156).
+        self.map_drawn_view = (!show_all).then_some((tab_index, changed));
         if let Some(tab) = self.tabs.active_mut() {
             tab.map.followed = tab.position().and_then(|_| tab.files.path(tab.current));
             if show_all {
@@ -15214,7 +15480,27 @@ impl Loupe {
         let ready = self.ratings_ready();
         let cwd = std::env::current_dir().ok();
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
-        let Ok(active) = self.tabs.drop_from_catalog_tabs(paths, ready, &rating_of) else {
+        let lengths: HashMap<u64, usize> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter_map(|tab| Some((tab.catalog.as_ref()?.id, tab.files.len())))
+            .collect();
+        let result = self.tabs.drop_from_catalog_tabs(paths, ready, &rating_of);
+        // A tab that lost images throws away its follow answers read before the move's or
+        // delete's catalog write, held or on their way, and follows again (K-Q152, T609).
+        for tab in self.tabs.tabs_mut().iter_mut() {
+            let length = tab.files.len();
+            if let Some(search) = &mut tab.catalog
+                && lengths
+                    .get(&search.id)
+                    .is_some_and(|&before| length < before)
+            {
+                self.catalog_follow_deferred.remove(&search.id);
+                search.follow_after_drop();
+            }
+        }
+        let Ok(active) = result else {
             self.message = Some(too_many_files_text().into());
             return false;
         };
@@ -25765,13 +26051,9 @@ impl eframe::App for Loupe {
             self.apply_search_when_due(&ctx, false);
         }
         self.send_catalog_queries(&ctx);
+        self.send_catalog_follow(&ctx);
         self.send_catalog_details(&ctx);
-        if !self.catalog_query_deferred.is_empty()
-            && self.compare.is_none()
-            && !self.catalog_answer_held()
-        {
-            ctx.request_repaint();
-        }
+        self.repaint_for_held_answers(&ctx);
         // Apply Template's list is read again at the next opening of the menu (T303).
         if !egui::Popup::is_any_open(&ctx) {
             *self.template_list.get_mut() = None;
@@ -26362,6 +26644,9 @@ fn prepare_loupe(
             catalog_detail_states: HashMap::new(),
             catalog_command_details: HashSet::new(),
             catalog_query_deferred: HashMap::new(),
+            catalog_follow_deferred: HashMap::new(),
+            catalog_follow_interval: FOLLOW_INTERVAL,
+            catalog_follow_after_write: None,
             catalog_value_lists: HashMap::new(),
             catalog_value_kind: None,
             catalog_value_number: 0,
@@ -26541,6 +26826,7 @@ fn prepare_loupe(
             map_placed_click: false,
             map_drag: None,
             map_covers: Vec::new(),
+            map_drawn_view: None,
             position_question: None,
             remove_question: None,
             pins_after_write: HashMap::new(),
@@ -35289,6 +35575,8 @@ mod tests {
                     tab: search.id,
                     number: search.request,
                     result: Ok((catalog_hits(&window.paths, lon), 1, 0)),
+                    follow: false,
+                    kept_missing: Vec::new(),
                 };
                 let sort = window.loupe.settings.shell.sort;
                 window.loupe.apply_catalog_answer(answer, sort);
@@ -35341,6 +35629,8 @@ mod tests {
                         tab: search.id,
                         number: search.request,
                         result: Ok((files, 0, 0)),
+                        follow: false,
+                        kept_missing: Vec::new(),
                     };
                     window.loupe.apply_catalog_answer(answer, order);
                     window.frame(vec![]);
@@ -40677,6 +40967,7 @@ mod tests {
                                 filter: tab.filter,
                                 sort: rawstride::sort_by(order.key),
                                 descending: order.descending,
+                                follow: None,
                             };
                             let reader = Reader::open(&request.path).unwrap();
                             let result = rawstride::run_query_with(&reader, &request, drives, true);
@@ -40686,6 +40977,8 @@ mod tests {
                                     tab: request.tab,
                                     number: request.number,
                                     result,
+                                    follow: false,
+                                    kept_missing: Vec::new(),
                                 },
                                 order,
                             );
@@ -40735,10 +41028,568 @@ mod tests {
                             filter: Default::default(),
                             sort: rawstride_catalog::SortBy::Name,
                             descending: false,
+                            follow: None,
                         };
                         let (_, not_connected, _) =
                             rawstride::run_query_with(&reader, &request, &[], true).unwrap();
                         assert_eq!(not_connected, 0);
+                    }
+
+                    /// The disk of the made-up images of the follow tests (T609). It is never
+                    /// connected, so they are listed offline and no thumbnail read marks them
+                    /// Missing.
+                    const FOLLOW_DISK: &str = "follow-test-disk";
+
+                    impl SearchWindow {
+                        /// A window whose catalog tabs follow without waiting
+                        /// (`catalog_follow_interval` 0), with made-up images on `FOLLOW_DISK`.
+                        fn follow_fixture(
+                            name: &str,
+                            images: &[(&str, Option<i8>, f64)],
+                        ) -> Option<Self> {
+                            let mut search = Self::new(name)?;
+                            search.window.loupe.catalog_follow_interval = Duration::ZERO;
+                            let changes = images
+                                .iter()
+                                .map(|&(name, stars, latitude)| {
+                                    search.made_up(name, stars, latitude)
+                                })
+                                .collect();
+                            search.write_changes(changes);
+                            Some(search)
+                        }
+
+                        /// A made-up image on `FOLLOW_DISK` at `latitude`, longitude 18.
+                        fn made_up(&self, name: &str, stars: Option<i8>, latitude: f64) -> Change {
+                            let mut record = self.record(0);
+                            record.volume_key = FOLLOW_DISK.into();
+                            record.folder = "Photos".into();
+                            record.file_name = name.into();
+                            record.stars = stars;
+                            record.latitude = Some(latitude);
+                            record.longitude = Some(18.0);
+                            Change::Upsert(record)
+                        }
+
+                        /// The active tab's images by file name, in tab order.
+                        fn names(&self) -> Vec<String> {
+                            let files = &self.tab().files;
+                            (0..files.len())
+                                .map(|index| {
+                                    files.catalog_identity(index).unwrap().file_name.to_owned()
+                                })
+                                .collect()
+                        }
+
+                        fn marked_paths(&self) -> Vec<PathBuf> {
+                            let tab = self.tab();
+                            tab.selection
+                                .marked_in(&tab.visible)
+                                .into_iter()
+                                .map(|index| tab.files.path(index).unwrap())
+                                .collect()
+                        }
+
+                        fn current_path(&self) -> PathBuf {
+                            self.tab().files.path(self.tab().current).unwrap()
+                        }
+
+                        /// Polls the catalog and the queries as each frame does, without drawing
+                        /// one, until no follow is due, sent, running or held for the active tab
+                        /// and `done` holds of the active tab's file names (T609).
+                        fn wait_for_follow(
+                            &mut self,
+                            what: &str,
+                            done: impl Fn(&[String]) -> bool,
+                        ) {
+                            let start = Instant::now();
+                            loop {
+                                {
+                                    let Window { ctx, loupe, .. } = &mut self.window;
+                                    loupe.poll_catalog();
+                                    loupe.poll_catalog_queries();
+                                    loupe.send_catalog_queries(ctx);
+                                    loupe.send_catalog_follow(ctx);
+                                }
+                                let loupe = &self.window.loupe;
+                                let search = self.search();
+                                let idle = !search.follow_due
+                                    && !search.follow_sent
+                                    && loupe.catalog_query_running.is_none()
+                                    && loupe.catalog_follow_deferred.is_empty();
+                                let names = self.names();
+                                if idle && done(&names) {
+                                    break;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "timed out waiting for no follow due or running, and {what}; \
+                                     saw due {}, sent {}, running {:?}, held {}, files {names:?}",
+                                    search.follow_due,
+                                    search.follow_sent,
+                                    loupe.catalog_query_running,
+                                    loupe.catalog_follow_deferred.len(),
+                                );
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            self.wait_for_shown_details();
+                        }
+                    }
+
+                    /// `names` holds `before` in its order, with exactly `added` besides.
+                    fn holds_in_order(names: &[String], before: &[String], added: &[&str]) -> bool {
+                        let kept: Vec<_> = names
+                            .iter()
+                            .filter(|name| !added.contains(&name.as_str()))
+                            .collect();
+                        kept.len() == before.len()
+                            && kept.iter().zip(before).all(|(name, old)| *name == old)
+                            && names.len() == before.len() + added.len()
+                    }
+
+                    #[test]
+                    fn a_catalog_tab_follows_an_index_run_and_a_removal_without_f5() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-index",
+                            &[
+                                ("m1.jpg", Some(1), 59.0),
+                                ("m2.jpg", Some(2), 59.1),
+                                ("m3.jpg", Some(4), 59.2),
+                            ],
+                        ) else {
+                            return;
+                        };
+                        search.window.loupe.settings.shell.sort = SortOrder {
+                            key: SortKey::Name,
+                            descending: false,
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let before = search.names();
+                        assert_eq!(before.len(), 6, "{before:?}");
+                        let tab = search.window.loupe.tabs.active_mut().unwrap();
+                        tab.selection.all(&[1, 4]);
+                        tab.current = 3;
+                        let marked = search.marked_paths();
+                        let current = search.current_path();
+                        let request = search.search().request;
+
+                        // An index run finds three new images in the catalog's folder.
+                        let folder = search.paths[0].parent().unwrap().to_owned();
+                        let added = ["a-new.jpg", "n-new.jpg", "z-new.jpg"];
+                        for name in added {
+                            std::fs::copy(folder.join("image.jpg"), folder.join(name)).unwrap();
+                        }
+                        std::fs::remove_file(folder.join("image.jpg")).unwrap();
+                        search.command(Command::UpdateCatalog);
+                        search.window.finish();
+                        search.wait_for_follow("the files hold the three new images", |names| {
+                            holds_in_order(names, &before, &added)
+                        });
+                        assert_eq!(search.marked_paths(), marked, "the marking is kept");
+                        assert_eq!(search.current_path(), current, "the current image is kept");
+                        assert_eq!(search.search().request, request, "no query of the user's");
+                        let names = search.names();
+                        assert_eq!(names.first().map(String::as_str), Some("a-new.jpg"));
+                        assert_eq!(names.last().map(String::as_str), Some("z-new.jpg"));
+
+                        // One removed from the catalog leaves.
+                        let with_new = search.names();
+                        search.write_changes(vec![Change::Remove {
+                            volume_key: FOLLOW_DISK.into(),
+                            folder: "Photos".into(),
+                            file_name: "m2.jpg".into(),
+                        }]);
+                        search.wait_for_follow("m2.jpg has left the files", |names| {
+                            !names.iter().any(|name| name == "m2.jpg")
+                        });
+                        let expected: Vec<_> = with_new
+                            .into_iter()
+                            .filter(|name| name != "m2.jpg")
+                            .collect();
+                        assert_eq!(search.names(), expected);
+                        assert_eq!(search.current_path(), current);
+                        assert_eq!(search.search().request, request);
+                    }
+
+                    #[test]
+                    fn an_own_write_under_a_rating_sort_does_not_move_the_image_on_a_follow() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-own-write",
+                            &[("m1.jpg", Some(1), 59.0), ("m5.jpg", Some(5), 59.1)],
+                        ) else {
+                            return;
+                        };
+                        let order = SortOrder {
+                            key: SortKey::Rating,
+                            descending: false,
+                        };
+                        search.window.loupe.settings.shell.sort = order;
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let before = search.names();
+                        let path = search.paths[0].clone();
+                        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+                        let place = before.iter().position(|listed| *listed == name).unwrap();
+                        assert_eq!(search.record(0).stars, Some(3));
+
+                        // RawStride's own write: the index reads the image again, and the
+                        // fake reads give it no rating.
+                        search
+                            .window
+                            .loupe
+                            .catalog_after_write(vec![rawstride::OwnWrite::Written(path)]);
+                        search.window.finish();
+                        assert_eq!(search.record(0).stars, None, "the read's rating is stored");
+                        assert!(search.search().follow_due, "the commit made a follow due");
+                        // A new query would put the unrated image elsewhere.
+                        let loupe = &search.window.loupe;
+                        let request = rawstride::QueryRequest {
+                            path: loupe.catalog.path().unwrap().to_owned(),
+                            kind: CatalogKind::AllPhotos,
+                            tab: 0,
+                            number: 0,
+                            meta_filter: MetaFilter::default(),
+                            filter: Default::default(),
+                            sort: rawstride::sort_by(order.key),
+                            descending: order.descending,
+                            follow: None,
+                        };
+                        let reader = Reader::open(&request.path).unwrap();
+                        let (fresh, _, _) = rawstride::run_query(
+                            &reader,
+                            &request,
+                            &rawstride::library::read_drives(),
+                        )
+                        .unwrap();
+                        drop(reader);
+                        let fresh_place = (0..fresh.files.len())
+                            .position(|index| {
+                                fresh.files.catalog_identity(index).unwrap().file_name == name
+                            })
+                            .unwrap();
+                        assert_ne!(fresh_place, place, "the test needs an order that moves it");
+
+                        search.wait_for_follow("the follow answer is applied", |_| true);
+                        assert_eq!(search.names(), before, "an own write moves no image");
+                    }
+
+                    #[test]
+                    fn a_follow_answer_during_a_move_is_held_and_applied_after_it() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-held",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let id = search.search().id;
+                        search
+                            .window
+                            .loupe
+                            .moves
+                            .waiting
+                            .push_back(crate::Batch::new(crate::MoveKind::Reject, Vec::new()));
+                        assert!(search.window.loupe.moves.busy());
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        let start = Instant::now();
+                        loop {
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            loupe.poll_catalog_queries();
+                            loupe.send_catalog_follow(ctx);
+                            if loupe.catalog_follow_deferred.contains_key(&id) {
+                                break;
+                            }
+                            assert!(
+                                start.elapsed() < Duration::from_secs(10),
+                                "timed out waiting for the follow answer to be held; saw running \
+                                 {:?}, held {}",
+                                loupe.catalog_query_running,
+                                loupe.catalog_follow_deferred.len(),
+                            );
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        assert!(!search.names().iter().any(|name| name == "m2.jpg"));
+                        search.window.loupe.poll_catalog_queries();
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .catalog_follow_deferred
+                                .contains_key(&id)
+                        );
+                        search.window.loupe.moves.waiting.clear();
+                        search.wait_for_follow("m2.jpg is in the files after the move", |names| {
+                            names.iter().any(|name| name == "m2.jpg")
+                        });
+                    }
+
+                    #[test]
+                    fn the_map_view_over_a_catalog_tab_keeps_its_view_on_a_follow_answer() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-map",
+                            &[("m1.jpg", Some(1), 59.0), ("m2.jpg", Some(2), 59.5)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        search.window.loupe.tabs.active_mut().unwrap().map.shown = true;
+                        search.draw_frame(Vec::new());
+                        // The map follows all places: its view is the fit of the drawn frame.
+                        search.window.loupe.tabs.active_mut().unwrap().map.view = None;
+                        search.draw_frame(Vec::new());
+                        let (_, drawn) = search.window.loupe.map_drawn_view.unwrap();
+                        search.window.loupe.tabs.active_mut().unwrap().map.view = None;
+                        let far = search.made_up("far.jpg", Some(3), -33.0);
+                        search.write_changes(vec![far]);
+                        search.wait_for_follow("far.jpg is in the files", |names| {
+                            names.iter().any(|name| name == "far.jpg")
+                        });
+                        let kept = Some(crate::KeptView {
+                            centre: drawn.centre,
+                            zoom: drawn.zoom,
+                        });
+                        assert_eq!(search.tab().map.view, kept);
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.tab().map.view, kept, "no fit to the new place");
+                    }
+
+                    impl SearchWindow {
+                        /// Polls and sends follows until the active tab's follow answer is held
+                        /// (a move or a delete must be busy).
+                        fn hold_follow_answer(&mut self) {
+                            let id = self.search().id;
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            until_named("the follow answer to be held", || {
+                                loupe.poll_catalog_queries();
+                                loupe.send_catalog_follow(ctx);
+                                loupe.catalog_follow_deferred.contains_key(&id)
+                            });
+                        }
+
+                        /// The active tab's path of the image named `name`.
+                        fn tab_path(&self, name: &str) -> PathBuf {
+                            let files = &self.tab().files;
+                            let index = (0..files.len())
+                                .find(|&index| {
+                                    files.catalog_identity(index).unwrap().file_name == name
+                                })
+                                .unwrap_or_else(|| panic!("{name} is not in the tab"));
+                            files.path(index).unwrap()
+                        }
+
+                        fn lists(&self, path: &Path) -> bool {
+                            self.tab().files.contains(path)
+                        }
+
+                        /// Moves `name` on disk into the subfolder Moved, and tells the shell as
+                        /// a finished move does: the tabs drop it, then its catalog write goes.
+                        /// Returns its path in the tab before the move.
+                        fn move_away(&mut self, name: &str) -> PathBuf {
+                            let from = self.tab_path(name);
+                            let moved = from.parent().unwrap().join("Moved");
+                            std::fs::create_dir_all(&moved).unwrap();
+                            let to = moved.join(name);
+                            std::fs::rename(&from, &to).unwrap();
+                            let loupe = &mut self.window.loupe;
+                            assert!(loupe.drop_from_catalog_tabs(std::slice::from_ref(&from)));
+                            loupe.catalog_after_write(vec![rawstride::OwnWrite::Moved {
+                                from: from.clone(),
+                                to,
+                            }]);
+                            from
+                        }
+
+                        /// After the move's catalog writes and every follow: `from` is not
+                        /// listed and `name` is, once, under its new path.
+                        fn assert_moved_once(&mut self, from: &Path, name: &str) {
+                            self.window.finish();
+                            self.wait_for_follow("the moved image is listed again", |names| {
+                                names.iter().any(|listed| listed == name)
+                            });
+                            assert!(!self.lists(from), "the moved image came back at {from:?}");
+                            let names = self.names();
+                            let count = names.iter().filter(|listed| *listed == name).count();
+                            assert_eq!(count, 1, "{names:?}");
+                        }
+                    }
+
+                    #[test]
+                    fn a_held_follow_answer_is_thrown_away_when_a_move_takes_images_out() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-drop-held",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let id = search.search().id;
+                        search
+                            .window
+                            .loupe
+                            .moves
+                            .waiting
+                            .push_back(crate::Batch::new(crate::MoveKind::Reject, Vec::new()));
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        search.hold_follow_answer();
+
+                        // The held answer was read before the move: it still lists the image
+                        // under its old path.
+                        let from = search.move_away("sample-alder.jpg");
+                        assert!(!search.lists(&from));
+                        let loupe = &search.window.loupe;
+                        assert!(!loupe.catalog_follow_deferred.contains_key(&id));
+                        assert!(search.search().follow_due, "the tab is due a follow again");
+                        assert!(!search.search().follow_stale, "no answer is on its way");
+
+                        search.window.loupe.moves.waiting.clear();
+                        search.assert_moved_once(&from, "sample-alder.jpg");
+                        assert!(search.names().iter().any(|name| name == "m2.jpg"));
+                    }
+
+                    #[test]
+                    fn a_follow_answer_on_its_way_is_thrown_away_when_a_move_takes_images_out() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-drop-sent",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        {
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            loupe.send_catalog_follow(ctx);
+                        }
+                        assert!(search.search().follow_sent, "the follow is on its way");
+
+                        let from = search.move_away("sample-alder.jpg");
+                        assert!(search.search().follow_stale);
+                        assert!(search.search().follow_due);
+                        let loupe = &mut search.window.loupe;
+                        until_named("the follow answer on its way to come", || {
+                            loupe.poll_catalog_queries();
+                            !loupe
+                                .tabs
+                                .active()
+                                .unwrap()
+                                .catalog
+                                .as_ref()
+                                .unwrap()
+                                .follow_sent
+                        });
+                        // It was thrown away: neither the moved image nor m2.jpg came with it.
+                        assert!(!search.lists(&from));
+                        assert!(!search.names().iter().any(|name| name == "m2.jpg"));
+                        assert!(search.search().follow_due, "the tab is due a follow again");
+                        assert!(!search.search().follow_stale);
+
+                        search.assert_moved_once(&from, "sample-alder.jpg");
+                        assert!(search.names().iter().any(|name| name == "m2.jpg"));
+                    }
+
+                    #[test]
+                    fn a_held_follow_answer_asks_for_a_frame_when_its_hold_ends() {
+                        /// One pass that asks only what the end of a frame asks for held answers;
+                        /// whether a frame is now asked for (`requested_repaint_last_pass` would
+                        /// tell the pass before).
+                        fn asks_for_a_frame(window: &mut Window) -> bool {
+                            let Window { ctx, loupe, .. } = window;
+                            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                                loupe.repaint_for_held_answers(ui.ctx());
+                            });
+                            ctx.has_requested_repaint()
+                        }
+
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-held-repaint",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let id = search.search().id;
+                        search
+                            .window
+                            .loupe
+                            .moves
+                            .waiting
+                            .push_back(crate::Batch::new(crate::MoveKind::Reject, Vec::new()));
+                        let change = search.made_up("m2.jpg", Some(2), 59.1);
+                        search.write_changes(vec![change]);
+                        search.hold_follow_answer();
+                        until_named(
+                            "a frame that asks for no other while the move holds",
+                            || !asks_for_a_frame(&mut search.window),
+                        );
+
+                        // The move ends after the frame's poll of the answers: the frame asks
+                        // for the next one, which applies the held answer.
+                        search.window.loupe.moves.waiting.clear();
+                        assert!(asks_for_a_frame(&mut search.window));
+                        assert!(
+                            search
+                                .window
+                                .loupe
+                                .catalog_follow_deferred
+                                .contains_key(&id)
+                        );
+                        search.wait_for_follow("m2.jpg is in the files after the move", |names| {
+                            names.iter().any(|name| name == "m2.jpg")
+                        });
+                    }
+
+                    #[test]
+                    fn show_all_on_the_map_is_not_undone_by_a_follow_answer() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-map-show-all",
+                            &[("m1.jpg", Some(1), 59.0), ("m2.jpg", Some(2), 59.5)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        search.window.loupe.tabs.active_mut().unwrap().map.shown = true;
+                        search.draw_frame(Vec::new());
+                        // The user's own view.
+                        let (_, drawn) = search.window.loupe.map_drawn_view.unwrap();
+                        let own = crate::KeptView {
+                            centre: drawn.centre,
+                            zoom: drawn.zoom + 1.0,
+                        };
+                        search.window.loupe.tabs.active_mut().unwrap().map.view = Some(own);
+                        search.draw_frame(Vec::new());
+                        assert_eq!(search.tab().map.view, Some(own));
+                        search.click_label("Show All");
+                        assert_eq!(search.tab().map.view, None);
+
+                        // A follow answer before the next frame keeps no view from before.
+                        let far = search.made_up("far.jpg", Some(3), -33.0);
+                        search.write_changes(vec![far]);
+                        search.wait_for_follow("far.jpg is in the files", |names| {
+                            names.iter().any(|name| name == "far.jpg")
+                        });
+                        assert_eq!(search.tab().map.view, None, "Show All stands");
+                    }
+
+                    #[test]
+                    fn a_follow_merge_that_changes_no_image_refreshes_the_hidden_exports() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-exports",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        let before = search.names();
+                        search.window.loupe.exports_stale = false;
+                        // The same record again: a commit, and an answer with the same images.
+                        let same = search.made_up("m1.jpg", Some(1), 59.0);
+                        search.write_changes(vec![same]);
+                        assert!(search.search().follow_due);
+                        search.wait_for_follow("the follow answer is applied", |_| true);
+                        assert_eq!(search.names(), before);
+                        assert!(search.window.loupe.exports_stale);
                     }
 
                     impl SearchWindow {

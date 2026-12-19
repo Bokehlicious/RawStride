@@ -2,7 +2,9 @@
 //! and `Reader::hit_details`, `catalog_files` and `Tabs::open_catalog`, the memory the tab
 //! holds, and the time of value counts over the catalog and over one disk. And an All Photos
 //! tab with every one of 500,000 hits (ADR 0030 K-Q126, T608): the query to the open tab, the
-//! memory of the tab and of marking every image, and one details read of 200 keys.
+//! memory of the tab and of marking every image, and one details read of 200 keys. And a follow
+//! merge into a tab of 500,000 (ADR 0030 K-Q152, T609): its time on the window thread and its peak
+//! memory.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -15,8 +17,9 @@ use std::{
 use rawstride::library::{Drive, DriveKind};
 use rawstride::meta_filter::{Condition, Field, Filter as MetaFilter, Row};
 use rawstride::{
-    CatalogKind, FileList, Filter, QueryRequest, SortKey, SortOrder, Tab, Tabs, ViewMode,
-    catalog_files, catalog_hit_keys, run_query_with, sort_by,
+    CatalogEntry, CatalogFiles, CatalogKind, FileList, Filter, QueryRequest, SortKey, SortOrder,
+    Tab, Tabs, ViewMode, catalog_files, catalog_files_at_for_test, catalog_hit_keys,
+    run_query_with, sort_by,
 };
 use rawstride_catalog::{Change, HitKey, ImageRecord, Query, Reader, Scope, SortBy, Writer};
 
@@ -717,6 +720,7 @@ fn catalog_tab_with_500000_hits() {
         filter: Filter::default(),
         sort: sort_by(order.key),
         descending: order.descending,
+        follow: None,
     };
     // The working set before the catalog was opened: after the write, with no reader open.
     let baseline = working_set();
@@ -852,4 +856,134 @@ fn catalog_tab_with_500000_hits() {
     print_memory_summary("Memory of the tab with every image marked", &marked_memory);
     print_memory_summary("Memory with the marked images' paths built", &built_memory);
     leave_catalog_for_latency(&path);
+}
+
+/// ADR 0030 K-Q152 (T609): a follow merge runs on the window thread in at most 200 ms.
+const FOLLOW_MERGE_LIMIT: f64 = 0.200;
+const FOLLOW_CHANGED: usize = 1000;
+const FOLLOW_MARKED: usize = 5000;
+
+/// Made-up catalog hits of `images` (indexes into a list of 100 images per folder on
+/// `volume-1`, connected as X:), in the given order.
+fn follow_hits(images: impl Iterator<Item = usize>) -> CatalogFiles {
+    let names: Vec<(PathBuf, String)> = images
+        .map(|image| {
+            let folder = format!("folder-{:05}", image / 100);
+            (
+                PathBuf::from(format!(r"X:\{folder}\image-{image:06}.jpg")),
+                folder,
+            )
+        })
+        .collect();
+    CatalogFiles {
+        files: catalog_files_at_for_test(names.iter().map(|(path, folder)| {
+            (
+                path.clone(),
+                "volume-1",
+                folder.as_str(),
+                true,
+                CatalogEntry::default(),
+            )
+        })),
+        ..CatalogFiles::default()
+    }
+}
+
+#[test]
+#[ignore = "a time measurement, run by hand with --release"]
+fn follow_merge_into_a_tab_of_500000() {
+    let order = SortOrder {
+        key: SortKey::Capture,
+        descending: true,
+    };
+    let mut times = [0.0; 5];
+    let mut peaks = Vec::new();
+    for (index, time) in times.iter_mut().enumerate() {
+        let run = index + 1;
+        // The tab lists images 0..500,000; the answer has lost the first 1,000 and has 1,000 new
+        // ones, in another order (a new image's place is after its nearest kept predecessor).
+        let mut tabs = Tabs::default();
+        tabs.open_catalog(
+            CatalogKind::AllPhotos,
+            Filter::default(),
+            MetaFilter::default(),
+            order,
+            follow_hits(0..HALF_MILLION),
+            (0, 0),
+        )
+        .expect("open the catalog tab");
+        let tab = tabs.active_mut().expect("the catalog tab");
+        let marked: Vec<usize> = (0..FOLLOW_MARKED).map(|image| image * 97 + 1500).collect();
+        tab.selection.all(&marked);
+        tab.current = HALF_MILLION / 2;
+        let current = tab.files.path(tab.current);
+        let answer = follow_hits((FOLLOW_CHANGED..HALF_MILLION + FOLLOW_CHANGED).rev());
+
+        let before = working_set();
+        let start = Instant::now();
+        let merged = tabs
+            .follow_catalog_files(0, answer, (0, 0), &[], true, &|_| None)
+            .expect("merge the follow answer")
+            .expect("a catalog tab");
+        *time = start.elapsed().as_secs_f64();
+        let after = working_set();
+
+        let tab = tabs.active().expect("the catalog tab");
+        assert!(merged.changed);
+        assert_eq!(tab.files.len(), HALF_MILLION, "1,000 left and 1,000 came");
+        assert_eq!(
+            tab.selection.count(),
+            FOLLOW_MARKED,
+            "every marked image stays marked"
+        );
+        assert_eq!(
+            tab.files.path(tab.current),
+            current,
+            "the current image is kept"
+        );
+        let peak = match (before, after) {
+            (Some((bytes, peak_before)), Some((_, peak_after))) => {
+                let rise = peak_after as i64 - bytes as i64;
+                println!(
+                    "Run {run}: follow merge {:.3} s; working set before {bytes} bytes, process \
+                     peak before {peak_before} and after {peak_after} bytes, peak above the \
+                     working set before {:.1} MB{}",
+                    *time,
+                    megabytes(rise),
+                    if peak_after > peak_before {
+                        ""
+                    } else {
+                        " (an earlier peak was higher: the merge's own is at most this)"
+                    }
+                );
+                Some(rise)
+            }
+            _ => {
+                println!(
+                    "Run {run}: follow merge {:.3} s; memory not measured on this platform",
+                    *time
+                );
+                None
+            }
+        };
+        peaks.push(peak);
+    }
+    let (median, slowest) = median_and_longest(times);
+    let largest = peaks.iter().flatten().max().copied();
+    let peak_text = largest.map_or_else(
+        || "not measured".to_owned(),
+        |bytes| format!("{:.1} MB", megabytes(bytes)),
+    );
+    println!(
+        "Follow merge of {FOLLOW_CHANGED} new and {FOLLOW_CHANGED} removed images into \
+         {HALF_MILLION}, {FOLLOW_MARKED} marked: median {median:.3} s, slowest {slowest:.3} s \
+         (limit {FOLLOW_MERGE_LIMIT:.3} s): {}; largest peak above the working set before: \
+         {peak_text}",
+        limit_status(median > FOLLOW_MERGE_LIMIT)
+    );
+    assert!(
+        median <= FOLLOW_MERGE_LIMIT,
+        "the follow merge took {median:.3} s (median of five, limit {FOLLOW_MERGE_LIMIT:.3} s); \
+         largest peak above the working set before: {peak_text}"
+    );
 }

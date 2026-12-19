@@ -701,7 +701,7 @@ images is ADR 0028 L-Q22's. `latency.ps1` is run with the owner at the end of K9
 
 | # | Question | Answer |
 |---|---|---|
-| K-Q152 | Changes while a catalog tab is open (**changes K-Q56**, from K-Q124's "the same") | The tab follows the catalog without F5: newly indexed images appear in their place in the sort order and removed ones leave; the marking, the current image and the scroll position stay, as in a folder tab when the folder watch sees new files (owner, 2026-12-18) |
+| K-Q152 | Changes while a catalog tab is open (**changes K-Q56**, from K-Q124's "the same") | The tab follows the catalog without F5: newly indexed images appear in their place in the sort order and removed ones leave; the marking, the current image and the scroll position stay, as in a folder tab when the folder watch sees new files (owner, 2026-12-18). Images a move or a delete took out of the tab never come back from an answer read before it: such an answer is thrown away and the tab asks again (owner, 2026-12-19, T609's review) |
 | K-Q153 | Delete Rejected in a catalog tab | Acts on the tab's images; in All Photos that is the whole archive. The confirmation says how many images in how many folders. Images on a disk that is not connected are not counted (owner, 2026-12-18) |
 | K-Q154 | Ctrl+A and Apply to All Marked over very many images | As in a folder tab: the confirmations and progress that exist, no new cap (owner, 2026-12-18) |
 | K-Q155 | A Missing image in a tab that follows the catalog (raised by the cold reads of K9's tasks) | It stays in the tab with its mark until F5 or a new search, as today (K-Q83); only images removed from the catalog leave (owner, 2026-12-18) |

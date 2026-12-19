@@ -1,7 +1,8 @@
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -227,6 +228,94 @@ pub struct CatalogIdentity<'a> {
     pub file_name: &'a str,
 }
 
+/// The catalog identities of a tab's images in tab order, their names kept in one text, so a
+/// follow query (ADR 0030 K-Q155, T609) can tell the worker the tab's images without a string
+/// per image.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CatalogKeys {
+    folders: Vec<(String, String)>,
+    names: String,
+    /// Each image's folder in `folders` and the end of its name in `names`.
+    images: Vec<(u32, usize)>,
+}
+
+impl CatalogKeys {
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = CatalogIdentity<'_>> {
+        let mut start = 0;
+        self.images.iter().filter_map(move |&(folder, end)| {
+            let begin = std::mem::replace(&mut start, end);
+            let (volume_key, path) = self.folders.get(folder as usize)?;
+            Some(CatalogIdentity {
+                volume_key,
+                folder: path,
+                file_name: self.names.get(begin..end)?,
+            })
+        })
+    }
+}
+
+/// What `TabFiles::follow_merge` made.
+#[derive(Debug)]
+pub struct FollowMerged {
+    pub files: TabFiles,
+    /// The new index of each old image; `None` for an image that left.
+    pub moved_to: Vec<Option<u32>>,
+    /// A kept image's path changed form (its folder moved or its volume came back or went).
+    pub renamed: bool,
+    /// An image came, left or changed place or path.
+    pub changed: bool,
+}
+
+const NO_INDEX: u32 = u32::MAX;
+
+/// A fast hash of a folder index and a file name for the follow merge's map of a tab's own
+/// images (T609): a word at a time, as the merge hashes every image of a tab of 500,000 and the
+/// keys come from the catalog, not from an attacker.
+#[derive(Default)]
+struct NameHasher(u64);
+
+impl NameHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            for (to, from) in word.iter_mut().zip(chunk) {
+                *to = *from;
+            }
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.add(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// An ordered tab image list with interned folder paths (ADR 0030 K9).
 #[derive(Clone, Debug, Default)]
 pub struct TabFiles {
@@ -374,6 +463,15 @@ impl TabFiles {
         name: &OsStr,
         entry: CatalogEntry,
     ) -> Result<(), TooManyFiles> {
+        self.push_catalog_image(folder, name.into(), entry)
+    }
+
+    fn push_catalog_image(
+        &mut self,
+        folder: u32,
+        name: Box<OsStr>,
+        entry: CatalogEntry,
+    ) -> Result<(), TooManyFiles> {
         check_count(self.len(), 1)?;
         let index = self.len() as u32;
         let (Some(entries), Some(Some(folder_entry))) =
@@ -382,12 +480,266 @@ impl TabFiles {
             return Err(TooManyFiles);
         };
         folder_entry.images.push(index);
-        self.images.push(Image {
-            folder,
-            name: name.into(),
-        });
+        self.images.push(Image { folder, name });
         entries.push(entry);
         Ok(())
+    }
+
+    /// The catalog identities of the images, in order, for a follow query (T609).
+    pub fn catalog_keys(&self) -> CatalogKeys {
+        let mut keys = CatalogKeys {
+            images: Vec::with_capacity(self.len()),
+            ..CatalogKeys::default()
+        };
+        let mut folders = vec![NO_INDEX; self.folders.len()];
+        for image in &self.images {
+            let Some(name) = image.name.to_str() else {
+                continue;
+            };
+            let Some(slot) = folders.get_mut(image.folder as usize) else {
+                continue;
+            };
+            if *slot == NO_INDEX {
+                let Some(catalog) = self
+                    .folder_entry(image.folder)
+                    .and_then(|folder| folder.catalog.as_deref())
+                else {
+                    continue;
+                };
+                *slot = keys.folders.len() as u32;
+                keys.folders
+                    .push((catalog.volume_key.clone(), catalog.path.clone()));
+            }
+            keys.names.push_str(name);
+            keys.images.push((*slot, keys.names.len()));
+        }
+        keys
+    }
+
+    /// The list after a follow answer of a catalog tab (ADR 0030 K-Q152, T609), built in one pass
+    /// with a map by catalog identity, never by path. An image in both lists keeps its old place
+    /// and takes the answer's entry and folder (so a folder that moved or a volume that came back
+    /// shows its new form); an image only in `answer` comes after the nearest image before it in
+    /// `answer` that this list also has, or at the start; an image only in this list leaves,
+    /// unless `kept` names it (a Missing image, K-Q155), when it stays as it was.
+    pub fn follow_merge(
+        &self,
+        mut answer: TabFiles,
+        kept: &HashSet<CatalogIdentity<'_>>,
+    ) -> Result<FollowMerged, TooManyFiles> {
+        // Folders are matched first by their catalog identity, so an image is then found by its
+        // old folder's index and its name: one short hash per image, not three strings.
+        let mut old_folder_of: HashMap<(&str, &str), u32> = HashMap::new();
+        let canonical: Vec<u32> = self
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(index, folder)| {
+                folder
+                    .as_ref()
+                    .and_then(|folder| folder.catalog.as_deref())
+                    .map_or(NO_INDEX, |catalog| {
+                        *old_folder_of
+                            .entry((catalog.volume_key.as_str(), catalog.path.as_str()))
+                            .or_insert(index as u32)
+                    })
+            })
+            .collect();
+        let answer_folder_in_old: Vec<u32> = answer
+            .folders
+            .iter()
+            .map(|folder| {
+                folder
+                    .as_ref()
+                    .and_then(|folder| folder.catalog.as_deref())
+                    .and_then(|catalog| {
+                        old_folder_of
+                            .get(&(catalog.volume_key.as_str(), catalog.path.as_str()))
+                            .copied()
+                    })
+                    .unwrap_or(NO_INDEX)
+            })
+            .collect();
+        let has_catalog: Vec<bool> = answer
+            .folders
+            .iter()
+            .map(|folder| {
+                folder
+                    .as_ref()
+                    .is_some_and(|folder| folder.catalog.is_some())
+            })
+            .collect();
+        let mut old: HashMap<(u32, &OsStr), u32, BuildHasherDefault<NameHasher>> =
+            HashMap::with_capacity_and_hasher(self.len(), BuildHasherDefault::default());
+        for (index, image) in self.images.iter().enumerate() {
+            if let Some(&folder) = canonical.get(image.folder as usize)
+                && folder != NO_INDEX
+            {
+                old.entry((folder, &*image.name)).or_insert(index as u32);
+            }
+        }
+        // For each old image its index in `answer`; for each new image the old image it follows
+        // (its index plus one, 0 for the start) and its index in `answer`.
+        let mut from_answer = vec![NO_INDEX; self.len()];
+        let mut inserted: Vec<(u32, u32)> = Vec::new();
+        let mut anchor = 0;
+        for (index, image) in answer.images.iter().enumerate() {
+            if !has_catalog
+                .get(image.folder as usize)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let folder = answer_folder_in_old
+                .get(image.folder as usize)
+                .copied()
+                .unwrap_or(NO_INDEX);
+            let found = if folder == NO_INDEX {
+                None
+            } else {
+                old.get(&(folder, &*image.name))
+            };
+            match found {
+                Some(&previous) => {
+                    if let Some(slot) = from_answer.get_mut(previous as usize)
+                        && *slot == NO_INDEX
+                    {
+                        *slot = index as u32;
+                    }
+                    anchor = previous + 1;
+                }
+                None => inserted.push((anchor, index as u32)),
+            }
+        }
+        drop(old);
+        // Stable: new images after the same old image keep the answer's order.
+        inserted.sort_by_key(|&(anchor, _)| anchor);
+
+        let mut merged = TabFiles::new_catalog(answer.len());
+        let mut answer_folders = vec![NO_INDEX; answer.folders.len()];
+        let mut old_folders = vec![NO_INDEX; self.folders.len()];
+        let mut renamed_folders: Vec<Option<bool>> = vec![None; self.folders.len()];
+        let mut moved_to = vec![None; self.len()];
+        let mut renamed = false;
+        let mut pending = inserted.into_iter().peekable();
+        while let Some(&(0, index)) = pending.peek() {
+            pending.next();
+            merged.push_from_answer(&mut answer, index as usize, &mut answer_folders)?;
+        }
+        for (old_index, &answer_index) in from_answer.iter().enumerate() {
+            let new_index = merged.len() as u32;
+            let pushed = if answer_index != NO_INDEX {
+                if let (Some(folder), Some(new_folder)) = (
+                    self.folder_index(old_index),
+                    answer.folder(answer_index as usize),
+                ) && let Some(slot) = renamed_folders.get_mut(folder as usize)
+                {
+                    renamed |=
+                        *slot.get_or_insert_with(|| self.folder(old_index) != Some(new_folder));
+                }
+                merged.push_from_answer(&mut answer, answer_index as usize, &mut answer_folders)?
+            } else if self
+                .catalog_identity(old_index)
+                .is_some_and(|identity| kept.contains(&identity))
+            {
+                merged.push_kept(self, old_index, &mut old_folders)?
+            } else {
+                false
+            };
+            if !pushed {
+                continue;
+            }
+            if let Some(slot) = moved_to.get_mut(old_index) {
+                *slot = Some(new_index);
+            }
+            let anchor = old_index as u32 + 1;
+            while let Some(&(after, index)) = pending.peek()
+                && after == anchor
+            {
+                pending.next();
+                merged.push_from_answer(&mut answer, index as usize, &mut answer_folders)?;
+            }
+        }
+        // Every new image follows a kept one; any left over keeps the answer's order at the end.
+        for (_, index) in pending {
+            merged.push_from_answer(&mut answer, index as usize, &mut answer_folders)?;
+        }
+        let changed = renamed
+            || merged.len() != self.len()
+            || moved_to
+                .iter()
+                .enumerate()
+                .any(|(old_index, new_index)| *new_index != Some(old_index as u32));
+        Ok(FollowMerged {
+            files: merged,
+            moved_to,
+            renamed,
+            changed,
+        })
+    }
+
+    /// Appends `source`'s folder `folder` once, remembering its index here in `cache`.
+    fn merge_folder(
+        &mut self,
+        source: &TabFiles,
+        folder: u32,
+        cache: &mut [u32],
+    ) -> Result<Option<u32>, TooManyFiles> {
+        let Some(slot) = cache.get(folder as usize).copied() else {
+            return Ok(None);
+        };
+        if slot != NO_INDEX {
+            return Ok(Some(slot));
+        }
+        let Some((path, catalog)) = source
+            .folder_entry(folder)
+            .and_then(|entry| Some((entry.path.0.as_path(), entry.catalog.as_deref()?)))
+        else {
+            return Ok(None);
+        };
+        let index = self.add_catalog_folder(path, catalog.clone())?;
+        if let Some(slot) = cache.get_mut(folder as usize) {
+            *slot = index;
+        }
+        Ok(Some(index))
+    }
+
+    /// Moves `answer`'s image `index` here with its entry and folder. Returns whether it came.
+    fn push_from_answer(
+        &mut self,
+        answer: &mut TabFiles,
+        index: usize,
+        folders: &mut [u32],
+    ) -> Result<bool, TooManyFiles> {
+        let Some(image) = answer.images.get_mut(index) else {
+            return Ok(false);
+        };
+        let folder = image.folder;
+        let name = std::mem::take(&mut image.name);
+        let entry = answer.catalog_entry(index).copied().unwrap_or_default();
+        let Some(folder) = self.merge_folder(answer, folder, folders)? else {
+            return Ok(false);
+        };
+        self.push_catalog_image(folder, name, entry)?;
+        Ok(true)
+    }
+
+    /// Copies `old`'s image `index` here as it was. Returns whether it came.
+    fn push_kept(
+        &mut self,
+        old: &TabFiles,
+        index: usize,
+        folders: &mut [u32],
+    ) -> Result<bool, TooManyFiles> {
+        let (Some(image), Some(entry)) = (old.images.get(index), old.catalog_entry(index)) else {
+            return Ok(false);
+        };
+        let Some(folder) = self.merge_folder(old, image.folder, folders)? else {
+            return Ok(false);
+        };
+        self.push_catalog_image(folder, image.name.clone(), *entry)?;
+        Ok(true)
     }
 
     pub fn append_catalog(

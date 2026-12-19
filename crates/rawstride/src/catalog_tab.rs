@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use rawstride_catalog::{
     CatalogError, HitDetails, HitKey, HitLink, HitList, Scope, SortBy, export_location,
@@ -11,7 +12,7 @@ use rawstride_metadata::Rating;
 use crate::catalog_volumes::{folder_on_letter, moved_path};
 use crate::editor_files::{ExportLink, active_program_names, catalog_export_link};
 use crate::filter_values::ImagePosition;
-use crate::library::list_names;
+use crate::library::{display_name, list_names};
 use crate::meta_filter::{Condition, Field, Row};
 use crate::settings::ExternalProgram;
 use crate::sort::SortKey;
@@ -114,6 +115,17 @@ pub struct CatalogSearch {
     pub links: HashMap<PathBuf, Vec<HitLink>>,
     /// The next query answer should match the current image by its updated identity.
     pub moved: bool,
+    /// The catalog's images changed since this tab's list: a follow query is due (ADR 0030
+    /// K-Q152, T609). The methods are in `catalog_query.rs`.
+    pub follow_due: bool,
+    /// A follow query of this tab is sent and not answered yet.
+    pub follow_sent: bool,
+    /// When this tab's last query answer came; a follow is sent no sooner than the shell's
+    /// interval after it.
+    pub follow_answered: Option<Instant>,
+    /// A move or a delete took images out of this tab while its follow answer was held or on its
+    /// way: that answer was read before the catalog write and is thrown away (K-Q152).
+    pub follow_stale: bool,
 }
 
 impl Tab {
@@ -506,7 +518,7 @@ pub fn folder_labels(files: &TabFiles) -> HashMap<PathBuf, String> {
         .filter(|(path, folder)| folder.connected && !path.as_os_str().is_empty())
         .map(|(path, _)| path.to_path_buf())
         .collect();
-    let names = list_names(&connected);
+    let names = folder_list_names(&connected);
     let mut labels: HashMap<_, _> = connected.into_iter().zip(names).collect();
 
     let mut seen = HashSet::new();
@@ -517,7 +529,7 @@ pub fn folder_labels(files: &TabFiles) -> HashMap<PathBuf, String> {
         })
         .map(|(_, folder)| PathBuf::from(&folder.path))
         .collect();
-    let names = list_names(&offline);
+    let names = folder_list_names(&offline);
     let names: HashMap<_, _> = offline.into_iter().zip(names).collect();
     labels.extend(files.catalog_folders().filter_map(|(path, folder)| {
         let label = names
@@ -526,6 +538,30 @@ pub fn folder_labels(files: &TabFiles) -> HashMap<PathBuf, String> {
         Some((path.to_owned(), label.clone()))
     }));
     labels
+}
+
+/// [`list_names`] of `paths`, called only within groups of folders whose names could clash (the
+/// same name, case aside), so a tab of thousands of folders is named in linear time (T609: the
+/// labels are remade on every follow merge). The names are the same as one call would give, as
+/// `list_names` only compares folders whose names are equal.
+fn folder_list_names(paths: &[PathBuf]) -> Vec<String> {
+    let mut names: Vec<String> = paths.iter().map(|path| display_name(path)).collect();
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, name) in names.iter().enumerate() {
+        groups.entry(name.to_lowercase()).or_default().push(index);
+    }
+    for group in groups.into_values().filter(|group| group.len() > 1) {
+        let members: Vec<PathBuf> = group
+            .iter()
+            .filter_map(|&index| paths.get(index).cloned())
+            .collect();
+        for (index, name) in group.into_iter().zip(list_names(&members)) {
+            if let Some(slot) = names.get_mut(index) {
+                *slot = name;
+            }
+        }
+    }
+    names
 }
 
 pub fn sort_by(key: SortKey) -> SortBy {

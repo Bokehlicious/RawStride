@@ -1,4 +1,4 @@
-# T610. ADR 0030 K9: the switch Folders | Catalog, each mode's own tabs — Blocked: waits for T609
+# T610. ADR 0030 K9: the switch Folders | Catalog, each mode's own tabs — Open
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), the owner's walkthrough: one window in three
   states. The catalog off: as today. The catalog on, Folders: the same. The catalog on, Catalog:
@@ -115,3 +115,4 @@
 | 2026-12-18 | Blocked | Added (ADR 0030 K9, K-Q124, K-Q125, K-Q130, K-Q131, K-Q133); waits for T609 |
 | 2026-12-18 | Blocked | Cold read: every all-tab walk named (in `tabs.rs` and `main.rs`); catalog answers found by id, "active" by id; closing the last catalog tab; folder openings and imports switch to Folders until T611; a tooltip while Opening; turning the catalog off keeps the mode; the start's hook named, a command-line folder counts as using the switch; the look settled with the tab row; the preview and a hidden library column (the View menu decided by the owner, K-Q157); waits and load run |
 | 2026-12-18 | Blocked | Chain review: T607's Details and T609's follow answers found by id too; a hidden tab never active, the switch makes the shown tab due a follow; the switch held while a delete or move is busy; late answers after the catalog closed dropped |
+| 2026-12-19 | Open | T609 done; the cold read and chain review notes above stand |

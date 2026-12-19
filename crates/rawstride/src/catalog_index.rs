@@ -782,6 +782,8 @@ struct IndexWrite {
     id: ItemId,
     receipt: Receiver<()>,
     is_marks: bool,
+    /// A batch of image records: its commit adds or changes images (T609).
+    is_records: bool,
     images: Vec<(InFlight, bool)>,
     _counted: Option<Arc<CountedWork>>,
     following: Option<PendingBatch>,
@@ -803,6 +805,8 @@ struct Run {
     fill_roots: Vec<(ItemId, IndexRoot)>,
     fill_count: Option<Receiver<FillCounts>>,
     indexing: bool,
+    /// A batch of image records was committed since the last poll (T609).
+    records_committed: bool,
 }
 
 impl Run {
@@ -848,6 +852,7 @@ impl Run {
             fill_roots: Vec::new(),
             fill_count: None,
             indexing: false,
+            records_committed: false,
         }
     }
 
@@ -869,6 +874,7 @@ impl Run {
                 }
                 continue;
             }
+            self.records_committed |= write.is_records;
             if let Some(reply) = write.fill_reply {
                 let _ = reply.send(());
             }
@@ -1162,6 +1168,11 @@ pub struct CatalogIndex {
     forgotten: HashSet<(String, String)>,
     run: Option<Run>,
     fill_failed: bool,
+    /// A batch that adds or changes images was committed since `take_images_committed` (T609).
+    images_committed: bool,
+    /// The commit receipts of batches of image records still in flight when `stop` dropped
+    /// their run: each counts as committed when it comes (T609).
+    stopped_records: Vec<Receiver<()>>,
     #[cfg(test)]
     upsert_batches: Vec<usize>,
     #[cfg(test)]
@@ -1192,6 +1203,8 @@ impl CatalogIndex {
             forgotten: HashSet::new(),
             run: None,
             fill_failed: false,
+            images_committed: false,
+            stopped_records: Vec::new(),
             #[cfg(test)]
             upsert_batches: Vec::new(),
             #[cfg(test)]
@@ -1396,6 +1409,15 @@ impl CatalogIndex {
         self.fill_failed = false;
         if let Some(run) = self.run.take() {
             run.shared.stop.store(true, Relaxed);
+            // The records already committed, and those still on their way to the writer, are
+            // not lost to `take_images_committed` (T609).
+            self.images_committed |= run.records_committed;
+            self.stopped_records.extend(
+                run.writes
+                    .into_iter()
+                    .filter(|write| write.is_records)
+                    .map(|write| write.receipt),
+            );
             for disk in run.disks {
                 let mut queue = lock(&disk.queue);
                 queue.waiting.clear();
@@ -1449,6 +1471,24 @@ impl CatalogIndex {
         }
     }
 
+    /// Whether a batch that adds or changes images (new images, a changed file, RawStride's own
+    /// writes through `add_written`) was committed since the last call (ADR 0030 K-Q152, T609).
+    /// Batches of thumbnails or of marks only are not counted. `poll` collects the commits; those
+    /// of a stopped run's batches still in flight are seen here once the catalog has polled them.
+    pub fn take_images_committed(&mut self) -> bool {
+        let mut committed = std::mem::take(&mut self.images_committed);
+        self.stopped_records
+            .retain(|receipt| match receipt.try_recv() {
+                Ok(()) => {
+                    committed = true;
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+            });
+        committed
+    }
+
     /// The caller polls the catalog first so that answered writes free their slots.
     pub fn poll(&mut self, catalog: &mut CatalogShell) -> Vec<IndexNotice> {
         let (Some(run), Some(path)) = (&mut self.run, &self.catalog_path) else {
@@ -1456,7 +1496,9 @@ impl CatalogIndex {
         };
         let mut notices = Vec::new();
         let mut fill_error = None;
-        if !run.collect_writes() {
+        let collected = run.collect_writes();
+        self.images_committed |= std::mem::take(&mut run.records_committed);
+        if !collected {
             self.stop();
             return notices;
         }
@@ -1536,8 +1578,9 @@ impl CatalogIndex {
                 }
                 continue;
             }
+            let is_records = matches!(batch, Batch::Records(_));
             #[cfg(test)]
-            let is_upsert = matches!(batch, Batch::Records(_));
+            let is_upsert = is_records;
             let is_thumbnail = matches!(batch, Batch::Thumbnails(..));
             let mut images = Vec::new();
             let mut rereads = BTreeMap::<_, Vec<_>>::new();
@@ -1663,6 +1706,7 @@ impl CatalogIndex {
                     id,
                     receipt,
                     is_marks,
+                    is_records,
                     images,
                     _counted: counted,
                     following,
@@ -3649,6 +3693,61 @@ mod tests {
             }
         });
         (hook, making, released)
+    }
+
+    #[test]
+    fn a_commit_with_new_images_is_reported_once() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "new.jpg");
+        assert!(!fixture.index.take_images_committed());
+        fixture.scan(&root, false);
+        assert!(fixture.image(&root, "new.jpg").is_some());
+        assert!(fixture.index.take_images_committed());
+        assert!(!fixture.index.take_images_committed());
+    }
+
+    #[test]
+    fn a_commit_of_records_in_flight_when_the_run_stops_is_reported() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put(&root, "new.jpg");
+        fixture.index.start(vec![root.clone()], false);
+        // Poll until a batch of records is sent and its commit not yet collected.
+        until(|| {
+            fixture.poll();
+            fixture
+                .index
+                .run
+                .as_ref()
+                .is_some_and(|run| run.writes.iter().any(|write| write.is_records))
+        });
+        fixture.index.stop();
+        assert!(fixture.index.run.is_none());
+        until(|| {
+            assert_eq!(fixture.catalog.poll(), []);
+            fixture.catalog.pending_writes() == 0
+        });
+        assert!(fixture.image(&root, "new.jpg").is_some());
+        assert!(fixture.index.take_images_committed());
+        assert!(!fixture.index.take_images_committed());
+    }
+
+    #[test]
+    fn a_thumbnail_only_commit_is_not_reported() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "old.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("old.jpg", false, false)]);
+        fixture.fill_hook(vec![root.clone()], Arc::new(|_| {}));
+        let mut notices = Vec::new();
+        fixture.finish_fill(&mut notices);
+        assert!(
+            fixture.thumbnail(&root, "old.jpg").is_some(),
+            "the fill stored the thumbnail; notices: {notices:?}"
+        );
+        assert!(fixture.fake.calls().is_empty(), "no image was read again");
+        assert!(!fixture.index.take_images_committed());
     }
 
     #[test]

@@ -120,6 +120,12 @@ impl CaptureTimes {
         self.times.clear();
         self.xmp.clear();
     }
+
+    /// Keeps only the reads of the paths `keep` accepts (a catalog tab's follow merge, T609).
+    pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.times.retain(|path, _| keep(path));
+        self.xmp.retain(|path, _| keep(path));
+    }
 }
 
 /// What a tab's files can be ordered by now.

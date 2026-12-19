@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use rawstride_catalog::{CatalogError, HitDetails, HitKey, Query, Reader, Scope, SortBy};
 
@@ -19,6 +20,7 @@ use crate::library::{Drive, read_drives};
 use crate::library_catalog::{CatalogRow, catalog_rows, disk_name};
 use crate::library_text::catalog_library_disk_name;
 use crate::meta_filter::{Field, Filter as MetaFilter};
+use crate::tab_files::{CatalogIdentity, CatalogKeys, TabFiles};
 
 pub(crate) const LIST_OFFLINE_IMAGES: bool = true;
 
@@ -32,6 +34,9 @@ pub struct QueryRequest {
     pub filter: Filter,
     pub sort: SortBy,
     pub descending: bool,
+    /// A follow query (ADR 0030 K-Q152, T609) with the tab's images: it waits in a slot of its
+    /// own, and its answer names the images it leaves out that are Missing (K-Q155).
+    pub follow: Option<CatalogKeys>,
 }
 
 #[derive(Debug)]
@@ -39,6 +44,111 @@ pub struct QueryAnswer {
     pub tab: u64,
     pub number: u64,
     pub result: Result<(CatalogFiles, u64, u64), CatalogError>,
+    /// The answer to a follow query.
+    pub follow: bool,
+    /// For a follow: the tab's images the answer leaves out whose details say Missing.
+    pub kept_missing: Vec<HitKey>,
+}
+
+/// The tab's images in `keys` that `files` leaves out and whose details say Missing (K-Q155):
+/// they stay in the tab. One gone from the catalog or no longer matching leaves.
+fn kept_missing(
+    reader: &Reader,
+    keys: &CatalogKeys,
+    files: &TabFiles,
+) -> Result<Vec<HitKey>, CatalogError> {
+    let listed: HashSet<CatalogIdentity<'_>> = (0..files.len())
+        .filter_map(|index| files.catalog_identity(index))
+        .collect();
+    let left: Vec<HitKey> = keys
+        .iter()
+        .filter(|identity| !listed.contains(identity))
+        .map(|identity| HitKey {
+            volume_key: identity.volume_key.to_owned(),
+            folder: identity.folder.to_owned(),
+            file_name: identity.file_name.to_owned(),
+        })
+        .collect();
+    if left.is_empty() {
+        return Ok(Vec::new());
+    }
+    let details = reader.hit_details(&left)?;
+    Ok(left
+        .into_iter()
+        .zip(details)
+        .filter(|(_, details)| details.as_ref().is_some_and(|details| details.missing))
+        .map(|(key, _)| key)
+        .collect())
+}
+
+/// A catalog tab's follow queries (ADR 0030 K-Q152, T609). The shell sends one for the active
+/// tab when `follow_wait` gives zero; at most one per tab is in flight.
+impl CatalogSearch {
+    /// The catalog's images changed: a follow is due.
+    pub fn follow_changed(&mut self) {
+        self.follow_due = true;
+    }
+
+    /// How long until this tab's due follow may be sent at `now`, no sooner than `interval` after
+    /// the tab's last answer: `None` when none is due, one is in flight, or the tab's own query
+    /// has not answered yet; zero when it may go now.
+    pub fn follow_wait(&self, now: Instant, interval: Duration) -> Option<Duration> {
+        if !self.follow_due || self.follow_sent || self.request != self.answered {
+            return None;
+        }
+        Some(self.follow_answered.map_or(Duration::ZERO, |answered| {
+            answered
+                .checked_add(interval)
+                .map_or(Duration::MAX, |due| due.saturating_duration_since(now))
+        }))
+    }
+
+    /// The follow is sent.
+    pub fn follow_sending(&mut self) {
+        self.follow_due = false;
+        self.follow_sent = true;
+    }
+
+    /// The tab's follow answer came at `now`; after an error the follow is due again.
+    pub fn follow_came(&mut self, now: Instant, failed: bool) {
+        self.follow_sent = false;
+        self.follow_answered = Some(now);
+        self.follow_due |= failed;
+    }
+
+    /// A user's query of the tab started: it replaces a due follow.
+    pub fn follow_replaced(&mut self) {
+        self.follow_due = false;
+    }
+
+    /// The worker dropped the tab's waiting follow for a user's query: none is in flight.
+    pub fn follow_dropped(&mut self) {
+        self.follow_sent = false;
+        self.follow_stale = false;
+    }
+
+    /// A move or a delete took images out of the tab (ADR 0030 K-Q152, owner 2026-12-19): a
+    /// follow answer on its way was read before the catalog write and is thrown away when it
+    /// comes (`follow_stale`), and a follow is due again. The shell throws away a held answer.
+    pub fn follow_after_drop(&mut self) {
+        self.follow_due = true;
+        self.follow_stale = self.follow_sent;
+    }
+
+    /// A follow answer came: whether it is thrown away (`follow_after_drop`). A thrown-away
+    /// answer counts as an error: the follow is due again after the interval.
+    pub fn follow_thrown_away(&mut self, now: Instant) -> bool {
+        let stale = std::mem::take(&mut self.follow_stale);
+        if stale {
+            self.follow_came(now, true);
+        }
+        stale
+    }
+
+    /// A user's query of the tab answered at `now`.
+    pub fn query_came(&mut self, now: Instant) {
+        self.follow_answered = Some(now);
+    }
 }
 
 pub fn run_query(
@@ -183,6 +293,8 @@ struct WaitingCounts {
 #[derive(Debug, Default)]
 struct Pending {
     query: Option<QueryRequest>,
+    /// Follow queries, one per tab, behind the details (T609).
+    follows: VecDeque<QueryRequest>,
     value_counts: VecDeque<WaitingCounts>,
     details: VecDeque<CatalogRequest>,
     library: Option<(PathBuf, u64)>,
@@ -196,7 +308,7 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// The waiting query first, then details, value counts and the library.
+    /// The waiting query first, then details, follow queries, value counts and the library.
     fn recv(&self) -> Option<CatalogRequest> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut pending = self
@@ -204,6 +316,7 @@ impl Inbox {
             .wait_while(pending, |pending| {
                 !pending.closed
                     && pending.query.is_none()
+                    && pending.follows.is_empty()
                     && pending.value_counts.is_empty()
                     && pending.details.is_empty()
                     && pending.library.is_none()
@@ -217,6 +330,7 @@ impl Inbox {
             .take()
             .map(CatalogRequest::Query)
             .or_else(|| pending.details.pop_front())
+            .or_else(|| pending.follows.pop_front().map(CatalogRequest::Query))
             .or_else(|| {
                 pending
                     .value_counts
@@ -242,12 +356,24 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
     match request {
         CatalogRequest::Query(request) => {
             let drives = read_drives();
-            let result = Reader::open(&request.path)
-                .and_then(|reader| run_query(&reader, &request, &drives));
+            let result = Reader::open(&request.path).and_then(|reader| {
+                let answer = run_query(&reader, &request, &drives)?;
+                let kept = match &request.follow {
+                    Some(keys) => kept_missing(&reader, keys, &answer.0.files)?,
+                    None => Vec::new(),
+                };
+                Ok((answer, kept))
+            });
+            let (result, kept_missing) = match result {
+                Ok((answer, kept)) => (Ok(answer), kept),
+                Err(error) => (Err(error), Vec::new()),
+            };
             CatalogAnswer::Query(QueryAnswer {
                 tab: request.tab,
                 number: request.number,
                 result,
+                follow: request.follow.is_some(),
+                kept_missing,
             })
         }
         CatalogRequest::Details {
@@ -340,6 +466,15 @@ impl CatalogQueries {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match request {
+            CatalogRequest::Query(request) if request.follow.is_some() => {
+                let tab = request.tab;
+                if let Some(waiting) = pending.follows.iter_mut().find(|waiting| waiting.tab == tab)
+                {
+                    *waiting = request;
+                } else {
+                    pending.follows.push_back(request);
+                }
+            }
             CatalogRequest::Query(request) => pending.query = Some(request),
             request @ CatalogRequest::Details { tab, .. } => {
                 if let Some(waiting) = pending.details.iter_mut().find(|waiting| {
@@ -385,6 +520,19 @@ impl CatalogQueries {
             .clear();
     }
 
+    /// Drops tab `tab`'s waiting follow query, for a user's query of the tab (T609). Returns
+    /// whether one was waiting: a follow already running still answers.
+    pub fn cancel_follow(&self, tab: u64) -> bool {
+        let mut pending = self
+            .inbox
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = pending.follows.len();
+        pending.follows.retain(|waiting| waiting.tab != tab);
+        pending.follows.len() != before
+    }
+
     pub fn try_recv(&self) -> Option<CatalogAnswer> {
         self.answers.try_recv().ok()
     }
@@ -399,6 +547,7 @@ impl Drop for CatalogQueries {
             .unwrap_or_else(PoisonError::into_inner);
         pending.closed = true;
         pending.query = None;
+        pending.follows.clear();
         pending.value_counts.clear();
         pending.library = None;
         self.inbox.changed.notify_one();
@@ -418,6 +567,7 @@ mod tests {
     use crate::catalog_tab::offline_image_path;
     use crate::catalog_volumes::folder_on_letter;
     use crate::library::DriveKind;
+    use crate::tab_files::CatalogEntry;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -475,6 +625,7 @@ mod tests {
             filter: Filter::default(),
             sort: SortBy::Name,
             descending: false,
+            follow: None,
         }
     }
 
@@ -839,6 +990,208 @@ mod tests {
         drop(queries);
         join_worker(thread);
         assert!(woke.try_recv().is_err());
+    }
+
+    fn answered_search() -> CatalogSearch {
+        CatalogSearch {
+            id: 5,
+            request: 3,
+            answered: 3,
+            ..CatalogSearch::default()
+        }
+    }
+
+    const INTERVAL: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn a_follow_is_due_only_after_a_change_and_not_while_one_is_in_flight() {
+        let now = Instant::now();
+        let mut search = answered_search();
+        assert_eq!(search.follow_wait(now, INTERVAL), None);
+        search.follow_changed();
+        assert_eq!(search.follow_wait(now, INTERVAL), Some(Duration::ZERO));
+        search.follow_sending();
+        assert_eq!(search.follow_wait(now, INTERVAL), None);
+        // A change while the follow runs makes the next one due, sent only after its answer.
+        search.follow_changed();
+        assert_eq!(search.follow_wait(now, INTERVAL), None);
+        search.follow_came(now, false);
+        assert_eq!(search.follow_wait(now, INTERVAL), Some(INTERVAL));
+    }
+
+    #[test]
+    fn a_follow_waits_the_interval_after_the_tabs_answer() {
+        let answered = Instant::now();
+        let mut search = answered_search();
+        search.query_came(answered);
+        search.follow_changed();
+        let wait = |at: Duration| search.follow_wait(answered + at, INTERVAL);
+        assert_eq!(wait(Duration::ZERO), Some(INTERVAL));
+        assert_eq!(
+            wait(Duration::from_millis(500)),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(wait(INTERVAL), Some(Duration::ZERO));
+        assert_eq!(wait(Duration::from_secs(10)), Some(Duration::ZERO));
+        // An interval of 0 (the test fixture's) sends at once.
+        assert_eq!(
+            search.follow_wait(answered, Duration::ZERO),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn a_users_query_replaces_a_due_follow_and_none_goes_until_it_answers() {
+        let now = Instant::now();
+        let mut search = answered_search();
+        search.follow_changed();
+        // The user's query raises the request number and replaces the due follow.
+        search.request += 1;
+        search.follow_replaced();
+        assert_eq!(search.follow_wait(now, INTERVAL), None);
+        // A change while the user's query runs waits for its answer.
+        search.follow_changed();
+        assert_eq!(search.follow_wait(now, INTERVAL), None);
+        search.answered = search.request;
+        search.query_came(now);
+        assert_eq!(search.follow_wait(now, INTERVAL), Some(INTERVAL));
+        // A follow the worker dropped for the user's query is no longer in flight.
+        search.follow_sending();
+        search.follow_dropped();
+        search.follow_changed();
+        assert_eq!(
+            search.follow_wait(now + INTERVAL, INTERVAL),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn after_an_error_answer_the_follow_is_due_again_after_the_interval() {
+        let now = Instant::now();
+        let mut search = answered_search();
+        search.follow_changed();
+        search.follow_sending();
+        search.follow_came(now, true);
+        assert_eq!(search.follow_wait(now, INTERVAL), Some(INTERVAL));
+        assert_eq!(
+            search.follow_wait(now + INTERVAL, INTERVAL),
+            Some(Duration::ZERO)
+        );
+        // A good answer leaves nothing due.
+        search.follow_sending();
+        search.follow_came(now, false);
+        assert_eq!(search.follow_wait(now + INTERVAL, INTERVAL), None);
+    }
+
+    #[test]
+    fn after_a_drop_the_answer_on_its_way_is_thrown_away_and_the_follow_is_due_again() {
+        let now = Instant::now();
+        let mut search = answered_search();
+        // A drop with no follow in flight: one is due, nothing is thrown away.
+        search.follow_after_drop();
+        assert_eq!(search.follow_wait(now, INTERVAL), Some(Duration::ZERO));
+        search.follow_sending();
+        // A drop while the follow is on its way: its answer is thrown away when it comes.
+        search.follow_after_drop();
+        assert_eq!(search.follow_wait(now, INTERVAL), None);
+        assert!(search.follow_thrown_away(now));
+        assert!(!search.follow_sent);
+        assert_eq!(search.follow_wait(now, INTERVAL), Some(INTERVAL));
+        assert_eq!(
+            search.follow_wait(now + INTERVAL, INTERVAL),
+            Some(Duration::ZERO)
+        );
+        // The next answer is kept.
+        search.follow_sending();
+        assert!(!search.follow_thrown_away(now));
+        search.follow_came(now, false);
+        assert_eq!(search.follow_wait(now + INTERVAL, INTERVAL), None);
+        // A follow the worker dropped for a user's query leaves nothing to throw away.
+        search.follow_sending();
+        search.follow_after_drop();
+        search.follow_dropped();
+        assert!(!search.follow_thrown_away(now));
+    }
+
+    fn follow(path: PathBuf, tab: u64, number: u64, keys: CatalogKeys) -> CatalogRequest {
+        CatalogRequest::Query(QueryRequest {
+            follow: Some(keys),
+            ..request(path, tab, number)
+        })
+    }
+
+    #[test]
+    fn a_users_query_replaces_the_waiting_follow_of_its_tab_in_the_worker() {
+        let dir = TestDir::new();
+        let path = dir.catalog(Vec::new());
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+        queries.send(query(path.clone(), 9, 1));
+        active
+            .recv_timeout(TIMEOUT)
+            .expect("the first query starts");
+        queries.send(follow(path.clone(), 1, 4, CatalogKeys::default()));
+        queries.send(follow(path.clone(), 2, 6, CatalogKeys::default()));
+        assert!(queries.cancel_follow(1));
+        assert!(!queries.cancel_follow(1));
+        queries.send(query(path, 1, 5));
+        let mut answers = Vec::new();
+        for _ in 0..3 {
+            release.send(()).unwrap();
+            woke.recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("an answer after {answers:?}: {error}"));
+            let answer = query_answer(&queries);
+            assert!(answer.result.is_ok());
+            answers.push((answer.tab, answer.number, answer.follow));
+        }
+        assert_eq!(answers, [(9, 1, false), (1, 5, false), (2, 6, true)]);
+        drop(queries);
+        join_worker(thread);
+    }
+
+    #[test]
+    fn a_follow_answer_names_the_left_out_images_that_are_missing() {
+        let dir = TestDir::new();
+        let path = dir.catalog(vec![
+            image("disk", "listed.jpg"),
+            image("disk", "missing.jpg"),
+            Change::SetMissing {
+                volume_key: "disk".into(),
+                folder: "photos".into(),
+                file_name: "missing.jpg".into(),
+                missing: true,
+            },
+        ]);
+        let row = |name| ("disk", "photos", name, CatalogEntry::default());
+        let tab = crate::catalog_tab::catalog_files_for_test(&[
+            row("missing.jpg"),
+            row("gone.jpg"),
+            row("listed.jpg"),
+        ]);
+        let (wake, woke) = mpsc::channel();
+        let queries = CatalogQueries::start(Box::new(move || wake.send(()).unwrap())).unwrap();
+        queries.send(CatalogRequest::Query(QueryRequest {
+            kind: CatalogKind::AllPhotos,
+            follow: Some(tab.catalog_keys()),
+            ..request(path, 3, 7)
+        }));
+        woke.recv_timeout(TIMEOUT).expect("the follow answer");
+        let answer = query_answer(&queries);
+        assert!(answer.follow);
+        let (files, _, _) = answer.result.unwrap();
+        let listed: Vec<_> = (0..files.files.len())
+            .filter_map(|index| Some(files.files.catalog_identity(index)?.file_name.to_owned()))
+            .collect();
+        assert_eq!(listed, ["listed.jpg"]);
+        let kept: Vec<_> = answer
+            .kept_missing
+            .iter()
+            .map(|key| key.file_name.as_str())
+            .collect();
+        assert_eq!(kept, ["missing.jpg"]);
     }
 
     #[test]

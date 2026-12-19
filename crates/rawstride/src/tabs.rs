@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::SystemTime;
 
+use rawstride_catalog::HitKey;
 use rawstride_metadata::Rating;
 
 use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
@@ -13,6 +14,7 @@ use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
 use crate::sort::{CaptureTime, CaptureTimes, SortOrder, SortPlan, plan};
+use crate::tab_files::{CatalogIdentity, FollowMerged};
 use crate::{FileList, TabFiles, TooManyFiles};
 
 /// The per-tab view shown for a folder.
@@ -181,6 +183,152 @@ impl Tab {
         Ok(())
     }
 
+    /// Merges a follow answer into the catalog tab (ADR 0030 K-Q152, T609) instead of replacing
+    /// the list as a user's query does: `TabFiles::follow_merge` matches the images by catalog
+    /// identity, keeps the old order and places the new ones; the images in `kept_missing`
+    /// (K-Q155) stay with their mark. The marking and the anchor follow their images; the current
+    /// image stays, and when it left the next kept image after it (else the last) becomes
+    /// current, as a delete does. The details, written values and Missing marks follow images
+    /// whose path changed form; `capture`, `filter_values`, `unread` and `exports_hidden` drop the
+    /// images that left; the labels are made again; the answer's links, counts, disk names and
+    /// conflicts are taken. The error, the request numbers and `sorted` are kept. Rows without
+    /// details (`absent_details`) are asked again, as after any answer (T607). `None` for a tab
+    /// that is not a catalog tab.
+    pub fn follow_catalog(
+        &mut self,
+        files: CatalogFiles,
+        counts: (u64, u64),
+        kept_missing: &[HitKey],
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> Result<Option<FollowMerge>, TooManyFiles> {
+        if self.catalog.is_none() {
+            return Ok(None);
+        }
+        let CatalogFiles {
+            files: answer,
+            links,
+            not_unique,
+            disk_names,
+            folder_disconnected,
+        } = files;
+        let kept: HashSet<CatalogIdentity<'_>> = kept_missing
+            .iter()
+            .map(|key| CatalogIdentity {
+                volume_key: &key.volume_key,
+                folder: &key.folder,
+                file_name: &key.file_name,
+            })
+            .collect();
+        let FollowMerged {
+            files: merged,
+            moved_to,
+            renamed,
+            changed,
+        } = self.files.follow_merge(answer, &kept)?;
+        let new_index = |old: usize| moved_to.get(old).copied().flatten().map(|new| new as usize);
+
+        // Paths of the images that left, and the new paths of those whose path changed form.
+        let mut left = HashSet::new();
+        let mut moved_paths = HashMap::new();
+        let mut kept_paths = Vec::new();
+        for (old, new) in moved_to.iter().enumerate() {
+            match new {
+                None => left.extend(self.files.path(old)),
+                Some(new) if renamed => {
+                    if let (Some(from), Some(to)) =
+                        (self.files.path(old), merged.path(*new as usize))
+                        && from != to
+                    {
+                        left.insert(from.clone());
+                        moved_paths.insert(from, to);
+                    }
+                }
+                Some(_) => {}
+            }
+            if !kept.is_empty()
+                && new.is_some()
+                && self
+                    .files
+                    .catalog_identity(old)
+                    .is_some_and(|identity| kept.contains(&identity))
+            {
+                kept_paths.extend(self.files.path(old));
+            }
+        }
+
+        let mut selection = Selection::default();
+        if let Some(anchor) = self.selection.anchor().and_then(new_index) {
+            selection.click(anchor);
+        }
+        let marked: Vec<usize> = (0..self.files.len())
+            .filter(|&index| self.selection.is_marked(index))
+            .filter_map(new_index)
+            .collect();
+        selection.all(&marked);
+        let was_shown = self.position().is_some();
+        let current = new_index(self.current);
+        let keep = current.filter(|_| was_shown);
+        let current = current
+            .or_else(|| (self.current.saturating_add(1)..self.files.len()).find_map(new_index))
+            .or_else(|| merged.len().checked_sub(1))
+            .unwrap_or_default();
+
+        self.files = merged;
+        self.current = current;
+        self.selection = selection;
+        let follow = |path: &PathBuf| moved_paths.get(path).cloned();
+        self.capture.retain(|path| !left.contains(path));
+        self.filter_values.retain(&self.files);
+        self.unread.retain(|path| !left.contains(path));
+        self.unplaced.retain(|path| !left.contains(path));
+        self.exports_hidden.retain(|path| !left.contains(path));
+        let Some(catalog) = &mut self.catalog else {
+            return Ok(None);
+        };
+        let mut details = HashMap::with_capacity(catalog.details.len());
+        for (path, detail) in catalog.details.drain() {
+            if let Some(to) = follow(&path) {
+                details.insert(to, detail);
+            } else if !left.contains(&path) {
+                details.insert(path, detail);
+            }
+        }
+        catalog.details = details;
+        catalog.detail_order = std::mem::take(&mut catalog.detail_order)
+            .into_iter()
+            .filter_map(|path| follow(&path).or((!left.contains(&path)).then_some(path)))
+            .filter(|path| catalog.details.contains_key(path))
+            .collect();
+        catalog.written = std::mem::take(&mut catalog.written)
+            .into_iter()
+            .filter_map(|path| follow(&path).or((!left.contains(&path)).then_some(path)))
+            .collect();
+        catalog.missing = std::mem::take(&mut catalog.missing)
+            .into_iter()
+            .filter_map(|path| follow(&path).or((!left.contains(&path)).then_some(path)))
+            .collect();
+        let mut new_links = links;
+        for path in kept_paths {
+            if let Some(links) = catalog.links.remove(&path) {
+                new_links.insert(path.clone(), links);
+            }
+            catalog.missing.insert(path);
+        }
+        catalog.links = new_links;
+        if catalog.kind == CatalogKind::Missing {
+            catalog.missing.extend(self.files.paths());
+        }
+        catalog.absent_details.clear();
+        (catalog.not_connected, catalog.missing_hits) = counts;
+        catalog.folder_disconnected = folder_disconnected;
+        catalog.not_unique = not_unique;
+        catalog.disk_names = disk_names;
+        catalog.labels = folder_labels(&self.files);
+        self.refilter(ratings_ready, rating_of, keep);
+        Ok(Some(FollowMerge { changed, renamed }))
+    }
+
     /// The number of files available to show before filtering.
     pub fn shown_total(&self) -> usize {
         self.files.len().saturating_sub(self.exports_hidden.len())
@@ -233,6 +381,15 @@ impl Tab {
             SortPlan::WaitingForRatings => SortFollow::WaitingForRatings,
         }
     }
+}
+
+/// What `Tab::follow_catalog` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FollowMerge {
+    /// An image came, left or changed place or path.
+    pub changed: bool,
+    /// A kept image's path changed form (a folder moved, a volume came back or went).
+    pub renamed: bool,
 }
 
 /// What `Tab::follow_sort` did.
@@ -360,6 +517,22 @@ impl Tabs {
             tab.load_catalog_files(order, files, counts)?;
         }
         Ok(())
+    }
+
+    /// Merges a follow answer into catalog tab `index` (`Tab::follow_catalog`, T609).
+    pub fn follow_catalog_files(
+        &mut self,
+        index: usize,
+        files: CatalogFiles,
+        counts: (u64, u64),
+        kept_missing: &[HitKey],
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> Result<Option<FollowMerge>, TooManyFiles> {
+        match self.tabs.get_mut(index) {
+            Some(tab) => tab.follow_catalog(files, counts, kept_missing, ratings_ready, rating_of),
+            None => Ok(None),
+        }
     }
 
     /// Removes moved or deleted images from every catalog tab. Returns whether the active tab
@@ -1052,6 +1225,8 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    use rawstride_catalog::HitFlags;
+
     use super::*;
     use crate::catalog_tab::CatalogDetails;
     use crate::catalog_tab::{catalog_files_at_for_test, month_capture_row};
@@ -1284,6 +1459,229 @@ mod tests {
                 .contains_key(&paths[1])
         );
         assert!(tab.filter_values.values(&paths[1]).is_none());
+    }
+
+    /// A follow answer listing `names` on the offline disk `disk`, folder `photos` (T609).
+    fn follow_hits(names: &[&str]) -> CatalogFiles {
+        let rows: Vec<_> = names
+            .iter()
+            .map(|name| ("disk", "photos", *name, CatalogEntry::default()))
+            .collect();
+        CatalogFiles {
+            files: crate::catalog_tab::catalog_files_for_test(&rows),
+            ..CatalogFiles::default()
+        }
+    }
+
+    fn follow_tabs(names: &[&str]) -> Tabs {
+        let mut tabs = Tabs::default();
+        tabs.open_catalog(
+            CatalogKind::AllPhotos,
+            Filter::default(),
+            MetaFilter::default(),
+            SortOrder::default(),
+            follow_hits(names),
+            (0, 0),
+        )
+        .unwrap();
+        tabs
+    }
+
+    fn follow(tabs: &mut Tabs, answer: CatalogFiles, kept: &[HitKey]) -> FollowMerge {
+        tabs.follow_catalog_files(0, answer, (0, 0), kept, true, &|_| None)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn tab_names(tab: &Tab) -> Vec<String> {
+        (0..tab.files.len())
+            .map(|index| {
+                tab.files
+                    .catalog_identity(index)
+                    .unwrap()
+                    .file_name
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn photo(name: &str) -> PathBuf {
+        crate::catalog_tab::offline_image_path("disk", "photos", name)
+    }
+
+    #[test]
+    fn a_follow_merge_keeps_the_old_order_and_places_new_images_after_their_kept_predecessor() {
+        let mut tabs = follow_tabs(&["a", "b", "c", "d"]);
+        // The answer's own order differs; c left the catalog.
+        let merged = follow(
+            &mut tabs,
+            follow_hits(&["n0", "d", "n1", "n2", "b", "a", "n3"]),
+            &[],
+        );
+        let tab = tabs.active().unwrap();
+        assert_eq!(
+            tab_names(tab),
+            ["n0", "a", "n3", "b", "d", "n1", "n2"],
+            "kept images in their old order, new ones after their nearest kept predecessor, the \
+             first at the start"
+        );
+        assert_eq!(
+            merged,
+            FollowMerge {
+                changed: true,
+                renamed: false
+            }
+        );
+        assert_eq!(tab.visible, (0..7).collect::<Vec<_>>());
+        // The same answer again changes nothing.
+        let again = follow(
+            &mut tabs,
+            follow_hits(&["n0", "d", "n1", "n2", "b", "a", "n3"]),
+            &[],
+        );
+        assert!(!again.changed);
+        assert_eq!(
+            tab_names(tabs.active().unwrap()),
+            ["n0", "a", "n3", "b", "d", "n1", "n2"]
+        );
+    }
+
+    #[test]
+    fn a_follow_merge_remaps_the_marking_and_keeps_the_current_image_when_it_moved_index() {
+        let mut tabs = follow_tabs(&["a", "b", "c", "d"]);
+        let tab = tabs.active_mut().unwrap();
+        tab.selection.click(1);
+        tab.selection.all(&[1, 3]);
+        tab.current = 2;
+        let mut answer = follow_hits(&["x", "a", "b", "y", "c", "d"]);
+        answer.files.catalog_entry_mut(2).unwrap().flags = HitFlags::new(false, false, true);
+        follow(&mut tabs, answer, &[]);
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab_names(tab), ["x", "a", "b", "y", "c", "d"]);
+        assert_eq!(tab.files.path(tab.current), Some(photo("c")));
+        assert_eq!(tab.selection.anchor(), Some(2));
+        assert_eq!(tab.selection.marked_in(&tab.visible), [2, 5]);
+        // A kept image takes the answer's entry.
+        assert!(tab.files.catalog_entry(2).unwrap().flags.rejected());
+    }
+
+    #[test]
+    fn a_follow_merge_drops_removed_images_and_their_values_as_a_delete_does() {
+        let mut tabs = follow_tabs(&["a", "b", "c", "d"]);
+        let tab = tabs.active_mut().unwrap();
+        seed_catalog_hits(tab);
+        tab.selection.all(&[1, 2]);
+        tab.current = 2;
+        tab.exports_hidden.insert(photo("c"));
+        tab.capture.insert(photo("c"), None);
+        tab.capture.insert(photo("a"), None);
+        let search = tab.catalog.as_mut().unwrap();
+        search.written.insert(photo("c"));
+        search.missing.insert(photo("c"));
+        search.absent_details.insert(HitKey {
+            volume_key: "disk".into(),
+            folder: "photos".into(),
+            file_name: "q".into(),
+        });
+        let request = search.request;
+        follow(&mut tabs, follow_hits(&["a", "b", "d"]), &[]);
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab_names(tab), ["a", "b", "d"]);
+        assert_eq!(
+            tab.files.path(tab.current),
+            Some(photo("d")),
+            "the next kept image after the removed current one"
+        );
+        assert_eq!(tab.selection.marked_in(&tab.visible), [1]);
+        assert!(tab.exports_hidden.is_empty());
+        assert!(!tab.capture.embedded_read(&photo("c")));
+        assert!(tab.capture.embedded_read(&photo("a")));
+        assert!(tab.filter_values.values(&photo("c")).is_none());
+        assert!(tab.filter_values.values(&photo("a")).is_some());
+        let search = tab.catalog.as_ref().unwrap();
+        assert!(!search.details.contains_key(&photo("c")));
+        assert!(search.details.contains_key(&photo("a")));
+        assert!(!search.detail_order.contains(&photo("c")));
+        assert!(search.written.is_empty() && search.missing.is_empty());
+        assert!(
+            search.absent_details.is_empty(),
+            "rows without details are asked again"
+        );
+        assert_eq!(search.request, request, "a follow raises no request");
+        assert_eq!(
+            search.labels.len(),
+            1,
+            "the labels are made again: {:?}",
+            search.labels
+        );
+    }
+
+    #[test]
+    fn a_follow_merge_keeps_a_missing_image_the_answer_leaves_out() {
+        let mut tabs = follow_tabs(&["a", "m", "b"]);
+        tabs.active_mut().unwrap().current = 1;
+        let kept = [HitKey {
+            volume_key: "disk".into(),
+            folder: "photos".into(),
+            file_name: "m".into(),
+        }];
+        follow(&mut tabs, follow_hits(&["a", "b", "n"]), &kept);
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab_names(tab), ["a", "m", "b", "n"]);
+        assert_eq!(tab.files.path(tab.current), Some(photo("m")));
+        assert!(tab.catalog.as_ref().unwrap().missing.contains(&photo("m")));
+        // Not named again (no longer Missing, or gone from the catalog): it leaves.
+        follow(&mut tabs, follow_hits(&["a", "b", "n"]), &[]);
+        assert_eq!(tab_names(tabs.active().unwrap()), ["a", "b", "n"]);
+        assert!(
+            tabs.active()
+                .unwrap()
+                .catalog
+                .as_ref()
+                .unwrap()
+                .missing
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_follow_merge_matches_an_offline_image_whose_path_changed_by_identity() {
+        let mut tabs = follow_tabs(&["a", "b"]);
+        let tab = tabs.active_mut().unwrap();
+        seed_catalog_hits(tab);
+        tab.current = 1;
+        tab.selection.all(&[1]);
+        tab.catalog.as_mut().unwrap().written.insert(photo("b"));
+        // The volume came back on E:.
+        let connected = |name: &str| crate::folder_on_letter('E', "photos").join(name);
+        let answer = CatalogFiles {
+            files: catalog_files_at_for_test(["b", "a"].map(|name| {
+                (
+                    connected(name),
+                    "disk",
+                    "photos",
+                    true,
+                    CatalogEntry::default(),
+                )
+            })),
+            ..CatalogFiles::default()
+        };
+        let merged = follow(&mut tabs, answer, &[]);
+        assert!(merged.renamed && merged.changed);
+        let tab = tabs.active().unwrap();
+        assert_eq!(
+            tab_names(tab),
+            ["a", "b"],
+            "matched by identity, old order kept"
+        );
+        assert_eq!(tab.files.path(tab.current), Some(connected("b")));
+        assert!(!tab.files.is_offline_at(tab.current));
+        assert_eq!(tab.selection.marked_in(&tab.visible), [1]);
+        let search = tab.catalog.as_ref().unwrap();
+        assert!(search.details.contains_key(&connected("a")));
+        assert!(!search.details.contains_key(&photo("a")));
+        assert!(search.written.contains(&connected("b")));
+        assert!(search.detail_order.contains(&connected("b")));
     }
 
     #[test]

@@ -316,6 +316,7 @@ try {
             'catalog_schema_3_migration_with_250000_images'
             'catalog_tab_with_250000_hits'
             'catalog_tab_with_500000_hits'
+            'follow_merge_into_a_tab_of_500000'
             'hit_list_with_500000_images'
             'delete_group_puts_the_three_files_in_the_recycle_bin'
             'a_held_file_stops_the_windows_call_and_left_holds_what_still_exists'
