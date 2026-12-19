@@ -62,20 +62,21 @@ use rawstride::{
     Action, AddedFiles, BatchEdits, CardRefresh, CellState, CopiedFields, DEFAULT_THUMBNAIL_SIZE,
     DialogKey, DialogRequest, EditorField, EditorForm, EditorItem, EditorKeyAction, EditorLayout,
     EditorSection, EditorText, Field, FieldError, Filter, ImportDialog, ImportDialogState,
-    ImportEvent, ImportForm, ImportWorker, LABEL_CHOICES, LabelFilter, Language, LoupeMove,
-    MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options, PanelText,
-    PositionLine, READING_RATINGS_TEXT, RatingButton, RatingRefused, STAR_CONDITIONS, STAR_FILTERS,
-    Settings, StarFilter, SubmitError, Tab, TabAction, Tabs, ThumbGrid, UNSUPPORTED_TEXT, ViewMode,
-    WINDOW_TITLE, apply_confirmation, apply_position_line, carried_map, clamp_thumbnail_size,
-    color_image, columns, dialog_key_action, done_lines, editor_key_action, editor_rating_key,
-    editor_text, ejecting_progress_text, export_shown_text, files_gone, indicator_text, info_panel,
-    label_choice_text, label_filter_text, label_name, list_folder, load_monitor_profile,
-    load_settings_and_library, marked_text, metadata_neighbour, metadata_steps, more_lines,
-    no_export_text, no_match_text, notice_text, other_values, panel_text, parse_args,
-    position_text, preview_line, preview_summary, primary_monitor_profile_path, progress_text,
-    property_label, request_cell, save_settings_with_library, settings_path, star_condition_text,
-    star_filter_text, star_glyphs, status_line, status_text, step_allowed, step_thumbnail_size,
-    take_wheel_steps, visible_range, wheel_factor, window_title,
+    ImportEvent, ImportForm, ImportWorker, LABEL_CHOICES, LabelFilter, Language, LibraryMode,
+    LoupeMove, MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE, MonitorProfile, Navigation, Options,
+    PanelText, PositionLine, READING_RATINGS_TEXT, RatingButton, RatingRefused, STAR_CONDITIONS,
+    STAR_FILTERS, Settings, StarFilter, SubmitError, Tab, TabAction, Tabs, ThumbGrid,
+    UNSUPPORTED_TEXT, ViewMode, WINDOW_TITLE, apply_confirmation, apply_position_line, carried_map,
+    clamp_thumbnail_size, color_image, columns, dialog_key_action, done_lines, editor_key_action,
+    editor_rating_key, editor_text, ejecting_progress_text, export_shown_text, files_gone,
+    indicator_text, info_panel, label_choice_text, label_filter_text, label_name, list_folder,
+    load_monitor_profile, load_settings_and_library, marked_text, metadata_neighbour,
+    metadata_steps, more_lines, no_export_text, no_match_text, notice_text, other_values,
+    panel_text, parse_args, position_text, preview_line, preview_summary,
+    primary_monitor_profile_path, progress_text, property_label, request_cell,
+    save_settings_with_library, settings_path, star_condition_text, star_filter_text, star_glyphs,
+    status_line, status_text, step_allowed, step_thumbnail_size, take_wheel_steps, visible_range,
+    wheel_factor, window_title,
 };
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
@@ -356,8 +357,12 @@ const HELD_FRAME_GAP: f32 = 4.0;
 /// system has not yet reported the window out of the preview's full screen (T111).
 const WINDOW_SETTLE_FRAMES: u32 = 30;
 
-fn open_tab_files(tabs: &[Tab], current_dir: &Path) -> HashSet<PathBuf> {
-    tabs.iter()
+/// The files of `tabs` (both sets' tabs, `Tabs::tabs_all`), made absolute with `current_dir`.
+fn open_tab_files<'a>(
+    tabs: impl IntoIterator<Item = &'a Tab>,
+    current_dir: &Path,
+) -> HashSet<PathBuf> {
+    tabs.into_iter()
         .flat_map(|tab| tab.files.paths())
         .map(|path| {
             if path.is_absolute() {
@@ -5461,7 +5466,7 @@ impl Loupe {
         let mut matches = Tabs::matching_file(cwd.as_deref(), path);
         let mut marked = false;
         let mut found = None;
-        for tab in self.tabs.tabs() {
+        for tab in self.tabs.tabs_all() {
             let Some(search) = &tab.catalog else { continue };
             let Some(file) = tab
                 .files
@@ -5553,10 +5558,7 @@ impl Loupe {
     }
 
     fn is_catalog_offline(&self, path: &Path) -> bool {
-        self.tabs
-            .tabs()
-            .iter()
-            .any(|tab| tab.files.is_offline(path))
+        self.tabs.tabs_all().any(|tab| tab.files.is_offline(path))
     }
 
     fn offline_current(&self) -> Option<OfflineKind> {
@@ -5935,7 +5937,7 @@ impl Loupe {
         if self.catalog.state() != &CatalogState::Open {
             return;
         }
-        let existing = self.tabs.tabs().iter().position(|tab| {
+        let is_kind = |tab: &Tab| {
             tab.catalog
                 .as_ref()
                 .is_some_and(|search| match (&search.kind, &kind) {
@@ -5951,9 +5953,16 @@ impl Loupe {
                     ) => volume_key == clicked_volume && folder == clicked_folder,
                     _ => search.kind == kind,
                 })
-        });
+        };
+        // A tab of the place open only in the hidden set is shown with its set and activated
+        // (K-Q125, owner 2026-12-19), with one load below, as `show_library_mode` would load it.
+        let in_hidden = !self.tabs.tabs().iter().any(is_kind) && self.tabs.tabs_all().any(is_kind);
+        if in_hidden {
+            self.tabs.switch_mode();
+        }
+        let existing = self.tabs.tabs().iter().position(is_kind);
         if let Some(index) = existing {
-            let switched = index != self.tabs.active_index();
+            let switched = in_hidden || index != self.tabs.active_index();
             if self.tabs.activate(index) {
                 if switched {
                     self.load_active_tab();
@@ -6137,15 +6146,15 @@ impl Loupe {
         let dirty = std::mem::take(&mut self.catalog_query_dirty);
         let order = self.settings.shell.sort;
         for id in dirty {
+            // The tab is looked for in both sets (K-Q125); `index` is its place in the shown
+            // set, none for a hidden tab. Setting a hidden tab's files and search by its id is
+            // T624's: until then a hidden tab's request is built here but neither answered here
+            // nor sent (`catalog_request_tab` looks in the shown set).
             let Some((index, tab, search)) =
-                self.tabs
-                    .tabs()
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, tab)| {
-                        let search = tab.catalog.as_ref().filter(|search| search.id == id)?;
-                        Some((index, tab, search))
-                    })
+                self.tabs.tabs_all_indexed().find_map(|(index, tab)| {
+                    let search = tab.catalog.as_ref().filter(|search| search.id == id)?;
+                    Some((index, tab, search))
+                })
             else {
                 continue;
             };
@@ -6157,6 +6166,9 @@ impl Loupe {
                 && !tab.meta_filter.is_active()
                 && !tab.filter.is_active()
             {
+                let Some(index) = index else {
+                    continue;
+                };
                 if self
                     .tabs
                     .set_catalog_files(index, order, rawstride::CatalogFiles::default(), (0, 0))
@@ -6192,7 +6204,7 @@ impl Loupe {
                     },
                     order,
                 ));
-            } else {
+            } else if let Some(index) = index {
                 self.update_catalog_search(index, |search| search.answered = number);
                 if index == self.tabs.active_index() {
                     self.catalog_unavailable_message();
@@ -6466,8 +6478,9 @@ impl Loupe {
 
     fn send_catalog_details(&mut self, ctx: &egui::Context) {
         let mut dropped_command = false;
+        // A tab's state stays while the tab is open in either set (K-Q125).
         self.catalog_detail_states.retain(|id, state| {
-            let keep = self.tabs.tabs().iter().any(|tab| {
+            let keep = self.tabs.tabs_all().any(|tab| {
                 tab.catalog
                     .as_ref()
                     .is_some_and(|search| search.id == *id && search.request == state.number)
@@ -6903,9 +6916,10 @@ impl Loupe {
     }
 
     fn poll_catalog_queries(&mut self) {
-        let tabs = self.tabs.tabs();
+        // A held answer stays while its tab is open in either set (K-Q125).
+        let tabs = &self.tabs;
         self.catalog_query_deferred.retain(|id, _| {
-            tabs.iter()
+            tabs.tabs_all()
                 .any(|tab| tab.catalog.as_ref().is_some_and(|search| search.id == *id))
         });
         let ready: Vec<_> = self
@@ -7749,7 +7763,7 @@ impl Loupe {
                         .note_capture_written(cwd.as_deref(), &answer.path, &time);
             }
         }
-        for path in capture_reread_paths(self.tabs.tabs(), cwd.as_deref(), &answers) {
+        for path in capture_reread_paths(self.tabs.tabs_all(), cwd.as_deref(), &answers) {
             self.request_capture(path, true);
         }
     }
@@ -8351,11 +8365,8 @@ impl Loupe {
     /// (ADR 0026 §3.2, T248), leaving out the drive of an import that will eject it. Does not
     /// wait.
     fn follow_tab_folders(&mut self) {
-        let open = self
-            .tabs
-            .tabs()
-            .iter()
-            .filter_map(|tab| tab.folder.as_ref());
+        // Both sets' tabs: a hidden tab follows its folder too (K-Q125).
+        let open = self.tabs.tabs_all().filter_map(|tab| tab.folder.as_ref());
         if open.clone().ne(self.open_editor_folders.iter()) {
             self.open_editor_folders = open.cloned().collect();
             // Closing a tab can remove a folder even when it had no watch (T415).
@@ -8930,9 +8941,9 @@ impl Loupe {
     /// Keeps in `added_files` only the paths some open tab's `files` holds, so files gone or in
     /// closed tabs are dropped (T254).
     fn retain_added_files(&mut self) {
-        let tabs = self.tabs.tabs();
+        let tabs = &self.tabs;
         self.added_files
-            .retain(|path| tabs.iter().any(|tab| tab.files.holds(path)));
+            .retain(|path| tabs.tabs_all().any(|tab| tab.files.holds(path)));
     }
 
     /// At a listing where nothing came or went (T254): each kept file of the active tab whose
@@ -11072,9 +11083,9 @@ impl Loupe {
     /// shows the map with the placing image current and visible (`Tab::check_placing`). Not in
     /// `Tabs::activate`, which `update_catalog_search` also uses for a moment.
     fn check_placing(&mut self) {
-        let active = self.tabs.active_index();
-        for (index, tab) in self.tabs.tabs_mut().iter_mut().enumerate() {
-            tab.check_placing(index == active);
+        // Over both sets; only the shown active tab counts as active (K-Q125).
+        for (is_active, tab) in self.tabs.tabs_all_mut_with_active() {
+            tab.check_placing(is_active);
         }
     }
 
@@ -11746,6 +11757,19 @@ impl Loupe {
         reading_metadata.map_or_else(|| no_match_text(tab.shown_total()), str::to_owned)
     }
 
+    /// Shows `mode`'s tabs (ADR 0030 §5.8, K-Q125): the shown set and its active tab are kept as
+    /// they are, and the other set's active tab is loaded as a tab clicked in the tab row is.
+    /// Nothing when `mode` is shown. T619's switch and T620's menu items call it; until then only
+    /// tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn show_library_mode(&mut self, mode: LibraryMode) {
+        if self.tabs.mode() == mode {
+            return;
+        }
+        self.tabs.switch_mode();
+        self.load_activated_tab();
+    }
+
     fn tab_action(&mut self, action: TabAction) {
         match action {
             TabAction::Next => self.tabs.next(),
@@ -11768,7 +11792,7 @@ impl Loupe {
                 return;
             }
         };
-        let open = open_tab_files(self.tabs.tabs(), &current_dir);
+        let open = open_tab_files(self.tabs.tabs_all(), &current_dir);
         self.metadata.prune(|path| open.contains(path));
     }
 
@@ -15482,14 +15506,13 @@ impl Loupe {
         let rating_of = tab_rating(&self.metadata, cwd.as_deref());
         let lengths: HashMap<u64, usize> = self
             .tabs
-            .tabs()
-            .iter()
+            .tabs_all()
             .filter_map(|tab| Some((tab.catalog.as_ref()?.id, tab.files.len())))
             .collect();
         let result = self.tabs.drop_from_catalog_tabs(paths, ready, &rating_of);
         // A tab that lost images throws away its follow answers read before the move's or
         // delete's catalog write, held or on their way, and follows again (K-Q152, T609).
-        for tab in self.tabs.tabs_mut().iter_mut() {
+        for tab in self.tabs.tabs_all_mut() {
             let length = tab.files.len();
             if let Some(search) = &mut tab.catalog
                 && lengths
@@ -15605,7 +15628,7 @@ impl Loupe {
         let open: Vec<PathBuf> = folders
             .iter()
             .filter(|folder| {
-                self.tabs.tabs().iter().any(|tab| {
+                self.tabs.tabs_all().any(|tab| {
                     tab.folder
                         .as_deref()
                         .is_some_and(|open| same_folder(open, folder))
@@ -16986,7 +17009,7 @@ impl Loupe {
                 left.push(image);
             } else {
                 let mut matches = Tabs::matching_file(cwd.as_deref(), &image);
-                let marked = self.tabs.tabs().iter().any(|tab| {
+                let marked = self.tabs.tabs_all().any(|tab| {
                     tab.catalog
                         .as_ref()
                         .is_some_and(|search| search.missing.iter().any(|file| matches(file)))
@@ -18855,7 +18878,7 @@ impl Loupe {
     /// under each tab's own spelling of the path (T539). Other successful answers use the rating
     /// and turn shown in the active tab when it lists the file (T481 point 4).
     fn note_catalog_write(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
-        if !self.tabs.tabs().iter().any(|tab| tab.catalog.is_some()) {
+        if !self.tabs.tabs_all().any(|tab| tab.catalog.is_some()) {
             return;
         }
         let mut matches = Tabs::matching_file(cwd, &written.path);
@@ -23052,9 +23075,10 @@ fn capture_answer_changes_file(answer: &CaptureAnswer) -> bool {
     answer.new.is_none() || !rawstride_metadata::supports_sidecar(&answer.path)
 }
 
-/// Matches the worker's absolute paths to the spellings used by the tab reader.
-fn capture_reread_paths(
-    tabs: &[Tab],
+/// Matches the worker's absolute paths to the spellings used by the tab reader, in `tabs` (both
+/// sets' tabs, `Tabs::tabs_all`).
+fn capture_reread_paths<'a>(
+    tabs: impl IntoIterator<Item = &'a Tab>,
     cwd: Option<&Path>,
     answers: &[CaptureAnswer],
 ) -> HashSet<PathBuf> {
@@ -23066,7 +23090,7 @@ fn capture_reread_paths(
     if reread.is_empty() {
         return HashSet::new();
     }
-    tabs.iter()
+    tabs.into_iter()
         .flat_map(|tab| tab.files.paths())
         .filter(|file| {
             reread.contains(file.as_path())
@@ -33310,6 +33334,75 @@ mod tests {
             drop(loupe);
             remove_folder(&first);
             remove_folder(&second);
+        }
+
+        /// ADR 0030 §5.8, K-Q125 (T610): the shell's switch shows the catalog's own set of tabs,
+        /// and switching back brings back the two folder tabs and the active one as they were.
+        #[test]
+        fn switching_to_catalog_and_back_brings_back_the_folder_tabs() {
+            use rawstride::LibraryMode;
+
+            let first = folder("switch-first", &[]);
+            let second = folder("switch-second", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, paths) = contact_sheet(&ctx, &first);
+            loupe.load_active_tab();
+            let other = second.join("c.jpg");
+            std::fs::copy(&paths[0], &other).unwrap();
+            loupe
+                .tabs
+                .open_new(second.clone(), vec![other.clone()], 0)
+                .unwrap();
+            loupe.load_active_tab();
+            assert!(loupe.tabs.activate(0));
+            loupe.load_activated_tab();
+            loupe.tabs.set_current(1);
+            let shown = |loupe: &Loupe| {
+                loupe
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|tab| (tab.folder.clone(), tab.files.to_vec(), tab.current))
+                    .collect::<Vec<_>>()
+            };
+            let before = shown(&loupe);
+            assert_eq!(before.len(), 2);
+
+            loupe.show_library_mode(LibraryMode::Catalog);
+            assert_eq!(loupe.tabs.mode(), LibraryMode::Catalog);
+            assert_eq!(shown(&loupe), [(None, Vec::new(), 0)]);
+
+            loupe.show_library_mode(LibraryMode::Folders);
+            assert_eq!(loupe.tabs.mode(), LibraryMode::Folders);
+            assert_eq!(shown(&loupe), before);
+            assert_eq!(loupe.tabs.active_index(), 0);
+            assert_eq!(loupe.tabs.active().unwrap().folder.as_ref(), Some(&first));
+            drop(loupe);
+            remove_folder(&first);
+            remove_folder(&second);
+        }
+
+        /// K-Q125 (T610): a folder tab of the hidden set is still watched, and its folder still
+        /// counts as open (`follow_tab_folders`).
+        #[test]
+        fn a_folder_tab_of_the_hidden_set_is_still_watched() {
+            use rawstride::LibraryMode;
+
+            let first = folder("hidden-watch", &[]);
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = contact_sheet(&ctx, &first);
+            loupe.load_active_tab();
+            loupe.follow_tab_folders();
+            let open = std::slice::from_ref(&first);
+            assert_eq!(loupe.watched_folders, open);
+
+            loupe.show_library_mode(LibraryMode::Catalog);
+            assert!(loupe.tabs.tabs().iter().all(|tab| tab.folder.is_none()));
+            loupe.follow_tab_folders();
+            assert_eq!(loupe.watched_folders, open);
+            assert_eq!(loupe.open_editor_folders, open);
+            drop(loupe);
+            remove_folder(&first);
         }
 
         #[test]

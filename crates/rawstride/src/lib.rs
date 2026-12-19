@@ -342,7 +342,8 @@ pub use tab_files::{
     CatalogEntry, CatalogFolder, CatalogIdentity, FileList, TabFiles, TooManyFiles,
 };
 pub use tabs::{
-    SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder, same_folder,
+    LibraryMode, SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder,
+    same_folder,
 };
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks,

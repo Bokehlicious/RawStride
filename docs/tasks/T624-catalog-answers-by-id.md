@@ -1,4 +1,4 @@
-# T624. ADR 0030 K9: catalog answers find their tab by id, in either set — Blocked: waits for T610
+# T624. ADR 0030 K9: catalog answers find their tab by id, in either set — Blocked: waits for its cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13) and K-Q125: T610 gave each mode its own set of tabs.
   The catalog's query worker answers tabs that may be hidden, so an answer must find its tab by
@@ -41,3 +41,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-19 | Blocked | Split from T610 after its cold read 1 (owner, 2026-12-19): T610's old point 2 and its `main.rs` tests; the cold read's notes on the waits (`wait_for_answer` over both sets, the follow interval, a closed tab) written in. Waits for T610 and its own cold read |
+| 2026-12-19 | Blocked | T610 done; waits for its cold read. From T610's review, for point 1: `send_catalog_queries` takes a hidden tab's mark from `catalog_query_dirty` and then skips it (`index` is `None` for a plain search) or queues a request that `catalog_request_tab` drops, so the hidden tab is never asked again; finding the tab by id must keep its request. The comment in `open_catalog_kind` says its load is `show_library_mode`'s, but that one uses `load_activated_tab` and this one `load_active_tab`; correct the comment or the load |

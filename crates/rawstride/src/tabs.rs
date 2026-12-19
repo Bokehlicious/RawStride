@@ -408,11 +408,29 @@ pub enum SortFollow {
     WaitingForRatings,
 }
 
-/// A collection of tabs sharing one view core.
+/// The library's two modes, each with its own set of tabs (ADR 0030 §5.8, K-Q125).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibraryMode {
+    #[default]
+    Folders,
+    /// Used only by tests until the switch is drawn (T619).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Catalog,
+}
+
+/// A collection of tabs sharing one view core: the shown mode's tabs and active index, and the
+/// other mode's beside them (K-Q125). The tab row, `titles`, `active`, `activate`, `next`,
+/// `previous`, `close_active` and the openings see only the shown set; every other walk covers
+/// both (`tabs_all`, `tabs_all_mut`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tabs {
     tabs: Vec<Tab>,
     active: usize,
+    mode: LibraryMode,
+    /// The tabs of the mode not shown, and its active index, kept as they were.
+    hidden: Vec<Tab>,
+    hidden_active: usize,
+    /// One counter for the catalog tabs of both sets, so an id names one tab.
     last_catalog_id: u64,
 }
 
@@ -421,12 +439,64 @@ impl Default for Tabs {
         Self {
             tabs: vec![Tab::default()],
             active: 0,
+            mode: LibraryMode::Folders,
+            hidden: vec![Tab::default()],
+            hidden_active: 0,
             last_catalog_id: 0,
         }
     }
 }
 
 impl Tabs {
+    /// The mode whose tabs are shown.
+    pub fn mode(&self) -> LibraryMode {
+        self.mode
+    }
+
+    /// Shows the other mode's tabs and active tab, keeping the shown ones as they are (K-Q125).
+    /// Used only by tests until the switch is drawn (T619).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn switch_mode(&mut self) {
+        std::mem::swap(&mut self.tabs, &mut self.hidden);
+        std::mem::swap(&mut self.active, &mut self.hidden_active);
+        self.mode = match self.mode {
+            LibraryMode::Folders => LibraryMode::Catalog,
+            LibraryMode::Catalog => LibraryMode::Folders,
+        };
+    }
+
+    /// Every tab of both modes, the shown set first: for every walk other than drawing, so a
+    /// hidden tab follows what changed on disk or in the catalog (K-Q125).
+    pub fn tabs_all(&self) -> impl Iterator<Item = &Tab> + Clone {
+        self.tabs.iter().chain(&self.hidden)
+    }
+
+    /// `tabs_all` with each shown tab's index in the shown set; a hidden tab has none, so its
+    /// place is never taken for a shown tab's.
+    pub fn tabs_all_indexed(&self) -> impl Iterator<Item = (Option<usize>, &Tab)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| (Some(index), tab))
+            .chain(self.hidden.iter().map(|tab| (None, tab)))
+    }
+
+    /// `tabs_all`, changeable; the tabs cannot be added, removed or reordered through it.
+    pub fn tabs_all_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.tabs.iter_mut().chain(&mut self.hidden)
+    }
+
+    /// `tabs_all_mut` with whether each tab is the active one: only the shown set's active tab
+    /// is, never a hidden tab with the same index.
+    pub fn tabs_all_mut_with_active(&mut self) -> impl Iterator<Item = (bool, &mut Tab)> {
+        let active = self.active;
+        self.tabs
+            .iter_mut()
+            .enumerate()
+            .map(move |(index, tab)| (index == active, tab))
+            .chain(self.hidden.iter_mut().map(|tab| (false, tab)))
+    }
+
     /// Opens a folder in the active tab.
     pub fn open_in_active(
         &mut self,
@@ -543,7 +613,7 @@ impl Tabs {
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
     ) -> Result<bool, TooManyFiles> {
-        if paths.is_empty() || !self.tabs.iter().any(|tab| tab.catalog.is_some()) {
+        if paths.is_empty() || !self.tabs_all().any(|tab| tab.catalog.is_some()) {
             return Ok(false);
         }
 
@@ -572,7 +642,7 @@ impl Tabs {
         }
 
         let mut active_changed = false;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
             if tab.catalog.is_none() {
                 continue;
             }
@@ -645,13 +715,14 @@ impl Tabs {
                     catalog.missing.retain(|path| !gone.contains(path));
                     catalog.labels = folder_labels(&tab.files);
                 }
-                active_changed |= index == self.active;
+                active_changed |= is_active;
             }
         }
         Ok(active_changed)
     }
 
-    /// The index of the first tab whose folder is `folder`, compared by `same_folder` (GR12).
+    /// The index of the first tab of the shown set whose folder is `folder`, compared by
+    /// `same_folder` (GR12).
     pub fn index_of_folder(&self, folder: &Path) -> Option<usize> {
         self.tabs.iter().position(|tab| {
             tab.folder
@@ -723,16 +794,17 @@ impl Tabs {
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
     }
 
-    /// Clears tabs rooted at `root` or below it without touching the filesystem.
+    /// Clears tabs of both sets rooted at `root` or below it without touching the filesystem.
+    /// Returns whether the shown active tab was cleared.
     pub fn clear_inside(&mut self, root: &Path) -> bool {
         let mut active_cleared = false;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
             if tab
                 .folder
                 .as_deref()
                 .is_some_and(|folder| path_starts_with(folder, root))
             {
-                if index == self.active {
+                if is_active {
                     active_cleared = true;
                 }
                 tab.clear();
@@ -767,7 +839,7 @@ impl Tabs {
 
     /// Applies `order` to every tab whose keys are read (U14-Q3): the active tab with
     /// `active_ratings_ready`, the others without ratings (theirs are read when they are
-    /// activated). Returns what happened to the active tab.
+    /// activated), in both sets. Returns what happened to the shown active tab.
     pub fn follow_sort(
         &mut self,
         order: SortOrder,
@@ -776,37 +848,38 @@ impl Tabs {
         modified_of: &dyn Fn(&Path) -> Option<SystemTime>,
     ) -> SortFollow {
         let mut active = SortFollow::Sorted;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
             if tab.catalog.is_some() {
                 continue;
             }
-            let ready = index == self.active && active_ratings_ready;
+            let ready = is_active && active_ratings_ready;
             let follow = tab.follow_sort(order, ready, rating_of, modified_of);
-            if index == self.active {
+            if is_active {
                 active = follow;
             }
         }
         active
     }
 
-    /// Forgets the order every tab is in, so the next `follow_sort` applies the chosen one again:
-    /// choosing the sort the tabs are in already (U14-Q5). The capture times are kept; no file
-    /// waits any more, since the whole order is applied next.
+    /// Forgets the order every tab of both sets is in, so the next `follow_sort` applies the
+    /// chosen one again: choosing the sort the tabs are in already (U14-Q5). The capture times
+    /// are kept; no file waits any more, since the whole order is applied next.
     pub fn forget_sort(&mut self) {
-        for tab in self.tabs.iter_mut().filter(|tab| tab.catalog.is_none()) {
+        for tab in self.tabs_all_mut().filter(|tab| tab.catalog.is_none()) {
             tab.sorted = None;
             tab.unplaced.clear();
         }
     }
 
-    /// Records a capture time that has come back in every tab listing `path` (U14-Q4).
+    /// Records a capture time that has come back in every tab of both sets listing `path`
+    /// (U14-Q4).
     pub fn record_capture(
         &mut self,
         path: &Path,
         time: Option<CaptureTime>,
         exif: Option<&ExifSummary>,
     ) {
-        for tab in &mut self.tabs {
+        for tab in self.tabs_all_mut() {
             if tab.files.holds(path) {
                 tab.capture.insert(path.to_path_buf(), time.clone());
                 tab.filter_values.record_exif(path, exif);
@@ -814,8 +887,9 @@ impl Tabs {
         }
     }
 
-    /// Delivers XMP capture reads in one pass over open tab files (ADR 0020 C2). Reports
-    /// whether the active tab's applied filter needs Exif for any of the answered images.
+    /// Delivers XMP capture reads in one pass over the files of both sets' tabs (ADR 0020 C2).
+    /// Reports whether the shown active tab's applied filter needs Exif for any of the answered
+    /// images.
     pub fn record_xmp_captures(
         &mut self,
         cwd: Option<&Path>,
@@ -827,8 +901,8 @@ impl Tabs {
         let mut by_path = HashMap::with_capacity(reads.len());
         by_path.extend(reads);
         let mut exif_needed = false;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
+            let needs_exif = is_active && tab.meta_filter.needs(Group::Exif);
             for file in tab.files.paths() {
                 let read = cwd
                     .filter(|_| !file.is_absolute())
@@ -844,8 +918,8 @@ impl Tabs {
         exif_needed
     }
 
-    /// Updates matching online catalog hits after a capture-time write. Reports whether the
-    /// active tab's applied filter needs Exif for a matching hit.
+    /// Updates matching online catalog hits of both sets after a capture-time write. Reports
+    /// whether the shown active tab's applied filter needs Exif for a matching hit.
     pub fn note_capture_written(
         &mut self,
         cwd: Option<&Path>,
@@ -854,11 +928,11 @@ impl Tabs {
     ) -> bool {
         let mut matches = Self::matching_file(cwd, path);
         let mut exif_needed = false;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
             let Some(catalog) = tab.catalog.as_mut() else {
                 continue;
             };
-            let needs_exif = index == self.active && tab.meta_filter.needs(Group::Exif);
+            let needs_exif = is_active && tab.meta_filter.needs(Group::Exif);
             for file in tab.files.paths() {
                 if !tab.files.is_offline(&file) && matches(&file) {
                     if let Some(known) = catalog.details.get_mut(&file) {
@@ -879,7 +953,7 @@ impl Tabs {
         mut apply: impl FnMut(&mut Tab, usize, &Path),
     ) {
         let mut matches = Self::matching_file(cwd, path);
-        for tab in &mut self.tabs {
+        for tab in self.tabs_all_mut() {
             for index in 0..tab.files.len() {
                 if !tab.files.is_offline_at(index)
                     && let Some(file) = tab.files.path(index)
@@ -924,15 +998,16 @@ impl Tabs {
         path: &Path,
         position: ImagePosition,
     ) {
+        // Both walks go over `tabs_all` in the same order, so each strip meets its own tab.
         let strips: Vec<Option<Vec<usize>>> =
-            self.tabs.iter().map(Tab::strip_before_write).collect();
+            self.tabs_all().map(Tab::strip_before_write).collect();
         self.for_filter_path(cwd, path, |tab, index, file| {
             tab.filter_values.set_written_position(file, position);
             if let Some(entry) = tab.files.catalog_entry_mut(index) {
                 entry.position = position;
             }
         });
-        for (tab, strip) in self.tabs.iter_mut().zip(strips) {
+        for (tab, strip) in self.tabs_all_mut().zip(strips) {
             if let Some(strip) = strip {
                 tab.follow_strip_after_write(&strip);
             }
@@ -941,7 +1016,7 @@ impl Tabs {
 
     /// Releases remaining marks under the original tab paths after a chunk finishes.
     pub fn end_filter_read(&mut self, paths: &[PathBuf]) {
-        for tab in &mut self.tabs {
+        for tab in self.tabs_all_mut() {
             tab.filter_values.end_in_flight(paths);
         }
     }
@@ -958,33 +1033,34 @@ impl Tabs {
         self.tabs.get_mut(self.active)
     }
 
+    /// The shown mode's tabs, in the tab row's order; a walk other than drawing uses `tabs_all`.
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
     }
 
-    /// Every tab, active or not, for the Map view's once-a-frame end of placing (ADR 0028 L5-Q5,
-    /// T595); the tabs cannot be added, removed or reordered through it.
+    /// The shown mode's tabs, changeable; the tabs cannot be added, removed or reordered through
+    /// it. A walk other than drawing uses `tabs_all_mut`.
     pub fn tabs_mut(&mut self) -> &mut [Tab] {
         &mut self.tabs
     }
 
-    /// Every catalog tab's list of files and its search, active or not, so a write reaches each
-    /// tab listing the path (T481 point 4).
+    /// A catalog folder moved (T533): every catalog tab of both sets follows it.
     pub fn catalog_folder_moved(&mut self, volume: &str, from: &str, to: &str) {
-        for tab in &mut self.tabs {
+        for tab in self.tabs_all_mut() {
             tab.catalog_folder_moved(volume, from, to);
         }
     }
 
     pub fn catalog_volume_moved(&mut self, from: &str, to: &str, name: &str) {
-        for tab in &mut self.tabs {
+        for tab in self.tabs_all_mut() {
             tab.catalog_volume_moved(from, to, name);
         }
     }
 
+    /// Every catalog tab's list of files and its search, of both sets, active or not, so a write
+    /// reaches each tab listing the path (T481 point 4).
     pub fn catalog_tabs_mut(&mut self) -> impl Iterator<Item = (&TabFiles, &mut CatalogSearch)> {
-        self.tabs
-            .iter_mut()
+        self.tabs_all_mut()
             .filter_map(|tab| Some((&tab.files, tab.catalog.as_mut()?)))
     }
 
@@ -1024,24 +1100,24 @@ impl Tabs {
         }
     }
 
-    /// The tabs whose folder is `folder`, compared by `same_folder`: after a move or an undo every
-    /// tab of the folder gets its new list (ADR 0017 U9b, T172).
+    /// The tabs of both sets whose folder is `folder`, compared by `same_folder`: after a move or
+    /// an undo every tab of the folder gets its new list (ADR 0017 U9b, T172).
     pub fn tabs_of_folder_mut(&mut self, folder: &Path) -> impl Iterator<Item = &mut Tab> {
-        self.tabs.iter_mut().filter(move |tab| {
+        self.tabs_all_mut().filter(move |tab| {
             tab.folder
                 .as_deref()
                 .is_some_and(|open| same_folder(open, folder))
         })
     }
 
-    /// The folders to watch (ADR 0026 §3.2, T248): every tab's folder in tab order, duplicates
-    /// kept, leaving out tabs without a folder, tabs marked `unwatched`, and, with
+    /// The folders to watch (ADR 0026 §3.2, T248): every tab's folder in tab order, the shown set
+    /// first and then the hidden one (K-Q125), duplicates kept, leaving out tabs without a folder,
+    /// tabs marked `unwatched`, and, with
     /// `except_drive` (a drive as `rawstride_ingest::drive_of` gives it, `"E:"`), every folder on that
     /// drive, since an eject is of the whole drive. No file access: it runs every frame during
     /// an import, and a network folder may be unreachable.
     pub fn folders_to_watch(&self, except_drive: Option<&str>) -> Vec<PathBuf> {
-        self.tabs
-            .iter()
+        self.tabs_all()
             .filter(|tab| !tab.unwatched)
             .filter_map(|tab| tab.folder.as_ref())
             .filter(|folder| {
@@ -1070,14 +1146,16 @@ impl Tabs {
         }
     }
 
+    /// The tabs of both sets whose folder is `folder`, without file access.
     fn tabs_of_folder_lexically(&mut self, folder: &Path) -> impl Iterator<Item = &mut Tab> {
-        self.tabs.iter_mut().filter(move |tab| {
+        self.tabs_all_mut().filter(move |tab| {
             tab.folder
                 .as_deref()
                 .is_some_and(|open| same_folder_lexically(open, folder))
         })
     }
 
+    /// The titles of the shown mode's tabs, in the tab row's order.
     pub fn titles(&self) -> Vec<String> {
         self.tabs
             .iter()
@@ -3287,5 +3365,174 @@ mod tests {
             Path::new(r"d:\import\2026\card a"),
             Path::new(r"D:\IMPORT\2026")
         ));
+    }
+
+    // --- the two sets of tabs, Folders and Catalog (ADR 0030 §5.8, K-Q125, T610) ---
+
+    fn open_search(tabs: &mut Tabs, hits: CatalogFiles) {
+        tabs.open_catalog(
+            CatalogKind::Search,
+            Filter::default(),
+            MetaFilter::default(),
+            SortOrder::default(),
+            hits,
+            (0, 0),
+        )
+        .unwrap();
+    }
+
+    fn hidden(tabs: &Tabs) -> Vec<&Tab> {
+        tabs.tabs_all().skip(tabs.tabs().len()).collect()
+    }
+
+    #[test]
+    fn switch_mode_keeps_each_modes_tabs_and_active_tab() {
+        let mut tabs = Tabs::default();
+        assert_eq!(tabs.mode(), LibraryMode::Folders);
+        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 2), 0)
+            .unwrap();
+        assert!(tabs.activate(0));
+        tabs.set_current(2);
+        let folders = tabs.tabs().to_vec();
+
+        // The catalog's set starts with one empty tab, and its tabs open there.
+        tabs.switch_mode();
+        assert_eq!(tabs.mode(), LibraryMode::Catalog);
+        assert_eq!(tabs.tabs(), [Tab::default()]);
+        assert_eq!(tabs.active_index(), 0);
+        open_search(&mut tabs, catalog_hits(&files("hit", 2)));
+        open_search(&mut tabs, catalog_hits(&files("other", 1)));
+        assert_eq!(tabs.tabs().len(), 2);
+        assert!(tabs.activate(0));
+        let catalog = tabs.tabs().to_vec();
+
+        tabs.switch_mode();
+        assert_eq!(tabs.mode(), LibraryMode::Folders);
+        assert_eq!(tabs.tabs(), folders);
+        assert_eq!(tabs.active_index(), 0);
+        assert_eq!(tabs.active().unwrap().current, 2);
+        assert_eq!(hidden(&tabs), catalog.iter().collect::<Vec<_>>());
+
+        tabs.switch_mode();
+        assert_eq!(tabs.mode(), LibraryMode::Catalog);
+        assert_eq!(tabs.tabs(), catalog);
+        assert_eq!(tabs.active_index(), 0);
+        // One id counter for both sets: the two catalog tabs have ids 1 and 2.
+        let ids: Vec<u64> = tabs
+            .tabs_all()
+            .filter_map(|tab| Some(tab.catalog.as_ref()?.id))
+            .collect();
+        assert_eq!(ids, [1, 2]);
+    }
+
+    #[test]
+    fn titles_list_only_the_shown_modes_tabs() {
+        let mut tabs = Tabs::default();
+        tabs.open_in_active(PathBuf::from("first"), files("first", 1), 0)
+            .unwrap();
+        tabs.open_new(PathBuf::from("second"), files("second", 1), 0)
+            .unwrap();
+        assert_eq!(tabs.titles(), ["first", "second"]);
+
+        tabs.switch_mode();
+        assert_eq!(tabs.titles(), [shell_text(ShellText::EmptyTab)]);
+        open_search(&mut tabs, catalog_hits(&files("hit", 1)));
+        let catalog_title = tabs.titles();
+        assert_eq!(catalog_title.len(), 1);
+        assert!(!["first", "second"].contains(&catalog_title[0].as_str()));
+
+        tabs.switch_mode();
+        assert_eq!(tabs.titles(), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_folder_change_reaches_a_folder_tab_of_the_hidden_mode() {
+        let mut tabs = Tabs::default();
+        tabs.open_in_active(PathBuf::from("first"), files("first", 3), 0)
+            .unwrap();
+        tabs.switch_mode();
+        open_search(&mut tabs, catalog_hits(&files("hit", 1)));
+
+        let found: Vec<Option<PathBuf>> = tabs
+            .tabs_of_folder_mut(Path::new("first"))
+            .map(|tab| {
+                tab.current = 2;
+                tab.folder.clone()
+            })
+            .collect();
+        assert_eq!(found, [Some(PathBuf::from("first"))]);
+        tabs.note_changed_on_disk(Path::new("first"));
+        // The watch covers the hidden tab's folder too.
+        assert_eq!(tabs.folders_to_watch(None), [PathBuf::from("first")]);
+
+        tabs.switch_mode();
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.current, 2);
+        assert!(tab.changed_on_disk);
+    }
+
+    #[test]
+    fn a_hidden_tab_with_the_shown_active_index_is_not_the_active_tab() {
+        // Dropping images: the hidden catalog tab 0 loses one, the shown active tab 0 does not.
+        let parent = std::env::current_dir().unwrap();
+        let paths = [parent.join("first.arw"), parent.join("second.arw")];
+        let mut tabs = Tabs::default();
+        open_search(&mut tabs, catalog_hits(&paths));
+        tabs.switch_mode();
+        open_search(&mut tabs, catalog_hits(&[parent.join("other.arw")]));
+        assert_eq!(tabs.active_index(), 0);
+        assert!(
+            !tabs
+                .drop_from_catalog_tabs(&paths[1..], true, &|_| None)
+                .unwrap(),
+            "only a hidden tab lost an image"
+        );
+        assert_eq!(hidden(&tabs)[0].files.to_vec(), paths[..1]);
+        assert_eq!(tabs.active().unwrap().files.len(), 1);
+
+        // Following the sort: the hidden folder tab 0 gets no ratings, as an inactive tab.
+        let mut tabs = Tabs::default();
+        tabs.open_in_active(PathBuf::from("first"), named(&["a.jpg", "b.arw"]), 0)
+            .unwrap();
+        tabs.switch_mode();
+        tabs.open_in_active(PathBuf::from("second"), named(&["c.jpg", "d.arw"]), 0)
+            .unwrap();
+        let by_type = by(SortKey::Type, false);
+        assert_eq!(
+            tabs.follow_sort(by_type, false, &no_rating, &no_time),
+            SortFollow::Reordered { moved: true }
+        );
+        assert_eq!(
+            hidden(&tabs)[0].sorted,
+            Some(by_type),
+            "the hidden tab follows"
+        );
+        let rated = by(SortKey::Rating, false);
+        assert_eq!(
+            tabs.follow_sort(rated, true, &no_rating, &no_time),
+            SortFollow::Reordered { moved: true }
+        );
+        assert_eq!(tabs.active().unwrap().sorted, Some(rated));
+        assert_eq!(
+            hidden(&tabs)[0].sorted,
+            Some(by_type),
+            "the hidden tab waits for its ratings"
+        );
+    }
+
+    #[test]
+    fn catalog_folder_moved_reaches_a_hidden_catalog_tab() {
+        let path = crate::folder_on_letter('E', r"P\2024").join("x.jpg");
+        let mut hits = catalog_hits(std::slice::from_ref(&path));
+        hits.files.catalog_folder_mut(0).unwrap().path = r"P\2024".into();
+        let mut tabs = Tabs::default();
+        open_search(&mut tabs, hits);
+        tabs.switch_mode();
+        assert!(tabs.tabs().iter().all(|tab| tab.catalog.is_none()));
+
+        tabs.catalog_folder_moved("disk", r"P\2024", "New");
+        assert!(hidden(&tabs)[0].catalog.as_ref().unwrap().moved);
     }
 }
