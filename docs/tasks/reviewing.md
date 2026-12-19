@@ -320,3 +320,8 @@ New ways of working are tried on one task or chain before they become a rule in 
      before the next cold read.
   6. A task's text without its log stays under about 8 kB; a larger one is split before its cold
      read.
+  7. A cold read's finding that would add a task, a new mechanism or files in another area is
+     not written in by the reviewer: the reviewer shows the owner the simplest safe way first,
+     with what it costs the user, and the owner chooses. A task is not split twice in one
+     session without the owner's yes (owner, 2026-12-19, after T608's map follow-up grew from one
+     task to three).
