@@ -91,8 +91,9 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: two sets of tabs, catalog answers found by id | Blocked: waits for its cold read | Opus |
-| [T619](T619-the-switch-folders-catalog.md) | ADR 0030 K9: the switch Folders \| Catalog drawn, and when it is held | Blocked: waits for T610 | Opus |
+| [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: two sets of tabs, every walk over both | Blocked: waits for its second cold read | Opus |
+| [T624](T624-catalog-answers-by-id.md) | ADR 0030 K9: catalog answers find their tab by id, in either set | Blocked: waits for T610 | Opus |
+| [T619](T619-the-switch-folders-catalog.md) | ADR 0030 K9: the switch Folders \| Catalog drawn, and when it is held | Blocked: waits for T624 | Opus |
 | [T620](T620-mode-at-start-search-view-menu.md) | ADR 0030 K9: the mode at start, Search the Catalog, the View menu's Folders and Catalog | Blocked: waits for T619 | Opus |
 | [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders and Show in Catalog | Blocked: waits for T620 | Opus |
 | [T621](T621-opening-from-outside-in-catalog.md) | ADR 0030 K9: in Catalog, a folder opened from outside opens as a catalog tab | Blocked: waits for T611 | Opus |
@@ -104,7 +105,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T624 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T625 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

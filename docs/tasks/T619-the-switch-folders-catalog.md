@@ -1,11 +1,11 @@
-# T619. ADR 0030 K9: the switch Folders | Catalog drawn, and when it is held — Blocked: waits for T610
+# T619. ADR 0030 K9: the switch Folders | Catalog drawn, and when it is held — Blocked: waits for T624
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13), the owner's walkthrough: one window in three
   states. The catalog off: as today. The catalog on, Folders: the same. The catalog on, Catalog:
   the library shows only its Catalog section, and the tabs are catalog tabs. K-Q124 (the switch)
   and K-Q133 (the switch held on Folders while the catalog cannot be used). T610 built the two
-  sets of tabs and the shell's function that switches them. Chain: T602 → … → T610 → T619 (this
-  task) → T620 → T611 → T621 → T622 → T613 → T623.
+  sets of tabs and the shell's function that switches them, T624 the answers by id. Chain: T602 →
+  … → T610 → T624 → T619 (this task) → T620 → T611 → T621 → T622 → T613 → T623.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/main.rs`,
   `crates/rawstride/src/library_text.rs`, `crates/rawstride/src/catalog_text.rs` (one text),
   `docs/glossary.md`, `docs/test-inventory.md`.
@@ -40,6 +40,9 @@
      tabs they work on stay shown until they end. When the owner turns the catalog off in Settings
      (`save_catalog_page`), the Catalog tabs are closed and Folders is shown.
   4. The glossary gets the switch ("Folders | Catalog", with the two modes).
+  5. **Saved tab indexes:** a map drag in progress (`MapDrag`) and `SearchTab` hold a tab index
+     only; they are cleared by a switch or carry the tab's catalog id, so a switch never lets them
+     point at a tab of the other set (T610's cold read).
 - **Tests to add:** in `main.rs` (the shell's test fixture, through clicks on the drawn switch):
   with the catalog off no switch is drawn; with it on, a click on "Catalog" shows only the Catalog
   section and All Photos; "Folders" brings back the folder tabs as they were; the switch does not

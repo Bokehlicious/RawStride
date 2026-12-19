@@ -1,52 +1,54 @@
-# T610. ADR 0030 K9: two sets of tabs, catalog answers found by id — Blocked: waits for its cold read
+# T610. ADR 0030 K9: two sets of tabs, every walk over both — Blocked: waits for its second cold read
 
 - **Why:** ADR 0030 §5.8 (owner, 2026-12-13) and K-Q125: each mode, Folders and Catalog, keeps
-  its own tabs. This task builds that under the hood; nothing new is drawn, and with the catalog
-  off or in Folders the program is as today. The switch that shows it is T619. Chain: T602 → … →
-  T609 → T610 (this task) → T619 → T620 → T611 → T621 → T622 → T613 → T623.
+  its own tabs. This task builds the two sets under the hood; nothing new is drawn, and with the
+  catalog off or in Folders the program is as today. T624 makes the catalog's answers find their
+  tab by id; T619 draws the switch. Chain: T602 → … → T609 → T610 (this task) → T624 → T619 →
+  T620 → T611 → T621 → T622 → T613 → T623.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/tabs.rs`,
   `crates/rawstride/src/main.rs`, `docs/test-inventory.md`.
-- **Model:** Opus — a state machine over every tab, with the catalog's workers answering tabs that
-  may be hidden.
+- **Model:** Opus — a state machine over every tab, and a missed walk lets a hidden tab miss what
+  changed on disk or in the catalog.
 - **What:** (find functions by name; line numbers move)
   1. **K-Q125, two sets of tabs in `Tabs`:** `Tabs` keeps the shown mode's tabs and active index as
      today, and the other mode's tabs and active index beside them, with a `LibraryMode`
      (`Folders`, `Catalog`) and a `switch_mode` that exchanges them; one `last_catalog_id` serves
      both. The shell gets one function that switches the mode (T619's switch and T620's menu items
-     call it). **Every walk of all tabs for something other than drawing covers both sets:** in
-     `tabs.rs` (`catalog_tabs_mut`, `tabs_of_folder_mut`, `folders_to_watch`,
-     `note_changed_on_disk`, `note_unwatched`, `clear_inside`, `matching_file`, `forget_sort`,
-     `record_xmp_captures`, `note_capture_written`, `for_filter_path` with `record_iptc`,
-     `forget_iptc` and `set_written_position`, `end_filter_read`, and any added by T602–T609) and
-     in `main.rs` (`drop_from_catalog_tabs`, `follow_sort`, `record_capture`,
-     `poll_catalog_queries`, `send_catalog_queries`, `is_catalog_offline`, `relist_tabs`,
-     `retain_added_files`, `open_tab_files`/`prune_metadata_to_open_tabs`,
-     `capture_reread_paths`, `check_placing`, the scans of marked and missing images, and the
-     write paths over `tabs()`/`tabs_mut()`). A `tabs_all()`/`tabs_all_mut()` pair serves them.
+     call it). `titles`, `active`, `activate`, `next`, `previous`, `close_active` and the tab row see
+     only the shown mode's tabs. A new tab (`open_catalog`, `open_new`, `open_behind`) goes into
+     the shown set, as today; T619–T621 decide which mode is shown when one is opened.
+  2. **Every walk of all tabs for something other than drawing covers both sets**, through a
+     `tabs_all()`/`tabs_all_mut()` pair:
+     - in `tabs.rs`: `catalog_tabs_mut`, `tabs_of_folder_mut`, `folders_to_watch`,
+       `note_changed_on_disk`, `note_unwatched`, `drop_from_catalog_tabs`, `clear_inside`,
+       `matching_file`, `follow_sort`, `forget_sort`, `record_capture`, `record_xmp_captures`,
+       `note_capture_written`, `for_filter_path` with `record_iptc`, `forget_iptc` and
+       `set_written_position`, `end_filter_read`, `catalog_folder_moved`, `catalog_volume_moved`,
+       and any added by T602–T609;
+     - in `main.rs`: the shell's `drop_from_catalog_tabs`, `follow_sort` and `record_capture`,
+       `poll_catalog_queries`, `send_catalog_queries`, `is_catalog_offline`, `relist_tabs`,
+       `retain_added_files`, `open_tab_files`/`prune_metadata_to_open_tabs`,
+       `capture_reread_paths`, `check_placing`, `follow_tab_folders` (the folder watch and
+       `keep_open_folders`), `note_catalog_write` (its early return when `tabs()` has no catalog
+       tab), `open_catalog_kind` (finding an open tab), `follow_open`, `mark_missing`,
+       `clear_missing`, and the write paths over `tabs()`/`tabs_mut()`.
+     **Inside these walks, "the active tab" is decided by the shown set, never by an index alone**:
+     today `drop_from_catalog_tabs`, `clear_inside`, `follow_sort`, `record_xmp_captures`,
+     `note_capture_written` (`tabs.rs`) and `check_placing` (`main.rs`) compare a tab's index with
+     `active`, which over both sets would take a hidden tab with the same index for the active one.
      The report lists every walk changed and every one left on the shown set, with why.
-  2. **Catalog answers by id:** `catalog_request_tab`, `apply_ready_catalog_answer`,
-     `update_catalog_search` and `set_catalog_files`, T607's Details answers and T609's follow
-     answers and merge find their tab by its catalog id in both sets (a
-     `catalog_tab_by_id(_mut)`), and "is it the active tab" is decided by that id, never by an
-     index that may belong to the other set. A tab of the hidden set is never active, so it sends
-     no Details request and no follow until it is shown, and `switch_mode` makes the shown active
-     catalog tab due a follow. `update_catalog_search` does not `activate` a hidden tab. An answer
-     for a catalog tab that arrives after the catalog was turned off or the tab closed is dropped.
-     `titles`, `active`, `activate`, `next`, `previous`, `close_active` and the tab row see only
-     the shown mode's tabs.
 - **Tests to add:**
   - in `tabs.rs`: `switch_mode` keeps each mode's tabs and active tab; a folder change reaches a
     folder tab of the hidden mode (`tabs_of_folder_mut`); `titles` lists only the shown mode's
-    tabs; `catalog_tab_by_id_mut` finds a hidden tab whose index equals the shown active index;
+    tabs; a hidden tab whose index equals the shown active index is not treated as active by
+    `drop_from_catalog_tabs` and `follow_sort`; `catalog_folder_moved` reaches a hidden catalog
+    tab;
   - in `main.rs` (the shell's test fixture, through the shell's switch function, as no switch is
     drawn yet): switching to Catalog and back brings back the folder tabs as they were (two tabs
-    and the active one); a catalog answer for a hidden catalog tab whose index equals the shown
-    active index lands in that hidden tab and not in the shown view; switching back to Catalog
-    sends the shown tab a follow; an answer arriving after its tab was closed is dropped. The tests
-    that wait for a query answer name what they wait for (`docs/TESTING.md` §4.8).
-- **Not in this task:** the switch drawn and when it is held (T619); the mode at start, Search the
-  Catalog and the View menu (T620); Show in Folders and Catalog, opening from outside, an import
-  (T611, T621, T622); Delete Rejected in a catalog tab (T613).
+    and the active one); a folder tab of the hidden set is still watched (`follow_tab_folders`).
+- **Not in this task:** catalog answers by id, a hidden tab never active, the follow at a switch,
+  late answers dropped (T624); the switch drawn and when it is held (T619); the mode at start,
+  Search the Catalog and the View menu (T620).
 - **Rules:** `docs/tasks/README.md`. No new dependencies.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above and
   this task's own.
@@ -60,3 +62,4 @@
 | 2026-12-18 | Blocked | Chain review: T607's Details and T609's follow answers found by id too; a hidden tab never active, the switch makes the shown tab due a follow; the switch held while a delete or move is busy; late answers after the catalog closed dropped |
 | 2026-12-19 | Open | T609 done; the cold read and chain review notes above stand |
 | 2026-12-19 | Blocked | Split (owner, 2026-12-19, after T609 took over an hour with five review points): this task keeps points 1–2 (the two sets and answers by id); the switch, its holds and the redirect until T611 to T619; the start mode, Search the Catalog, the View menu and the glossary to T620. Checked against the code by the reviewer: `drop_from_catalog_tabs`, `follow_sort` and `record_capture` are in `main.rs`, moved there in point 1. The notes above stand for its points; waits for its own cold read |
+| 2026-12-19 | Blocked | Cold read 1 (of the text split above): nothing stops it and nothing harms files (no running code switches yet); six walks missing (`catalog_folder_moved`, `catalog_volume_moved`, `follow_tab_folders`, `note_catalog_write`, `open_catalog_kind`, `follow_open`; the missing-image scans named `mark_missing`, `clear_missing`); `drop_from_catalog_tabs`, `follow_sort` and `record_capture` are in both `tabs.rs` and `main.rs`; walks that compare an index with `active`; where a new tab goes. Expected well over an hour: split again (owner, 2026-12-19): the answers by id, the follow at a switch, late answers and their `main.rs` tests (with `wait_for_answer` over both sets) to T624. Findings checked against the code by the reviewer; waits for its second cold read |
