@@ -1,4 +1,4 @@
-# T623. ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete — Blocked: waits for its cold read
+# T623. ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete — Open
 
 - **Why:** ADR 0030 K-Q160 (owner, 2026-12-19): Delete Rejected Images in All Photos (T613) can
   delete the whole archive's rejects at once. Today the Recycle Bin's capacity is checked only per
@@ -8,30 +8,74 @@
   images. After this task the owner hand-checks K9 against ADR 0030 §5.8's walkthrough. Chain:
   T602 → … → T613 → T623 (this task, the last of K9).
 - **Crates:** `rawstride`, `rawstride-metadata`. **Files:**
-  `crates/rawstride-metadata/src/recycle.rs` (the capacity, beside `check_group`),
+  `crates/rawstride-metadata/src/recycle.rs` (the group's drive and capacity from `inspect_group`;
+  the comparison, beside `check_group`), `crates/rawstride-metadata/src/worker.rs` (`DeleteGroup`,
+  `DeleteFiles::inspect`, `DiskDeleteFiles`, `prepare_delete`, the test fakes that build a
+  `DeleteGroup`), `crates/rawstride-metadata/src/lib.rs` (exports only),
   `crates/rawstride/src/main.rs`, `crates/rawstride/src/deletes.rs`,
-  `crates/rawstride/src/deletes_text.rs`, `tools/check.ps1` (the skipped list),
-  `docs/test-inventory.md`.
-- **Model:** Opus — more than one crate, and the check runs in the delete's steps across folders
-  and threads (`DeleteStep`).
+  `crates/rawstride/src/deletes_text.rs`, `crates/rawstride/src/metadata.rs` (only the tests'
+  `DeleteGroup` literals), `crates/rawstride/src/lib.rs` (the `pub use` lists only),
+  `tools/check.ps1` (the skipped list), `docs/test-inventory.md`.
+- **Model:** Opus — two crates; each group's drive goes from the metadata worker's prepare answer
+  to the shell's `confirm_delete`.
+- **Looks like:** the status line, as when every image of a delete is refused (`confirm_delete`);
+  nothing new is drawn. No new command, menu item, key or `DeleteStep`: Delete to Recycle Bin and
+  Delete Rejected Images reach it as today (contact sheet, Map view, and Delete in the preview).
 - **What:** (find functions by name; line numbers move)
-  1. **K-Q160:** before the confirmation, the delete's total size on each drive is checked against
-     that drive's Recycle Bin capacity, for a folder tab's and a catalog tab's delete alike.
-  2. **When it is over** (K-Q175, owner 2026-12-19): nothing is moved; the status line (or the
-     delete window, as the cold read finds fits the code) says the delete's size and what the
-     drive's Recycle Bin holds, and suggests deleting fewer images at a time, for example a folder
-     at a time; a new text function in `deletes_text.rs`. Whether what the bin already holds is
-     counted is settled at this task's cold read, after checking that it can be read.
-  3. The `known-limits.md` item named under **Why** is removed by the reviewer at Done.
+  1. **K-Q160:** in `confirm_delete`, after `plan_delete` and when `plan.images` is not empty,
+     before `DeleteStep::Confirming`, the delete's total size on each drive is compared with that
+     drive's Recycle Bin capacity. It holds for Delete and Delete Rejected Images, in a folder tab
+     and a catalog tab alike: all of them reach `confirm_delete` (through `delete_prepared`, a
+     catalog tab's Delete Rejected through `confirm_catalog_rejects`), after the images that are
+     not deleted are left out, so the check runs here and not in the worker's `prepare_delete`.
+     - **The drive:** `imp::inspect` already has it from `drive_of` (the folder resolved, a
+       junction or link followed) with the capacity, but returns only the total. `inspect_group`
+       returns the group's drive (its volume root, as `volume_root` gives it) and capacity with the
+       total, and `DeleteGroup` gains both fields; never the path's drive letter. Everything that
+       builds a `DeleteGroup` follows (`DeleteFiles::inspect`, `DiskDeleteFiles`, the fakes in
+       `worker.rs`, the tests in `metadata.rs`, `main.rs` and `deletes.rs`).
+     - **The totals:** `plan_delete` gives `DeletePlan` the total bytes per drive of the kept `Ok`
+       groups only (refused groups and left-out answers not counted), with each drive's capacity.
+       The comparison is a pure function in `recycle.rs` beside `check_group`, taking the totals
+       and capacities and giving the first drive over, in plan order.
+     - **Equal fits**, as the per-group check (`imp::inspect` refuses only `total > capacity`).
+       **What the bin already holds is not counted** (owner, 2026-12-19, ADR 0030 K-Q175).
+  2. **When it is over** (K-Q175): nothing is moved and no confirmation opens; the status line
+     (`self.message`) gets the new text, then `delete_idle()`, as `confirm_delete` does when every
+     image is refused. A new function in `deletes_text.rs`, for example
+     `delete_too_large_text(bytes, capacity, drive)`, one template, the sizes with `format_bytes`
+     as `delete_confirm_text`; it names the drive (owner, K-Q175), the delete's size on it and
+     the bin's capacity, and suggests deleting fewer images at a time, for example "The delete is
+     412 GB on D:, but its Recycle Bin holds 120 GB. Nothing was moved. Delete fewer images at a
+     time, for example a folder at a time." When several drives are over, the first in plan order
+     is named; images refused for other reasons are not named then.
+     - Already covered by today's code, not changed: the tab or catalog gone before the check
+       (`delete_tab_active` in `delete_prepared` and `delete_partner_answer`); a second delete
+       (`delete.busy()`); the bin's settings changing between the confirmation and `Running`
+       (`check_group` per group in the running delete stays the guard).
+  3. At Done the reviewer removes the `known-limits.md` item named under **Why** and adds one
+     (owner, K-Q175): the sum counts the files' sizes, while the bin also counts their space on
+     disk and its own small file per item, so a delete just under the capacity can still push
+     older items out.
 - **Tests to add:**
-  - in `recycle.rs`: the whole delete's total per drive against a given capacity (under, equal,
-    over), the capacity given to the function, not read from the real bin;
-  - in `main.rs`: a delete over the capacity shows what point 2 decides, through the menu bar,
-    the waits naming `DeleteStep` (`docs/TESTING.md` §4.8); one under it opens the confirmation
-    as today;
+  - in `recycle.rs`: the comparison with given totals and capacities, not read from the real bin:
+    under, equal (fits), over, and two drives with the second over (that drive given);
+  - in `deletes.rs`: `plan_delete`'s totals per drive from the kept `Ok` groups only, a refused
+    group and a group on a second drive included;
+  - in `deletes_text.rs`: the new text;
+  - in `main.rs`: **over**, in a folder tab and a catalog tab: made-up `PreparedDelete` answers
+    whose `DeleteGroup` capacity is smaller than its bytes, handed to the delete as the existing
+    `still_rejected` test hands them (no worker waited for; the real bin's capacity cannot be
+    exceeded with test files, and its settings are not changed): `DeleteStep::Idle`, the message,
+    the files still on disk. **Under**, through the menu bar on real files: Image ▸ Delete to
+    Recycle Bin, a wait that names `DeleteStep::Confirming` (the worker's prepare answer) and the
+    state it saw (`docs/TESTING.md` §4.8), then Cancel and `Idle`; it never presses Delete
+    (ADR 0018 B-Q15);
   - an `#[ignore]` test `timing_of_a_delete_of_20000_images_in_2000_folders` in `main.rs` that
     calls T616's timing function (`measure_catalog_delete`) with 10 found in each of 2,000 folders
-    and the stand-in (K-Q161), its name in `$skippedIgnoredTests`.
+    and the stand-in (K-Q161), its name in `$skippedIgnoredTests`. Its fixture makes 50 images
+    (RAW, JPEG and XMP) in each folder, 300,000 files in all; it measures a Delete of search hits,
+    which takes the same path as Delete Rejected Images from `confirm_delete` on.
 - **Not in this task:** a cap on the number of images or a second confirmation (K-Q172,
   K-Q174: none).
 - **Rules:** `docs/tasks/README.md` (rule 13 for any text). No new dependencies.
@@ -49,3 +93,4 @@
 | 2026-12-19 | Blocked | Owner, 2026-12-19, recorded in ADR 0030 K-Q175 (raised at T613's cold read): point 2 written in; the "Not in this task" line now names K-Q172 and K-Q174 (K-Q154 does not cover deletes). Waits for T613 and its own cold read |
 | 2026-12-19 | Blocked | Owner, 2026-12-19, ADR 0030 K-Q174: one confirmation, no second one; the "Not in this task" line follows. Waits for T613 and its own cold read |
 | 2026-12-19 | Blocked | T613 done; waits for its own cold read |
+| 2026-12-19 | Open | Cold read (one fresh agent); the reviewer read the findings against the code: `DeleteGroup` holds only `files` and `bytes` while `imp::inspect` has the drive and capacity from `drive_of` (so `worker.rs`, `metadata.rs`'s tests and both `lib.rs` exports added to Files); `confirm_delete` is where Delete and Delete Rejected meet after the left-out images, its all-refused case ends on the status line and `delete_idle()`; `imp::inspect` refuses only `total > capacity`; `SHQueryRecycleBinW` is available (`Win32_UI_Shell`); tests build `PreparedDelete` answers by hand (`still_rejected`'s test), so the over test needs no hook in the code (simpler than the agent's function field); `DELETE_MEASUREMENT_IMAGES_PER_FOLDER` is 50. Owner, 2026-12-19, recorded in ADR 0030 K-Q175: the bin's contents not counted, equal fits, the text names the drive, the size counted against the bin's own accounting a known limit. Written in: Files, Model, Looks like (new), points 1–3, the tests (`deletes.rs` and `deletes_text.rs` added; over and under in `main.rs`; the timing fixture's size). Open |
