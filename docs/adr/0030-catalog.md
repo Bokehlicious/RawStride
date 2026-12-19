@@ -701,6 +701,10 @@ tab.
 | K-Q155 | A Missing image in a tab that follows the catalog (raised by the cold reads of K9's tasks) | It stays in the tab with its mark until F5 or a new search, as today (K-Q83); only images removed from the catalog leave (owner, 2026-12-18) |
 | K-Q156 | The Map view while the tab follows new images (raised by the cold reads) | When the map shows all places, it does not fit itself again as images come in: it stays where it is until the user steps, clicks or uses Show All, as L3-Q17 (owner, 2026-12-18) |
 | K-Q157 | Back to Folders with the library column hidden or collapsed (raised by the cold reads) | The View menu has two items, "Folders" and "Catalog", the shown mode ticked, held as the switch is (K-Q133), with no default key (owner, 2026-12-18) |
+| K-Q158 | The delete's folder listing (raised by T612's cold read) | The worker reads each folder once both when it prepares the confirmation and when it deletes; at delete time the folder is read again, never the confirmation's listing, so a sidecar written meanwhile still goes along (owner, 2026-12-19) |
+| K-Q159 | The pace of a large delete (raised by T612's cold read) | Unchanged for now: one request per image, about 8 per 50 ms, so 20,000 images take at least about 2 minutes; the measurement shows it, and a change is a task of its own if the owner finds it too slow (owner, 2026-12-19) |
+| K-Q160 | The Recycle Bin's capacity for a large delete (raised by T612's cold read) | Checked for the whole delete per drive in T613, where Delete Rejected over the archive comes; until then a known limit (owner, 2026-12-19) |
+| K-Q161 | T612's size | Split in two: T612 the worker (each folder read once), T615 the window thread's lookups, the partner list and the measurement, on 10,000 images now and 20,000 in T613 once T608 has removed the cap (owner, 2026-12-19) |
 
 ### 5.9 Original and export as one image in a catalog tab (decided by the owner, 2026-12-13)
 

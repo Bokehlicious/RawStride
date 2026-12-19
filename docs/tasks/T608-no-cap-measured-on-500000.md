@@ -1,4 +1,4 @@
-# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T612
+# T608. ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 — Blocked: waits for T615
 
 - **Why:** ADR 0030 K-Q126 (owner, 2026-12-13, and 2026-12-18): the cap of 10,000 hits is removed.
   Measured on 500,000 made-up images: a tab with every hit opens in at most 2 s, its memory stays
@@ -7,7 +7,7 @@
   2026-12-13 and 2026-12-14), named in `docs/tasks/plans/adr-0018-0025-steps.md`, "Taken up when a
   step is written": the Map view over All Photos with 500,000 made-up positions opens in at most
   1 s; T580 measured a full tab of 10,000 (33 ms). A limit not met is the owner's choice. Chain:
-  T602 → … → T607 → T612 → T614 → T608 (this task) → T609 → T610 → T611 → T613.
+  T602 → … → T607 → T612 → T615 → T608 (this task) → T609 → T610 → T611 → T613.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/catalog_query.rs`,
   `crates/rawstride/src/catalog_tab.rs`, `crates/rawstride/src/catalog_text.rs`,
   `crates/rawstride/src/main.rs` (the cap's uses, one ignored test and `map_timing_records`
@@ -101,3 +101,4 @@
 | 2026-12-18 | Blocked | Also waits for T614: T602 measured the hit list alone at 1.6–2.5 s; the owner gave it at most 1.5 s of the 2 s (ADR 0030 §5.8), so the tab's figure here is measured on the faster list |
 | 2026-12-18 | Blocked | From T604's review: `FileList::paths()` gives owned paths, so the per-frame callers (`TabValues::counts`, `value_counts`, `iptc_chunk`, `CaptureTimes::read_count`, `PinSelection::from_tab`, `Tab::refilter`) now build one `PathBuf` per image each frame where they borrowed before; the measurements here show what it costs, and the report names it if a limit is missed |
 | 2026-12-19 | Blocked | From T607's review: `note_catalog_write` (per write answer) and `Tabs::note_capture_written` (per image) walk every row of every catalog tab, and `marked_subjects` and `metadata_subject` look up every marked image one by one (`TabFiles::position` scans its folder); T607 made its own commands' lookups one pass (`positions_in`). With the cap gone, a rating key over every marked image of 500,000 makes these quadratic; the report names their cost, and a limit missed because of them is the owner's choice |
+| 2026-12-19 | Blocked | T612 split (owner, 2026-12-19, ADR 0030 K-Q161): waits for T615, which follows T612; T614 is done |

@@ -112,6 +112,12 @@ the owner accepted outright are in ADR 0018 §2.7.)
   for it fails after the delete (noise, not loss); a folder read already sent may put a deleted
   path back into the metadata cache (the tab's list is the source); a `_rejected` folder reached
   under another spelling is not matched by `same_path`, so a later Ctrl+Z on it fails safely.
+- **A very large delete can push older items out of the Recycle Bin for good.** *You notice:*
+  after deleting very many images at once, things deleted earlier (also images from earlier in
+  the same delete) are gone from the Recycle Bin. *Details:* the Recycle Bin's capacity is checked
+  per image's group, never for the whole delete; when the delete is larger than the bin, Windows
+  empties its oldest items. Checked for the whole delete per drive in T613 (ADR 0030 K-Q160,
+  owner, 2026-12-19).
 - *Other windows:* while a delete runs, the metadata window can be opened on an image being
   deleted, and its save then fails. While the confirmation waits, `same_folder` (which resolves
   the folder on disk) is asked several times a frame; the drive was accepted by T185's check, so

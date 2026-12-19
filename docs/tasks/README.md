@@ -91,16 +91,17 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status | Model |
 |---|---|---|---|
-| [T608](T608-no-cap-measured-on-500000.md) | ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 | Blocked: waits for T612 | Opus |
+| [T608](T608-no-cap-measured-on-500000.md) | ADR 0030 K9: no cap of 10,000; the tab and the Map view measured on 500,000 | Blocked: waits for T615 | Opus |
 | [T609](T609-catalog-tab-follows-changes.md) | ADR 0030 K9: a catalog tab follows the catalog without F5 | Blocked: waits for T608 | Opus |
 | [T610](T610-folders-catalog-switch.md) | ADR 0030 K9: the switch Folders \| Catalog, each mode's own tabs | Blocked: waits for T609 | Opus |
 | [T611](T611-show-in-folders-and-catalog.md) | ADR 0030 K9: Show in Folders, Show in Catalog, opening from outside, an import | Blocked: waits for T610 | Opus |
-| [T612](T612-delete-of-many-images-scales.md) | ADR 0030 K9: a delete of many images across many folders | Blocked: waits for its cold read | Opus |
+| [T612](T612-delete-of-many-images-scales.md) | ADR 0030 K9: the delete's worker reads each folder once | Blocked: waits for its cold read | Opus |
 | [T613](T613-delete-rejected-in-catalog-tab.md) | ADR 0030 K9: Delete Rejected Images in a catalog tab | Blocked: waits for T611 | Opus |
+| [T615](T615-delete-lookups-and-measurement.md) | ADR 0030 K9: the delete's lookups on the window thread, and its measurement | Blocked: waits for its cold read | Opus |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T615 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T616 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
