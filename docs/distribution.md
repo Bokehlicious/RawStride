@@ -112,6 +112,11 @@ same libjpeg-turbo, since LibRaw has made no release since. The two CVEs above a
 LibRaw's later checks against crafted files (among them in the CR3 decoder) are not released.
 ExifTool 13.68, a security update, is taken in first (T542).
 
+**Exception for 0.12.0** (the owner, 2026-12-20): it is released with LibRaw 0.22.3 (still the
+newest release) and ExifTool 13.68. ExifTool 13.69 (2026-12-15) has no security fixes. libjpeg-turbo
+3.2.2 (2026-12-17) has no security fixes: its fixes are in TJBench and in how the TurboJPEG API
+reports errors. The two LibRaw CVEs above are still open.
+
 1. The `[Unreleased]` section of [`CHANGELOG.md`](../CHANGELOG.md) is renamed to
    `[<version>] - <date>`, with an empty `[Unreleased]` above it.
 2. `main` is fast-forwarded to that commit and pushed, and its CI run is green. The release

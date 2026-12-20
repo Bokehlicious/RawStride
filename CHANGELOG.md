@@ -9,6 +9,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-20
+
 ### Added
 
 #### Map and location
@@ -620,7 +622,8 @@ safely into DNG, JPEG and TIFF files. Folders open in tabs, with filters and mul
 selection; images can be moved, deleted to the Recycle Bin and opened in another program.
 ExifTool and the Microsoft Visual C++ runtime are included; the program is not signed yet.
 
-[Unreleased]: https://github.com/Bokehlicious/RawStride/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Bokehlicious/RawStride/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Bokehlicious/RawStride/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Bokehlicious/RawStride/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Bokehlicious/RawStride/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Bokehlicious/RawStride/compare/v0.8.0...v0.9.0
