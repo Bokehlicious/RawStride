@@ -57,14 +57,29 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
      `FollowFolderMove` write are thrown away, as after an image move (T609).
    - Chain review: in each image undo step, the image and every `Moved` `from` and `to` are
      rewritten each on its own (an X move stays inside the folder, a P move may leave it).
-3. **The whole folder released** (`rawstride-viewcore`, the metadata worker's release before a
-   move; added by the owner, 2026-12-20). The user notices nothing yet. Every file at or under the
-   folder is released by the view cores, the histogram reader and the thumbnail work, and none is
-   opened there again until the change has its answer; then opening works as before, at the new
-   path. Protects the files: Windows does not refuse the change because RawStride itself holds a
-   file. Chain review: today's release covers one image and does not hold it
-   (`rawstride-viewcore/src/core.rs:737`, `release_for_move` in `safe_write.rs:76`), so the loupe
-   or the prefetch could open a neighbouring file again before the move.
+3. **The whole folder held** (the crates that open image files; added by the owner, 2026-12-20).
+   The user notices nothing yet. Each reader that opens files gets a folder hold: the view core
+   (`rawstride-viewcore`), the thumbnail worker (`rawstride-thumbcache`), the histogram reads and
+   the three inspect readers (`inspector.rs`, `orientations.rs`, `sort.rs`). A hold refuses new
+   opens at or under the folder, tells without blocking whether a file there is still open, and is
+   ended only by an explicit call; task 4 wires it. Protects the files: Windows does not refuse the
+   change because RawStride itself holds a file. Chain review: today's release covers one image
+   and does not hold it (`rawstride-viewcore/src/core.rs:737`, `release_for_move` in
+   `safe_write.rs:76`), so the loupe or the prefetch could open a neighbouring file again before
+   the move.
+   - Re-read of task 3 (2026-12-20, a fresh agent; the reviewer checked its cited lines): the
+     thumbnail worker's `pause` does not wait for a read already running and the shell resumes it
+     every frame (`rawstride-thumbcache/src/worker.rs:415`, `main.rs:15021`); the histogram reads
+     wait per path; three more readers open files. Hence a hold in each, about seven files.
+   - Re-read: the holds live in the shell's readers, not in the metadata worker's release, which
+     would need a new `ImageCheck` method that every implementation must give
+     (`safe_write.rs:70-76`, T184) and go past eight files (reviewer's choice).
+   - Re-read: the folder hold is kept apart from the view core's per-image release list, whose
+     `end_release` removes one exact path (`rawstride-viewcore/src/state.rs:2739`), so an image
+     write's release never lifts a folder hold.
+   - Re-read: a hold matches "at or under the folder" by path component without regard to case,
+     as `deletes::same_path` (`deletes.rs:17`), with relative paths (a folder given on the command
+     line) resolved; the simplest form is a match function given by the shell.
 4. **Rename Folder… in the menus, and the run** (`main.rs`, its text modules, glossary). The user
    notices: "Rename Folder…" in the right-click menus of a tree folder, a folder tab, a favourite,
    a recent folder, a catalog tree folder found on disk (FO-Q26), and in the File menu; the window
@@ -87,6 +102,13 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
    - Chain review: a folder change counts as busy beside image moves, their undo and deletes
      (`main.rs:15971`, `main.rs:16496`): X, P, Delete and Ctrl+Z wait or say so; the folder commands
      are greyed with the reason while one of those runs or another folder change waits.
+   - Re-read of task 3: once the writes sent before the command are answered (FO-Q10), the shell
+     starts task 3's holds and waits frame by frame, without blocking, until no file under the
+     folder is open, with a time limit, then sends the request; the status line says the folder is
+     being renamed meanwhile. The holds end after a refusal at once; after a success only when the
+     tabs' files, view cores and thumbnails have the new paths (task 2); and also when the worker's
+     answer is lost. A refusal after a hold that timed out names RawStride's own reading as the
+     likely cause, not another program.
    - Chain review: RawStride started inside the folder (its working directory, `main.rs:16133`)
      makes Windows refuse; this case is found and said, or the working directory is set elsewhere
      at start with relative paths still resolved.
@@ -97,6 +119,8 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
    (FO-Q27, `main.rs:16396`).
    - Chain review: task 2's rewrite also covers the folder steps in the list; after a successful
      undo the same following runs again, the remaining undo steps included.
+   - Re-read of task 3: the undo holds the folder at its current (new) path, started and ended as
+     in task 4.
 
 ## Part FO4a2: Move Folder To… (hand check after it)
 
