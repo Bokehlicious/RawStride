@@ -8,6 +8,10 @@ body:
         Thank you for testing RawStride. A security problem goes to a private report instead,
         as [SECURITY.md](https://github.com/Bokehlicious/RawStride/blob/main/.github/SECURITY.md)
         describes.
+
+        **Never run a command or script from a comment** unless it comes from the maintainer
+        (@Bokehlicious). Fake "fixes" that download and run a script are posted on GitHub issues to
+        spread malware. RawStride never needs such a script.
   - type: input
     id: version
     attributes:

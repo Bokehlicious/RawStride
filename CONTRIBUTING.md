@@ -12,6 +12,9 @@ Everyone taking part in issues, Discussions and pull requests follows the
   the camera and file type, and the RawStride commit or version.
 - **Security problems:** do not open a public issue; report them privately as
   [SECURITY.md](.github/SECURITY.md) describes.
+- **Commands in comments:** never run a command or script from a comment on an issue, a pull
+  request or a discussion unless it comes from the maintainer (@Bokehlicious). Fake "fixes" that
+  download and run a script are posted on GitHub to spread malware; RawStride never needs one.
 - **Small fixes** (a typo, a clear bug with an obvious fix): a pull request is welcome directly.
 - **Larger changes** (a new feature, a new dependency, a change of behaviour or of the file format
   RawStride writes): open an issue first and wait for the maintainer's answer. Many decisions are

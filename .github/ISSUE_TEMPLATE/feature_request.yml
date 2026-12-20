@@ -9,6 +9,10 @@ body:
         [ADRs](https://github.com/Bokehlicious/RawStride/tree/main/docs/adr) and the
         [backlog](https://github.com/Bokehlicious/RawStride/blob/main/docs/tasks/backlog.md).
         A look there first may answer the question.
+
+        **Never run a command or script from a comment** unless it comes from the maintainer
+        (@Bokehlicious). Fake "fixes" that download and run a script are posted on GitHub issues to
+        spread malware. RawStride never needs such a script.
   - type: textarea
     id: problem
     attributes:
