@@ -862,3 +862,18 @@ under the headings below; not asked about again unless seen in use.
 - **With the catalog turned off, a catalog tab keeps its exports.** *You notice:* after the
   catalog is turned off, a catalog tab still open goes on showing the exports from its last search
   until it is searched again, as its hidden exports and marks do (T569). (T573, 2026-12-14.) Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
+
+## Canon CR3 (ADR 0036)
+
+- **A RAW burst file shows one image.** *You notice:* a CR3 that holds a whole RAW burst (many
+  images in one file) is shown, rated and imported as one image, the first. ADR 0036 CR-Q8 (owner,
+  2026-12-20); no such sample file exists, so it is not tested. Accepted for good, 2026-12-20
+  (owner, at the sort after CR1's hand check).
+- **A CR3 whose larger previews are not JPEG shows only the small one.** *You notice:* the
+  preview of such a file would be the camera's 160 × 120 thumbnail enlarged, blurred at every
+  zoom, instead of a message that the preview cannot be read. The reader keeps every preview it
+  can read as JPEG and fails only when none is (`crates/rawstride-raw/src/cr3.rs`, the preview
+  loop). All 18 sample files have JPEG previews; a camera setting such as HDR PQ might store
+  another format, which is not confirmed. Found by the extra code review of T631 (2026-12-20); a
+  task if such a file is seen. Accepted for good, 2026-12-20 (owner, at the sort after CR1's hand
+  check).
