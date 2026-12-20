@@ -57,6 +57,11 @@ fn which_file_holds_the_rating() {
         sidecar_path(Path::new("x/_DSF4243.RAF")),
         Path::new("x/_DSF4243.xmp")
     );
+    assert!(supports_sidecar(Path::new("a.CR3")));
+    assert_eq!(
+        sidecar_path(Path::new("x/246A3164.CR3")),
+        Path::new("x/246A3164.xmp")
+    );
     for f in ["a.dng", "a.JPG", "a.jpeg", "a.tif", "a.TIFF"] {
         assert!(rawstride_metadata::supports_embedded(Path::new(f)), "{f}");
         assert_eq!(rawstride_metadata::rating_file(Path::new(f)), Path::new(f));
@@ -66,6 +71,50 @@ fn which_file_holds_the_rating() {
         Path::new("d/a.xmp")
     );
     assert!(!rawstride_metadata::supports_rating(Path::new("a.png")));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires 246A3164.CR3 in PW_TESTDATA and ExifTool"]
+fn cr3_rating_and_label_are_written_only_to_the_sidecar() {
+    use rawstride_metadata::edit::EditOptions;
+    use rawstride_metadata::journal::Journal;
+    use rawstride_metadata::safe_write::NoImageCheck;
+    use std::fs;
+
+    let data = PathBuf::from(std::env::var_os("PW_TESTDATA").expect("set PW_TESTDATA"));
+    let root = temp_dir("cr3-rating");
+    let dir = root.join("images");
+    fs::create_dir(&dir).unwrap();
+    let image = dir.join("246A3164.CR3");
+    fs::copy(data.join("246A3164.CR3"), &image).unwrap();
+    let before = fs::read(&image).unwrap();
+    let images = std::slice::from_ref(&image);
+    let mut et = exiftool();
+    assert!(!dir.join("246A3164.xmp").exists());
+    assert!(et.read_ratings(images).unwrap().is_empty());
+
+    let rating = Rating {
+        stars: Some(3),
+        label: Some("Red".to_owned()),
+    };
+    et.write_rating_safely(
+        &image,
+        &rating,
+        &EditOptions::default(),
+        &NoImageCheck,
+        &Journal::open(&root.join("journal")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(et.read_ratings(images).unwrap().get(&image), Some(&rating));
+    assert!(fs::read(&image).unwrap() == before, "CR3 bytes changed");
+    let mut names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["246A3164.CR3", "246A3164.xmp"]);
+    fs::remove_dir_all(root).unwrap();
 }
 
 /// Writes a fake image `name` (any bytes) in `dir` and, when `attributes` is given, a sidecar

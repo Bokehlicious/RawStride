@@ -643,6 +643,21 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_cr3_and_its_jpg_are_one_image_counted_once() {
+        let group = ["D:/x/IMG_001.CR3", "D:/x/IMG_001.JPG", "D:/x/IMG_001.xmp"];
+        let jpg_group = [group[1], group[0], group[2]];
+        let plan = plan_delete(
+            vec![
+                ok(group[0], &group, 40_000_000),
+                ok("D:/x/img_001.jpg", &jpg_group, 40_000_000),
+            ],
+            is_image,
+        );
+        assert_eq!(plan.images, vec![path(group[0])]);
+        assert_eq!(plan.files, 3);
+    }
+
+    #[test]
     fn a_marked_raw_and_its_jpg_are_one_image_counted_once() {
         let group = ["D:/x/IMG_001.ARW", "D:/x/IMG_001.JPG", "D:/x/IMG_001.xmp"];
         let jpg_group = ["D:/x/IMG_001.JPG", "D:/x/IMG_001.ARW", "D:/x/IMG_001.xmp"];

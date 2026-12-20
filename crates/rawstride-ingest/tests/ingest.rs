@@ -155,6 +155,21 @@ fn raf_files_are_scanned_and_planned() {
 }
 
 #[test]
+fn cr3_files_are_scanned_and_planned() {
+    let src = Tmp::new("cr3-src");
+    let dst = Tmp::new("cr3-dst");
+    write(&src.0.join("DCIM/100CANON/246A0001.CR3"), &[7u8; 4000], T0);
+    let shots = scan(&src.0).unwrap();
+    assert_eq!(shots.len(), 1);
+    assert_eq!(shots[0].stem, "246A0001");
+    assert_eq!(shots[0].files.len(), 1);
+    assert!(!shots[0].time_from_exif, "fake file has no EXIF");
+    let p = plan(&shots, &opts(&dst.0, "{date}", "{name}"));
+    assert_eq!(rels(&p), vec!["2026-10-26/246A0001.CR3"]);
+    assert_eq!((p.files_to_copy(), p.bytes_to_copy()), (1, 4000));
+}
+
+#[test]
 fn copies_verifies_and_is_incremental() {
     let src = Tmp::new("copy-src");
     let dst = Tmp::new("copy-dst");

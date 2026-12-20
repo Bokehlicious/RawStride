@@ -636,3 +636,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T627](T627-measure-apply-to-marked-in-a-catalog-tab.md) | Measure why Apply to All Marked is slower in a catalog tab (ADR 0030 K-Q43) |
 | [T628](T628-index-gives-way-while-writing.md) | Catalog: the index gives way while metadata is written (ADR 0030 K-Q43) |
 | [T629](T629-cr3-reader-in-rawstride-raw.md) | Canon CR3 in rawstride-raw: previews and Exif (ADR 0036 CR1) |
+| [T630](T630-cr3-listed-everywhere.md) | Canon CR3 listed: viewer, import and sidecar (ADR 0036 CR1) |

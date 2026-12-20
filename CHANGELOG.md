@@ -89,6 +89,13 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   View ▸ Show Exports on Thumbnails, on by default, turns this off. Rotating an image whose
   thumbnail shows its export turns the original only, and the status line says so.
 
+#### Camera files
+
+- Canon CR3 files are shown, imported, rated and deleted like the other RAW files: thumbnails and
+  the preview come from the camera's own images, the info panel shows camera, lens, capture time
+  and exposure, and stars, colour labels and other metadata go to an XMP sidecar next to the file.
+  The CR3 file itself is never changed.
+
 ### Changed
 
 #### Map and location
