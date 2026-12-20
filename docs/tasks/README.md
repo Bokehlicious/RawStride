@@ -91,11 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T629](T629-cr3-reader-in-rawstride-raw.md) | Canon CR3 in rawstride-raw: previews and Exif | Open |
+| [T630](T630-cr3-listed-everywhere.md) | Canon CR3 listed: viewer, import and sidecar | Blocked |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T630 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T631 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

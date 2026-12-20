@@ -246,6 +246,41 @@ fn interop_is_r03<S: Source>(p: &mut Parser<'_, S>, off: u32) -> bool {
         .is_some_and(|index| index == "R03")
 }
 
+/// CR3 stores two independent TIFFs. Read CMT2 first so its Exif time and
+/// body serial take precedence over the IFD0 fallbacks in CMT1.
+pub(crate) fn fill_cmt2<S: Source>(src: &mut S, info: &mut ImageInfo) {
+    if let Ok((mut p, 42, off)) = Parser::new(src, 0) {
+        read_exif_ifd(&mut p, off, info);
+    }
+}
+
+pub(crate) fn fill_cmt1<S: Source>(src: &mut S, info: &mut ImageInfo) {
+    let Ok((mut p, 42, off)) = Parser::new(src, 0) else {
+        return;
+    };
+    let Ok((entries, _)) = p.read_ifd(off) else {
+        return;
+    };
+    for e in &entries {
+        match e.tag {
+            MAKE => info.make = p.ascii(e),
+            MODEL => info.model = p.ascii(e),
+            IMAGE_WIDTH => info.width = p.uint(e, 0),
+            IMAGE_LENGTH => info.height = p.uint(e, 0),
+            ORIENTATION => {
+                if let Some(o) = p.uint(e, 0) {
+                    info.orientation = o as u16;
+                }
+            }
+            DATE_TIME_ORIGINAL => prefer_capture_time(&mut info.date_time_original, p.ascii(e)),
+            CAMERA_SERIAL_NUMBER if info.serial_number.is_none() => {
+                info.serial_number = serial_text(p.ascii(e));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Fills empty EXIF fields of `info` from an EXIF IFD.
 fn read_exif_ifd<S: Source>(p: &mut Parser<'_, S>, off: u32, info: &mut ImageInfo) {
     let Ok((entries, _)) = p.read_ifd(off) else {

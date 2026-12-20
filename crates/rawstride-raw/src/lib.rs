@@ -4,10 +4,11 @@
 //! walking the TIFF structure, without decoding any image data. The previews are returned
 //! as byte ranges so callers can read exactly the bytes they need.
 //!
-//! Supported containers (development phase): Sony ARW, Panasonic RW2, DNG, Fujifilm RAF and plain
-//! JPEG.
+//! Supported containers (development phase): Sony ARW, Panasonic RW2, DNG, Canon CR3,
+//! Fujifilm RAF and plain JPEG.
 //! Other TIFF-based RAW formats usually work as well. Full RAW decoding (LibRaw) comes later.
 
+mod cr3;
 mod jpeg;
 mod raf;
 mod source;
@@ -60,6 +61,8 @@ pub enum Format {
     Jpeg,
     /// Fujifilm RAF: an own header with an embedded JPEG.
     Raf,
+    /// Canon CR3 (ISO base media file format).
+    Cr3,
 }
 
 /// One embedded JPEG image (thumbnail, preview or full-size JPEG).
@@ -176,6 +179,9 @@ pub fn inspect(path: &Path) -> Result<ImageInfo> {
 
 /// Inspects any byte source (used by `inspect` and by tests).
 pub fn inspect_source<S: Source>(src: &mut S) -> Result<ImageInfo> {
+    if let Some(start) = cr3::after_ftyp(src) {
+        return cr3::inspect_cr3(src, start);
+    }
     if src.len() >= raf::MAGIC.len() as u64 {
         let mut head = [0u8; 16];
         src.read_at(0, &mut head)?;

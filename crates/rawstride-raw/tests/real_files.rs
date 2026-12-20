@@ -36,6 +36,80 @@ fn widths(info: &rawstride_raw::ImageInfo) -> Vec<u32> {
 
 #[test]
 #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn canon_r6_mark_ii_cr3() {
+    let path = test_file("246A3164.CR3");
+    let info = rawstride_raw::inspect(&path).unwrap();
+    assert_eq!(info.make.as_deref(), Some("Canon"));
+    assert_eq!(info.model.as_deref(), Some("Canon EOS R6m2"));
+    assert_eq!(info.lens.as_deref(), Some("RF70-200mm F2.8 L IS USM"));
+    assert_eq!(
+        info.date_time_original.as_deref(),
+        Some("2026:03:29 08:48:04")
+    );
+    assert_eq!(info.exposure_time.unwrap().to_string(), "1/1600 s");
+    assert!((info.f_number.unwrap() - 2.8).abs() < 0.01);
+    assert!((info.focal_length.unwrap() - 79.0).abs() < 0.01);
+    assert_eq!(info.iso, Some(8000));
+    assert_eq!(info.orientation, 8);
+    assert_eq!(info.serial_number.as_deref(), Some("212021000766"));
+    assert_eq!((info.width, info.height), (Some(6000), Some(4000)));
+    assert_eq!(widths(&info), [160, 1620, 6000]);
+    let ranges = info
+        .previews
+        .iter()
+        .map(|p| (p.offset, p.length))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ranges,
+        [(41_840, 18_398), (128_120, 326_717), (455_168, 2_285_390)]
+    );
+    for preview in &info.previews {
+        let bytes = rawstride_raw::read_preview(&path, preview).unwrap();
+        assert!(bytes.starts_with(&[0xff, 0xd8]));
+        assert_eq!(bytes.len() as u64, preview.length);
+    }
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn canon_r6_mark_ii_second_cr3() {
+    let info = rawstride_raw::inspect(&test_file("246A3245.CR3")).unwrap();
+    assert_eq!(
+        info.date_time_original.as_deref(),
+        Some("2026:03:29 08:57:03")
+    );
+    assert_eq!(info.exposure_time.unwrap().to_string(), "1/2000 s");
+    assert!((info.focal_length.unwrap() - 89.0).abs() < 0.01);
+    assert_eq!(info.orientation, 1);
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn every_cr3_in_folder() {
+    let mut count = 0;
+    for entry in testdata().read_dir().unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
+            && path.is_file()
+        {
+            let info = rawstride_raw::inspect(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert_eq!(info.format, Some(rawstride_raw::Format::Cr3), "{path:?}");
+            assert_eq!(info.previews.len(), 3, "{path:?}");
+            assert_eq!(
+                Some(info.previews.last().unwrap().width),
+                info.width,
+                "{path:?}"
+            );
+            count += 1;
+        }
+    }
+    assert!(count > 0, "no CR3 files in PW_TESTDATA");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
 fn sony_a1() {
     let p = test_file("TN005956.ARW");
     let i = rawstride_raw::inspect(&p).unwrap();

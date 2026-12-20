@@ -62,7 +62,7 @@ point 5 is amended to point here.
 | CR-Q2 | Where ratings, labels and IPTC go (ADR 0032 Q-E12: a new format is its own decision) | A sidecar, as for the other manufacturer RAW files. The CR3 file is never written. |
 | CR-Q3 | The camera's own rating in the file's XMP box | Not read now: RawStride reads no ratings from RAW files, only from the sidecar. Recorded in `known-limits.md` when CR1 is done. |
 | CR-Q4 | Previews | The 1620×1080 JPEG for thumbnails and the preview, the full-size JPEG when zooming (as the A1's IFD2). |
-| CR-Q5 | Fields | The same as for the other RAW files (camera, lens, capture time, exposure, orientation); the position too if the map reads it through the same reader, checked when the task is written. |
+| CR-Q5 | Fields | The same as for the other RAW files (camera, lens, capture time, exposure, orientation); the position too if the map reads it through the same reader, checked when the task is written. **Checked for T629 (2026-12-20):** the map reads positions through ExifTool, so the reader reads none. |
 | CR-Q6 | A camera LibRaw does not know (the R50 V): what the user sees | Culling and rating work from the embedded JPEGs; RAW mode shows the message it shows today when the decode fails. LibRaw is not built from its development version: the next release is taken (`backlog.md`), and the R50 V is added to that release's checks. |
 | CR-Q7 | An R50 V sample | Whether LibRaw 0.22.3 refuses such a file or renders it with wrong colours is not known. The reporter of issue #20 is asked for a sample file; the comment's text is shown to the owner before it is posted. |
 | CR-Q8 | A RAW burst CR3 (many images in one file) | Only the first image is shown; recorded in `known-limits.md` when CR1 is done. No such sample file exists. |
