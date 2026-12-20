@@ -61,7 +61,7 @@ fn test_file(prefix: &str) -> PathBuf {
                     .is_some_and(|ext| {
                         matches!(
                             ext.to_ascii_lowercase().as_str(),
-                            "arw" | "rw2" | "dng" | "raf" | "orf" | "cr2"
+                            "arw" | "rw2" | "dng" | "raf" | "orf" | "cr2" | "cr3"
                         )
                     })
         })
@@ -309,6 +309,12 @@ fn eos_1d_x_mark_ii_ppg_regions_are_identical_to_full() {
 #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
 fn eos_1d_x_mark_ii_methods_switch_cleanly() {
     check_methods_switch_cleanly("TN_180311_2336");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn eos_r6_mark_ii_regions_are_identical_to_full() {
+    check_regions_identical("246A3164");
 }
 
 #[test]

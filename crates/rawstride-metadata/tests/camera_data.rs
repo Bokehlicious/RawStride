@@ -39,7 +39,7 @@ fn reads_camera_data_from_real_files() {
         let extension = extension.to_ascii_lowercase();
         if matches!(
             extension.as_str(),
-            "arw" | "rw2" | "raf" | "dng" | "jpg" | "jpeg" | "tif" | "tiff"
+            "arw" | "rw2" | "raf" | "cr3" | "dng" | "jpg" | "jpeg" | "tif" | "tiff"
         ) && path.is_file()
         {
             images.push((path, extension));
@@ -88,7 +88,7 @@ fn reads_camera_data_from_real_files() {
             );
         }
 
-        if matches!(extension.as_str(), "arw" | "rw2" | "raf") {
+        if matches!(extension.as_str(), "arw" | "rw2" | "raf" | "cr3") {
             assert!(groups.contains(&"IFD0"), "{name}: no IFD0 group");
             let exif = groups
                 .iter()

@@ -637,3 +637,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T628](T628-index-gives-way-while-writing.md) | Catalog: the index gives way while metadata is written (ADR 0030 K-Q43) |
 | [T629](T629-cr3-reader-in-rawstride-raw.md) | Canon CR3 in rawstride-raw: previews and Exif (ADR 0036 CR1) |
 | [T630](T630-cr3-listed-everywhere.md) | Canon CR3 listed: viewer, import and sidecar (ADR 0036 CR1) |
+| [T631](T631-cr3-raw-mode-and-camera-data.md) | Canon CR3 in RAW mode and All Camera Data: tests on the real files (ADR 0036 CR1) |

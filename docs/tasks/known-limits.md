@@ -630,6 +630,19 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   and the code does not hide the pointer; a fault between pointer trails, full screen and the
   graphics driver is a guess. A task if it is seen again or without pointer trails.
 
+## Canon CR3 (ADR 0036)
+
+- **A RAW burst file shows one image.** *You notice:* a CR3 that holds a whole RAW burst (many
+  images in one file) is shown, rated and imported as one image, the first. ADR 0036 CR-Q8 (owner,
+  2026-12-20); no such sample file exists, so it is not tested.
+- **A CR3 whose larger previews are not JPEG shows only the small one.** *You notice:* the
+  preview of such a file would be the camera's 160 × 120 thumbnail enlarged, blurred at every
+  zoom, instead of a message that the preview cannot be read. The reader keeps every preview it
+  can read as JPEG and fails only when none is (`crates/rawstride-raw/src/cr3.rs`, the preview
+  loop). All 18 sample files have JPEG previews; a camera setting such as HDR PQ might store
+  another format, which is not confirmed. Found by the extra code review of T631 (2026-12-20); a
+  task if such a file is seen.
+
 ## LibRaw (`pw-libraw`)
 
 (Reviewer and an independent review agent of T197, 2026-11-19; none is caused by T197, which

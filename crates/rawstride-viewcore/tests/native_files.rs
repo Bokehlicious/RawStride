@@ -357,6 +357,44 @@ fn a_file_that_is_not_raw_shows_an_error() {
 
 #[test]
 #[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
+fn every_cr3_in_folder_renders_half_size_in_raw_mode() {
+    let folder = testdata();
+    let backend = NativeBackend::default();
+    let mut count = 0;
+    for entry in folder.read_dir().expect("read PW_TESTDATA") {
+        let file = entry.expect("read an entry in PW_TESTDATA").path();
+        if !file.is_file()
+            || !file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
+        {
+            continue;
+        }
+        let name = file.display();
+        let (mut session, _) = backend
+            .open(&file, Source::Raw)
+            .unwrap_or_else(|e| panic!("{name}: open in RAW mode: {}", e.message));
+        let NativeSession::Raw(raw, _) = &session else {
+            panic!("{name}: expected a LibRaw session in RAW mode");
+        };
+        let (width, height) = (raw.width(), raw.height());
+        let half = backend
+            .render_half(&mut session)
+            .unwrap_or_else(|e| panic!("{name}: render_half: {}", e.message));
+        assert!(
+            half.width.abs_diff(width / 2) <= 2 && half.height.abs_diff(height / 2) <= 2,
+            "{name}: expected half of {width}x{height} within 2 pixels, got {}x{}",
+            half.width,
+            half.height
+        );
+        count += 1;
+    }
+    assert!(count > 0, "no CR3 files in {}", folder.display());
+    eprintln!("Rendered {count} CR3 files in RAW mode");
+}
+
+#[test]
+#[ignore = "needs real camera files: set PW_TESTDATA and run with --ignored"]
 fn tiff_files_are_shown_as_themselves_in_both_modes() {
     for file in tiff_files() {
         let (w, h) = rawstride_tiff::dimensions(&file)

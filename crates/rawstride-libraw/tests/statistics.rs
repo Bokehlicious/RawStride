@@ -66,7 +66,7 @@ fn raws(dir: &Path) -> Vec<PathBuf> {
                 && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                     matches!(
                         e.to_ascii_lowercase().as_str(),
-                        "arw" | "rw2" | "dng" | "orf" | "cr2"
+                        "arw" | "rw2" | "dng" | "orf" | "cr2" | "cr3"
                     )
                 })
         })

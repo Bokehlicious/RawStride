@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T631](T631-cr3-raw-mode-and-camera-data.md) | Canon CR3 in RAW mode and All Camera Data: tests on the real files | Open |
 
 ## Writing a task (owner and reviewer)
 
