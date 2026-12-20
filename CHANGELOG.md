@@ -109,7 +109,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   in Catalog with All Photos, unless a folder was opened or something else was started first.
   An image's right-click menu has Show in Folders in a catalog tab (it was Go to Folder) and
   Show in Catalog in a folder tab: each switches to the other mode and opens the image's folder
-  there with the image current. In Catalog, a folder or an image opened with File ▸ Open
+  there with the image current. In All Photos, a month or another catalog tab that is not the
+  image's own folder, the right-click menu also has Show Folder in Catalog: it opens the image's
+  folder as a catalog tab with the image current and shows the folder in the library, also for a
+  disk not connected. In Catalog, a folder or an image opened with File ▸ Open
   Folder… or dropped on the window opens as its folder's catalog tab when it lies in a catalog
   folder (an image current, in the preview); anything else switches to Folders and opens there.
   In Catalog, Import… opens the import window without leaving Catalog. An import into a

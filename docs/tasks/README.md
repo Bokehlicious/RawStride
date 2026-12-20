@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T626](T626-show-folder-in-catalog.md) | ADR 0030 K-Q176: Show Folder in Catalog | Open |
 
 ## Writing a task (owner and reviewer)
 

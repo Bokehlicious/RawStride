@@ -179,6 +179,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Show in File Explorer | the Image menu's item, no key, opening the current image's folder in File Explorer with the file selected (ADR 0019 E3, E-Q11); it uses Windows' program's name, "File Explorer" (§5; owner, 2026-11-19, ADR 0019 §2.8); added by T203 |
 | – | Show in Folders | the catalog image's right-click command, with no key, switching to Folders and opening the image's folder with the image current (ADR 0030 K-Q132, T611) |
 | – | Show in Catalog | the folder image's right-click command, with no key, switching to Catalog and opening the image's catalog folder with the image current when listed (ADR 0030 K-Q132, T611) |
+| – | Show Folder in Catalog | the catalog image's right-click command, with no key, opening its own folder in Catalog with the image current and revealing the folder in the library (ADR 0030 K-Q176, T626) |
 
 ## 4. Viewer and zoom
 

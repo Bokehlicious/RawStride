@@ -921,6 +921,7 @@ pub enum Command {
     /// Opens the current catalog image's folder with the image selected (ADR 0030 K-Q64).
     ShowInFolders,
     ShowInCatalog,
+    ShowFolderInCatalog,
     RemoveFromCatalog,
     /// The active tab's folder listed again and every image's rating and metadata read again
     /// (File ▸ Reload Folder, F5 elsewhere than over the left column; ADR 0026 §3.1, F-Q1, T241).
@@ -1550,7 +1551,7 @@ pub const PREVIEW_VIEW_MENU: &[MenuEntry] = &[
 
 /// The right-click menu entries for the contact sheet or the preview (ADR 0019 E-Q17).
 pub fn image_context_entries(in_preview: bool, in_catalog: bool) -> Vec<MenuEntry> {
-    image_context_entries_for_tab(in_preview, in_catalog, in_catalog, false, false)
+    image_context_entries_for_tab(in_preview, in_catalog, in_catalog, false, false, false)
 }
 
 /// Includes the command to show the image in the other library mode when the catalog is on,
@@ -1561,6 +1562,7 @@ pub fn image_context_entries_for_tab(
     catalog_on: bool,
     in_missing: bool,
     on_map_strip: bool,
+    outside_own_folder: bool,
 ) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     for &entry in IMAGE_CONTEXT_MENU {
@@ -1577,6 +1579,9 @@ pub fn image_context_entries_for_tab(
                     Command::ShowInCatalog
                 };
                 entries.push(item(command, None));
+                if in_catalog && outside_own_folder {
+                    entries.push(item(Command::ShowFolderInCatalog, None));
+                }
             }
         }
     }
@@ -1648,7 +1653,7 @@ mod tests {
     #[test]
     fn the_default_map_gives_every_menu_item_its_old_key() {
         let map = KeyMap::default();
-        let context_items = image_context_entries_for_tab(true, true, true, true, true)
+        let context_items = image_context_entries_for_tab(true, true, true, true, true, true)
             .into_iter()
             .flat_map(|entry| match entry {
                 MenuEntry::Item(item) => vec![item],
@@ -2842,11 +2847,15 @@ mod tests {
                 let mut expected = without_catalog.clone();
                 expected.insert(index + 1, item(command, None));
                 assert_eq!(
-                    image_context_entries_for_tab(in_preview, in_catalog, true, false, false),
+                    image_context_entries_for_tab(
+                        in_preview, in_catalog, true, false, false, false
+                    ),
                     expected
                 );
                 assert_eq!(
-                    image_context_entries_for_tab(in_preview, in_catalog, false, false, false),
+                    image_context_entries_for_tab(
+                        in_preview, in_catalog, false, false, false, false
+                    ),
                     without_catalog
                 );
                 assert!(!menu_items().iter().any(|item| item.command == command));
@@ -2863,7 +2872,7 @@ mod tests {
             assert!(!expected.contains(&remove));
             expected.push(remove);
             assert_eq!(
-                image_context_entries_for_tab(in_preview, true, true, true, false),
+                image_context_entries_for_tab(in_preview, true, true, true, false, false),
                 expected
             );
         }
@@ -2877,12 +2886,12 @@ mod tests {
         for in_preview in [false, true] {
             for in_missing in [false, true] {
                 let other =
-                    image_context_entries_for_tab(in_preview, true, true, in_missing, false);
+                    image_context_entries_for_tab(in_preview, true, true, in_missing, false, false);
                 assert!(!other.contains(&remove));
                 let mut expected = other;
                 expected.push(remove);
                 assert_eq!(
-                    image_context_entries_for_tab(in_preview, true, true, in_missing, true),
+                    image_context_entries_for_tab(in_preview, true, true, in_missing, true, false),
                     expected
                 );
             }
@@ -2909,6 +2918,7 @@ mod tests {
                         true,
                         in_missing,
                         on_map_strip,
+                        false,
                     );
                     assert!(
                         !items_in(entries.iter()).any(|item| item.command == Command::SetOnMap)

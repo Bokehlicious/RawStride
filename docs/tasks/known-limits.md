@@ -573,6 +573,15 @@ this file. Sorted by what the user does.
   text is shown in every state but `Open`. (T478's independent review.) Corrected the
   next time that code is changed (owner, 2026-12-12).
 
+### The library's Catalog section
+
+- **Rows open again after Show Folder in Catalog.** *You notice:* after Show Folder in Catalog
+  with the library's Catalog section closed or the left column hidden, the rows above the folder
+  open again each time the library's list is read anew (after an import, for example), and the
+  library scrolls to the folder when the section is next shown. *Details:* the scroll request is
+  kept until the folder's row is drawn, and each new answer of the library's rows opens its rows
+  above again (T626's review, 2026-12-20).
+
 ### Settings ▸ Catalog
 
 - **A folder on a network drive not checked by hand.** *You notice:* nothing yet; a folder on a

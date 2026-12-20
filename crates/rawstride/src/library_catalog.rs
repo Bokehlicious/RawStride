@@ -86,6 +86,28 @@ pub struct LibraryCatalog {
 }
 
 impl LibraryCatalog {
+    /// Open only the ancestors on the way to the requested row (K-Q176).
+    pub fn reveal<'a>(
+        &mut self,
+        rows: &'a [CatalogRow],
+        target: &CatalogRowId,
+    ) -> Option<&'a CatalogRow> {
+        for row in rows {
+            if &row.id == target {
+                return Some(row);
+            }
+            if let Some(found) = self.reveal(&row.children, target) {
+                self.open.insert(row.id.clone());
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    pub fn folder_name(path: &str, disk: &str) -> String {
+        catalog_folder_row_text(path, disk, false)
+    }
+
     pub fn is_open(&self, id: &CatalogRowId) -> bool {
         self.open.contains(id)
     }

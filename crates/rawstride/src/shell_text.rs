@@ -853,6 +853,7 @@ pub fn command_text(command: Command) -> String {
         Command::OpenFolder => "Open Folder…".to_owned(),
         Command::ShowInFolders => "Show in Folders".to_owned(),
         Command::ShowInCatalog => "Show in Catalog".to_owned(),
+        Command::ShowFolderInCatalog => "Show Folder in Catalog".to_owned(),
         Command::RemoveFromCatalog => "Remove from Catalog…".to_owned(),
         Command::ReloadFolder => "Reload Folder".to_owned(),
         Command::Import => "Import…".to_owned(),
