@@ -96,7 +96,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   files of the same name that go along and says how many more there are, and its other checks
   no longer slow down with thousands of images.
 - A catalog tab lists every hit, not only the 10,000 newest; All Photos shows the whole archive,
-  and the status line no longer says "Showing N of M images".
+  and the status line no longer says "Showing N of M images". The arrow keys, Page Up, Page Down,
+  Home and End move through All Photos' contact sheet as quickly as in a folder tab, also over
+  500,000 images.
 - A catalog tab follows the catalog without F5: newly indexed images appear in their place and
   removed ones leave, while the marked images, the current image and the scroll position stay.
 - With the catalog on, the library has a switch Folders | Catalog at its top. Folders shows the

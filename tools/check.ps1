@@ -310,6 +310,7 @@ try {
             'timing_of_map_background_scene'
             'timing_of_the_map_view_with_10000_hits'
             'timing_of_the_map_view_with_500000_positions'
+            'timing_of_contact_sheet_navigation_500000'
             'a_read_in_a_large_folder'
             'the_filter_read_of_a_real_folder'
             'catalog_size_and_search_time_with_250000_images'

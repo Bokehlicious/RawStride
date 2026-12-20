@@ -13,7 +13,7 @@ use crate::filter::{matches, nearest_visible};
 use crate::grid::{Navigation, navigate};
 use crate::map_state::strip_list;
 use crate::meta_filter::Outcome;
-use crate::selection::Selection;
+use crate::selection::{Selection, display_position};
 use crate::sort::{CaptureTimes, Keyed, SortKey, SortOrder, key_known, place};
 use crate::tab_files::check_count;
 use crate::tabs::Tab;
@@ -642,7 +642,7 @@ impl Tab {
 
     /// The position of the current image in `visible`, if it is shown.
     pub fn position(&self) -> Option<usize> {
-        self.visible.iter().position(|&index| index == self.current)
+        display_position(&self.visible, self.current)
     }
 
     /// The first half of a move, as `go()` in `app.js` (§4.2): `refilter` keeping the **current**
@@ -711,12 +711,23 @@ impl Tab {
         if strip && self.map.only_without && strip_list(self).is_empty() {
             return self.current;
         }
-        if !self.refilter_before_move(ratings_ready, rating_of) {
+        // Refilter produces an increasing subset of the file indexes. At full
+        // length that is exactly 0..len, and neither ratings nor metadata can
+        // change it while no filter (including search) or hidden export applies.
+        // Otherwise both passes matter, including the change of kept image.
+        let all_shown = !strip
+            && !self.filter.is_active()
+            && !self.meta_filter.is_active()
+            && self.exports_hidden.is_empty()
+            && self.visible.len() == self.files.len()
+            && self.visible.get(self.current) == Some(&self.current)
+            && self.selection.within(self.visible.len());
+        if !all_shown && !self.refilter_before_move(ratings_ready, rating_of) {
             return self.current;
         }
         let files = strip.then(|| strip_list(self));
         let list = files.as_deref().unwrap_or(&self.visible);
-        let from = list.iter().position(|&index| index == self.current);
+        let from = display_position(list, self.current);
         let target = match (from, nav) {
             (None, Navigation::Home) if strip => list.first(),
             (None, Navigation::End) if strip => list.last(),
@@ -742,7 +753,9 @@ impl Tab {
         }
         let previous = self.current;
         self.current = index;
-        self.refilter(ratings_ready, rating_of, Some(self.current));
+        if !all_shown {
+            self.refilter(ratings_ready, rating_of, Some(self.current));
+        }
         self.queue_map_follow(previous);
         self.current
     }

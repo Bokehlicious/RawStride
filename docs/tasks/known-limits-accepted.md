@@ -602,6 +602,13 @@ under the headings below; not asked about again unless seen in use.
 
 ### Rating, moving and deleting in a catalog tab
 
+- **Shift+End over All Photos takes a moment.** *You notice:* in an All Photos tab of 500,000
+  images, a Shift move that marks hundreds of thousands of images (Shift+End from the top) takes
+  longer than a move of a row or a page. *Details:* the marking is kept image by image, exactly as
+  before, since the commands act on it; T625's timing test printed 29.7 ms for Shift+End from the
+  top (Intel Core i7-9700K, release build, drawn without the GPU). Accepted by the owner,
+  2026-12-20 (ADR 0030 K-Q126, T625's cold read).
+
 - **An old rating or turn after a quick new search.** *You notice:* a rating or turn just made in
   a catalog tab shows its old value if the search is changed within a few seconds, before the
   catalog has stored the write. (T480, owner 2026-12-07.) A task only if seen in use.

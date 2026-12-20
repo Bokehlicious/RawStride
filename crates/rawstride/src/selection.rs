@@ -20,6 +20,16 @@ pub struct Selection {
 // ChangeStamp compares equal regardless of its counter.
 impl Eq for Selection {}
 
+/// An unfiltered tab normally shows each file at its own index. Other
+/// display orders, including reversed lists, still use the shown position.
+pub(crate) fn display_position(visible: &[usize], file: usize) -> Option<usize> {
+    if visible.get(file) == Some(&file) {
+        Some(file)
+    } else {
+        visible.iter().position(|&shown| shown == file)
+    }
+}
+
 impl Selection {
     pub(crate) fn change_value(&self) -> u64 {
         self.change.get()
@@ -90,7 +100,7 @@ impl Selection {
     /// anchor first. If only the anchor is not visible, only `index` is marked. If `index` is not
     /// visible, nothing changes: a hidden image is never marked (S5). The anchor does not change.
     pub fn extend_to(&mut self, visible: &[usize], current: usize, index: usize) {
-        let Some(to) = visible.iter().position(|&shown| shown == index) else {
+        let Some(to) = display_position(visible, index) else {
             return;
         };
         if self.marked.is_empty() {
@@ -98,7 +108,7 @@ impl Selection {
         }
         let from = self
             .anchor
-            .and_then(|anchor| visible.iter().position(|&shown| shown == anchor));
+            .and_then(|anchor| display_position(visible, anchor));
         self.change.renew();
         self.marked.clear();
         match from {
@@ -134,6 +144,10 @@ impl Selection {
         if self.count() != before {
             self.change.renew();
         }
+    }
+
+    pub(crate) fn within(&self, len: usize) -> bool {
+        self.marked.last().is_none_or(|&index| index < len)
     }
 
     /// The number of marked images.

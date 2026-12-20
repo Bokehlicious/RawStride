@@ -631,3 +631,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T623](T623-recycle-bin-capacity-whole-delete.md) | ADR 0030 K9: the Recycle Bin's capacity checked for the whole delete |
 | [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed |
 | [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame |
+| [T625](T625-scrolling-all-photos.md) | ADR 0030 K-Q126: scrolling All Photos as quick as a folder tab |

@@ -2807,6 +2807,9 @@ struct RunningDetails {
 struct CatalogDetailState {
     number: u64,
     shown: HashMap<HitKey, PathBuf>,
+    // Keep the row positions with the request even when the viewport moves.
+    shown_rows: Vec<usize>,
+    requested_rows: Vec<usize>,
     running: Option<RunningDetails>,
     retry_at: Option<Instant>,
     commands: VecDeque<(CatalogCommand, WaitingCatalogCommand)>,
@@ -2866,6 +2869,15 @@ fn positions_in<'a>(
         }
     }
     found
+}
+
+// Frame parts for timing_of_contact_sheet_navigation_500000. A frame can
+// contain more than one egui pass, and other tests run on separate threads.
+#[cfg(test)]
+thread_local! {
+    static MOVE_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    static KEY_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    static GRID_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
 struct Loupe {
@@ -3043,6 +3055,9 @@ struct Loupe {
     tasks: Tasks,
     thumb_worker: ThumbWorker,
     thumb_grid: ThumbGrid,
+    /// Cells with a completion in either grid since they last left the kept rows.
+    /// Includes failures and missing previews, which have no texture to track.
+    completed_cells: HashSet<usize>,
     stored_thumbnails_asked: HashSet<usize>,
     stored_exports_asked: HashSet<usize>,
     thumbs_waiting: bool,
@@ -5623,9 +5638,15 @@ impl Loupe {
     fn offline_current(&self) -> Option<OfflineKind> {
         let tab = self.tabs.active()?;
         tab.position()?;
-        tab.catalog
-            .as_ref()?
-            .offline_kind(&tab.files, &tab.files.path(tab.current)?)
+        let search = tab.catalog.as_ref()?;
+        let folder = tab.files.catalog_folder(tab.current)?;
+        (!folder.connected).then(|| {
+            if search.not_unique.contains(&folder.volume_key) {
+                OfflineKind::NotUnique
+            } else {
+                OfflineKind::NotConnected
+            }
+        })
     }
 
     fn clear_missing(&mut self, path: &Path, file: &Path) {
@@ -6704,10 +6725,13 @@ impl Loupe {
                 ..CatalogDetailState::default()
             };
         }
-        state.shown = indexes
+        state.shown_rows.clear();
+        state.shown_rows.extend_from_slice(indexes);
+        state.shown_rows.push(tab.current);
+        state.shown = state
+            .shown_rows
             .iter()
             .copied()
-            .chain(std::iter::once(tab.current))
             .filter_map(|index| Some((detail_key(tab, index)?, tab.files.path(index)?)))
             .collect();
     }
@@ -6779,6 +6803,7 @@ impl Loupe {
             number: state.number,
             keys: targets.keys().cloned().collect(),
         });
+        state.requested_rows.clone_from(&state.shown_rows);
         state.running = Some(RunningDetails {
             targets,
             for_command,
@@ -6817,7 +6842,24 @@ impl Loupe {
             return;
         };
         let mut seeds = Vec::new();
-        let positions = positions_in(&tab.files, running.targets.values().map(PathBuf::as_path));
+        // Scrolling only asks for nearby rows. Check the paths at their original
+        // indexes, falling back to the full lookup for a reordering or a command.
+        // The hit key is still checked below before accepting any answer.
+        let mut positions = HashMap::new();
+        if !running.for_command {
+            for &index in &state.requested_rows {
+                if let Some(path) = tab.files.path(index) {
+                    positions.insert(path, index);
+                }
+            }
+        }
+        if running
+            .targets
+            .values()
+            .any(|path| !positions.contains_key(path))
+        {
+            positions = positions_in(&tab.files, running.targets.values().map(PathBuf::as_path));
+        }
         for (key, hit) in rows {
             let Some(path) = running.targets.remove(&key) else {
                 continue;
@@ -8312,6 +8354,10 @@ impl Loupe {
             self.thumb_grid
                 .carried(self.thumb_generation, &self.thumb_files, &files);
         self.thumb_grid = grid;
+        self.completed_cells = moves
+            .iter()
+            .filter_map(|&(from, to)| self.completed_cells.contains(&from).then_some(to))
+            .collect();
         self.thumb_textures = carried_map(std::mem::take(&mut self.thumb_textures), &moves);
         self.stored_textures = carried_map(std::mem::take(&mut self.stored_textures), &moves);
         self.stored_export_textures =
@@ -10335,6 +10381,7 @@ impl Loupe {
         self.export_pictures.clear();
         // Every cell is asked for again, so the added files' stamps are taken anew (T254).
         self.added_files.forget_requests();
+        self.completed_cells.clear();
         let Some(tab) = self.tabs.active().cloned() else {
             self.thumb_grid = ThumbGrid::new(self.thumb_generation, 0);
             self.export_grid = ThumbGrid::new(self.thumb_generation, 0);
@@ -10648,6 +10695,7 @@ impl Loupe {
                     if !self.thumb_grid.apply(&event) {
                         continue;
                     }
+                    self.completed_cells.insert(event.index);
                     match event.result {
                         Ok(image) => {
                             if let Some(image) = color_image(&image) {
@@ -10727,6 +10775,7 @@ impl Loupe {
         if !self.export_grid.apply(event) {
             return;
         }
+        self.completed_cells.insert(event.index);
         let image = match &event.result {
             Ok(image) => color_image(image)
                 .ok_or_else(|| shell_text(ShellText::InvalidThumbnail).to_string()),
@@ -10923,6 +10972,30 @@ impl Loupe {
         }
     }
 
+    // As ThumbGrid::forget_not_in, but visit just the completed cells. A new
+    // request at the same index (including a resize) must stay in flight.
+    fn release_thumbnails(&mut self, keep: &[usize]) {
+        let keep: HashSet<_> = keep.iter().copied().collect();
+        self.completed_cells.retain(|&index| {
+            if keep.contains(&index) {
+                return true;
+            }
+            for (grid, textures) in [
+                (&mut self.thumb_grid, &mut self.thumb_textures),
+                (&mut self.export_grid, &mut self.export_textures),
+            ] {
+                if matches!(
+                    grid.state(index),
+                    CellState::Ready | CellState::Failed(_) | CellState::NoPreview
+                ) {
+                    grid.forget(index);
+                    textures.remove(&index);
+                }
+            }
+            false
+        });
+    }
+
     fn poll_stored_thumbnails(&mut self, ctx: &egui::Context, keep: &[usize]) {
         let Some(reader) = self.catalog.thumbnail_reader() else {
             return;
@@ -10972,7 +11045,7 @@ impl Loupe {
         let image = image_area_from(lab.as_ref());
         let marked_width = lab.unwrap_or_default().marked_width;
         painter.rect_filled(full, 0.0, image.background);
-        let Some(tab) = self.tabs.active().cloned() else {
+        let Some(tab) = self.tabs.active() else {
             if let Some(status) = self.catalog_status() {
                 self.next_status.line = status;
             }
@@ -11013,7 +11086,7 @@ impl Loupe {
                 } else {
                     anchor_step(
                         anchor,
-                        &tab,
+                        tab,
                         self.ratings_ready(),
                         row_stride,
                         self.grid_columns,
@@ -11050,8 +11123,11 @@ impl Loupe {
                     GRID_SPACING as u32,
                 );
                 self.grid_columns = column_count;
+                let Some(tab) = self.tabs.active() else {
+                    return;
+                };
                 self.grid_note = Some(grid_note(
-                    &tab,
+                    tab,
                     tab_index,
                     GridView {
                         offset: viewport.min.y,
@@ -11076,7 +11152,10 @@ impl Loupe {
                     viewport.height(),
                     1,
                 );
-                let visible_files = tab.visible.get(positions.clone()).unwrap_or(&[]);
+                // Only carry the viewport across mutable thumbnail and menu calls.
+                // Cloning the tab here would copy even the half million off-screen indexes.
+                let cells = tab.visible.get(positions.clone()).unwrap_or(&[]).to_vec();
+                let visible_files = cells.as_slice();
                 if tab.catalog.is_some() {
                     let screen_rows = (viewport.height() / row_stride).ceil().max(1.0) as usize;
                     let nearby = visible_range(
@@ -11088,12 +11167,16 @@ impl Loupe {
                         viewport.height(),
                         screen_rows,
                     );
-                    self.note_catalog_rows(tab.visible.get(nearby).unwrap_or(&[]));
+                    let nearby = tab.visible.get(nearby).unwrap_or(&[]).to_vec();
+                    self.note_catalog_rows(&nearby);
                 }
                 self.request_stored_thumbnails(visible_files, &ctx);
                 self.request_stored_exports(visible_files, &ctx);
                 self.thumb_worker
                     .set_visible(index_span(visible_files.iter().copied()));
+                let Some(tab) = self.tabs.active() else {
+                    return;
+                };
                 let cell = request_cell(self.thumb_size, ctx.pixels_per_point());
                 for index in self.thumb_grid.to_request_indexes(visible_files, cell) {
                     if let Some(path) = tab.files.path(index)
@@ -11132,13 +11215,12 @@ impl Loupe {
                     viewport.height(),
                     3,
                 );
-                let keep_files = tab.visible.get(keep).unwrap_or(&[]);
-                for index in self.thumb_grid.forget_not_in(keep_files) {
-                    self.thumb_textures.remove(&index);
-                }
-                for index in self.export_grid.forget_not_in(keep_files) {
-                    self.export_textures.remove(&index);
-                }
+                let Some(tab) = self.tabs.active() else {
+                    return;
+                };
+                let kept = tab.visible.get(keep).unwrap_or(&[]).to_vec();
+                let keep_files = kept.as_slice();
+                self.release_thumbnails(keep_files);
                 self.poll_stored_thumbnails(&ctx, keep_files);
 
                 let origin = ui.min_rect().min;
@@ -11148,7 +11230,8 @@ impl Loupe {
                 let mut clicked_button = None;
                 let pointer = ui.input(|input| input.pointer.hover_pos());
                 for (position, &index) in positions.clone().zip(visible_files) {
-                    let Some(path) = tab.files.path(index) else {
+                    let Some(path) = self.tabs.active().and_then(|tab| tab.files.path(index))
+                    else {
                         continue;
                     };
                     let row = position / column_count;
@@ -11184,6 +11267,9 @@ impl Loupe {
                     } else {
                         EditMarks::default()
                     };
+                    let Some(tab) = self.tabs.active() else {
+                        return;
+                    };
                     let (marks_rect, export_shown) = paint_cell(
                         &painter,
                         CellRects {
@@ -11201,7 +11287,7 @@ impl Loupe {
                         tab.selection.is_marked(index),
                         index == tab.current,
                         hovered,
-                        CellMark::for_file(&tab, index, &path),
+                        CellMark::for_file(tab, index, &path),
                         self.thumb_grid.state(index),
                         self.thumb_textures.get(&index),
                         self.stored_textures.get(&index),
@@ -11350,7 +11436,9 @@ impl Loupe {
             self.switch_mode(ViewMode::Loupe);
         }
         // The status line shows the tab as it is after this frame's click.
-        let tab = self.tabs.active().unwrap_or(&tab);
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
         let (empty_text, status) = self.sheet_status(tab, self.tab_search_counts(tab), None);
         if let Some(text) = empty_text {
             painter.text(
@@ -15341,12 +15429,7 @@ impl Loupe {
                     .collect();
                 self.request_export_thumbnails(&exported, cell, cwd.as_deref());
                 self.poll_thumbnails(&ctx);
-                for index in self.thumb_grid.forget_not_in(keep_files) {
-                    self.thumb_textures.remove(&index);
-                }
-                for index in self.export_grid.forget_not_in(keep_files) {
-                    self.export_textures.remove(&index);
-                }
+                self.release_thumbnails(keep_files);
                 if keep_files
                     .iter()
                     .any(|&index| self.thumbnail_requested(index))
@@ -19881,6 +19964,8 @@ impl Loupe {
             .compare_sides(rect)
             .map_or(rect, |(_, current)| current);
         let key_anchor = self.anchor(ctx.input(|input| input.pointer.hover_pos()), key_rect, ppp);
+        #[cfg(test)]
+        let key_start = Instant::now();
         let mut dialog_consumes_keys = self.import_dialog.is_some() && !self.import_hidden;
         let mut start_import = false;
         let search_took_key = std::mem::take(&mut self.search_took_key);
@@ -20063,7 +20148,11 @@ impl Loupe {
                     let in_catalog = self.tabs.active().is_some_and(|tab| tab.catalog.is_some());
                     let stride = grid_row_height(self.thumb_size, in_catalog) as f32 + GRID_SPACING;
                     let visible_rows = ((rect.height() / stride).floor() as usize).max(1);
+                    #[cfg(test)]
+                    let move_start = Instant::now();
                     self.grid_move(nav, extend, visible_rows);
+                    #[cfg(test)]
+                    MOVE_TIME.set(MOVE_TIME.get() + move_start.elapsed());
                     scroll_to = self.tabs.active().and_then(Tab::position);
                 }
                 Some(FixedKey::OpenPreview) if in_grid => {
@@ -20115,6 +20204,8 @@ impl Loupe {
         // Sharpening likewise, with it on (T318).
         self.wish_sharpening();
         self.wish_exposure();
+        #[cfg(test)]
+        KEY_TIME.set(KEY_TIME.get() + key_start.elapsed());
         // The preview opened or closed by a key this frame (T111): the next frame draws the new
         // layout, and the contact sheet scrolls to the last shown image there.
         let mode_after = self.tabs.active().map(|tab| tab.mode);
@@ -20212,7 +20303,11 @@ impl Loupe {
                     self.draw_map(ui, full, rect, commands);
                 }
             } else {
+                #[cfg(test)]
+                let grid_start = Instant::now();
                 self.draw_grid(ui, full, rect, scroll_to, commands);
+                #[cfg(test)]
+                GRID_TIME.set(GRID_TIME.get() + grid_start.elapsed());
             }
             return;
         }
@@ -27609,6 +27704,7 @@ fn prepare_loupe(
             import_hidden: false,
             thumb_worker,
             thumb_grid: ThumbGrid::new(0, 0),
+            completed_cells: HashSet::new(),
             stored_thumbnails_asked: HashSet::new(),
             stored_exports_asked: HashSet::new(),
             thumbs_waiting: false,
@@ -33799,6 +33895,92 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 tab.finish();
+            }
+
+            #[test]
+            fn leaving_the_kept_rows_releases_completed_thumbnails_but_keeps_a_new_request() {
+                let mut sheet = ExportTab::new("sheet-release");
+                let start = Instant::now();
+                loop {
+                    sheet.draw(false, Vec::new());
+                    let originals =
+                        [ORIGINAL, BY_NAME, IN_SUBFOLDER].map(|i| sheet.loupe.thumb_grid.state(i));
+                    let exports =
+                        [ORIGINAL, IN_SUBFOLDER].map(|i| sheet.loupe.export_grid.state(i));
+                    if originals
+                        .iter()
+                        .chain(&exports)
+                        .all(|s| *s == CellState::Ready)
+                    {
+                        break;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(10),
+                        "waiting for ready thumbnails: originals {originals:?}, exports {exports:?}"
+                    );
+                }
+                let loupe = &mut sheet.loupe;
+                loupe.thumb_grid.mark_requested(ORIGINAL, 512);
+                loupe.release_thumbnails(&[IN_SUBFOLDER]);
+                assert_eq!(loupe.thumb_grid.state(ORIGINAL), CellState::Requested);
+                assert_eq!(loupe.export_grid.state(ORIGINAL), CellState::Missing);
+                assert!(!loupe.export_textures.contains_key(&ORIGINAL));
+                assert_eq!(loupe.thumb_grid.state(BY_NAME), CellState::Missing);
+                assert!(!loupe.thumb_textures.contains_key(&BY_NAME));
+                assert_eq!(loupe.thumb_grid.state(IN_SUBFOLDER), CellState::Ready);
+                assert_eq!(loupe.export_grid.state(IN_SUBFOLDER), CellState::Ready);
+                loupe.release_thumbnails(&[]);
+                assert_eq!(loupe.thumb_grid.state(IN_SUBFOLDER), CellState::Missing);
+                assert_eq!(loupe.export_grid.state(IN_SUBFOLDER), CellState::Missing);
+                sheet.finish();
+            }
+
+            #[test]
+            fn down_skips_an_export_confirmed_since_the_last_key() {
+                for shift in [false, true] {
+                    let mut sheet = ExportTab::unread(&format!("sheet-export-{shift}"));
+                    let loupe = &mut sheet.loupe;
+                    let tab = loupe.tabs.active_mut().unwrap();
+                    assert_eq!(tab.visible, [0, 1, 2, 3, 4]);
+                    tab.selection.click(ORIGINAL);
+                    tab.selection.all(&[ORIGINAL, ADJACENT_EXPORT]);
+                    let path = sheet.paths[ADJACENT_EXPORT].clone();
+                    let mut worker = FakeSubmit::new([Ok(41)]);
+                    loupe
+                        .metadata
+                        .request_export_values(vec![path.clone()], &mut worker);
+                    worker.events.push_back(WorkerEvent::RatingsRead {
+                        id: 41,
+                        result: Ok(HashMap::new()),
+                        orientations: HashMap::new(),
+                        capture_times: HashMap::new(),
+                        preserved_names: HashMap::from([(path.clone(), "IMG_1.ARW".into())]),
+                    });
+                    assert!(loupe.metadata.poll(&mut worker).is_empty());
+                    loupe.grid_columns = 1;
+                    press(
+                        &sheet.ctx,
+                        loupe,
+                        egui::Key::ArrowDown,
+                        egui::Modifiers {
+                            shift,
+                            ..Default::default()
+                        },
+                    );
+                    let tab = loupe.tabs.active().unwrap();
+                    assert!(tab.exports_hidden.contains(&path));
+                    assert_eq!(tab.current, BY_NAME);
+                    assert!(!tab.selection.is_marked(ADJACENT_EXPORT));
+                    assert_eq!(
+                        tab.selection.marked_in(&tab.visible),
+                        if shift {
+                            vec![ORIGINAL, BY_NAME]
+                        } else {
+                            vec![]
+                        }
+                    );
+                    sheet.finish();
+                }
             }
 
             #[test]
@@ -42636,6 +42818,187 @@ mod tests {
                             super::super::visible_menu_label(&self.draw_frame(Vec::new()), text)
                                 .is_some()
                         }
+                    }
+
+                    // Deliver the same answers as a folder reload, a catalog details request
+                    // or an IPTC reread after a write, between the last filter and the key.
+                    #[test]
+                    fn down_skips_a_changed_rating_or_title_and_shift_marks_only_shown_images() {
+                        for catalog in [false, true] {
+                            for stars in [false, true] {
+                                for shift in [false, true] {
+                                    check_filtered_down(catalog, stars, shift);
+                                }
+                            }
+                        }
+                    }
+
+                    fn check_filtered_down(catalog: bool, stars: bool, shift: bool) {
+                        use crate::metadata::tests::FakeSubmit;
+                        use rawstride_metadata::{FilterValues, Rating, WorkerEvent};
+                        let name = format!("sheet-filter-{catalog}-{stars}-{shift}");
+                        let Some(mut search) = SearchWindow::new(&name) else {
+                            eprintln!("Skipped {name}: the temporary drive has no volume key");
+                            return;
+                        };
+                        if catalog {
+                            search.open_kind(CatalogKind::AllPhotos);
+                        } else {
+                            search.settle_folder_tab("the three folder images");
+                        }
+                        let paths = search.tab().files.to_vec();
+                        let hidden = &paths[1];
+                        let loupe = &mut search.window.loupe;
+                        let reload = |loupe: &mut crate::Loupe, changed: bool| {
+                            let mut worker = FakeSubmit::new([Ok(41)]);
+                            loupe
+                                .metadata
+                                .begin_reload(paths.clone(), &mut worker)
+                                .unwrap();
+                            worker.events.push_back(WorkerEvent::RatingsRead {
+                                id: 41,
+                                result: Ok(paths
+                                    .iter()
+                                    .map(|path| {
+                                        (
+                                            path.clone(),
+                                            Rating {
+                                                stars: Some(if changed && path == hidden {
+                                                    1
+                                                } else {
+                                                    3
+                                                }),
+                                                ..Default::default()
+                                            },
+                                        )
+                                    })
+                                    .collect()),
+                                orientations: Default::default(),
+                                capture_times: Default::default(),
+                                preserved_names: Default::default(),
+                            });
+                            assert!(loupe.metadata.poll(&mut worker).is_empty());
+                            assert!(loupe.metadata.ratings_ready());
+                        };
+                        let read_title = |loupe: &mut crate::Loupe, path: &Path, text: &str| {
+                            loupe.tabs.forget_iptc(None, path);
+                            loupe
+                                .tabs
+                                .active_mut()
+                                .unwrap()
+                                .filter_values
+                                .mark_in_flight(&vec![path.to_owned()]);
+                            crate::apply_filter_answer(
+                                &mut loupe.tabs,
+                                None,
+                                path,
+                                Ok(&FilterValues {
+                                    title: vec![text.into()],
+                                    ..Default::default()
+                                }),
+                                false,
+                            );
+                            assert_eq!(title(loupe.tabs.active().unwrap(), path), Some(text));
+                        };
+                        if stars {
+                            if !catalog {
+                                reload(loupe, false);
+                                loupe.refilter_when_ratings_change();
+                            }
+                            loupe.tabs.active_mut().unwrap().filter.stars =
+                                crate::StarFilter::Stars(3);
+                        } else {
+                            for path in &paths {
+                                read_title(loupe, path, "Orchid");
+                            }
+                            crate::set_tab_rows(
+                                &mut loupe.tabs,
+                                vec![
+                                    Row::new(
+                                        FilterField::Title,
+                                        Condition::Contains("Orchid".into()),
+                                    )
+                                    .unwrap(),
+                                ],
+                            );
+                        }
+                        loupe.refilter_active(None);
+                        let tab = loupe.tabs.active_mut().unwrap();
+                        assert_eq!(tab.visible, [0, 1, 2]);
+                        tab.current = 0;
+                        tab.selection.click(0);
+                        tab.selection.all(&[0, 1]);
+                        if !stars {
+                            read_title(loupe, hidden, "Birch");
+                        } else if catalog {
+                            let index = search.paths.iter().position(|p| p == hidden).unwrap();
+                            let mut record = search.record(index);
+                            record.stars = Some(1);
+                            search.write_changes(vec![Change::Upsert(record)]);
+                            let loupe = &mut search.window.loupe;
+                            loupe
+                                .tabs
+                                .active_mut()
+                                .unwrap()
+                                .catalog
+                                .as_mut()
+                                .unwrap()
+                                .details
+                                .remove(hidden);
+                            loupe
+                                .metadata
+                                .forget_catalog_details(&[hidden.clone()].into());
+                            assert!(loupe.metadata.shown_rating(hidden).is_none());
+                            loupe.note_catalog_rows(&[1]);
+                            let start = Instant::now();
+                            loop {
+                                loupe.send_catalog_details(&search.window.ctx);
+                                loupe.poll_catalog_queries();
+                                let rating = loupe.metadata.shown_rating(hidden);
+                                if rating.is_some() && shown_details_settled(loupe) {
+                                    break;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "waiting for {hidden:?} details: rating {rating:?}, settled {}",
+                                    shown_details_settled(loupe)
+                                );
+                                std::thread::yield_now();
+                            }
+                        } else {
+                            reload(loupe, true);
+                        }
+                        if stars {
+                            assert_eq!(
+                                search
+                                    .window
+                                    .loupe
+                                    .metadata
+                                    .shown_rating(hidden)
+                                    .unwrap()
+                                    .stars,
+                                Some(1)
+                            );
+                        }
+                        assert_eq!(search.tab().visible, [0, 1, 2]);
+                        assert!(search.tab().selection.is_marked(1));
+                        search.window.loupe.grid_columns = 1;
+                        search.press(
+                            egui::Key::ArrowDown,
+                            egui::Modifiers {
+                                shift,
+                                ..Default::default()
+                            },
+                        );
+                        let tab = search.tab();
+                        assert_eq!(tab.visible, [0, 2], "{name}");
+                        assert_eq!(tab.current, 2, "{name}");
+                        assert!(!tab.selection.is_marked(1), "{name}");
+                        assert_eq!(
+                            tab.selection.marked_in(&tab.visible),
+                            if shift { vec![0, 2] } else { vec![] },
+                            "{name}"
+                        );
                     }
 
                     #[test]
@@ -55581,6 +55944,136 @@ mod tests {
                                 peak as f64 / (1024.0 * 1024.0)
                             ),
                             None => format!("{name}: not measured on this platform"),
+                        }
+                    }
+
+                    impl SearchWindow {
+                        fn timed_sheet_key(
+                            &mut self,
+                            key: egui::Key,
+                            modifiers: egui::Modifiers,
+                        ) -> Duration {
+                            let before = self.tab().current;
+                            crate::KEY_TIME.take();
+                            crate::GRID_TIME.take();
+                            crate::MOVE_TIME.take();
+                            let events = [true, false].map(|pressed| egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers,
+                            });
+                            let (frame, _) = self.drawn_frame(events.into());
+                            let movement = crate::MOVE_TIME.take();
+                            let keys = crate::KEY_TIME.take() - movement;
+                            let grid = crate::GRID_TIME.take();
+                            assert!(self.tab().current > before);
+                            let Window { ctx, loupe, .. } = &mut self.window;
+                            loupe.status_bar = loupe.next_status.clone();
+                            let mut status = Duration::ZERO;
+                            let _ = ctx.run_ui(Default::default(), |ui| {
+                                let start = Instant::now();
+                                egui::Panel::bottom("status-bar").show(ui, |ui| {
+                                    loupe.draw_status_bar(
+                                        ui,
+                                        false,
+                                        &mut Vec::new(),
+                                        Some(&mut None),
+                                    );
+                                });
+                                status += start.elapsed();
+                            });
+                            let start = Instant::now();
+                            loupe.send_catalog_follow(ctx);
+                            let follow = start.elapsed();
+                            let start = Instant::now();
+                            loupe.send_catalog_details(ctx);
+                            let details = start.elapsed();
+                            println!(
+                                "frame {frame:.3?}, move {movement:.3?}, other keys {keys:.3?}, grid {grid:.3?}, separate status {status:.3?}, follow {follow:.3?}, details {details:.3?}"
+                            );
+                            frame
+                        }
+                    }
+
+                    #[test]
+                    #[ignore = "release performance measurement"]
+                    fn timing_of_contact_sheet_navigation_500000() {
+                        for catalog in [false, true] {
+                            let mut search = SearchWindow::new(if catalog {
+                                "sheet-all"
+                            } else {
+                                "sheet-folder"
+                            })
+                            .expect("the temporary drive has no volume key: nothing was measured");
+                            if catalog {
+                                let (mut records, _) = map_timing_records(500_000);
+                                loop {
+                                    let batch: Vec<_> =
+                                        records.by_ref().take(1000).map(Change::Upsert).collect();
+                                    if batch.is_empty() {
+                                        break;
+                                    }
+                                    search.write_changes(batch);
+                                }
+                                search.open_kind(CatalogKind::AllPhotos);
+                                assert_eq!(search.tab().files.len(), 500_003);
+                            } else {
+                                let folder = search.window.dir.0.join("Sheet");
+                                std::fs::create_dir(&folder).unwrap();
+                                let paths = (0..90)
+                                    .map(|i| {
+                                        let path = folder.join(format!("{i:02}.jpg"));
+                                        std::fs::copy(&search.paths[0], &path).unwrap();
+                                        path
+                                    })
+                                    .collect();
+                                search
+                                    .window
+                                    .loupe
+                                    .tabs
+                                    .open_in_active(folder, paths, 0)
+                                    .unwrap();
+                                search.settle_folder_tab("the folder of 90 images");
+                            }
+                            search.drawn_frame(Vec::new());
+                            let mut frames = Vec::new();
+                            for shift in [false, true] {
+                                search.press(egui::Key::Home, egui::Modifiers::NONE);
+                                assert_eq!(search.tab().current, 0);
+                                println!(
+                                    "{} images, {}Down",
+                                    search.tab().files.len(),
+                                    if shift { "Shift+" } else { "" }
+                                );
+                                for _ in 0..5 {
+                                    frames.push(search.timed_sheet_key(
+                                        egui::Key::ArrowDown,
+                                        egui::Modifiers {
+                                            shift,
+                                            ..Default::default()
+                                        },
+                                    ));
+                                    assert_eq!(
+                                        search.tab().selection.count(),
+                                        if shift { search.tab().current + 1 } else { 0 }
+                                    );
+                                }
+                            }
+                            if catalog {
+                                search.press(egui::Key::Home, egui::Modifiers::NONE);
+                                assert_eq!(search.tab().current, 0);
+                                println!("Shift+End");
+                                search.timed_sheet_key(egui::Key::End, egui::Modifiers::SHIFT);
+                                assert_eq!(search.tab().selection.count(), 500_003);
+                                for frame in frames {
+                                    assert!(
+                                        frame <= Duration::from_millis(16),
+                                        "All Photos Down or Shift+Down took {frame:?}"
+                                    );
+                                }
+                            }
                         }
                     }
 

@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T625](T625-scrolling-all-photos.md) | ADR 0030 K-Q126: scrolling All Photos as quick as a folder tab | Open |
 
 ## Writing a task (owner and reviewer)
 
