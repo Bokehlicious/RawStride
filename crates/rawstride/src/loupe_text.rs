@@ -263,6 +263,11 @@ pub fn error_text_with_key(e: &DecodeError, mode: Source, key: Option<KeyChord>)
     }
 }
 
+/// Why the display mode cannot be changed for the current file.
+pub fn raw_jpeg_disabled_hover() -> &'static str {
+    "The display mode applies to RAW files only."
+}
+
 /// The label of the display-mode control (G4: "with a key and a control").
 pub fn mode_label(mode: Source) -> &'static str {
     match mode {
@@ -565,6 +570,14 @@ mod tests {
         assert_eq!(
             exposure_button_hover(ExposureButton::Auto, chord(egui::Key::B, false, true)),
             "Auto exposure on or off (Shift+B)."
+        );
+    }
+
+    #[test]
+    fn the_disabled_mode_button_explains_which_files_the_mode_applies_to() {
+        assert_eq!(
+            raw_jpeg_disabled_hover(),
+            "The display mode applies to RAW files only."
         );
     }
 

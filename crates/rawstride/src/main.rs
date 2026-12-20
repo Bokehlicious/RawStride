@@ -176,7 +176,7 @@ use rawstride::{
     ExposureButton, ExposureKeys, FixedKey, KeyAction, KeyChord, KeyMap, KeyView,
     clipping_text_with_key, error_text_with_key, exposure_button_hover, exposure_button_label,
     fixed_key, keys_path, load_key_map, menu_key, mode_label_with_key, preview_text_with_key,
-    sharpen_button_label, sharpening_values_text,
+    raw_jpeg_disabled_hover, sharpen_button_label, sharpening_values_text,
 };
 use rawstride::{
     FILMSTRIP_CELL_WIDTH, FILMSTRIP_IMAGE_HEIGHT, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_MARGIN,
@@ -704,6 +704,8 @@ struct StatusBar {
     /// The RAW/JPEG control's text in the loupe (G4: a key and a control), with the key map's
     /// key (T280).
     mode: Option<String>,
+    /// Explains why the mode button is disabled for a JPEG or TIFF file.
+    mode_disabled_hover: &'static str,
     /// The button "USM" beside it (ADR 0027 W3-Q5, T323).
     sharpen: Option<SharpenButton>,
     exposure: Option<ExposureButtons>,
@@ -14367,7 +14369,11 @@ impl Loupe {
             A::ZoomIn => self.act(Action::ZoomStep(1), anchor),
             A::ZoomOut => self.act(Action::ZoomStep(-1), anchor),
             A::ZoomAtPointer => self.act(Action::ToggleAnchor, anchor),
-            A::RawJpeg => self.act(Action::ToggleMode, anchor),
+            A::RawJpeg => {
+                if self.mode_applies() {
+                    self.act(Action::ToggleMode, anchor);
+                }
+            }
             // Done above through `rating_key`.
             A::Stars0
             | A::Stars1
@@ -18251,6 +18257,14 @@ impl Loupe {
         }
     }
 
+    // The preview can still show the previous file on the frame of a step.
+    fn mode_applies(&self) -> bool {
+        self.tabs
+            .active()
+            .and_then(|tab| tab.position().and_then(|_| tab.files.path(tab.current)))
+            .is_none_or(|path| !rawstride_viewcore::is_shown_as_itself(&path))
+    }
+
     /// Whether a menu item can be chosen now (a disabled item is shown, not hidden).
     fn command_enabled(&self, command: Command) -> bool {
         let tab = self.tabs.active();
@@ -18259,6 +18273,7 @@ impl Loupe {
             return false;
         }
         match command {
+            Command::ToggleMode => self.mode_applies(),
             Command::LibraryMode(_) => self.library_mode_choice_enabled() && !self.in_preview(),
             Command::SearchCatalog => {
                 self.catalog.state() == &CatalogState::Open
@@ -19417,9 +19432,7 @@ impl Loupe {
     ) {
         ui.horizontal_wrapped(|ui| {
             if let Some(mode) = &self.status_bar.mode
-                && ui
-                    .add_enabled(!blocked, egui::Button::new(mode.as_str()))
-                    .clicked()
+                && self.draw_mode_button(ui, blocked, mode).clicked()
             {
                 commands.push(Command::ToggleMode);
             }
@@ -19485,6 +19498,16 @@ impl Loupe {
                 }
             }
         });
+    }
+
+    fn draw_mode_button(&self, ui: &mut egui::Ui, blocked: bool, mode: &str) -> egui::Response {
+        let enabled = self.command_enabled(Command::ToggleMode);
+        let button = ui.add_enabled(!blocked && enabled, egui::Button::new(mode));
+        if enabled {
+            button
+        } else {
+            button.on_disabled_hover_text(self.status_bar.mode_disabled_hover)
+        }
     }
 
     /// Does what was clicked in the library, a folder tab's right-click menu or File ▸ "Add to
@@ -20826,6 +20849,7 @@ impl Loupe {
                 frame.mode,
                 self.key_map.first_key(KeyAction::RawJpeg),
             )),
+            mode_disabled_hover: raw_jpeg_disabled_hover(),
             sharpen: Some(SharpenButton {
                 text: sharpen_button_label(sharpen_key),
                 on: self.sharpening,
@@ -58773,11 +58797,141 @@ mod tests {
             remove_folder(&dir);
         }
 
+        fn mode_preview(ctx: &egui::Context, dir: &Path, names: &[&str]) -> Loupe {
+            let (mut loupe, _) = contact_sheet(ctx, dir);
+            let files = names.iter().map(|name| dir.join(name)).collect();
+            loupe.tabs.open_in_active(dir.to_owned(), files, 0).unwrap();
+            assert!(loupe.switch_mode(ViewMode::Loupe).is_some());
+            loupe
+        }
+
+        fn check_control(
+            ctx: &egui::Context,
+            shapes: &[egui::epaint::ClippedShape],
+            label: &str,
+            enabled: bool,
+        ) -> egui::Pos2 {
+            let expected = if enabled {
+                1.0
+            } else {
+                ctx.global_style().visuals.disabled_alpha()
+            };
+            for shape in shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == label
+                    && shape
+                        .clip_rect
+                        .contains(text.visual_bounding_rect().center())
+                {
+                    // egui applies disabled_alpha to the painted text color.
+                    assert_eq!(
+                        text.fallback_color.a(),
+                        egui::Color32::WHITE.gamma_multiply(expected).a(),
+                        "{label}"
+                    );
+                    return text.visual_bounding_rect().center();
+                }
+            }
+            panic!("expected visible control {label}");
+        }
+
+        fn check_mode_button(ctx: &egui::Context, loupe: &mut Loupe, enabled: bool) {
+            // draw_frame stops before the app transfers the status to the next frame.
+            loupe.status_bar = loupe.next_status.clone();
+            let label = rawstride::mode_label(loupe.display_mode);
+            let status_frame = |events| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    egui::Panel::bottom("status-bar").show(ui, |ui| {
+                        loupe.draw_status_bar(ui, false, &mut Vec::new(), Some(&mut None));
+                    });
+                });
+                output.textures_delta.clear();
+                output.shapes
+            };
+            let shapes = status_frame(Vec::new());
+            let pos = check_control(ctx, &shapes, label, enabled);
+            if !enabled {
+                status_frame(vec![egui::Event::PointerMoved(pos)]);
+                let shapes = status_frame(Vec::new());
+                assert!(
+                    visible_menu_label(&shapes, rawstride::raw_jpeg_disabled_hover()).is_some()
+                );
+            }
+        }
+
+        fn mode_context() -> egui::Context {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| {
+                style.animation_time = 0.0;
+                style.interaction.tooltip_delay = 0.0;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            ctx
+        }
+
+        #[test]
+        fn raw_jpeg_key_menu_and_button_follow_the_current_file() {
+            let dir = folder("mode-file-types", &[]);
+            for (file, enabled) in [("a.jpg", false), ("b.tiff", false), ("c.dng", true)] {
+                let ctx = mode_context();
+                let mut loupe = mode_preview(&ctx, &dir, &[file]);
+                draw_frame_with_input(
+                    &ctx,
+                    &mut loupe,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                );
+                check_mode_button(&ctx, &mut loupe, enabled);
+                let before = loupe.display_mode;
+                press(&ctx, &mut loupe, egui::Key::R, egui::Modifiers::NONE);
+                draw_frame(&ctx, &mut loupe, Vec::new());
+                assert_eq!(loupe.display_mode != before, enabled, "{file}");
+                open_preview_context_view(&ctx, &mut loupe);
+                let shapes = draw_frame(&ctx, &mut loupe, Vec::new());
+                check_control(&ctx, &shapes, "RAW ↔ JPEG", enabled);
+            }
+            remove_folder(&dir);
+        }
+
+        #[test]
+        fn stepping_from_jpeg_to_raw_and_back_keeps_jpeg_mode() {
+            let dir = folder("mode-step", &[]);
+            let ctx = mode_context();
+            let mut loupe = mode_preview(&ctx, &dir, &["a.jpg", "c.dng", "d.jpg"]);
+            loupe.core.set_mode(crate::Source::Jpeg);
+            draw_frame(&ctx, &mut loupe, Vec::new());
+            draw_frame(&ctx, &mut loupe, Vec::new());
+            for (index, enabled) in [false, true, false].into_iter().enumerate() {
+                if index > 0 {
+                    press(
+                        &ctx,
+                        &mut loupe,
+                        egui::Key::ArrowRight,
+                        egui::Modifiers::NONE,
+                    );
+                }
+                assert_eq!(loupe.tabs.active().unwrap().current, index);
+                check_mode_button(&ctx, &mut loupe, enabled);
+                assert_eq!(loupe.display_mode, crate::Source::Jpeg);
+            }
+            drop(loupe);
+            remove_folder(&dir);
+        }
+
         #[test]
         fn image_context_view_toggles_raw_jpeg_mode() {
             let dir = folder("mode-context-menu", &[]);
             let ctx = egui::Context::default();
-            let (mut loupe, _) = previewing(&ctx, &dir);
+            let mut loupe = mode_preview(&ctx, &dir, &["a.dng"]);
             // A window tall enough for the whole View submenu with egui's default spacing
             // (8 × 4 since egui 0.38, T601); the short window is tested below.
             draw_frame_with_input(
@@ -58808,11 +58962,15 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 340.0));
             for (in_compare, x) in [(false, 450.0), (true, 225.0), (true, 675.0)] {
                 let ctx = egui::Context::default();
-                let (mut loupe, _) = if in_compare {
-                    comparing(&ctx, &dir)
-                } else {
-                    previewing(&ctx, &dir)
-                };
+                let mut loupe = mode_preview(&ctx, &dir, &["a.dng", "b.dng"]);
+                if in_compare {
+                    loupe.open_compare();
+                    assert_eq!(
+                        loupe.compare.as_ref().unwrap().compare.held(),
+                        dir.join("a.dng")
+                    );
+                    assert_eq!(loupe.tabs.active().unwrap().current, 1);
+                }
                 draw_frame_with_input(
                     &ctx,
                     &mut loupe,

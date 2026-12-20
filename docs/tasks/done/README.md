@@ -639,3 +639,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T630](T630-cr3-listed-everywhere.md) | Canon CR3 listed: viewer, import and sidecar (ADR 0036 CR1) |
 | [T631](T631-cr3-raw-mode-and-camera-data.md) | Canon CR3 in RAW mode and All Camera Data: tests on the real files (ADR 0036 CR1) |
 | [T632](T632-folder-rename-and-move-one-drive.md) | A folder renamed or moved within one drive: checks, the move, undo (ADR 0035 FO1) |
+| [T633](T633-raw-jpeg-control-off-for-a-jpeg.md) | The RAW/JPEG control is off while the shown image is a JPEG or TIFF file |

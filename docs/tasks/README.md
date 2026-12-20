@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T633](T633-raw-jpeg-control-off-for-a-jpeg.md) | The RAW/JPEG control is off while the shown image is a JPEG or TIFF file | Open |
 
 ## Writing a task (owner and reviewer)
 

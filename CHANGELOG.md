@@ -9,6 +9,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Fixed
+
+- The RAW/JPEG button in the status bar, the R key and View ▸ RAW ↔ JPEG are off while the current
+  image is a JPEG or TIFF file, which is always shown as itself; the button's tooltip says why. The
+  mode chosen for RAW files is kept.
+
 ## [0.12.0] - 2026-12-20
 
 ### Added
