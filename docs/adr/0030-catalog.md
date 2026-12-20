@@ -709,6 +709,10 @@ not slow a folder tab's preview (5.4 ms against 5.3 ms, ADR 0028 L-Q22). **Which
 2026-12-20, T625's cold read):** as quick as in a folder tab are the plain moves and a Shift move
 of a row or a page; a Shift move that marks hundreds of thousands of images (Shift+End in All
 Photos) may take longer and becomes a known limit, since the marking stays exactly as it is.
+**T625's `latency.ps1` run (accepted by the owner, 2026-12-20).** After T625, the down arrow in
+the All Photos tab of 500,000 made-up images first changes the screen after 49.9 ms (median),
+against 49.4 ms in the folder tab of about 90 images measured the same day, and Shift+down arrow
+after 52.9 ms: scrolling All Photos is as quick as a folder tab, and K-Q126 is met.
 
 | # | Question | Answer |
 |---|---|---|
