@@ -170,6 +170,13 @@ struct BinSettings {
     max_capacity: u32,
 }
 
+#[cfg(windows)]
+pub(crate) use imp::folder_volume;
+
+pub(crate) fn is_card(drive_type: u32, has_dcim: bool) -> bool {
+    drive_type == DRIVE_REMOVABLE || (drive_type == DRIVE_FIXED && has_dcim)
+}
+
 /// The drive decision (ADR 0018 §2.6, B-Q5, B-Q6, B-Q14) from its inputs, without any Windows
 /// call: the bin's capacity in bytes, or why the drive refuses a delete. `policy` is `Ok(true)`
 /// when `NoRecycleFiles` is not 0 in either hive, `Err` with the Windows error text when it could
@@ -182,15 +189,10 @@ fn decide(
     policy: Result<bool, String>,
     settings: Result<BinSettings, String>,
 ) -> Result<u64, DeleteRefusal> {
-    match drive_type {
-        DRIVE_REMOVABLE => return Err(DeleteRefusal::Card),
-        DRIVE_FIXED => {}
-        _ => return Err(DeleteRefusal::NoRecycleBin),
-    }
-    if has_dcim {
+    if is_card(drive_type, has_dcim) {
         return Err(DeleteRefusal::Card);
     }
-    if volume_guid.is_none() {
+    if drive_type != DRIVE_FIXED || volume_guid.is_none() {
         return Err(DeleteRefusal::NoRecycleBin);
     }
     match policy {
@@ -364,11 +366,8 @@ mod imp {
         let canonical = normal_form(&canonical)?;
         let root = volume_root(&canonical)?;
         let root_w = wide(&root)?;
-        // SAFETY: `root_w` is a NUL-terminated UTF-16 string that lives for the call.
-        let drive_type =
-            unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root_w.as_ptr()) };
+        let (drive_type, has_dcim) = drive_info(&root, &root_w);
         let fixed = drive_type == DRIVE_FIXED;
-        let has_dcim = fixed && root.join("DCIM").is_dir();
         let guid = if fixed && !has_dcim {
             volume_name(&root_w).and_then(|name| guid_of(&name).map(str::to_string))
         } else {
@@ -632,18 +631,35 @@ mod imp {
         }
     }
 
+    fn drive_info(root: &Path, root_w: &[u16]) -> (u32, bool) {
+        // SAFETY: both callers pass the NUL-terminated root from wide.
+        let kind =
+            unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root_w.as_ptr()) };
+        (kind, kind == DRIVE_FIXED && root.join("DCIM").is_dir())
+    }
+
+    /// Folder operations also allow shares and do not depend on Recycle Bin settings.
+    pub(crate) fn folder_volume(path: &Path) -> io::Result<(PathBuf, bool)> {
+        let invalid = |e: DeleteRefusal| io::Error::new(io::ErrorKind::InvalidInput, e.to_string());
+        let root = root_of(&wide(path).map_err(invalid)?)?;
+        let (kind, dcim) = drive_info(&root, &wide(&root).map_err(invalid)?);
+        Ok((root, super::is_card(kind, dcim)))
+    }
+
     /// The volume root of `path` (`GetVolumePathNameW`), with its trailing backslash.
     pub(super) fn volume_root(path: &Path) -> Result<PathBuf, DeleteRefusal> {
+        root_of(&wide(path)?).map_err(|e| failed(&e))
+    }
+
+    fn root_of(path_w: &[u16]) -> io::Result<PathBuf> {
         use std::os::windows::ffi::OsStringExt;
 
-        let path_w = wide(path)?;
         // The volume path is never longer than the path itself plus a trailing backslash.
         let capacity = path_w
             .len()
             .saturating_add(2)
             .max(MAX_PATH_UNITS.saturating_add(1));
-        let capacity_u32 = u32::try_from(capacity)
-            .map_err(|_| DeleteRefusal::Failed(format!("path too long: {}", path.display())))?;
+        let capacity_u32 = u32::try_from(capacity).map_err(|_| io::ErrorKind::InvalidInput)?;
         let mut root = vec![0u16; capacity];
         // SAFETY: `path_w` is NUL-terminated UTF-16; `root` is a writable buffer of exactly
         // `capacity_u32` UTF-16 units that lives for the call.
@@ -655,7 +671,7 @@ mod imp {
             )
         };
         if ok == 0 {
-            return Err(failed(&io::Error::last_os_error()));
+            return Err(io::Error::last_os_error());
         }
         let end = root
             .iter()

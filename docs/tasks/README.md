@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T632](T632-folder-rename-and-move-one-drive.md) | A folder renamed or moved within one drive: checks, the move, undo | Open |
 
 ## Writing a task (owner and reviewer)
 

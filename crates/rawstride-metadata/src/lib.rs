@@ -28,6 +28,7 @@ mod exiftool;
 mod fileops;
 pub mod filter_values;
 pub mod focus_point;
+pub mod folder;
 pub mod iim;
 pub mod iim_read;
 mod iptc_table;
