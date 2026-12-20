@@ -91,11 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T627](T627-measure-apply-to-marked-in-a-catalog-tab.md) | Measure why Apply to All Marked is slower in a catalog tab | Open |
+| [T628](T628-index-gives-way-while-writing.md) | Catalog: the index gives way while metadata is written | Open |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T628 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T629 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

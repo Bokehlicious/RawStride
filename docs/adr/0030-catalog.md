@@ -345,6 +345,14 @@ handling a re-read of existing rows when that setting changes are follow-up work
 120 s, its ExifTool process is ended at once, so no third process outlives a stopped disk
 (K-Q33, K-Q34). `rawstride-metadata`'s low-priority worker gives the index a way to end it.
 
+2026-12-20 (owner, after T627): adding a keyword to 35 marked images on E: took 20 s in the
+folder's catalog tab and 5 s in its folder tab. In the folder tab the index waited K-Q43's 5 s
+after the Write click, which happened to cover the writes; a catalog tab has no folder, so the
+index read the written files at once, through a second ExifTool on the same disk (T627 measured
+this on C:, where it cost nothing). Decided: **while RawStride writes metadata to images, the index
+gives way on those images' disks also in a catalog tab**, as K-Q43 does for a folder tab, and goes
+on by itself 5 s after the last write has answered (T628).
+
 ### 5.4 K4's questions (decided by the owner, 2026-12-07: every proposal approved)
 
 | # | Question | Answer (as proposed) |
