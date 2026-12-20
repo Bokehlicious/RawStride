@@ -224,10 +224,15 @@ Done and commits; the owner approved this commit in advance: do not ask.
 4. **The change log** (ADR 0031 RL-Q3): if the task changes what a user sees or gets (a
    feature, a fix, a file format, a requirement on the PC), one line for users, in English, under
    `## [Unreleased]` in `CHANGELOG.md` ("Keep a Changelog" groups Added, Changed, Fixed, Removed).
-   A long group is split into `####` areas, and a new line goes under its area. A change to a
-   feature not yet released goes into that feature's Added line, not under Changed or Fixed.
-   Tests, tools, CI and documents get none. At a release the section is renamed (`docs/distribution.md`, "Making a
-   release").
+   Tests, tools, CI and documents get none. At a release the section is renamed
+   (`docs/distribution.md`, "Making a release").
+   - **Before writing the line,** look at the feature it touches. If that feature is already in
+     `[Unreleased]`, the change goes into its Added line (rewritten if need be), not under Changed
+     or Fixed; only a change to a feature in a released version is a Changed or Fixed line.
+   - **Areas:** a group with more than five lines is split into `####` areas in the same commit,
+     with the same area names in Added, Changed and Fixed, and the new line goes under its area.
+   - **One line, one change:** a line longer than about eight lines of 100 characters is split into
+     several lines under its area.
 5. **The next task is opened without asking**: the chain's next task is set Open in the
    same commit if it waited only for this one and has its §7 notes. When its file is not yet
    written (§6 point 5), it is written from the chain's list and cold read (§7) without asking,
