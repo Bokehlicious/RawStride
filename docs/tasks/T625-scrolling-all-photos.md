@@ -22,7 +22,7 @@
   move serves the preview and the map's strip.
 - **Crates:** `rawstride`. **Files:** `crates/rawstride/src/main.rs` (the timing test, and the
   contact sheet's key handling if the time is there), `browse.rs`, `grid.rs`, `selection.rs`, `filter.rs`,
-  `tabs.rs`, `docs/test-inventory.md`.
+  `tabs.rs`, `tools/check.ps1` (the skipped list), `docs/test-inventory.md`.
 - **Model:** Opus: a move sets the marking that later commands write to.
 - **What:** (the design is the agent's)
   1. First an ignored timing test, built as `timing_of_the_map_view_with_500000_positions`
@@ -33,7 +33,8 @@
      filtering and marking, the key handling, the contact sheet's drawing, and what the app's
      frame does that the test's frame leaves out (the status line, the catalog's details and
      follow requests), timed on its own; the same for a folder tab of 90 images. Parts may be
-     timed with test-only code (`#[cfg(test)]`), none in the program as built. Run it and write
+     timed with test-only code (`#[cfg(test)]`), none in the program as built. Its name goes
+     into `$skippedIgnoredTests` in `tools/check.ps1` (`docs/TESTING.md` §5). Run it and write
      the parts in the log row before changing anything else.
   2. Then remove the work that grows with the tab's images from a move and from the frames it
      causes, where the measurement shows it. If most of the time is outside the files above, stop
@@ -71,3 +72,4 @@
 | 2026-12-20 | Blocked | Written against the code after T618 (`reviewing.md` §12); waits for its cold read |
 | 2026-12-20 | Blocked | Cold read (one): fixed in the text: the move's filtering before it covers every kind of filter, the search and hidden exports, not only stars (`browse.rs` `refilter`), and the same move serves the preview and the map's strip; the timing test names its parts, including what the app's frame does that the test's frame leaves out (the status line, the catalog's details and follow requests), and may time them with test-only code; the fixture's own few images besides the 500,000; a catalog tab's rating change comes by the app's own route, since an image without a known rating passes the star filter there. Needs the owner: a Shift move over a very long range (Shift+End in All Photos, a marking of hundreds of thousands) is not quick as the marking is kept today, and the task timed only the plain down arrow |
 | 2026-12-20 | Open | Owner, 2026-12-20, as proposed (ADR 0030 K-Q126): as quick as a folder tab are the plain moves and a Shift move of a row or a page; a Shift move marking hundreds of thousands may take longer and becomes a known limit at Done. Written into What the user notices, point 3 and Not in this task; set Open |
+| 2026-12-20 | Open | The task agent asked before starting: `docs/TESTING.md` §5 puts a new timing test in `check.ps1`'s skipped list, and the file was missing from the list (as T608 and T623 had it). Owner, 2026-12-20: `tools/check.ps1` (the skipped list) added to Files and point 1 |
