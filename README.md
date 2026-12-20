@@ -86,6 +86,7 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
+- **Canon CR3 files,** shown, rated and imported like the other RAW files.
 - **Rename and move folders** within a drive, also by dragging, with the catalog and the open
   tabs following.
 - **Smart collections:** saved searches over the whole catalog.
