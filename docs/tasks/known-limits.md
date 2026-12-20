@@ -112,23 +112,6 @@ the owner accepted outright are in ADR 0018 §2.7.)
   for it fails after the delete (noise, not loss); a folder read already sent may put a deleted
   path back into the metadata cache (the tab's list is the source); a `_rejected` folder reached
   under another spelling is not matched by `same_path`, so a later Ctrl+Z on it fails safely.
-- **A delete just under the Recycle Bin's size can still push older items out of it.**
-  *You notice:* after a delete that RawStride let through, a few things deleted earlier are gone
-  from the Recycle Bin. *Details:* the whole delete is compared with each drive's bin capacity
-  (T623, ADR 0030 K-Q160), but the sum counts the files' sizes, while the bin also counts their
-  space on disk and its own small file per item; what the bin already holds is not counted
-  (owner, 2026-12-19, ADR 0030 K-Q175).
-- **A sidecar made at the very moment of a delete can be left behind.** *You notice:* after a
-  delete, an XMP or other sidecar that another program wrote into the folder during the delete is
-  still there. *Details:* the delete keeps the folder's listing between images on NTFS (T612) and
-  reads it again when the folder's modified time changes; a file made within the same clock tick
-  (about 15 ms) after one of RawStride's own deletes does not change the stored time (ADR 0030
-  K-Q167, owner, 2026-12-19). Nothing is lost; the file stays in the folder.
-- **A disk lost in the middle of a large delete makes the end slow.** *You notice:* when the disk
-  is disconnected while very many images are being deleted, the program is slow until every
-  remaining image has failed. *Details:* each failed answer runs `mark_missing` and
-  `is_catalog_offline`, one scan of the tabs per answer (ADR 0030 K-Q165, owner, 2026-12-19; left
-  out of T615).
 - *Other windows:* while a delete runs, the metadata window can be opened on an image being
   deleted, and its save then fails. While the confirmation waits, `same_folder` (which resolves
   the folder on disk) is asked several times a frame; the drive was accepted by T185's check, so
@@ -589,26 +572,6 @@ this file. Sorted by what the user does.
   the catalog is turned off also when it is on but its file could not be opened. *Details:* the
   text is shown in every state but `Open`. (T478's independent review.) Corrected the
   next time that code is changed (owner, 2026-12-12).
-- **"Showing … of … images" counts hidden exports.** *You notice:* in a catalog tab with more
-  than 10,000 hits, the status line's counts include the exports hidden under their originals.
-  *Details:* they count the search's hits. (T569, 2026-12-14.) Gone when K9 removes the limit of
-  10,000.
-- **A key over marked images waits while you are in another tab.** *You notice:* you press a
-  rating, label or turn key over many marked images in a catalog tab and switch to another tab
-  before "Reading the ratings of the marked images" has finished; nothing happens until you come
-  back to that tab. Closing the tab drops the command with "The search changed before the command
-  could run." *Details:* the values are fetched and the command run only for the active tab
-  (`send_catalog_details`, `finish_catalog_commands`). (T607's review, 2026-12-19.)
-- **A marked image that has left the catalog is skipped without a word.** *You notice:* a key
-  over marked images in a catalog tab does not change an image that was removed from the catalog
-  after the search, and nothing says so. *Details:* its details answer was `None`; the row stays
-  listed until the next search (T607, point 2), and `finish_catalog_commands` leaves it out.
-  (T607's review, 2026-12-19.)
-- **No note that an export is unchanged after a turn that waited.** *You notice:* turning many
-  marked images in a catalog tab, whose cells show their exports, gives no note that the exports
-  themselves are not turned, when the turn first had to wait for the images' values. *Details:*
-  `rotate_paths` gets `all_writable = false` from `finish_catalog_commands`, so
-  `rotated_export_unchanged_text` is not shown. (T607's review, 2026-12-19.)
 
 ### Settings ▸ Catalog
 
@@ -617,17 +580,6 @@ this file. Sorted by what the user does.
   mapped drive letter is refused through `GetDriveTypeW` in `catalog_place`, which no test reaches.
   (K2's hand check, 2026-12-06: no network drive at hand.) Checked by hand when a network drive
   is at hand.
-
-### Importing in Catalog
-
-- **An import gets no folder tab when the catalog fails during it.** *You notice:* you import in
-  Catalog into a catalog folder, and the catalog stops working while the import runs; the images
-  are copied but no folder tab shows them, and when the import ends RawStride shows Folders
-  without the import's folder open. Open the folder to see them. *Details:* the switch is held
-  during an import, so Catalog stays shown and `import_placed` keeps its Catalog branch
-  (`import_in_catalog`); after `Done`, `follow_library_mode` shows Folders. ADR 0030 K-Q129 and
-  T622 point 4 cover only the catalog turned off in Settings, which shows Folders at once. (T622's
-  review, 2026-12-19.)
 
 ## Exports on thumbnails (ADR 0030 K8c)
 

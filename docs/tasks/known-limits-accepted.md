@@ -80,6 +80,26 @@ then becomes a task and is removed from here. Ordered by the same areas as `know
   it counts as your own, not the camera's. *Details:* the file does not say who wrote it, so
   RawStride cannot tell them apart. (T553, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
 
+## Delete to the Recycle Bin
+
+- **A delete just under the Recycle Bin's size can still push older items out of it.**
+  *You notice:* after a delete that RawStride let through, a few things deleted earlier are gone
+  from the Recycle Bin. *Details:* the whole delete is compared with each drive's bin capacity
+  (T623, ADR 0030 K-Q160), but the sum counts the files' sizes, while the bin also counts their
+  space on disk and its own small file per item; what the bin already holds is not counted
+  (owner, 2026-12-19, ADR 0030 K-Q175). Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
+- **A sidecar made at the very moment of a delete can be left behind.** *You notice:* after a
+  delete, an XMP or other sidecar that another program wrote into the folder during the delete is
+  still there. *Details:* the delete keeps the folder's listing between images on NTFS (T612) and
+  reads it again when the folder's modified time changes; a file made within the same clock tick
+  (about 15 ms) after one of RawStride's own deletes does not change the stored time (ADR 0030
+  K-Q167, owner, 2026-12-19). Nothing is lost; the file stays in the folder. Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
+- **A disk lost in the middle of a large delete makes the end slow.** *You notice:* when the disk
+  is disconnected while very many images are being deleted, the program is slow until every
+  remaining image has failed. *Details:* each failed answer runs `mark_missing` and
+  `is_catalog_offline`, one scan of the tabs per answer (ADR 0030 K-Q165, owner, 2026-12-19; left
+  out of T615). Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
+
 ## Moves to `_rejected` and `_picked`
 
 **Accepted for good, 2026-11-24** (owner, at the sort after ADR 0017's last step): every item below; not asked about again unless seen in use.
@@ -591,9 +611,6 @@ under the headings below; not asked about again unless seen in use.
   use.
 - **Undo Move does not bring the file back into the tab.** *You notice:* a file moved back by Undo
   Move shows in the catalog tab only after F5. (T481, K-Q64.) Accepted by K-Q64.
-- **No Delete Rejected.** *You notice:* the command is greyed in a catalog tab; the same is done
-  with the star filter Rejected, all marked, and Delete. (T481, owner 2026-12-07.) Accepted by the
-  owner.
 - **Two connected disks with the same id.** *You notice:* a command on an image of such a disk is
   refused with "Volume not connected.", though the preview says the disk is not unique. *Details:*
   one refusal text (K-Q110). (T529.) A task only if seen in use.
@@ -602,6 +619,22 @@ under the headings below; not asked about again unless seen in use.
   Recycle Bin takes about 36 ms per image; RawStride's own work is a small part (T616's
   measurement, 2026-12-19). Accepted with no limit (ADR 0030 K-Q172, owner, 2026-12-19); T613 and
   its hand check confirm it on 20,000, and a task follows only if it is too slow in use.
+- **A key over marked images waits while you are in another tab.** *You notice:* you press a
+  rating, label or turn key over many marked images in a catalog tab and switch to another tab
+  before "Reading the ratings of the marked images" has finished; nothing happens until you come
+  back to that tab. Closing the tab drops the command with "The search changed before the command
+  could run." *Details:* the values are fetched and the command run only for the active tab
+  (`send_catalog_details`, `finish_catalog_commands`). (T607's review, 2026-12-19.) Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
+- **A marked image that has left the catalog is skipped without a word.** *You notice:* a key
+  over marked images in a catalog tab does not change an image that was removed from the catalog
+  after the search, and nothing says so. *Details:* its details answer was `None`; the row stays
+  listed until the next search (T607, point 2), and `finish_catalog_commands` leaves it out.
+  (T607's review, 2026-12-19.) Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
+- **No note that an export is unchanged after a turn that waited.** *You notice:* turning many
+  marked images in a catalog tab, whose cells show their exports, gives no note that the exports
+  themselves are not turned, when the turn first had to wait for the images' values. *Details:*
+  `rotate_paths` gets `all_writable = false` from `finish_catalog_commands`, so
+  `rotated_export_unchanged_text` is not shown. (T607's review, 2026-12-19.) Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
 
 ### When the catalog is behind the disk
 
@@ -748,6 +781,17 @@ under the headings below; not asked about again unless seen in use.
   list has said that it could not be read. The file itself is not touched. Catalog ▸ Read Every
   Image Again… puts it right. *Details:* as for any changed image (ADR 0030 K-Q35), but here once
   for unchanged images too. (T548's independent review; accepted by the owner, 2026-12-13.) Accepted for good, 2026-12-13 (owner, at the sort after ADR 0028 L1).
+
+### Importing in Catalog
+
+- **An import gets no folder tab when the catalog fails during it.** *You notice:* you import in
+  Catalog into a catalog folder, and the catalog stops working while the import runs; the images
+  are copied but no folder tab shows them, and when the import ends RawStride shows Folders
+  without the import's folder open. Open the folder to see them. *Details:* the switch is held
+  during an import, so Catalog stays shown and `import_placed` keeps its Catalog branch
+  (`import_in_catalog`); after `Done`, `follow_library_mode` shows Folders. ADR 0030 K-Q129 and
+  T622 point 4 cover only the catalog turned off in Settings, which shows Folders at once. (T622's
+  review, 2026-12-19.) Accepted for good, 2026-12-20 (owner, at the sort after ADR 0030 K9).
 
 ## The Map view (ADR 0028 L3, L5)
 
