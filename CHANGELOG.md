@@ -169,6 +169,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - A file that goes away while its thumbnail is being made no longer keeps that thumbnail: a
   catalog tab marks the image as missing, and another file that later comes under the same name
   in a folder tab shows its own picture instead of the old one.
+- Writing metadata in a catalog tab (for example Apply to All Marked) is as quick as in a folder
+  tab: the catalog no longer reads the images from the same disk while they are being written, but
+  takes in the new values a few seconds after the writes end.
 
 #### Interface
 

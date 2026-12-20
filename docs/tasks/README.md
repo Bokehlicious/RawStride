@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T628](T628-index-gives-way-while-writing.md) | Catalog: the index gives way while metadata is written | Open |
 
 ## Writing a task (owner and reviewer)
 

@@ -1471,6 +1471,32 @@ impl MetadataCache {
         self.ratings.shown(path)
     }
 
+    /// Only actual writes count, never a turn waiting for its embedded orientation
+    /// or a read back after a write (K-Q43).
+    pub(crate) fn for_each_pending_write(&self, mut visit: impl FnMut(&Path)) {
+        for path in self
+            .ratings
+            .pending_paths()
+            .into_iter()
+            .chain(self.orientations.pending_paths())
+        {
+            visit(&path);
+        }
+        if let Some((_, path)) = &self.editor.writing {
+            visit(path);
+        }
+        if let Some(batch) = &self.editor.batch {
+            for path in batch.pending_paths() {
+                visit(path);
+            }
+        }
+        if let Some(batch) = &self.capture_batch {
+            for path in batch.pending_counts.keys() {
+                visit(path);
+            }
+        }
+    }
+
     /// Rating and rotation writes that are queued or sent but not yet confirmed (T237). A turn
     /// that waits for its embedded value has no write yet and is not counted.
     pub fn pending_writes(&self) -> usize {

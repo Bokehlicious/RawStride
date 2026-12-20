@@ -634,3 +634,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T625](T625-scrolling-all-photos.md) | ADR 0030 K-Q126: scrolling All Photos as quick as a folder tab |
 | [T626](T626-show-folder-in-catalog.md) | ADR 0030 K-Q176: Show Folder in Catalog |
 | [T627](T627-measure-apply-to-marked-in-a-catalog-tab.md) | Measure why Apply to All Marked is slower in a catalog tab (ADR 0030 K-Q43) |
+| [T628](T628-index-gives-way-while-writing.md) | Catalog: the index gives way while metadata is written (ADR 0030 K-Q43) |

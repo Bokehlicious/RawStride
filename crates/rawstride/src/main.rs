@@ -2411,6 +2411,15 @@ struct DiskUse {
 }
 
 impl DiskUse {
+    fn note_writes(&mut self, metadata: &MetadataCache, now: Instant) -> bool {
+        let mut pending = false;
+        metadata.for_each_pending_write(|path| {
+            pending = true;
+            self.note(window_disk(Some(path), None, true), now);
+        });
+        pending
+    }
+
     fn note(&mut self, letter: Option<char>, now: Instant) {
         if let Some(letter) = letter {
             self.last.insert(letter, now);
@@ -19858,6 +19867,15 @@ impl Loupe {
         }
     }
 
+    // Cover writes started by this frame, including commands after drawing.
+    fn give_way_to_new_writes(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if self.disk_use.note_writes(&self.metadata, now) {
+            self.catalog_index.give_way(self.disk_use.until(now));
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>, filmstrip_drawn: bool) {
         let ctx = ui.ctx().clone();
         if self.in_preview() && !filmstrip_drawn {
@@ -27098,6 +27116,8 @@ impl eframe::App for Loupe {
         let now = Instant::now();
         self.disk_use
             .note(window_disk(folder, cwd.as_deref(), working), now);
+        // Renew before draw polls the answers, including the last one on each disk.
+        self.disk_use.note_writes(&self.metadata, now);
         self.catalog_index.give_way(self.disk_use.until(now));
         if self.send_pending_options() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
@@ -27214,6 +27234,7 @@ impl eframe::App for Loupe {
         // A template batch's end, also while the metadata window is open, and its progress moved
         // without a mouse move (T303).
         self.finish_template_batch();
+        self.give_way_to_new_writes(&ctx);
         if self.metadata.template_batch_progress().is_some() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
@@ -40630,6 +40651,7 @@ mod tests {
 
             #[derive(Default)]
             struct Reads {
+                started: std::sync::OnceLock<std::sync::mpsc::Sender<Instant>>,
                 calls: AtomicUsize,
                 blocked: AtomicBool,
             }
@@ -40644,6 +40666,9 @@ mod tests {
                     paths: &[PathBuf],
                     stop: &AtomicBool,
                 ) -> Result<ReadAnswers, String> {
+                    if let Some(tx) = self.0.started.get() {
+                        let _ = tx.send(Instant::now());
+                    }
                     self.0.calls.fetch_add(1, Relaxed);
                     while self.0.blocked.load(Relaxed) && !stop.load(Relaxed) {
                         std::thread::sleep(Duration::from_millis(2));
@@ -52653,6 +52678,12 @@ mod tests {
                                 let name = format!("image-{number:02}.{extension}");
                                 std::fs::copy(&source, folder.join(name)).unwrap();
                             }
+                            window.open();
+                            window.store(&place);
+                            Some(Self::with_logged_reads(window, folder))
+                        }
+
+                        fn with_logged_reads(mut window: Window, folder: PathBuf) -> Self {
                             let catalog = window.dir.0.join("catalog.sqlite");
                             let log = IndexReadLog::default();
                             window.loupe.catalog_index =
@@ -52676,9 +52707,7 @@ mod tests {
                                     let _ = sender.send(at);
                                 }
                             });
-                            window.open();
-                            window.store(&place);
-                            Some(Self {
+                            Self {
                                 window,
                                 folder,
                                 catalog,
@@ -52688,7 +52717,7 @@ mod tests {
                                 frame_started: Instant::now(),
                                 frames: 0,
                                 give_way_frames: 0,
-                            })
+                            }
                         }
 
                         fn command(&mut self, command: Command) {
@@ -52766,6 +52795,7 @@ mod tests {
                             loupe
                                 .disk_use
                                 .note(crate::window_disk(folder, cwd.as_deref(), working), now);
+                            loupe.disk_use.note_writes(&loupe.metadata, now);
                             let until = loupe.disk_use.until(now);
                             if until.contains_key(&*letter) {
                                 *give_way_frames += 1;
@@ -52832,6 +52862,7 @@ mod tests {
                             loupe.send_catalog_details(ctx);
                             loupe.repaint_for_held_answers(ctx);
                             loupe.finish_template_batch();
+                            loupe.give_way_to_new_writes(ctx);
                             if loupe.metadata.template_batch_progress().is_some()
                                 || loupe.metadata.capture_batch_progress().is_some()
                                 || loupe.capture_rereads_in_flight()
@@ -53048,6 +53079,215 @@ mod tests {
                         }
                     }
 
+                    #[test]
+                    fn catalog_reads_each_marked_image_only_after_the_batch_and_quiet_time() {
+                        let Some(mut search) = SearchWindow::with_writes("catalog-quiet", false)
+                        else {
+                            return;
+                        };
+                        search.open_hits("sample");
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        let folder = search.window.dir.0.join("Photos");
+                        let mut bench = MarkedBench::with_logged_reads(search.window, folder);
+                        let marked = search.paths[..2].iter().cloned().collect();
+                        let write = prepare_keyword(&mut bench, 2);
+                        let start = Instant::now();
+                        bench.click_at(write);
+                        bench.run_until("the batch's own answer", MarkedBench::batch_answered);
+                        assert_eq!(bench.reads_since(start, Instant::now(), &marked).2, 0);
+                        // The answering frame renews the deadline before polling metadata.
+                        let earliest = bench.frame_started + crate::GIVE_WAY_QUIET;
+                        bench.run_until("both marked files read and committed", |bench| {
+                            bench.index_idle()
+                                && bench.reads_since(start, Instant::now(), &marked).2 == 2
+                        });
+                        for (at, files) in bench.log.lock().unwrap().iter() {
+                            if files.iter().any(|file| marked.contains(file)) {
+                                assert!(*at >= earliest, "early index read of {files:?}");
+                            }
+                        }
+                        let hits = Reader::open(&bench.catalog)
+                            .unwrap()
+                            .search(MARKED_KEYWORD)
+                            .unwrap();
+                        assert_eq!(hits.len(), 2);
+                    }
+
+                    #[test]
+                    fn only_disks_with_unanswered_writes_give_way() {
+                        let mut worker = crate::metadata::tests::FakeSubmit::new([]);
+                        let mut metadata = crate::MetadataCache::default();
+                        let first = PathBuf::from(r"E:\a.jpg");
+                        assert!(metadata.start_batch(
+                            &first,
+                            vec![],
+                            vec![(PathBuf::from(r"F:\b.jpg"), vec![])],
+                            &mut worker
+                        ));
+                        let mut disks = crate::DiskUse::default();
+                        let now = Instant::now();
+                        disks.note_writes(&metadata, now);
+                        let both = disks.until(now);
+                        assert_eq!(both.len(), 2);
+                        assert!(both.contains_key(&'E') && both.contains_key(&'F'));
+                        worker
+                            .events
+                            .push_back(rawstride_metadata::WorkerEvent::EditsWritten {
+                                id: 900,
+                                path: first,
+                                result: Err(rawstride_metadata::WriteError::ReadOnly),
+                            });
+                        metadata.poll(&mut worker);
+                        let later = now + crate::GIVE_WAY_QUIET;
+                        disks.note_writes(&metadata, later);
+                        assert_eq!(
+                            disks.until(later).keys().copied().collect::<Vec<_>>(),
+                            ['F']
+                        );
+                    }
+
+                    #[test]
+                    fn a_folder_batch_outlasts_the_write_click_without_more_input() {
+                        held_writes(false);
+                    }
+
+                    #[test]
+                    fn a_failed_write_releases_the_index_after_quiet_time() {
+                        held_writes(true);
+                    }
+
+                    fn held_writes(fail: bool) {
+                        let mut window =
+                            Window::new(if fail { "quiet-failed" } else { "quiet-held" });
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        window.reads.started.set(tx).unwrap();
+                        let Some(place) = window.photos() else { return };
+                        window.open();
+                        window.store(&place);
+                        let folder = window.dir.0.join("Photos");
+                        let first = folder.join("image.jpg");
+                        let second = folder.join("second.jpg");
+                        let mut others = Vec::new();
+                        if !fail {
+                            std::fs::copy(&first, &second).unwrap();
+                            others.push((second.clone(), vec![]));
+                        }
+                        let mut worker = crate::metadata::tests::FakeSubmit::new([]);
+                        let loupe = &mut window.loupe;
+                        loupe.open(&folder, false);
+                        let click = Instant::now();
+                        let drive = crate::window_disk(
+                            loupe.tabs.active().unwrap().folder.as_deref(),
+                            None,
+                            true,
+                        );
+                        assert_eq!(drive, Some(place.letter));
+                        loupe.disk_use.note(drive, click);
+                        assert!(
+                            loupe
+                                .metadata
+                                .start_batch(&first, vec![], others, &mut worker)
+                        );
+                        loupe.give_way_to_new_writes(&window.ctx);
+                        loupe.run_command(&window.ctx, Command::UpdateCatalog);
+                        assert!(loupe.catalog_index.running());
+                        let answer = |id, path| rawstride_metadata::WorkerEvent::EditsWritten {
+                            id,
+                            path,
+                            result: if fail {
+                                Err(rawstride_metadata::WriteError::ReadOnly)
+                            } else {
+                                Ok(rawstride_metadata::edit::EditReport {
+                                    report: rawstride_metadata::safe_write::WriteReport::Unchanged,
+                                    notices: vec![],
+                                })
+                            },
+                        };
+                        worker.events.push_back(answer(900, first));
+                        let released = loop {
+                            let now = Instant::now();
+                            loupe.poll_catalog();
+                            assert!(
+                                now - click < Duration::from_secs(60),
+                                "waiting for batch answer; progress {:?}",
+                                loupe.metadata.batch_progress()
+                            );
+                            if !fail && now - click > crate::GIVE_WAY_QUIET + Duration::from_secs(1)
+                            {
+                                worker.events.push_back(answer(901, second.clone()));
+                            }
+                            loupe.disk_use.note_writes(&loupe.metadata, now);
+                            loupe.catalog_index.give_way(loupe.disk_use.until(now));
+                            loupe.metadata.poll(&mut worker);
+                            if !loupe.metadata.batch_running() {
+                                break now;
+                            }
+                            let mut output = window.ctx.run_ui(Default::default(), |ui| {
+                                loupe.give_way_to_new_writes(ui.ctx());
+                            });
+                            output.textures_delta.clear();
+                            let delay =
+                                output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                            assert!(
+                                delay <= crate::WINDOW_POLL_INTERVAL,
+                                "no repaint for pending batch: {delay:?}"
+                            );
+                            if let Ok(at) = rx.recv_timeout(delay) {
+                                panic!("index read at {at:?} while the batch was unanswered");
+                            }
+                        };
+                        let read = loop {
+                            loupe.poll_catalog();
+                            if let Ok(at) = rx.recv_timeout(crate::WINDOW_POLL_INTERVAL) {
+                                break at;
+                            }
+                            assert!(
+                                released.elapsed() < Duration::from_secs(60),
+                                "waiting for first read after answer; running {}",
+                                loupe.catalog_index.running()
+                            );
+                        };
+                        assert!(read >= released + crate::GIVE_WAY_QUIET);
+                        window.finish();
+                    }
+
+                    fn prepare_keyword(bench: &mut MarkedBench, count: usize) -> egui::Pos2 {
+                        bench.press(egui::Key::M);
+                        bench.run_until("the metadata window's form", |bench| {
+                            bench
+                                .window
+                                .loupe
+                                .metadata_window
+                                .as_ref()
+                                .is_some_and(|window| {
+                                    matches!(&window.body, WindowBody::Form(_))
+                                        && !bench.window.loupe.metadata.window_waiting()
+                                })
+                        });
+                        let shapes = bench.frame(Vec::new());
+                        if super::super::visible_menu_label(&shapes, "Keywords").is_none() {
+                            let content = bench.find_label("Content");
+                            bench.click_at(content);
+                        }
+                        // The field's box lies under its name.
+                        let label = bench.find_label("Keywords");
+                        bench.click_at(label + egui::vec2(0.0, 22.0));
+                        bench.frame(vec![egui::Event::Text(MARKED_KEYWORD.to_owned())]);
+                        {
+                            let window = bench.window.loupe.metadata_window.as_ref().unwrap();
+                            let WindowBody::Form(state) = &window.body else {
+                                panic!("metadata form did not open");
+                            };
+                            assert_eq!(
+                                state.form.text(crate::EditorField::Keywords),
+                                MARKED_KEYWORD
+                            );
+                        }
+                        let apply = bench.find_label(&format!("Apply to {count} Marked"));
+                        bench.click_at(apply);
+                        bench.find_label("Write")
+                    }
+
                     /// One run of `view`: Update Catalog, the view opened, 35 of 62 marked, one
                     /// keyword added in the metadata window, Apply to 35 Marked, Write.
                     fn run_marked(
@@ -53108,40 +53348,7 @@ mod tests {
                                 .collect()
                         };
                         assert_eq!(marked.len(), MARKED_COUNT);
-                        bench.press(egui::Key::M);
-                        bench.run_until("the metadata window's form", |bench| {
-                            bench
-                                .window
-                                .loupe
-                                .metadata_window
-                                .as_ref()
-                                .is_some_and(|window| {
-                                    matches!(&window.body, WindowBody::Form(_))
-                                        && !bench.window.loupe.metadata.window_waiting()
-                                })
-                        });
-                        let shapes = bench.frame(Vec::new());
-                        if super::super::visible_menu_label(&shapes, "Keywords").is_none() {
-                            let content = bench.find_label("Content");
-                            bench.click_at(content);
-                        }
-                        // The field's box lies under its name.
-                        let label = bench.find_label("Keywords");
-                        bench.click_at(label + egui::vec2(0.0, 22.0));
-                        bench.frame(vec![egui::Event::Text(MARKED_KEYWORD.to_owned())]);
-                        {
-                            let window = bench.window.loupe.metadata_window.as_ref().unwrap();
-                            let WindowBody::Form(state) = &window.body else {
-                                panic!("metadata form did not open");
-                            };
-                            assert_eq!(
-                                state.form.text(crate::EditorField::Keywords),
-                                MARKED_KEYWORD
-                            );
-                        }
-                        let apply = bench.find_label(&format!("Apply to {MARKED_COUNT} Marked"));
-                        bench.click_at(apply);
-                        let write = bench.find_label("Write");
+                        let write = prepare_keyword(&mut bench, MARKED_COUNT);
                         bench.log.lock().unwrap().clear();
                         bench.give_way_frames = 0;
                         crate::part_timing::start();
