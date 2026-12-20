@@ -11,53 +11,37 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Added
 
-- The metadata window shows and edits the image's position under Location Created: a Position
-  line with latitude and longitude (decimal degrees or degrees, minutes and seconds) and an
-  Altitude line in metres. Removing or changing the places keeps the position, Paste All Fields
-  gives the position only to an image without one, and Apply to All Marked gives it to the other
-  marked images after a confirmation that says how many already have another position and
-  offers to leave their positions as they are.
-- Settings ▸ Catalog says when the editor profiles have changed since the catalog folders were
-  last checked, and that Catalog ▸ Update Catalog finds the edit files and exports again.
-- With an editor profile set, a catalog tab shows the edit marks on its thumbnails and the
-  inspector's Edits as a folder tab does, also for images on a disk that is not connected, and
-  Shift+R shows each image's own export. They show what the catalog found when it last checked
-  the folder. An export is kept under its original there too, also one in a subfolder, and View ▸
-  Show Exports as Own Images shows the exports again.
-- With an editor profile set, the thumbnails of a folder tab and a catalog tab in the contact
-  sheet and the filmstrip show the finished picture: an image's export whose saved original file
-  name names the image is shown in its cell, and the hover text of its edit marks names the
-  export. In a catalog tab this also works for images on a disk that is not connected, from the
-  export's thumbnail stored in the catalog. The preview still shows the original until Shift+R.
-  View ▸ Show Exports on Thumbnails, on by default, turns this off. Rotating an image whose
-  thumbnail shows its export turns the original only, and the status line says so.
+#### Map and location
+
 - The Map view: View ▸ Map, the key T or the Contact Sheet | Map switch in the command bar shows
   a folder or catalog tab's images as pins on a built-in world map in the contact sheet's place,
   with nearby images gathered into numbered circles. The wheel zooms, dragging pans, and +, − and
-  Show All sit at the top left, also before any image has a position. A right-click on the map
-  off a pin gives the place to the marked images with Set Position for Marked: one image without
-  a position is written at once; otherwise a question asks first, with a box for leaving images
-  that already have another position as they are. Images on a disk that is not connected, files
-  without metadata support and exports are left out and counted. Tasks shows the progress and
-  any file that failed, and each pin moves as its file is written. A folder tab reads the positions while the map is shown; a catalog
-  tab has them already, also for images on a disk that is not connected. The status line says how
-  many images have a position, and each tab keeps its own map and place on it. The map stays
-  smooth over a catalog of 500,000 images; right after the shown images, their order or a
-  position changed, a click or right-click on it does nothing until it has caught up, in under
-  a second. A click on a
-  circle marks its images (Ctrl+click adds or removes them) so the usual keys act on them, and the
-  marking carries over to the contact sheet; a double click zooms in on a group or opens the
-  preview of a single image. The current and marked images are coloured on the map, and the map
-  follows when you step to an image outside it. A filmstrip under the map shows the tab's images,
-  each with a mark for whether it has a position; clicks and the arrow keys work in it as in the
-  contact sheet, and "Show only images without a position" leaves only those in the strip. The
-  strip has the preview filmstrip's scroll bar. Images dragged from that strip and dropped on the
-  map get the position where they are dropped, also on a pin: the marked images when the dragged
-  one is marked, otherwise only that one, as with Set Position for Marked; Esc cancels the drag.
-  With Settings ▸ Map set to the street map, the
-  Map view and the Location section's small map show OpenStreetMap's street map over the built-in
-  map, and the Map view zooms in to street level. The map is light in both themes, a little
-  darker in the dark one. Tiles are kept on disk,
+  Show All sit at the top left, also before any image has a position. The current and marked
+  images are coloured on the map, and the map follows when you step to an image outside it.
+- Which images the map shows: images on a disk that is not connected, files without metadata
+  support and exports are left out and counted. A folder tab reads the positions while the map is
+  shown; a catalog tab has them already, also for images on a disk that is not connected. The
+  status line says how many images have a position, and each tab keeps its own map and place on
+  it. The map stays smooth over a catalog of 500,000 images; right after the shown images, their
+  order or a position changed, a click or right-click on it does nothing until it has caught up,
+  in under a second.
+- Clicking on the map: a click on a circle marks its images (Ctrl+click adds or removes them) so
+  the usual keys act on them, and the marking carries over to the contact sheet; a double click
+  zooms in on a group or opens the preview of a single image.
+- Setting a position on the map: a right-click on the map off a pin gives the place to the marked
+  images with Set Position for Marked. One image without a position is written at once;
+  otherwise a question asks first, with a box for leaving images that already have another
+  position as they are. Tasks shows the progress and any file that failed, and each pin moves as
+  its file is written.
+- A filmstrip under the map shows the tab's images, each with a mark for whether it has a
+  position; clicks and the arrow keys work in it as in the contact sheet, and "Show only images
+  without a position" leaves only those in the strip. The strip has the preview filmstrip's scroll
+  bar. Images dragged from that strip and dropped on the map get the position where they are
+  dropped, also on a pin: the marked images when the dragged one is marked, otherwise only that
+  one, as with Set Position for Marked; Esc cancels the drag.
+- With Settings ▸ Map set to the street map, the Map view and the Location section's small map
+  show OpenStreetMap's street map over the built-in map, and the Map view zooms in to street
+  level. The map is light in both themes, a little darker in the dark one. Tiles are kept on disk,
   so places seen before show without a connection; while tiles cannot be fetched, a line in the
   map's corner says so and the built-in map shows where a tile is missing. The attribution in the
   bottom right corner opens OpenStreetMap's copyright page.
@@ -72,54 +56,92 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Set on Map…, there for an image without a position, opens the Map view, where a click sets
   where the image was taken; Escape cancels.
 
+#### Metadata window
+
+- The metadata window shows and edits the image's position under Location Created: a Position
+  line with latitude and longitude (decimal degrees or degrees, minutes and seconds) and an
+  Altitude line in metres. Removing or changing the places keeps the position, Paste All Fields
+  gives the position only to an image without one, and Apply to All Marked gives it to the other
+  marked images after a confirmation that says how many already have another position and
+  offers to leave their positions as they are. Each image keeps its own position: Apply to All
+  Marked and Paste All Fields do not give other images the coordinates and altitude of the image
+  they came from, Apply to All Marked, Paste All Fields and a metadata template with a place,
+  such as a city (at an import too), do not copy the camera's position into Location Created
+  (it stays in the camera's own GPS fields), and Copy from Location Created does not copy the
+  coordinates and altitude, which the window does not show, into Location Shown in the Image. An
+  altitude below sea level in Location Created or Location Shown in the Image is written as
+  below sea level.
+
+#### Catalog tabs
+
+- Settings ▸ Catalog says when the editor profiles have changed since the catalog folders were
+  last checked, and that Catalog ▸ Update Catalog finds the edit files and exports again.
+- With an editor profile set, a catalog tab shows the edit marks on its thumbnails and the
+  inspector's Edits as a folder tab does, also for images on a disk that is not connected, and
+  Shift+R shows each image's own export. They show what the catalog found when it last checked
+  the folder. An export is kept under its original there too, also one in a subfolder, and View ▸
+  Show Exports as Own Images shows the exports again.
+- With an editor profile set, the thumbnails of a folder tab and a catalog tab in the contact
+  sheet and the filmstrip show the finished picture: an image's export whose saved original file
+  name names the image is shown in its cell, and the hover text of its edit marks names the
+  export. In a catalog tab this also works for images on a disk that is not connected, from the
+  export's thumbnail stored in the catalog. The preview still shows the original until Shift+R.
+  View ▸ Show Exports on Thumbnails, on by default, turns this off. Rotating an image whose
+  thumbnail shows its export turns the original only, and the status line says so.
+
 ### Changed
+
+#### Map and location
 
 - A position that another program has saved in an image's XMP GPS fields (`exif:GPS*`, in the
   sidecar for a RAW file) is now read, before the one in Location Created and the camera's own.
   The catalog reads its images with a position again once for this, those on a disk that is not
   connected at the first check after it is back. An older RawStride cannot open the catalog
   afterwards.
+
+#### Catalog tabs
+
 - The catalog keeps track of each image's edit file and export as the editor profiles under
   External Programs describe them, and reads the exports it already holds again once for this.
   An older RawStride cannot open the catalog afterwards.
-- The progress bars in the Tasks area, for an import and for the catalog, are thinner.
-- The preview's filmstrip has a thin scroll bar along its lower edge, as the contact sheet has, which
-  can be dragged when the images do not fit; the wheel scrolls the strip as before.
-- The import window's Folder Template and File Name Template fields are wider, so a longer
-  template fits.
-- The interface is built on a newer version of egui (0.38.1) and looks as before; the highlight
-  of a panel's resize line now fades in briefly instead of appearing at once.
-- Deleting many images reads each folder once for the confirmation, and on an NTFS drive once
-  for a run of deletes in the same folder, so a delete of thousands of images in one folder no
-  longer reads that folder again for every image. When a folder cannot be read for the
-  confirmation, each of its images says so. The confirmation names at most ten of the image
-  files of the same name that go along and says how many more there are, and its other checks
-  no longer slow down with thousands of images.
 - A catalog tab lists every hit, not only the 10,000 newest; All Photos shows the whole archive,
   and the status line no longer says "Showing N of M images". The arrow keys, Page Up, Page Down,
   Home and End move through All Photos' contact sheet as quickly as in a folder tab, also over
   500,000 images.
 - A catalog tab follows the catalog without F5: newly indexed images appear in their place and
   removed ones leave, while the marked images, the current image and the scroll position stay.
+- Catalog ▸ Search the Catalog switches to Catalog and puts the cursor in All Photos' search box,
+  carrying over the shown tab's search text, instead of opening a new catalog tab.
+
+#### Folders and Catalog modes
+
 - With the catalog on, the library has a switch Folders | Catalog at its top. Folders shows the
   folders, favorites and recent folders with their folder tabs; Catalog shows only the Catalog
   section with its catalog tabs. Each keeps its own tabs, and the switch waits while a move, a
   delete or an import runs, or while the catalog cannot be used. View ▸ Folders and View ▸ Catalog
   do the same, also with the library column hidden. RawStride starts in the mode last chosen,
   in Catalog with All Photos, unless a folder was opened or something else was started first.
-  An image's right-click menu has Show in Folders in a catalog tab (it was Go to Folder) and
+- An image's right-click menu has Show in Folders in a catalog tab (it was Go to Folder) and
   Show in Catalog in a folder tab: each switches to the other mode and opens the image's folder
   there with the image current. In All Photos, a month or another catalog tab that is not the
   image's own folder, the right-click menu also has Show Folder in Catalog: it opens the image's
   folder as a catalog tab with the image current and shows the folder in the library, also for a
-  disk not connected. In Catalog, a folder or an image opened with File ▸ Open
-  Folder… or dropped on the window opens as its folder's catalog tab when it lies in a catalog
-  folder (an image current, in the preview); anything else switches to Folders and opens there.
-  In Catalog, Import… opens the import window without leaving Catalog. An import into a
-  catalog folder stays in Catalog and opens Last Import, which fills as the images are copied;
-  any other import switches to Folders and opens its folders there, as before.
-- Catalog ▸ Search the Catalog switches to Catalog and puts the cursor in All Photos' search box,
-  carrying over the shown tab's search text, instead of opening a new catalog tab.
+  disk not connected.
+- In Catalog, a folder or an image opened with File ▸ Open Folder… or dropped on the window opens
+  as its folder's catalog tab when it lies in a catalog folder (an image current, in the
+  preview); anything else switches to Folders and opens there. In Catalog, Import… opens the
+  import window without leaving Catalog. An import into a catalog folder stays in Catalog and
+  opens Last Import, which fills as the images are copied; any other import switches to Folders
+  and opens its folders there, as before.
+
+#### Deleting images
+
+- Deleting many images reads each folder once for the confirmation, and on an NTFS drive once
+  for a run of deletes in the same folder, so a delete of thousands of images in one folder no
+  longer reads that folder again for every image. When a folder cannot be read for the
+  confirmation, each of its images says so. The confirmation names at most ten of the image
+  files of the same name that go along and says how many more there are, and its other checks
+  no longer slow down with thousands of images.
 - Image ▸ Delete Rejected Images also works in a catalog tab, on all the tab's images (in All
   Photos the whole archive). The confirmation says how many images in how many folders; images on
   a disk that is not connected and missing images are left out. A RAW+JPEG partner that the tab
@@ -128,27 +150,32 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   the status line names the drive and both sizes, so a large delete no longer pushes older items,
   or images from earlier in the same delete, out of the Recycle Bin for good.
 
+#### Interface
+
+- The progress bars in the Tasks area, for an import and for the catalog, are thinner.
+- The preview's filmstrip has a thin scroll bar along its lower edge, as the contact sheet has, which
+  can be dragged when the images do not fit; the wheel scrolls the strip as before.
+- The import window's Folder Template and File Name Template fields are wider, so a longer
+  template fits.
+- The interface is built on a newer version of egui (0.38.1) and looks as before; the highlight
+  of a panel's resize line now fades in briefly instead of appearing at once.
+
 ### Fixed
+
+#### Catalog tabs
 
 - The program no longer stands still for some seconds when Catalog ▸ Update Catalog finishes: the
   missing thumbnails are now counted in the background.
 - A file that goes away while its thumbnail is being made no longer keeps that thumbnail: a
   catalog tab marks the image as missing, and another file that later comes under the same name
   in a folder tab shows its own picture instead of the old one.
+
+#### Interface
+
 - All Camera Data no longer shrinks to one line while the next image's camera data is read: it keeps
   its height, so a column scrolled to its end does not jump.
 - The import window no longer jumps while you type: an error line under a field stays until the
   next check of the form, instead of disappearing at each key press and coming back.
-- Apply to All Marked and Paste All Fields no longer give other images the coordinates and altitude in
-  Location Created of the image they came from; each image keeps its own position.
-- Apply to All Marked no longer copies the camera's position into Location Created of the other
-  images when only a place is changed; it stays in the camera's own GPS fields.
-- A metadata template with a place, such as a city, no longer copies the camera's position into
-  Location Created, at an import either; it stays in the camera's own GPS fields.
-- Copy from Location Created no longer copies the coordinates and altitude, which the window does not
-  show, into Location Shown in the Image.
-- An altitude below sea level in Location Created or Location Shown in the Image is no longer turned into
-  one above sea level when the location is written.
 
 ## [0.11.0] - 2026-12-12
 
