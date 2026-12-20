@@ -64,7 +64,8 @@
 
 - **"Rename Folder…"** and **"Move Folder To…"** in the right-click menu of a folder in the tree, of
   a folder tab and of a favourite or recent folder, and in the File menu for the active tab's folder
-  (FO-Q1). No keys: F2 renames images (ADR 0021 N-Q17).
+  (FO-Q1). No keys: F2 renames images (ADR 0021 N-Q17). **Also in the catalog tree's right-click
+  menu**, on a folder found on disk (decided, owner, 2026-12-20, FO-Q26).
 - **Dragging** a folder in the tree onto another folder in the tree, a favourite or a recent folder
   moves it there (decided, FO-Q4; §2.4).
 - One folder at a time (the tree has no marking of several folders), with everything in it:
@@ -123,11 +124,14 @@
 
 - **A memory card** (FO-Q7): moving or renaming a folder on a removable drive or a drive with
   `DCIM` at its root (ADR 0018 §2.6, ADR 0021 N-Q13).
-- **A drive's root**, and a folder that is the import's destination while an import runs (FO-Q8).
+- **A drive's root**, and a folder that is the import's destination while an import runs (FO-Q8);
+  also a folder inside the destination or holding it, since the import writes into dated
+  subfolders (decided, owner, 2026-12-20, FO-Q23).
 - **A folder that is itself a link** (a junction or a folder symbolic link) is refused; it is
   renamed or moved in File Explorer (decided, owner, 2026-12-20, FO-Q22).
 - **A folder that holds a catalog folder, or lies inside one, on a disk whose catalog check is
-  running** waits until the check is done (FO-Q9).
+  running** waits until the check is done (FO-Q9); so does any other catalog work on that disk
+  (indexing, reads after a write), which opens its files (decided, owner, 2026-12-20, FO-Q24).
 
 ### 2.6 Doing it
 
@@ -148,7 +152,8 @@
   - every open tab on the folder or a folder inside it: its files, marking, current image,
     ratings, metadata cache and thumbnails follow (as ADR 0021 N-Q15), and its watch starts again
     on the new path; a tab open on the target folder is listed again;
-  - favourites and recent folders on the folder or inside it, in `settings.txt`;
+  - favourites and recent folders on the folder or inside it, in `settings.txt`; also the import's
+    destination folder and its metadata template file (decided, owner, 2026-12-20, FO-Q25);
   - the catalog: within one drive, the rows of the folder and its subfolders are moved without
     reading the images again (K-Q91's function, built for this or in K6d, whichever comes first),
     and a catalog folder renamed itself gets its new path in the catalog's `roots` table. To another
@@ -171,7 +176,7 @@
 - **Ctrl+Z** renames or moves the folder back within one drive, in U9b's undo list (20 steps, the
   session only), as for a same-drive move of images (ADR 0021 N-Q16) (FO-Q13). An undo that Windows
   refuses (a file is open, the old name has been taken since) is shown and leaves the folder where
-  it is.
+  it is; the step is removed from the list, as for images (decided, owner, 2026-12-20, FO-Q27).
 - A move to another drive is not undone (the source is in the Recycle Bin or, after the question
   of §2.3, deleted; as ADR 0021 N-Q16).
 
@@ -240,6 +245,11 @@
 | FO-Q20 | Copying by dragging | **Approved (owner, 2026-12-11):** none; a drag always moves |
 | FO-Q21 | A source that cannot go to the Recycle Bin | **Decided (owner, 2026-12-11):** after the copy is verified, a question every time; Yes deletes the source permanently, No keeps both (§2.3). Before: the move refused |
 | FO-Q22 | A folder that is a link (junction or symbolic link) | **Decided (owner, 2026-12-20, T632's cold read):** refused, so that neither the link nor the folder it points to is changed by surprise (§2.5) |
+| FO-Q23 | A folder inside the import's destination or holding it, while an import runs | **Decided (owner, 2026-12-20, FO4a's chain review):** refused as the destination itself, since the import writes into dated subfolders (§2.5) |
+| FO-Q24 | Catalog work other than the check | **Decided (owner, 2026-12-20, FO4a's chain review):** any catalog work on that disk (indexing, reads after a write) makes the command wait, as the check does (§2.5) |
+| FO-Q25 | The import's kept paths | **Decided (owner, 2026-12-20, FO4a's chain review):** the import's destination folder and metadata template file follow, as favourites do (§2.6) |
+| FO-Q26 | The catalog tree's menu | **Decided (owner, 2026-12-20, FO4a's chain review):** "Rename Folder…" and "Move Folder To…" also there, on a folder found on disk (§2.1) |
+| FO-Q27 | A folder undo that Windows refuses | **Decided (owner, 2026-12-20, FO4a's chain review):** shown, and the step removed from the list, as for images (§2.7) |
 
 ## 5. Steps
 
