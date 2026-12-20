@@ -1,52 +1,47 @@
-# T617. ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed — Blocked: waits for K9's hand check
+# T617. ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed — Open
 
-- **Why:** T608 measured the Map view over 500,000 made-up images (450,000 with a position): every
-  drawn frame takes 250–340 ms, an idle one as long as a pan, because `Loupe::draw_map` builds
-  every pin anew in each frame (`map_images`) and compares them. The owner chose a new task (ADR
-  0028 L-Q22, 2026-12-19); its cold read found that nothing tells the map cheaply that the tab's
-  list changed, so it is split: this task gives the tab that, T618 makes the map use it. Chain
-  (ADR 0030 K9, after it): T602 → … → T613 → T623 → T617 (this task) → T618.
-- **Crates:** `rawstride`. **Files:** `crates/rawstride/src/tabs.rs` (`Tab`; `self.files` is
-  replaced whole when a tab is made and by a catalog answer), `crates/rawstride/src/browse.rs`
-  (`Tab::refilter`, the only writer of `visible`; `Tab::relist`),
-  `crates/rawstride/src/tab_files.rs` (`TabFiles`: `insert`, `remove`, `retain`, `reorder`,
-  `reverse`, `set`, `set_folder`, `push`, `extend`, `append_catalog`, `insert_catalog`,
-  `replace_all`, `catalog_entry_mut`), `crates/rawstride/src/filter_values.rs` (`TabValues`:
-  `set_known_position`, `set_written_position`, `record_known`, `record_iptc`,
-  `mark_unreadable`, `forget_iptc`, `forget_catalog_details`, `clear`, `retain`),
-  `crates/rawstride/src/map_state.rs` (`Tab::image_position_at`, the position the map uses),
-  `crates/rawstride/src/main.rs` (tests), `docs/test-inventory.md`.
-- **Model:** Opus — the tab's state is changed from many places (the window, the catalog's
-  answers, the folder watch, a move or a delete), and a missed one makes the map show stale pins.
-- **What:** (find functions by name; line numbers move; the design is the agent's)
-  1. **What the map's pins come from has a value that changes with it.** A tab gives a value
-     (for example a counter) that is different after any change to: which images are shown
-     (`visible`: a filter, the search box, Show All, a reload), their order (a sort), the file
-     list itself (an image added, removed, moved or renamed, a catalog answer, a relist), or an
-     image's position as the map uses it (`Tab::image_position_at`: read from the file, read
-     from the catalog's entry, written by the user, removed, unreadable, forgotten for a reread).
-     It keeps changing across a replacement of the whole file list (a catalog answer, a relist):
-     it never returns to an earlier value. It stays the same when none of these changed. Reading
-     it costs nothing in proportion to the number of images.
-  2. A change that does not touch these (marking, the current image, scrolling, a rating, a
-     catalog tab loading or trimming the details of the rows it shows while the position the map
-     uses stays the same, a position read again with the same value) leaves it as it is, so the
-     map does not rebuild for them.
-  3. Nothing else changes: no change to the map, to what is shown, or to any file. The existing
-     tests that compare whole `Tab` or `TabValues` values (in `browse.rs` and `filter_values.rs`)
-     pass unchanged, so a change that changes nothing leaves the value as it is.
-- **Tests to add:** (through the command or the drawing where one exists, `docs/TESTING.md` §4.8
-  for what a test waits for)
-  - The value is unchanged after a frame where nothing happened, after marking (Ctrl+A), after
-    moving the current image, and after a rating once its write, the reread of the file
-    (`record_iptc`'s answer) and any relist it caused are done: the test waits for those first.
-  - It changes after each of: a sort, a filter, the search box, Show All, F5 in a folder tab,
-    a catalog answer, a delete of a shown image (with `stand_in_for_recycle_bin`, as the other
-    delete tests), a position written (the Location section, or the map's Remove Position), and
-    a position read for an image whose position was not known (a folder tab; the test waits
-    until the image's position is no longer `Unknown`).
-  - In a catalog tab, scrolling so that rows' details are loaded and trimmed leaves it unchanged.
-- **Not in this task:** the map's use of it and a version of the marking (T618).
+- **Why:** over 500,000 made-up images the Map view takes 250–340 ms for every frame, an idle one
+  too, because it builds every pin anew in each frame (T608, ADR 0028 L-Q22). T618 makes the map
+  build them only when something they come from changed; this task gives each tab a value that
+  tells it. Step K9b: T617 (this task) → T618 → …
+- **What the user notices:** nothing; the program behaves exactly as before.
+- **What must never happen to the user's files:** the value staying the same while the shown
+  images, their order or their positions changed. T618 lets a click on the map act only when the
+  value is unchanged; a missed change there would mark other images than the ones clicked, and the
+  map's Remove Position writes to the marked files.
+- **Crates:** `rawstride`. **Files:** `crates/rawstride/src/tabs.rs`, `browse.rs`, `tab_files.rs`,
+  `filter_values.rs`, `map_state.rs` (if needed), `main.rs` (tests), `docs/test-inventory.md`.
+- **Model:** Opus — a tab's list and positions are changed from many places (the window, the
+  catalog's answers, the folder watch, a move, a delete, a write).
+- **What:** (the design is the agent's)
+  1. A tab gives a value, read at a cost that does not grow with the number of images, that is
+     different after any change to: which images are shown (a filter, the search box, View ▸
+     Filter ▸ Show All, a reload), their order (a sort), the tab's list of files (an image added,
+     removed, moved or renamed, a catalog answer, a relist), or the position the map shows for an
+     image (read from the file, or else the catalog's; written by the user, removed, unreadable,
+     forgotten for a reread). F5 always counts as a change.
+  2. The value never returns to an earlier one, also when the tab's whole list of files is
+     replaced at once.
+  3. It stays the same when none of these changed: marking, the current image, scrolling, a
+     rating that removes no image from view, a catalog tab loading or dropping the details of the
+     rows it shows, a position read again with the same value, a relist that lists the same files.
+  4. Nothing else changes. The existing tests that compare whole tabs or a tab's values (in
+     `browse.rs`, `tabs.rs` and `main.rs`) pass unchanged, among them one that compares a closed
+     tab with an empty one, so these comparisons leave the value out.
+- **Tests to add:** through the key, the menu or the drawing where one exists; what a test waits
+  for as `docs/TESTING.md` §4.8 says.
+  - Unchanged after a frame where nothing happened, after Ctrl+A, after moving to another image,
+    and after a rating with no filter and the map shown (only then is the file read again), once
+    its write and the reread of the file are done (the test waits for both).
+  - Changed after each of: a sort to another order, a filter, the search box, Show All, F5 in a
+    folder tab once the positions were read, a catalog answer, a delete of a shown image (as the
+    existing delete tests do it), a position written (the Location section, or the map's Remove
+    Position), and a position read for an image whose position was not known (the test waits
+    until it is known).
+  - In a catalog tab, scrolling so that rows' details are loaded and dropped leaves it unchanged
+    (details are dropped only above 5,000 kept, so the tab holds more hits than that).
+- **Not in this task:** the map's use of the value, and telling two tabs apart whose values are
+  equal (T618 point 4).
 - **Rules:** `docs/tasks/README.md`. No new dependencies.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above
   and this task's own.
@@ -60,3 +55,5 @@
 | 2026-12-19 | Blocked | Cold read 2: nothing stops it; the files completed (`tab_files.rs`'s other writers, `replace_all` and the whole-list replacements in `tabs.rs`, `filter_values.rs`'s `record_iptc`, `mark_unreadable`, `forget_iptc`, `forget_catalog_details`, `map_state.rs`'s `image_position_at`); "main.rs writes `visible`" corrected (only `Tab::refilter` does); the position is the one the map uses, so a catalog tab's details loaded or trimmed while scrolling leave the value; the existing whole-value tests pass unchanged; the rating test waits for the write and the reread; the delete test uses `stand_in_for_recycle_bin`. an identity per image that survives a sort was written as T619 and struck by the owner the same day (ADR 0028 L-Q22: a click on clusters built before the list changed does nothing)
 | 2026-12-19 | Blocked | K9's T610, T611 and T613 split into eight (owner, 2026-12-19); waits for T623, the last of K9 |
 | 2026-12-19 | Blocked | T623 done; K9b starts after K9 (its row in `plans/`), so this task waits for K9's closing measurements and hand check, then is written again against the code before its cold read |
+| 2026-12-20 | Blocked | Written again against the code after K9 (`reviewing.md` §12, "Tasks written against the code"), about one page, without function names. Read in the code: the map's pins come from the shown images, the file list and each image's position (from the file, else the catalog's entry); non-test writers of these are in `tabs.rs` (a tab opened, a catalog answer, a follow merge, files gone, a written position), `browse.rs` (the filter, a sort, a replaced list) and `filter_values.rs`; the whole list is replaced by assignment in three places, and a relist replaces it also when the files are the same (`browse.rs`'s `relist_with_the_same_listing_changes_nothing` compares the whole tab); F5 empties the read values; View ▸ Filter ▸ Show All clears the filter. Added: what must never happen to the user's files (T618's click guard depends on it), "a relist of the same files" and "a rating that removes no image" under unchanged, F5 tested after the positions were read. Waits for its cold read |
+| 2026-12-20 | Blocked | Cold read (one, `reviewing.md` §12): nothing stops it. Fixed: F5 always counts as a change (it empties the read values, `main.rs` `reload_active_tab`); the whole-value comparisons leave the value out (`tabs.rs` compares a closed tab with `Tab::default()`); the rating test shows the map, since the reread comes only then (`main.rs` `map_needs_folder`); the catalog scrolling test holds more than `CATALOG_DETAILS_LIMIT` (5,000) hits. Its finding that two tabs can have equal values is covered by T618 point 4 (owner, 2026-12-19), now named under Not in this task. Nothing needs the owner; set Open |
