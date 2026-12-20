@@ -124,6 +124,8 @@
 - **A memory card** (FO-Q7): moving or renaming a folder on a removable drive or a drive with
   `DCIM` at its root (ADR 0018 §2.6, ADR 0021 N-Q13).
 - **A drive's root**, and a folder that is the import's destination while an import runs (FO-Q8).
+- **A folder that is itself a link** (a junction or a folder symbolic link) is refused; it is
+  renamed or moved in File Explorer (decided, owner, 2026-12-20, FO-Q22).
 - **A folder that holds a catalog folder, or lies inside one, on a disk whose catalog check is
   running** waits until the check is done (FO-Q9).
 
@@ -237,6 +239,7 @@
 | FO-Q19 | A question before the move | **Approved (owner, 2026-12-11):** none within one drive (Ctrl+Z undoes); a short question for another drive |
 | FO-Q20 | Copying by dragging | **Approved (owner, 2026-12-11):** none; a drag always moves |
 | FO-Q21 | A source that cannot go to the Recycle Bin | **Decided (owner, 2026-12-11):** after the copy is verified, a question every time; Yes deletes the source permanently, No keeps both (§2.3). Before: the move refused |
+| FO-Q22 | A folder that is a link (junction or symbolic link) | **Decided (owner, 2026-12-20, T632's cold read):** refused, so that neither the link nor the folder it points to is changed by surprise (§2.5) |
 
 ## 5. Steps
 
