@@ -9,7 +9,9 @@
 
 ADR 0003 point 5 said "CR3 waits until there are test files". There are now 17:
 
-- three from the owner's EOS R6 Mark II (`PW_TESTDATA`, folder `RAW`);
+- three from an EOS R6 Mark II (`PW_TESTDATA`, folder `RAW`), **lent to the owner** (owner,
+  2026-12-20): used for tests only, never added to the repository or a release (also not to
+  `public-release.md` PR-Q9's free test files);
 - fourteen from raw.pixls.us (folder `RAW-models/raw.pixls.us`): EOS 90D (RAW and cRAW), EOS R5
   and EOS R6 (RAW and cRAW, crop and full frame, the R5 also with and without dual pixel). Each
   file's licence is in that folder's `manifest.csv`.
@@ -64,13 +66,13 @@ point 5 is amended to point here.
 | CR-Q4 | Previews | The 1620×1080 JPEG for thumbnails and the preview, the full-size JPEG when zooming (as the A1's IFD2). |
 | CR-Q5 | Fields | The same as for the other RAW files (camera, lens, capture time, exposure, orientation); the position too if the map reads it through the same reader, checked when the task is written. **Checked for T629 (2026-12-20):** the map reads positions through ExifTool, so the reader reads none. |
 | CR-Q6 | A camera LibRaw does not know (the R50 V): what the user sees | Culling and rating work from the embedded JPEGs; RAW mode shows the message it shows today when the decode fails. LibRaw is not built from its development version: the next release is taken (`backlog.md`), and the R50 V is added to that release's checks. |
-| CR-Q7 | An R50 V sample | Whether LibRaw 0.22.3 refuses such a file or renders it with wrong colours is not known. The reporter of issue #20 is asked for a sample file; the comment's text is shown to the owner before it is posted. |
+| CR-Q7 | An R50 V sample | Whether LibRaw 0.22.3 refuses such a file or renders it with wrong colours is not known. The reporter of issue #20 is asked for a sample file; the comment's text is shown to the owner before it is posted. **Answered (2026-12-20):** the reporter lent one file, `IMG_2971.CR3` with a DxO JPEG of it, kept in `RAW-models\contributed\Canon - EOS R50 V` with a `SOURCE.txt` (tests only, never in the repository or a release). T629's reader reads it (`every_cr3_in_folder`). LibRaw 0.22.3 decodes it without an error and with the camera's colour balance (R/G 1.015, B/G 0.871 against the camera preview's 1.007 and 0.876; `raw-engine-bench save`): LibRaw matches a model by the start of its name (`colordata.cpp` 1879–1880), so `EOS R50 V` gets the `EOS R50` colour table. Its render is darker than the camera's preview by the same amount as an R6 Mark II file's (52 % and 56 % of the preview's mean), so that is the tool's rendering, not the camera. Another new model without such a match may still fail. |
 | CR-Q8 | A RAW burst CR3 (many images in one file) | Only the first image is shown; recorded in `known-limits.md` when CR1 is done. No such sample file exists. |
 | CR-Q9 | A damaged or truncated file, or one that changes or disappears while it is read | Shown like other unreadable files; never a crash; the reader has limits on box sizes and counts (as ADR 0032 Q-E15). |
 | CR-Q10 | A write that fails halfway, for one image and in a batch; a corrected capture time | Only the sidecar is written, so the behaviour is that of ARW. Nothing new. |
 | CR-Q11 | The size of the step | One thing the user notices ("CR3 works like other RAW files"): one step, CR1, of two or three tasks (§5). |
 | CR-Q12 | The step's place in the plan | After ADR 0030 K9b. |
-| CR-Q13 | Test files | The owner's three R6 Mark II files and the fourteen from raw.pixls.us, each file's licence checked in `manifest.csv`. |
+| CR-Q13 | Test files | The three lent R6 Mark II files and the fourteen from raw.pixls.us, each file's licence checked in `manifest.csv`. The lent files are for tests only (§1). |
 
 ## 5. Step CR1
 
