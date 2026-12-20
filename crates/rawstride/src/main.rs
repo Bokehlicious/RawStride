@@ -6640,6 +6640,8 @@ impl Loupe {
             follow: Some(tab.files.catalog_keys()),
         };
         search.follow_sending();
+        #[cfg(test)]
+        part_timing::add(|parts| parts.follows_sent += 1);
         self.catalog_query_running = Some((request.tab, request.number, order, true));
         queries.send(CatalogRequest::Query(request));
     }
@@ -6670,6 +6672,8 @@ impl Loupe {
     /// (K-Q125, T624), so a tab hidden since the follow was sent ends its follow and merges the
     /// answer.
     fn apply_follow_answer(&mut self, answer: QueryAnswer) {
+        #[cfg(test)]
+        part_timing::add(|parts| parts.follows_answered += 1);
         let now = Instant::now();
         let mut wanted = self.catalog_request_tab(answer.tab, answer.number);
         if let Some(search) = self
@@ -6704,6 +6708,8 @@ impl Loupe {
     /// changed form loads the tab again, so its values are known by the new path. The value
     /// lists are kept.
     fn merge_follow_answer(&mut self, answer: QueryAnswer) {
+        #[cfg(test)]
+        let _timed = part_timing::Timed::start(part_timing::Part::Merge);
         let id = answer.tab;
         let Ok((files, not_connected, missing)) = answer.result else {
             return;
@@ -19812,6 +19818,8 @@ impl Loupe {
     /// under each tab's own spelling of the path (T539). Other successful answers use the rating
     /// and turn shown in the active tab when it lists the file (T481 point 4).
     fn note_catalog_write(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
+        #[cfg(test)]
+        let _timed = part_timing::Timed::start(part_timing::Part::Lookup);
         if !self.tabs.tabs_all().any(|tab| tab.catalog.is_some()) {
             return;
         }
@@ -19869,6 +19877,8 @@ impl Loupe {
         // file away is made anew (T255). A failed write left the file as it was.
         let cwd = std::env::current_dir().ok();
         let written = self.metadata.take_written();
+        #[cfg(test)]
+        part_timing::answers(written.len());
         self.own_writes.extend(own_metadata_writes(&written));
         let mut volumes = VolumeCache::new();
         for written in written {
@@ -26948,6 +26958,95 @@ fn submit_error_text(error: SubmitError) -> String {
     match error {
         SubmitError::QueueFull => import_text(ImportText::QueueFull).to_string(),
         SubmitError::Stopped => import_text(ImportText::WorkerStopped).to_string(),
+    }
+}
+
+/// Test-only timing of the steps T627 measures while Apply to All Marked writes: kept per thread
+/// and off until a test starts it. The program as built has none of it.
+#[cfg(test)]
+mod part_timing {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, Default, Clone)]
+    pub(crate) struct Parts {
+        pub follows_sent: usize,
+        pub follows_answered: usize,
+        pub merges: usize,
+        pub merge_time: Duration,
+        pub lookups: usize,
+        pub lookup_time: Duration,
+        pub write_answers: usize,
+        pub first_answer: Option<Instant>,
+        pub last_answer: Option<Instant>,
+    }
+
+    pub(crate) enum Part {
+        /// `merge_follow_answer`.
+        Merge,
+        /// `note_catalog_write`.
+        Lookup,
+    }
+
+    thread_local! {
+        static PARTS: RefCell<Option<Parts>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn start() {
+        PARTS.with(|parts| *parts.borrow_mut() = Some(Parts::default()));
+    }
+
+    pub(crate) fn snapshot() -> Parts {
+        PARTS.with(|parts| parts.borrow().clone().unwrap_or_default())
+    }
+
+    pub(crate) fn stop() -> Parts {
+        PARTS.with(|parts| parts.borrow_mut().take().unwrap_or_default())
+    }
+
+    pub(crate) fn add(change: impl FnOnce(&mut Parts)) {
+        PARTS.with(|parts| {
+            if let Some(parts) = parts.borrow_mut().as_mut() {
+                change(parts);
+            }
+        });
+    }
+
+    /// `count` write answers taken by a frame.
+    pub(crate) fn answers(count: usize) {
+        if count > 0 {
+            let now = Instant::now();
+            add(|parts| {
+                parts.write_answers += count;
+                parts.first_answer.get_or_insert(now);
+                parts.last_answer = Some(now);
+            });
+        }
+    }
+
+    /// Adds the time from its start to its drop to `part`.
+    pub(crate) struct Timed(Part, Instant);
+
+    impl Timed {
+        pub(crate) fn start(part: Part) -> Self {
+            Self(part, Instant::now())
+        }
+    }
+
+    impl Drop for Timed {
+        fn drop(&mut self) {
+            let elapsed = self.1.elapsed();
+            add(|parts| match self.0 {
+                Part::Merge => {
+                    parts.merges += 1;
+                    parts.merge_time += elapsed;
+                }
+                Part::Lookup => {
+                    parts.lookups += 1;
+                    parts.lookup_time += elapsed;
+                }
+            });
+        }
     }
 }
 
@@ -52461,6 +52560,716 @@ mod tests {
                             search.window.loupe.metadata.current_rating(&hit).stars,
                             Some(2)
                         );
+                    }
+
+                    /// T627: every read of the catalog index, when it started and its files.
+                    type IndexReadLog =
+                        std::sync::Arc<std::sync::Mutex<Vec<(Instant, Vec<PathBuf>)>>>;
+
+                    type IndexReadAnswers =
+                        Vec<(PathBuf, Result<rawstride_metadata::CatalogValues, String>)>;
+
+                    /// The program's catalog reads (`WorkerReads`), each call logged.
+                    struct LoggedReads {
+                        reads: rawstride::WorkerReads,
+                        log: IndexReadLog,
+                    }
+
+                    impl rawstride::CatalogReads for LoggedReads {
+                        fn read(
+                            &mut self,
+                            images: &[PathBuf],
+                            stop: &std::sync::atomic::AtomicBool,
+                        ) -> Result<IndexReadAnswers, String> {
+                            self.log
+                                .lock()
+                                .unwrap()
+                                .push((Instant::now(), images.to_vec()));
+                            self.reads.read(images, stop)
+                        }
+                    }
+
+                    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+                    enum MarkedView {
+                        /// The folder tab, no catalog tab open in either set.
+                        Folder,
+                        /// The folder tab, the folder's catalog tab kept in Catalog's set.
+                        FolderCatalogKept,
+                        /// The folder's catalog tab (Catalog, the folder's own kind).
+                        Catalog,
+                    }
+
+                    impl MarkedView {
+                        const ALL: [Self; 3] =
+                            [Self::Folder, Self::FolderCatalogKept, Self::Catalog];
+
+                        fn name(self) -> &'static str {
+                            match self {
+                                Self::Folder => "folder tab",
+                                Self::FolderCatalogKept => "folder tab, catalog tab kept",
+                                Self::Catalog => "catalog tab",
+                            }
+                        }
+                    }
+
+                    /// The images of each run, and how many are marked.
+                    const MARKED_IMAGES: usize = 62;
+                    const MARKED_COUNT: usize = 35;
+                    const MARKED_KEYWORD: &str = "Orchard";
+                    /// A vsynced window runs at most one frame each 16 ms.
+                    const MARKED_FRAME: Duration = Duration::from_millis(16);
+                    /// The longest the loop waits for a repaint request before a frame anyway (the
+                    /// program would wait for input).
+                    const MARKED_IDLE: Duration = Duration::from_secs(1);
+                    /// Only stops a wait that would otherwise hang (`docs/TESTING.md` §4.8).
+                    const MARKED_LIMIT: Duration = Duration::from_secs(600);
+
+                    /// One run of T627: a catalog of its own over a folder of copies, driven by the
+                    /// steps of `App::ui` that bear on Apply to All Marked, one frame when the
+                    /// program would run one (a repaint asked for, at most one each 16 ms).
+                    struct MarkedBench {
+                        window: Window,
+                        folder: PathBuf,
+                        catalog: PathBuf,
+                        letter: char,
+                        log: IndexReadLog,
+                        repaints: std::sync::mpsc::Receiver<Instant>,
+                        frame_started: Instant,
+                        frames: usize,
+                        give_way_frames: usize,
+                    }
+
+                    impl MarkedBench {
+                        fn new(name: &str, raw: Option<&Path>) -> Option<Self> {
+                            let mut window = Window::with_journal(name, true);
+                            let place = window.photos()?;
+                            let folder = window.dir.0.join("Photos");
+                            std::fs::remove_file(folder.join("image.jpg")).unwrap();
+                            let (source, extension) = match raw {
+                                Some(raw) => (raw.to_path_buf(), "ORF"),
+                                None => (window.dir.0.join("a.jpg"), "jpg"),
+                            };
+                            for number in 1..=MARKED_IMAGES {
+                                let name = format!("image-{number:02}.{extension}");
+                                std::fs::copy(&source, folder.join(name)).unwrap();
+                            }
+                            let catalog = window.dir.0.join("catalog.sqlite");
+                            let log = IndexReadLog::default();
+                            window.loupe.catalog_index =
+                                rawstride::CatalogIndex::new(Some(catalog.clone()), {
+                                    let log = log.clone();
+                                    std::sync::Arc::new(move || {
+                                        Ok(Box::new(LoggedReads {
+                                            reads: rawstride::WorkerReads::start()?,
+                                            log: log.clone(),
+                                        }))
+                                    })
+                                });
+                            let letter = folder
+                                .to_str()
+                                .and_then(|path| path.chars().next())
+                                .unwrap()
+                                .to_ascii_uppercase();
+                            let (sender, repaints) = std::sync::mpsc::channel();
+                            window.ctx.set_request_repaint_callback(move |info| {
+                                if let Some(at) = Instant::now().checked_add(info.delay) {
+                                    let _ = sender.send(at);
+                                }
+                            });
+                            window.open();
+                            window.store(&place);
+                            Some(Self {
+                                window,
+                                folder,
+                                catalog,
+                                letter,
+                                log,
+                                repaints,
+                                frame_started: Instant::now(),
+                                frames: 0,
+                                give_way_frames: 0,
+                            })
+                        }
+
+                        fn command(&mut self, command: Command) {
+                            self.window.loupe.run_command(&self.window.ctx, command);
+                        }
+
+                        /// Waits as the program's window does: until the earliest repaint asked
+                        /// for, no sooner than `MARKED_FRAME` after the last frame began.
+                        fn wait_for_frame(&mut self) {
+                            let earliest = self.frame_started + MARKED_FRAME;
+                            let mut due: Option<Instant> = None;
+                            loop {
+                                let target = due
+                                    .unwrap_or(self.frame_started + MARKED_IDLE)
+                                    .max(earliest);
+                                let now = Instant::now();
+                                if now >= target {
+                                    return;
+                                }
+                                match self.repaints.recv_timeout(target - now) {
+                                    Ok(at) => due = Some(due.map_or(at, |due| due.min(at))),
+                                    Err(_) => return,
+                                }
+                            }
+                        }
+
+                        /// One frame: the steps of `App::ui` that bear on T627, in `ui`'s order.
+                        /// Left out: the key for a change, the import, template, update-check,
+                        /// locate and volume-move polls, the hidden exports, the ExifTool check,
+                        /// the library mode and map follows, the window options and position,
+                        /// the status bar, the import, settings, about, update, template,
+                        /// position, open and capture-summary windows, the inspector, the
+                        /// thumbnail gate, the preview window and the map frame's end.
+                        fn frame(
+                            &mut self,
+                            events: Vec<egui::Event>,
+                        ) -> Vec<egui::epaint::ClippedShape> {
+                            self.wait_for_frame();
+                            let Self {
+                                window: Window { ctx, loupe, .. },
+                                letter,
+                                frame_started,
+                                frames,
+                                give_way_frames,
+                                ..
+                            } = self;
+                            *frame_started = Instant::now();
+                            *frames += 1;
+                            let thumbs_waiting = std::mem::take(&mut loupe.thumbs_waiting);
+                            let input_work = events.iter().any(|event| {
+                                matches!(
+                                    event,
+                                    egui::Event::Key { pressed: true, .. }
+                                        | egui::Event::PointerButton { pressed: true, .. }
+                                        | egui::Event::MouseWheel { .. }
+                                )
+                            });
+                            loupe.poll_folder_watcher();
+                            loupe.follow_disk_changes(ctx);
+                            loupe.follow_tab_folders();
+                            loupe.poll_catalog();
+                            loupe.poll_catalog_queries();
+                            let working = input_work
+                                || thumbs_waiting
+                                || (loupe.in_preview()
+                                    && matches!(
+                                        loupe.last_frame_status,
+                                        crate::Status::Preparing { .. }
+                                    ));
+                            let folder = loupe.tabs.active().and_then(|tab| tab.folder.as_deref());
+                            let cwd = folder
+                                .filter(|folder| working && !folder.is_absolute())
+                                .and_then(|_| std::env::current_dir().ok());
+                            let now = Instant::now();
+                            loupe
+                                .disk_use
+                                .note(crate::window_disk(folder, cwd.as_deref(), working), now);
+                            let until = loupe.disk_use.until(now);
+                            if until.contains_key(&*letter) {
+                                *give_way_frames += 1;
+                            }
+                            loupe.catalog_index.give_way(until);
+                            loupe.sync_search_edit();
+                            let mut commands = Vec::new();
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(1000.0, 700.0),
+                                    )),
+                                    events,
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    if loupe.in_preview() {
+                                        loupe.draw_preview(ui, loupe.dialog_open(), &mut commands);
+                                    } else {
+                                        let mut choice = None;
+                                        egui::Panel::top("menu-bar").show(ui, |ui| {
+                                            loupe.draw_menu_bar(
+                                                ui,
+                                                &mut commands,
+                                                &mut choice,
+                                                &mut None,
+                                            );
+                                        });
+                                        if let Some(choice) = choice {
+                                            loupe.apply_filter_menu_choice(ctx, choice);
+                                        }
+                                        loupe.take_search_catalog_key(ctx);
+                                        egui::Panel::top("command-bar").show(ui, |ui| {
+                                            ui.add_enabled_ui(!loupe.dialog_open(), |ui| {
+                                                loupe.draw_command_bar(ui, &mut commands);
+                                            });
+                                        });
+                                        loupe.draw_columns(ui, &mut commands);
+                                        egui::CentralPanel::default()
+                                            .show(ui, |ui| loupe.draw(ui, &mut commands, false));
+                                    }
+                                    loupe.finish_capture_batch(ctx);
+                                    loupe.draw_metadata_window(ctx);
+                                    loupe.draw_filter_window(ctx);
+                                    loupe.draw_capture_window(ctx);
+                                    loupe.draw_delete_window(ctx);
+                                    loupe.draw_remove_missing_question(ctx);
+                                    loupe.draw_move_volume_question(ctx);
+                                },
+                            );
+                            if !commands.is_empty() {
+                                for command in commands {
+                                    loupe.run_command(ctx, command);
+                                }
+                                ctx.request_repaint();
+                            }
+                            loupe.sync_search_edit();
+                            if loupe.search_edited_at.is_some() {
+                                loupe.apply_search_when_due(ctx, false);
+                            }
+                            loupe.send_catalog_queries(ctx);
+                            loupe.send_catalog_follow(ctx);
+                            loupe.send_catalog_details(ctx);
+                            loupe.repaint_for_held_answers(ctx);
+                            loupe.finish_template_batch();
+                            if loupe.metadata.template_batch_progress().is_some()
+                                || loupe.metadata.capture_batch_progress().is_some()
+                                || loupe.capture_rereads_in_flight()
+                                || loupe.catalog_needs_poll()
+                            {
+                                ctx.request_repaint_after(crate::WINDOW_POLL_INTERVAL);
+                            }
+                            if loupe.catalog.state() == &CatalogState::Opening {
+                                ctx.request_repaint_after(crate::CATALOG_VALUES_POLL_INTERVAL);
+                            }
+                            loupe.follow_tab_folders();
+                            output.textures_delta.clear();
+                            output.shapes
+                        }
+
+                        fn run_until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) {
+                            let start = Instant::now();
+                            loop {
+                                self.frame(Vec::new());
+                                if done(self) {
+                                    return;
+                                }
+                                assert!(
+                                    start.elapsed() < MARKED_LIMIT,
+                                    "timed out after {MARKED_LIMIT:?} waiting for {what}; {}",
+                                    self.state()
+                                );
+                            }
+                        }
+
+                        fn state(&self) -> String {
+                            let loupe = &self.window.loupe;
+                            let tab = loupe.tabs.active();
+                            format!(
+                                "index running {}, catalog writes pending {}, catalog poll {}, \
+                                 query running {:?}, queued {}, follows held {}, active tab: \
+                                 {} images, catalog {:?}, batch answered {}, thumbnails waiting {}",
+                                loupe.catalog_index.running(),
+                                loupe.catalog.has_pending_writes(),
+                                loupe.catalog_needs_poll(),
+                                loupe.catalog_query_running,
+                                loupe.catalog_query_queue.len(),
+                                loupe.catalog_follow_deferred.len(),
+                                tab.map_or(0, |tab| tab.visible.len()),
+                                tab.and_then(|tab| tab.catalog.as_ref()).map(|search| (
+                                    search.request,
+                                    search.answered,
+                                    search.follow_due,
+                                    search.follow_sent
+                                )),
+                                self.batch_answered(),
+                                loupe.thumbs_waiting,
+                            )
+                        }
+
+                        fn press(&mut self, key: egui::Key) {
+                            self.frame(
+                                [true, false]
+                                    .map(|pressed| egui::Event::Key {
+                                        key,
+                                        physical_key: None,
+                                        pressed,
+                                        repeat: false,
+                                        modifiers: egui::Modifiers::NONE,
+                                    })
+                                    .into(),
+                            );
+                        }
+
+                        fn find_label(&mut self, label: &str) -> egui::Pos2 {
+                            // Floating areas can spend their first frame measuring their size.
+                            (0..4)
+                                .find_map(|_| {
+                                    super::super::visible_menu_label(&self.frame(Vec::new()), label)
+                                })
+                                .unwrap_or_else(|| panic!("expected visible label {label}"))
+                        }
+
+                        fn click_at(&mut self, pos: egui::Pos2) {
+                            for pressed in [true, false] {
+                                self.frame(super::super::pointer_event(pos, pressed));
+                            }
+                        }
+
+                        /// The index has stopped and the catalog has no write pending.
+                        fn index_idle(&self) -> bool {
+                            !self.window.loupe.catalog_index.running()
+                                && !self.window.loupe.catalog.has_pending_writes()
+                        }
+
+                        /// No follow due, sent, running or held: for the active tab, which alone
+                        /// sends one (a hidden catalog tab's due follow waits until its set is
+                        /// shown, ADR 0030 K-Q125).
+                        fn follow_quiet(&self) -> bool {
+                            let loupe = &self.window.loupe;
+                            loupe.catalog_query_running.is_none()
+                                && loupe.catalog_query_queue.is_empty()
+                                && loupe.catalog_follow_deferred.is_empty()
+                                && loupe
+                                    .tabs
+                                    .active()
+                                    .and_then(|tab| tab.catalog.as_ref())
+                                    .is_none_or(|search| {
+                                        !search.follow_due
+                                            && !search.follow_sent
+                                            && search.request == search.answered
+                                    })
+                        }
+
+                        /// The metadata window shows the batch's own answer.
+                        fn batch_answered(&self) -> bool {
+                            self.window
+                                .loupe
+                                .metadata_window
+                                .as_ref()
+                                .is_some_and(|window| {
+                                    matches!(window.status, crate::EditorStatus::Batch(_))
+                                })
+                        }
+
+                        /// The active tab lists the run's images and its query, if any, has
+                        /// answered.
+                        fn tab_ready(&self, catalog: bool) -> bool {
+                            self.window.loupe.tabs.active().is_some_and(|tab| {
+                                tab.visible.len() == MARKED_IMAGES
+                                    && match &tab.catalog {
+                                        Some(search) => {
+                                            catalog && search.request == search.answered
+                                        }
+                                        None => !catalog,
+                                    }
+                            })
+                        }
+
+                        /// The index's reads since `from`: calls, files, and the marked files
+                        /// among them.
+                        fn reads_since(
+                            &self,
+                            from: Instant,
+                            to: Instant,
+                            marked: &std::collections::HashSet<PathBuf>,
+                        ) -> (usize, usize, usize) {
+                            let log = self.log.lock().unwrap();
+                            let calls: Vec<_> = log
+                                .iter()
+                                .filter(|(at, _)| *at >= from && *at <= to)
+                                .collect();
+                            let files = calls.iter().map(|(_, files)| files.len()).sum();
+                            let read: std::collections::HashSet<_> = calls
+                                .iter()
+                                .flat_map(|(_, files)| files.iter())
+                                .filter(|file| marked.contains(*file))
+                                .collect();
+                            (calls.len(), files, read.len())
+                        }
+                    }
+
+                    /// What one run measured, each time counted from the Write click.
+                    struct MarkedRun {
+                        batch: Duration,
+                        first_answer: Option<Duration>,
+                        last_answer: Option<Duration>,
+                        in_batch: crate::part_timing::Parts,
+                        total: crate::part_timing::Parts,
+                        batch_reads: (usize, usize, usize),
+                        total_reads: (usize, usize, usize),
+                        first_read: Option<Duration>,
+                        batch_frames: usize,
+                        give_way_frames: usize,
+                        catalog_done: Duration,
+                        settled: Duration,
+                    }
+
+                    fn ms(duration: Duration) -> String {
+                        format!("{:.0} ms", duration.as_secs_f64() * 1000.0)
+                    }
+
+                    fn opt_ms(duration: Option<Duration>) -> String {
+                        duration.map_or_else(|| "-".to_owned(), ms)
+                    }
+
+                    impl MarkedRun {
+                        fn line(&self) -> String {
+                            let (calls, files, marked) = self.batch_reads;
+                            let (all_calls, all_files, all_marked) = self.total_reads;
+                            format!(
+                                "batch {}; write answers {} from {} to {}; follows sent/answered \
+                                 {}/{} in the batch, {}/{} in all; merges {} taking {} in the \
+                                 batch, {} taking {} in all; lookups {} taking {}; index reads in \
+                                 the batch: {calls} calls, {files} files, {marked} of the marked; \
+                                 in all: {all_calls} calls, {all_files} files, {all_marked} of the \
+                                 marked; first read at {}; gave way in {} of {} batch frames; \
+                                 catalog had all at {}; settled at {}",
+                                ms(self.batch),
+                                self.total.write_answers,
+                                opt_ms(self.first_answer),
+                                opt_ms(self.last_answer),
+                                self.in_batch.follows_sent,
+                                self.in_batch.follows_answered,
+                                self.total.follows_sent,
+                                self.total.follows_answered,
+                                self.in_batch.merges,
+                                ms(self.in_batch.merge_time),
+                                self.total.merges,
+                                ms(self.total.merge_time),
+                                self.total.lookups,
+                                ms(self.total.lookup_time),
+                                opt_ms(self.first_read),
+                                self.give_way_frames,
+                                self.batch_frames,
+                                ms(self.catalog_done),
+                                ms(self.settled),
+                            )
+                        }
+                    }
+
+                    /// One run of `view`: Update Catalog, the view opened, 35 of 62 marked, one
+                    /// keyword added in the metadata window, Apply to 35 Marked, Write.
+                    fn run_marked(
+                        view: MarkedView,
+                        raw: Option<&Path>,
+                        run: usize,
+                    ) -> Option<MarkedRun> {
+                        let kind = if raw.is_some() { "orf" } else { "jpeg" };
+                        let name = format!("t627-{view:?}-{kind}-{run}");
+                        let mut bench = MarkedBench::new(&name, raw)?;
+                        bench.command(Command::UpdateCatalog);
+                        bench.run_until("the index to finish Update Catalog", |bench| {
+                            !bench.window.loupe.catalog_needs_poll()
+                        });
+                        let reader = rawstride_catalog::Reader::open(&bench.catalog).unwrap();
+                        assert_eq!(reader.image_count().unwrap(), MARKED_IMAGES as u64);
+                        let folder = bench.folder.clone();
+                        bench.window.loupe.open(&folder, false);
+                        bench.run_until("the folder tab to list its images", |bench| {
+                            bench.tab_ready(false)
+                        });
+                        if view != MarkedView::Folder {
+                            bench.command(Command::ShowInCatalog);
+                            bench.run_until("the folder's catalog tab to answer", |bench| {
+                                bench.tab_ready(true)
+                            });
+                            if view == MarkedView::FolderCatalogKept {
+                                bench.command(Command::LibraryMode(crate::LibraryMode::Folders));
+                                bench.run_until("the folder tab shown again", |bench| {
+                                    bench.tab_ready(false)
+                                });
+                                assert!(
+                                    bench
+                                        .window
+                                        .loupe
+                                        .tabs
+                                        .tabs_all()
+                                        .any(|tab| tab.catalog.is_some())
+                                );
+                            }
+                        }
+                        bench.run_until(
+                            "the index idle, no follow due and no thumbnail waiting",
+                            |bench| {
+                                !bench.window.loupe.catalog_needs_poll()
+                                    && bench.follow_quiet()
+                                    && !bench.window.loupe.thumbs_waiting
+                            },
+                        );
+                        let marked: std::collections::HashSet<PathBuf> = {
+                            let tab = bench.window.loupe.tabs.active_mut().unwrap();
+                            let indexes = tab.visible[..MARKED_COUNT].to_vec();
+                            tab.current = indexes[0];
+                            tab.selection.all(&indexes);
+                            indexes
+                                .iter()
+                                .filter_map(|&index| tab.files.path(index))
+                                .collect()
+                        };
+                        assert_eq!(marked.len(), MARKED_COUNT);
+                        bench.press(egui::Key::M);
+                        bench.run_until("the metadata window's form", |bench| {
+                            bench
+                                .window
+                                .loupe
+                                .metadata_window
+                                .as_ref()
+                                .is_some_and(|window| {
+                                    matches!(&window.body, WindowBody::Form(_))
+                                        && !bench.window.loupe.metadata.window_waiting()
+                                })
+                        });
+                        let shapes = bench.frame(Vec::new());
+                        if super::super::visible_menu_label(&shapes, "Keywords").is_none() {
+                            let content = bench.find_label("Content");
+                            bench.click_at(content);
+                        }
+                        // The field's box lies under its name.
+                        let label = bench.find_label("Keywords");
+                        bench.click_at(label + egui::vec2(0.0, 22.0));
+                        bench.frame(vec![egui::Event::Text(MARKED_KEYWORD.to_owned())]);
+                        {
+                            let window = bench.window.loupe.metadata_window.as_ref().unwrap();
+                            let WindowBody::Form(state) = &window.body else {
+                                panic!("metadata form did not open");
+                            };
+                            assert_eq!(
+                                state.form.text(crate::EditorField::Keywords),
+                                MARKED_KEYWORD
+                            );
+                        }
+                        let apply = bench.find_label(&format!("Apply to {MARKED_COUNT} Marked"));
+                        bench.click_at(apply);
+                        let write = bench.find_label("Write");
+                        bench.log.lock().unwrap().clear();
+                        bench.give_way_frames = 0;
+                        crate::part_timing::start();
+                        let clicked = Instant::now();
+                        let frames_before = bench.frames;
+                        bench.click_at(write);
+                        bench.run_until("the batch's own answer", MarkedBench::batch_answered);
+                        let answered = Instant::now();
+                        let batch_frames = bench.frames - frames_before;
+                        let give_way_frames = bench.give_way_frames;
+                        let in_batch = crate::part_timing::snapshot();
+                        bench.run_until(
+                            "the index finished and no catalog write pending",
+                            MarkedBench::index_idle,
+                        );
+                        let catalog_done = clicked.elapsed();
+                        bench.run_until("no follow due, sent, running or held", |bench| {
+                            bench.follow_quiet() && bench.index_idle()
+                        });
+                        let settled = clicked.elapsed();
+                        let total = crate::part_timing::stop();
+                        let errors: Vec<_> = bench.window.loupe.tasks.errors().collect();
+                        assert!(errors.is_empty(), "{errors:?}");
+                        let tagged = rawstride_catalog::Reader::open(&bench.catalog)
+                            .unwrap()
+                            .search(MARKED_KEYWORD)
+                            .unwrap();
+                        assert_eq!(tagged.len(), MARKED_COUNT, "images with the keyword");
+                        let first_read = bench
+                            .log
+                            .lock()
+                            .unwrap()
+                            .first()
+                            .map(|(at, _)| at.saturating_duration_since(clicked));
+                        let now = Instant::now();
+                        Some(MarkedRun {
+                            batch: answered - clicked,
+                            first_answer: total.first_answer.map(|at| at - clicked),
+                            last_answer: total.last_answer.map(|at| at - clicked),
+                            batch_reads: bench.reads_since(clicked, answered, &marked),
+                            total_reads: bench.reads_since(clicked, now, &marked),
+                            in_batch,
+                            total,
+                            first_read,
+                            batch_frames,
+                            give_way_frames,
+                            catalog_done,
+                            settled,
+                        })
+                    }
+
+                    /// T627: why Apply to All Marked is slower in a catalog tab. Three views of
+                    /// one folder of 62 images, 35 marked, one keyword added; five runs each on
+                    /// fresh copies; with `PW_TESTDATA`, the same with 62 copies of
+                    /// `P7310404.ORF` without sidecars. Prints the times; asserts no limit.
+                    #[test]
+                    #[ignore = "a time measurement, run by hand with --release --nocapture"]
+                    fn timing_of_apply_to_marked_in_folder_and_catalog_tabs() {
+                        if let Err(error) = ExifTool::start() {
+                            eprintln!("Skipped: ExifTool is unavailable: {error}");
+                            return;
+                        }
+                        // Only copied from, never written to.
+                        let raw = std::env::var_os("PW_TESTDATA")
+                            .map(|data| PathBuf::from(data).join("P7310404.ORF"));
+                        match &raw {
+                            None => {
+                                println!("T627: the RAW runs were skipped: PW_TESTDATA is not set")
+                            }
+                            Some(raw) => assert!(raw.is_file(), "{raw:?} is missing"),
+                        }
+                        let kinds: Vec<(&str, Option<&Path>)> = std::iter::once(("JPEG", None))
+                            .chain(raw.as_deref().map(|raw| ("ORF", Some(raw))))
+                            .collect();
+                        for (kind, source) in kinds {
+                            let mut runs: Vec<(MarkedView, MarkedRun)> = Vec::new();
+                            // The views take turns, so a slower spell of the machine falls on all.
+                            for run in 0..5 {
+                                for view in MarkedView::ALL {
+                                    let Some(result) = run_marked(view, source, run) else {
+                                        return;
+                                    };
+                                    println!(
+                                        "T627 {kind}, {}, run {}: {}",
+                                        view.name(),
+                                        run + 1,
+                                        result.line()
+                                    );
+                                    runs.push((view, result));
+                                }
+                            }
+                            for view in MarkedView::ALL {
+                                let of_view: Vec<_> = runs
+                                    .iter()
+                                    .filter(|(each, _)| *each == view)
+                                    .map(|(_, run)| run)
+                                    .collect();
+                                let median = |value: &dyn Fn(&MarkedRun) -> Duration| {
+                                    let mut values: Vec<_> =
+                                        of_view.iter().map(|&run| value(run)).collect();
+                                    values.sort();
+                                    (values[values.len() / 2], values[values.len() - 1])
+                                };
+                                let (batch, slowest) = median(&|run| run.batch);
+                                let (catalog, _) = median(&|run| run.catalog_done);
+                                let (settled, _) = median(&|run| run.settled);
+                                let (writes, _) =
+                                    median(&|run| run.last_answer.unwrap_or_default());
+                                let (merges, _) = median(&|run| run.total.merge_time);
+                                let (lookups, _) = median(&|run| run.total.lookup_time);
+                                let (first_read, _) =
+                                    median(&|run| run.first_read.unwrap_or_default());
+                                println!(
+                                    "T627 {kind}, {}: batch median {}, slowest {}; medians: last \
+                                     write answer {}, merges {}, lookups {}, first index read {}, \
+                                     catalog had all {}, settled {}",
+                                    view.name(),
+                                    ms(batch),
+                                    ms(slowest),
+                                    ms(writes),
+                                    ms(merges),
+                                    ms(lookups),
+                                    ms(first_read),
+                                    ms(catalog),
+                                    ms(settled),
+                                );
+                            }
+                        }
                     }
 
                     fn text_clip(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Rect {

@@ -633,3 +633,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame |
 | [T625](T625-scrolling-all-photos.md) | ADR 0030 K-Q126: scrolling All Photos as quick as a folder tab |
 | [T626](T626-show-folder-in-catalog.md) | ADR 0030 K-Q176: Show Folder in Catalog |
+| [T627](T627-measure-apply-to-marked-in-a-catalog-tab.md) | Measure why Apply to All Marked is slower in a catalog tab (ADR 0030 K-Q43) |
