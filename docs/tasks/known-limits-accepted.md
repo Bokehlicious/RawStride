@@ -731,6 +731,16 @@ under the headings below; not asked about again unless seen in use.
   or the filmstrip (K-Q106); `preview_missing` only sets marks. (T520,
   2026-12-11.) A task only if seen in use.
 
+### The library's Catalog section
+
+- **Rows open again after Show Folder in Catalog.** *You notice:* after Show Folder in Catalog
+  with the library's Catalog section closed or the left column hidden, the rows above the folder
+  open again each time the library's list is read anew (after an import, for example), and the
+  library scrolls to the folder when the section is next shown. *Details:* the scroll request is
+  kept until the folder's row is drawn, and each new answer of the library's rows opens its rows
+  above again (T626's review, 2026-12-20). Accepted for good, 2026-12-20 (owner, after K9b's hand
+  check).
+
 ### Settings ▸ Catalog
 
 - **Disk names and letters for a new catalog.** *You notice:* after Start a New Catalog…, or a

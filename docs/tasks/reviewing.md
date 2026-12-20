@@ -112,6 +112,8 @@ take up the owner's request.
    is proposed split into parts with their own hand checks (as K8a–K8c). A step that starts with a
    measurement whose result is not known is split so that the measurement comes first and the
    work it shows is written after it. The reviewer proposes the split unasked; the owner decides.
+   No task is added to a step or split without the owner's yes, and never because of an estimate
+   of how long it takes.
 
 ### The task file
 1. **Number** as `README.md`'s "Writing a task" says; **file** `docs/tasks/T246-<a-few-words>.md`
@@ -130,11 +132,15 @@ take up the owner's request.
    lines per task: what the user notices and what protects the user's files; the step's row in
    `plans/` names the list. Write the last task's lines first: they find gaps before code is
    written. Each task's file, number and `README.md` row are written only when the task before it
-   is Done, against the code as it then is (§12, "Tasks written against the code").
-6. **Codex tasks**: the owner may give a task to Codex. Its Rules forbid `git commit`, `add`,
+   is Done, against the code as it then is.
+6. **Contents:** a task states what the user notices, what must never happen to the user's files,
+   the tests that show it and the files it touches; about one page (4 kB) without its log. It
+   names no function, type or signature beyond what point 4 asks for, and the reviewer reads each
+   name it gives in the code when writing it. The design is the task agent's.
+7. **Codex tasks**: the owner may give a task to Codex. Its Rules forbid `git commit`, `add`,
    `stash`, `reset`, `checkout` and new branches (`README.md`, rule 8) and touching
    `docs/test-inventory.md`.
-7. Then the cold read (§7).
+8. Then the cold read (§7).
 
 ```markdown
 # T195. <Title> — Open
@@ -163,7 +169,11 @@ Fields that do not apply are left out.
    only the named files and points; what is missing, unclear or contradicts the code; which other
    files would have to change; how the user reaches each new command and text in every view where it
    should work, checked against the code; and, for a test that follows threads, whether what it
-   waits for is guaranteed by the code (`docs/TESTING.md` §4.8).
+   waits for is guaranteed by the code (`docs/TESTING.md` §4.8). One cold read per task: it
+   looks through these questions but reports only what stops the task, what could harm the
+   user's files and what needs the owner's decision. When it finds something that stops the task,
+   the reviewer shows the owner the simplest safe way, with what it costs the user, and the owner
+   chooses; there is no second cold read.
 2. **A chain review**: a chain whose tasks work together across layers or in time (the
    metadata worker and the shell, moving or deleting files, the safe write, anything running while
    the user works) is read whole by a fresh agent (asked for, §4) before its first task's file is
@@ -171,9 +181,15 @@ Fields that do not apply are left out.
    touches. It answers what happens between the tasks (order, two at once, a step failing
    halfway, an undo) and what no single task covers. Its findings are written into the list as
    requirements of the task they concern and carried into that task's file when it is written.
-   When a task is added to the chain or split (the owner's yes, §12), only that part is read again.
+   When a task is added to the chain or split (the owner's yes, §6 point 4), only that part is
+   read again.
 3. The reviewer fixes the text (or asks the owner) and notes it: "Cold read: …" in the task's
-   log, "Chain review: …" in the chain's list, with what was changed.
+   log, "Chain review: …" in the chain's list, with what was changed. A question to the owner is
+   about what the user sees or the safety of the files, in plain Swedish; technical choices are
+   the reviewer's and the task agent's. In every answer to the owner, a statement about how
+   RawStride, the repository or the work stands today gives where the reviewer read it in that
+   session (a file and line, or the command run); one without a source is an assumption and is
+   said to be one.
 4. **Before any task of a chain is set Open,** its log has its cold read note and the chain's list
    its chain review note; if not, do them first.
 5. **At the same time:** two tasks may run together only if they change different functions; each
@@ -307,25 +323,3 @@ New ways of working are tried on one task or chain before they become a rule in 
   step's goal. A proposal that changes what the walkthrough describes says so in its own line. The
   hand check follows the walkthrough. Judged after L7's hand check: kept if it caught a deviation
   before the tasks, otherwise struck.
-- **Tasks written against the code** (owner, 2026-12-19, after K9 grew from 12 tasks to 23 with
-  up to four cold reads a task; replaces "Cold reads that end" of the same day), tried on T623 and
-  K9b (T617, T618) and the step after them. Judged when that step is hand-checked: kept in §6–§7
-  if no task needed a second cold read and no step grew without the owner's yes, otherwise changed
-  or struck.
-  1. A task's file is written only when the task before it is Done, against the code as it then
-     is (§6 point 5).
-  2. A task states what the user notices, what must never happen to the user's files, the tests
-     that show it and the files it touches; about one page (4 kB) without its log. It names no
-     function, type or signature beyond what §6 point 4 asks for, and the reviewer reads
-     each name it gives in the code when writing it. The design is the task agent's.
-  3. One cold read per task. It looks through §7 point 1's questions but reports only what stops
-     the task, what could harm the user's files and what needs the owner's decision. When it finds
-     something that stops the task, the reviewer shows the owner the simplest safe way, with what
-     it costs the user, and the owner chooses; there is no second cold read.
-  4. A question to the owner is about what the user sees or the safety of the files, in plain
-     Swedish. Technical choices are the reviewer's and the task agent's. In every answer to the
-     owner, a statement about how RawStride, the repository or the work stands today gives where
-     the reviewer read it in that session (a file and line, or the command run); one without a
-     source is an assumption and is said to be one.
-  5. No task is added to a step or split without the owner's yes, and never because of an
-     estimate of how long it takes.
