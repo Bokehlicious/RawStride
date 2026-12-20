@@ -699,6 +699,14 @@ image marked. With the paths of every marked image built, as a command over them
 holds 103 MB, 3 MB over the 100 MB limit; the owner accepts this. The Map view over the same
 images is ADR 0028 L-Q22's. `latency.ps1` is run with the owner at the end of K9.
 
+**K9's `latency.ps1` run of K-Q126 (owner's decision, 2026-12-20).** Scrolling the contact sheet a
+row at a time (the down arrow) in the All Photos tab of 500,000 made-up images first changes the
+screen after 161 ms (median), against 55 ms in a folder tab of about 90 images, so scrolling is
+not as quick as in a folder tab. The owner does not accept this: a task is added to K9b after
+T618 that makes scrolling in All Photos as quick as in a folder tab, measured again with
+`latency.ps1`; it starts by measuring where the time goes. The Map view open in All Photos does
+not slow a folder tab's preview (5.4 ms against 5.3 ms, ADR 0028 L-Q22).
+
 | # | Question | Answer |
 |---|---|---|
 | K-Q152 | Changes while a catalog tab is open (**changes K-Q56**, from K-Q124's "the same") | The tab follows the catalog without F5: newly indexed images appear in their place in the sort order and removed ones leave; the marking, the current image and the scroll position stay, as in a folder tab when the folder watch sees new files (owner, 2026-12-18). Images a move or a delete took out of the tab never come back from an answer read before it: such an answer is thrown away and the tab asks again (owner, 2026-12-19, T609's review) |
