@@ -705,7 +705,10 @@ screen after 161 ms (median), against 55 ms in a folder tab of about 90 images, 
 not as quick as in a folder tab. The owner does not accept this: a task is added to K9b after
 T618 that makes scrolling in All Photos as quick as in a folder tab, measured again with
 `latency.ps1`; it starts by measuring where the time goes. The Map view open in All Photos does
-not slow a folder tab's preview (5.4 ms against 5.3 ms, ADR 0028 L-Q22).
+not slow a folder tab's preview (5.4 ms against 5.3 ms, ADR 0028 L-Q22). **Which moves (owner,
+2026-12-20, T625's cold read):** as quick as in a folder tab are the plain moves and a Shift move
+of a row or a page; a Shift move that marks hundreds of thousands of images (Shift+End in All
+Photos) may take longer and becomes a known limit, since the marking stays exactly as it is.
 
 | # | Question | Answer |
 |---|---|---|
