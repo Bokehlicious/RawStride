@@ -174,6 +174,13 @@ pub enum Change {
         from: String,
         to: String,
     },
+    /// Follows a same-volume move already made on disk. If the destination
+    /// cannot take the rows, only a subtree without catalog roots may be dropped.
+    FollowFolderMove {
+        volume_key: String,
+        from: String,
+        to: String,
+    },
     MoveVolume {
         from: String,
         to: String,

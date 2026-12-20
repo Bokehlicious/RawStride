@@ -424,6 +424,18 @@ fn apply_batch(
                     from,
                     to,
                 } => move_folder(&transaction, &volume_key, &from, &to)?,
+                Change::FollowFolderMove {
+                    volume_key,
+                    from,
+                    to,
+                } => follow_folder_move(
+                    &transaction,
+                    &volume_key,
+                    &from,
+                    &to,
+                    &mut report,
+                    &mut removed_ids,
+                )?,
                 Change::MoveVolume {
                     from,
                     to,
@@ -625,33 +637,13 @@ fn remove_root(
          AND NOT EXISTS (SELECT 1 FROM roots AS r
                          WHERE r.volume_id = f.volume_id AND {under_root})"
     );
-    connection
-        .execute(
-            &format!(
-                "DELETE FROM search WHERE rowid IN
-                 (SELECT id FROM images WHERE folder_id IN ({uncovered_folders}))"
-            ),
-            [volume_id],
-        )
-        .map_err(from_sqlite)?;
-    let mut images = connection
-        .prepare(&format!(
-            "SELECT id FROM images WHERE folder_id IN ({uncovered_folders})"
-        ))
-        .map_err(from_sqlite)?;
-    let ids = images
-        .query_map([volume_id], |row| row.get(0))
-        .map_err(from_sqlite)?;
-    for id in ids {
-        removed_ids.insert(id.map_err(from_sqlite)?);
-        report.removed += 1;
-    }
-    connection
-        .execute(
-            &format!("DELETE FROM folders WHERE id IN ({uncovered_folders})"),
-            [volume_id],
-        )
-        .map_err(from_sqlite)?;
+    remove_folders(
+        connection,
+        &uncovered_folders,
+        params![volume_id],
+        report,
+        removed_ids,
+    )?;
     connection
         .execute(
             "DELETE FROM volumes WHERE id = ?1
@@ -660,6 +652,135 @@ fn remove_root(
         )
         .map_err(from_sqlite)?;
     Ok(())
+}
+
+fn remove_folders(
+    connection: &Connection,
+    folders: &str,
+    bindings: &[&dyn rusqlite::ToSql],
+    report: &mut WriteReport,
+    removed_ids: &mut HashSet<i64>,
+) -> Result<(), CatalogError> {
+    let image_ids = format!("SELECT id FROM images WHERE folder_id IN ({folders})");
+    connection
+        .execute(
+            &format!("DELETE FROM search WHERE rowid IN ({image_ids})"),
+            bindings,
+        )
+        .map_err(from_sqlite)?;
+    let mut images = connection.prepare(&image_ids).map_err(from_sqlite)?;
+    let ids = images
+        .query_map(bindings, |row| row.get(0))
+        .map_err(from_sqlite)?;
+    for id in ids {
+        removed_ids.insert(id.map_err(from_sqlite)?);
+        report.removed += 1;
+    }
+    connection
+        .execute(
+            &format!("DELETE FROM folders WHERE id IN ({folders})"),
+            bindings,
+        )
+        .map_err(from_sqlite)?;
+    Ok(())
+}
+
+fn follow_folder_move(
+    connection: &Connection,
+    volume_key: &str,
+    from: &str,
+    to: &str,
+    report: &mut WriteReport,
+    removed_ids: &mut HashSet<i64>,
+) -> Result<(), CatalogError> {
+    validate_volume_key(volume_key)?;
+    validate_folder_path(from, "from", false)?;
+    validate_folder_path(to, "to", false)?;
+    if from == to {
+        return Ok(());
+    }
+
+    let under_from = path_under_root("?2");
+    let source = format!("f.volume_id = ?1 AND {under_from}");
+    let folders = format!("SELECT f.id FROM folders AS f WHERE {source}");
+    let moved_roots = format!("SELECT f.path FROM roots AS f WHERE {source}");
+    let Some(volume_id) = connection
+        .query_row(
+            "SELECT id FROM volumes WHERE volume_key = ?1",
+            [volume_key],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(from_sqlite)?
+    else {
+        return Ok(());
+    };
+    let (has_folders, first_root): (bool, Option<String>) = connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS ({folders}), ({moved_roots} ORDER BY f.path COLLATE BINARY LIMIT 1)"
+            ),
+            params![volume_id, from],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(from_sqlite)?;
+    if !has_folders && first_root.is_none() {
+        return Ok(());
+    }
+
+    // Decide before move_folder can clear empty target rows or stage paths.
+    // Unless the target is held, any unmoved root covering a moved row
+    // must cover the entire destination. Moved roots retain their coverage.
+    let under_to = path_under_root("?3");
+    let target_only = format!("f.volume_id = ?1 AND {under_to} AND NOT {under_from}");
+    let under_root = path_under_root("r.path");
+    let (held, covered): (bool, bool) = connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM folders AS f JOIN images AS i ON i.folder_id = f.id
+                                WHERE {target_only})
+                     OR EXISTS (SELECT 1 FROM roots AS f WHERE {target_only}),
+                        EXISTS (SELECT 1 FROM (SELECT ?3 AS path) AS f JOIN roots AS r
+                                ON r.volume_id = ?1 AND {under_root}
+                                WHERE r.path NOT IN ({moved_roots}))"
+            ),
+            params![volume_id, from, to],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(from_sqlite)?;
+    if let Some(root) = first_root {
+        if held {
+            return Err(CatalogError::FolderHeld { path: to.into() });
+        }
+        if covered {
+            return Err(CatalogError::NestedRoot {
+                path: root.replacen(from, to, 1),
+            });
+        }
+        let uncovered: bool = connection
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM folders AS f WHERE {source}
+                                    AND NOT EXISTS (SELECT 1 FROM ({moved_roots}) AS r
+                                                    WHERE {under_root}))"
+                ),
+                params![volume_id, from],
+                |row| row.get(0),
+            )
+            .map_err(from_sqlite)?;
+        if uncovered {
+            return Err(CatalogError::FolderOutsideRoots { path: to.into() });
+        }
+    } else if held || !covered {
+        return remove_folders(
+            connection,
+            &folders,
+            params![volume_id, from],
+            report,
+            removed_ids,
+        );
+    }
+    move_folder(connection, volume_key, from, to)
 }
 
 fn move_folder(

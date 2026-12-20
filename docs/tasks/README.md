@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T634](T634-catalog-follows-a-moved-folder.md) | The catalog follows a folder RawStride renamed or moved on one drive | Open |
 
 ## Writing a task (owner and reviewer)
 

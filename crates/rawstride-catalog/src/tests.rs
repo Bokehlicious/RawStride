@@ -4248,6 +4248,335 @@ fn moves_allow_writes_through_the_new_key_and_ignore_the_old_key() {
     );
 }
 
+fn follow_move(volume: &str, from: &str, to: &str) -> Change {
+    Change::FollowFolderMove {
+        volume_key: volume.into(),
+        from: from.into(),
+        to: to.into(),
+    }
+}
+
+#[test]
+fn following_folder_and_root_moves_preserves_records_and_upserts_at_the_new_path() {
+    for (from, to, new_root) in [
+        (r"photos\summer", r"photos\trips\summer", "photos"),
+        (r"photos\summer", r"archive\summer", "photos"),
+        (r"photos\summer", r"photos\Summer", "photos"),
+        ("photos", "Photos", "Photos"),
+        ("photos", "travel", "travel"),
+    ] {
+        let directory = TestDir::new("follow-move");
+        let path = directory.catalog();
+        let writer = Writer::start(&path).unwrap();
+        let reader = Reader::open(&path).unwrap();
+        let image = ImageRecord {
+            stars: Some(4),
+            title: Some("Swallows".into()),
+            keywords: vec!["birds".into()],
+            creators: vec!["Lee".into()],
+            ..image_in(r"photos\summer", "sun.jpg")
+        };
+        write_batch(
+            &writer,
+            vec![
+                add_root(ROOT_VOLUME, "photos"),
+                add_root(ROOT_VOLUME, "archive"),
+                Change::Upsert(image.clone()),
+                Change::BeginImport { number: 2 },
+                add_to_last_import(2, &image),
+                set_thumbnail(&image, Some(b"jpeg")),
+            ],
+        )
+        .unwrap();
+        let id = search_image_id(&path, "sun.jpg");
+        let mut folders = folder_rows(&path);
+        let destination = image.folder.replacen(from, to, 1);
+        folders[0].2 = destination.clone();
+        assert_eq!(
+            write_batch(&writer, vec![follow_move(ROOT_VOLUME, from, to)]),
+            write_batch(&writer, vec![])
+        );
+        let mut moved = assert_image_moved(&reader, &image, &destination);
+        let mut roots = ["archive", new_root];
+        roots.sort();
+        assert_eq!(root_paths(&reader, ROOT_VOLUME), roots);
+        assert_eq!(folder_rows(&path), folders);
+        assert_eq!(reader.search("swallows").unwrap(), [id]);
+        assert_eq!(last_import_ids(&path), [id]);
+        assert_eq!(read_thumbnail(&reader, &moved), Some(b"jpeg".to_vec()));
+
+        moved.stars = Some(5);
+        write_batch(&writer, vec![Change::Upsert(moved.clone())]).unwrap();
+        assert_eq!(reader.image_count().unwrap(), 1);
+        assert_eq!(search_image_id(&path, "sun.jpg"), id);
+        assert_eq!(read_record(&reader, &moved), Some(moved));
+    }
+}
+
+#[test]
+fn following_unknown_or_unchanged_paths_does_nothing() {
+    let directory = TestDir::new("follow-no-op");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = image_record("kept.jpg");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "photos"),
+            Change::Upsert(image.clone()),
+        ],
+    )
+    .unwrap();
+    let roots = reader.roots().unwrap();
+    let folders = folder_rows(&path);
+    let volumes = volume_rows(&path);
+    for change in [
+        follow_move(ROOT_VOLUME, "unknown", "photos"),
+        follow_move("unknown", "photos", "other"),
+        follow_move(ROOT_VOLUME, "photos", "photos"),
+    ] {
+        assert_eq!(
+            write_batch(&writer, vec![change]),
+            write_batch(&writer, vec![])
+        );
+        assert_eq!(volume_rows(&path), volumes);
+        assert_eq!(reader.roots().unwrap(), roots);
+        assert_eq!(folder_rows(&path), folders);
+        assert_eq!(read_record(&reader, &image), Some(image.clone()));
+    }
+}
+
+#[test]
+fn following_a_move_onto_an_empty_root_keeps_the_root_and_drops_the_source() {
+    let directory = TestDir::new("follow-empty-root");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = image_in(r"photos\trip", "source.jpg");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "photos"),
+            add_root(ROOT_VOLUME, "target"),
+            Change::Upsert(image.clone()),
+        ],
+    )
+    .unwrap();
+    let roots = reader.roots().unwrap();
+    let report = write_batch(
+        &writer,
+        vec![follow_move(ROOT_VOLUME, &image.folder, "target")],
+    )
+    .unwrap();
+    assert_eq!(report.removed, 1);
+    assert_eq!(reader.roots().unwrap(), roots);
+    assert!(folder_rows(&path).is_empty());
+    assert_eq!(reader.image_count().unwrap(), 0);
+}
+
+#[test]
+fn following_a_move_outside_roots_removes_only_the_source_subtree_and_its_cached_data() {
+    let directory = TestDir::new("follow-outside");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let from = r"photos\trip";
+    let empty = image_in(r"photos\trip\empty", "empty.jpg");
+    let images = [
+        ImageRecord {
+            keywords: vec!["peregrine".into()],
+            creators: vec!["Lee".into()],
+            ..image_in(from, "first.jpg")
+        },
+        ImageRecord {
+            keywords: vec!["peregrine".into()],
+            ..image_in(r"photos\trip\child", "second.jpg")
+        },
+        image_in(r"photos\trips", "sibling.jpg"),
+        ImageRecord {
+            volume_key: "other".into(),
+            ..image_in(from, "other.jpg")
+        },
+    ];
+    let mut changes = vec![
+        add_root(ROOT_VOLUME, "photos"),
+        add_root("other", "photos"),
+        Change::BeginImport { number: 3 },
+        Change::Upsert(empty.clone()),
+        remove_image(&empty),
+    ];
+    for image in &images {
+        changes.extend([
+            Change::Upsert(image.clone()),
+            add_to_last_import(3, image),
+            set_thumbnail(image, Some(b"jpeg")),
+        ]);
+    }
+    write_batch(&writer, changes).unwrap();
+    let ids = images
+        .each_ref()
+        .map(|image| search_image_id(&path, &image.file_name));
+    let roots = reader.roots().unwrap();
+    let folders = folder_rows(&path);
+    assert_eq!(folders.len(), 5);
+    assert_eq!(last_import_ids(&path), ids);
+    assert_eq!(reader.search("peregrine").unwrap().len(), 2);
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    let thumbnail_count = || {
+        cache
+            .query_row("SELECT COUNT(*) FROM thumbnails", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(thumbnail_count(), 4);
+    let report = write_batch(&writer, vec![follow_move(ROOT_VOLUME, from, "outside")]).unwrap();
+    assert_eq!(
+        report,
+        WriteReport {
+            removed: 2,
+            ..write_batch(&writer, vec![]).unwrap()
+        }
+    );
+    assert_eq!(reader.roots().unwrap(), roots);
+    assert_eq!(folder_rows(&path), folders[3..]);
+    assert!(reader.search("peregrine").unwrap().is_empty());
+    assert_eq!(last_import_ids(&path), ids[2..]);
+    assert_eq!(thumbnail_count(), 2);
+    for image in &images[..2] {
+        assert_eq!(read_record(&reader, image), None);
+    }
+    for image in &images[2..] {
+        assert_eq!(read_record(&reader, image), Some(image.clone()));
+        assert_eq!(read_thumbnail(&reader, image), Some(b"jpeg".to_vec()));
+    }
+    let db = open_read(&path).unwrap();
+    for table in ["image_keywords", "image_texts"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    let fresh = image_in("outside", "first.jpg");
+    write_batch(&writer, vec![Change::Upsert(fresh.clone())]).unwrap();
+    assert_eq!(read_record(&reader, &fresh), Some(fresh.clone()));
+    assert!(!ids.contains(&search_image_id(&path, "first.jpg")));
+    assert_eq!(read_thumbnail(&reader, &fresh), None);
+}
+
+#[test]
+fn following_a_move_onto_images_preserves_even_missing_destination_rows() {
+    let directory = TestDir::new("follow-held");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let source = image_in(r"photos\trip", "source.jpg");
+    let missing = image_in(r"photos\target", "missing.jpg");
+    let present = image_in(r"photos\target\child", "present.jpg");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "photos"),
+            Change::Upsert(missing.clone()),
+            mark_missing(&missing),
+            Change::Upsert(present.clone()),
+            Change::Upsert(source.clone()),
+        ],
+    )
+    .unwrap();
+    let folders = folder_rows(&path);
+    let stamps = reader.stamps(ROOT_VOLUME, &missing.folder).unwrap();
+    assert_eq!(stamps.iter().filter(|s| s.missing).count(), 1);
+    let report = write_batch(
+        &writer,
+        vec![follow_move(ROOT_VOLUME, &source.folder, &missing.folder)],
+    )
+    .unwrap();
+    assert_eq!(report.removed, 1);
+    assert_eq!(folder_rows(&path), folders[..2]);
+    assert_eq!(reader.stamps(ROOT_VOLUME, &missing.folder).unwrap(), stamps);
+    assert_eq!(read_record(&reader, &source), None);
+    for image in [missing, present] {
+        assert_eq!(read_record(&reader, &image), Some(image));
+    }
+}
+
+#[test]
+fn following_a_move_validates_paths_and_rolls_back_root_conflicts_and_missing_marks() {
+    let directory = TestDir::new("follow-errors");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let image = image_in(r"parent\photos", "source.jpg");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, &image.folder),
+            add_root(ROOT_VOLUME, "archive"),
+            Change::Upsert(image.clone()),
+            Change::Upsert(image_in(r"archive\held", "held.jpg")),
+        ],
+    )
+    .unwrap();
+    for (volume, from, to, field) in [
+        (" ", "parent", "new", "volume_key"),
+        (ROOT_VOLUME, "", "new", "from"),
+        (ROOT_VOLUME, "parent", "", "to"),
+        (ROOT_VOLUME, "parent", "bad/path", "to"),
+    ] {
+        assert_move_error(
+            &path,
+            &writer,
+            vec![follow_move(volume, from, to)],
+            CatalogError::InvalidRecord(field.into()),
+        );
+    }
+    assert_move_error(
+        &path,
+        &writer,
+        vec![
+            mark_missing(&image),
+            follow_move(ROOT_VOLUME, &image.folder, r"archive\new"),
+        ],
+        CatalogError::NestedRoot {
+            path: r"archive\new".into(),
+        },
+    );
+    assert_move_error(
+        &path,
+        &writer,
+        vec![follow_move(ROOT_VOLUME, "parent", r"archive\held")],
+        CatalogError::FolderHeld {
+            path: r"archive\held".into(),
+        },
+    );
+}
+
+#[test]
+fn following_a_parent_with_a_root_refuses_to_orphan_a_sibling_folder() {
+    let directory = TestDir::new("follow-uncovered");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, r"parent\photos"),
+            Change::Upsert(image_in(r"parent\sibling", "other.jpg")),
+        ],
+    )
+    .unwrap();
+    assert_move_error(
+        &path,
+        &writer,
+        vec![follow_move(ROOT_VOLUME, "parent", "target")],
+        CatalogError::FolderOutsideRoots {
+            path: "target".into(),
+        },
+    );
+}
+
 #[test]
 fn moving_a_root_preserves_image_data_and_changes_the_paths_readers_see() {
     let directory = TestDir::new("move-root");
