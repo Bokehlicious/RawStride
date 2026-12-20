@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: written again against the code before its cold read |
+| [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Open |
 
 ## Writing a task (owner and reviewer)
 
