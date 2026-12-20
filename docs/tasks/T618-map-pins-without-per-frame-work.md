@@ -1,4 +1,4 @@
-# T618. ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame — Blocked: waits for T617
+# T618. ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame — Blocked: written again against the code before its cold read
 
 - **Why:** T608 measured the Map view over 500,000 made-up images (450,000 with a position): it
   opens in 0.9 s (limit 1 s), but every drawn frame takes 250–340 ms, an idle one as long as a
@@ -92,3 +92,4 @@
 | 2026-12-19 | Blocked | Written from T617's first cold read (T617's log); waits for T617 |
 | 2026-12-19 | Blocked | Cold read 1 found that no identity survives a sort, so "acts on exactly the images they were built from" could not be met without one; an identity task (T619) was written, and its cold read found it would need the owner's choices for every kind of list change. Owner, 2026-12-19: T619 struck; a click or right-click on clusters built before the list changed does nothing until they are built again (ADR 0028 L-Q22); tests reading a pin's path may be adapted too. Written again from the start (reviewing.md §12 point 4), with cold read 1's other findings: the style's per-frame work (`PinSelection::from_tab`, `ClusterIndex::members`) and a marking version; the strip under Not in this task. The changed points checked against the code by the reviewer (§12 point 5) |
 | 2026-12-19 | Blocked | From the cold read started before the rewrite (its findings that still hold): the built clusters also carry which tab they were built for (`clear_map_clusters`), since two tabs' T617 values can be equal and a click could otherwise mark another tab's images; `draw_map` takes the built clusters before it asks for new ones and keeps the build's value; the tests sort to another order and click in the first frame after it, and a test for a closed tab; a large cluster's members may still cost a pass when it comes into view (`rawstride-map` not changed). Not read again (§12 point 4)
+| 2026-12-20 | Blocked | T617 done (`Tab::change_value`, `tabs.rs`); this file is written again against the code before its cold read (K9b's row in `plans/`, `reviewing.md` §12) |

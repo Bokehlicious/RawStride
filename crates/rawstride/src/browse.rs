@@ -265,6 +265,10 @@ impl Tab {
             shown
         };
         let changed = new_visible != self.visible;
+        if changed {
+            // The shown images or their order changed (`Tab::change_value`, T617).
+            self.visible_change.renew();
+        }
         self.visible = new_visible;
         if let Some(nearest) = nearest_visible(&self.visible, self.current) {
             self.current = nearest;

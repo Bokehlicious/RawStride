@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use crate::FileList;
 use crate::filter_text::camera_with_serial_text;
 use crate::meta_filter::{Field, Filter, Group, ImageValues, Value, normalized};
 use crate::sort::CaptureTime;
+use crate::tab_files::ChangeStamp;
+use crate::{FileList, TabFiles};
 pub(crate) use rawstride_core::dates::{SECONDS_PER_DAY, civil_date, day_number};
 use rawstride_metadata::FilterValues;
 
@@ -197,6 +198,17 @@ struct Entry {
     reread: bool,
     embedded: Option<ExifSummary>,
     xmp: Option<Option<CaptureTime>>,
+    /// `position` is the catalog's for this image (`set_known_position`), the one the map takes
+    /// when the entry has none: dropping or replacing the entry leaves the map's position (T617).
+    catalog_position: bool,
+}
+
+/// The position the map takes from `entry` (`Tab::image_position_at`): `None` when it takes the
+/// catalog's, as for an image without an entry (T617).
+fn own_position(entry: Option<&Entry>) -> Option<ImagePosition> {
+    entry
+        .filter(|entry| !entry.catalog_position && entry.position != ImagePosition::Unknown)
+        .map(|entry| entry.position)
 }
 
 impl Entry {
@@ -226,6 +238,7 @@ impl Entry {
         }
         self.state = ReadState::Unreadable;
         self.position = ImagePosition::Unreadable;
+        self.catalog_position = false;
     }
 }
 
@@ -237,6 +250,8 @@ fn named_image(path: &Path) -> ImageValues {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TabValues {
     entries: HashMap<PathBuf, Entry>,
+    /// Renewed when the position the map takes for an image changes, and by `clear` (T617).
+    positions: ChangeStamp,
 }
 
 /// Progress of metadata reads for the images that pass the star and label filter.
@@ -260,26 +275,48 @@ impl TabValues {
                 reread: false,
                 embedded: None,
                 xmp: None,
+                catalog_position: false,
             })
     }
+
+    /// The number that changes when the position the map takes for an image changes (T617):
+    /// read from the file, written by RawStride, unreadable, made unknown for a reread, or
+    /// dropped. Taking the catalog's position (`set_known_position`) or dropping it leaves it.
+    /// `clear` always changes it. A new number is never one taken before (`ChangeStamp`).
+    pub(crate) fn position_change(&self) -> u64 {
+        self.positions.get()
+    }
+
+    /// Runs `change` and renews `positions` when the position the map takes for `path` changed.
+    fn changing_position(&mut self, path: &Path, change: impl FnOnce(&mut Self)) {
+        let before = own_position(self.entries.get(path));
+        change(self);
+        if own_position(self.entries.get(path)) != before {
+            self.positions.renew();
+        }
+    }
+
     /// Installs both groups from a catalog hit, with no reads pending.
     pub fn record_known(&mut self, path: &Path, values: ImageValues) {
         if self.entries.get(path).is_some_and(|entry| entry.written) {
             return;
         }
-        self.entries.insert(
-            path.to_owned(),
-            Entry {
-                image: values,
-                position: ImagePosition::Unknown,
-                known: true,
-                written: false,
-                state: ReadState::NotAsked,
-                reread: false,
-                embedded: None,
-                xmp: None,
-            },
-        );
+        self.changing_position(path, |values_of| {
+            values_of.entries.insert(
+                path.to_owned(),
+                Entry {
+                    image: values,
+                    position: ImagePosition::Unknown,
+                    known: true,
+                    written: false,
+                    state: ReadState::NotAsked,
+                    reread: false,
+                    embedded: None,
+                    xmp: None,
+                    catalog_position: false,
+                },
+            );
+        });
     }
     pub fn catalog_written(&mut self, path: &Path) {
         self.entry(path).written = true;
@@ -304,13 +341,33 @@ impl TabValues {
 
     pub fn forget_catalog_details(&mut self, path: &Path) {
         if self.entries.get(path).is_some_and(|entry| !entry.written) {
-            self.entries.remove(path);
+            self.changing_position(path, |values| {
+                values.entries.remove(path);
+            });
         }
     }
 
-    /// Drops all groups and pending reads on a fresh listing.
+    /// Drops all groups and pending reads on a fresh listing; the positions count as changed.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.positions.renew();
+    }
+
+    /// After a follow answer gave the catalog positions anew (`Tab::follow_catalog`, T617): an
+    /// entry that holds the catalog's position no longer counts as the catalog's when the
+    /// catalog now gives another, so dropping it later changes `position_change`.
+    pub(crate) fn follow_catalog_positions(&mut self, files: &TabFiles) {
+        if !self.entries.values().any(|entry| entry.catalog_position) {
+            return;
+        }
+        for (index, path) in files.iter().enumerate() {
+            if let Some(entry) = self.entries.get_mut(&path)
+                && entry.catalog_position
+                && files.catalog_entry(index).map(|entry| entry.position) != Some(entry.position)
+            {
+                entry.catalog_position = false;
+            }
+        }
     }
     /// Keeps only paths still listed in the tab.
     pub fn retain(&mut self, files: &impl FileList) {
@@ -330,22 +387,30 @@ impl TabValues {
             .map_or(ImagePosition::Unknown, |entry| entry.position)
     }
 
-    /// Sets the position supplied by a catalog hit.
+    /// Sets the position supplied by a catalog hit: `position` is the tab's catalog entry's for
+    /// `path`, the one the map takes without it, so the map's position stays (T617).
     pub fn set_known_position(&mut self, path: &Path, position: ImagePosition) {
-        if let Some(entry) = self
-            .entries
-            .get_mut(path)
-            .filter(|entry| entry.known && !entry.written)
-        {
-            entry.position = position;
-        }
+        self.changing_position(path, |values| {
+            if let Some(entry) = values
+                .entries
+                .get_mut(path)
+                .filter(|entry| entry.known && !entry.written)
+            {
+                entry.position = position;
+                entry.catalog_position = true;
+            }
+        });
     }
 
     /// Sets the position of a listed image, from a folder or a catalog, that RawStride's own
     /// write gave it (ADR 0028 L5-Q9, T593), until the next read shows what the file holds. An
     /// image not read yet gets an entry whose reads are still to be asked for.
     pub fn set_written_position(&mut self, path: &Path, position: ImagePosition) {
-        self.entry(path).position = position;
+        self.changing_position(path, |values| {
+            let entry = values.entry(path);
+            entry.position = position;
+            entry.catalog_position = false;
+        });
     }
     /// The make, model and serial number from the embedded read; `None` without a summary. A
     /// failed read is a summary without values.
@@ -437,7 +502,7 @@ impl TabValues {
     /// Ends attempts for paths refused by a stopped worker.
     pub fn mark_unreadable(&mut self, paths: &[PathBuf]) {
         for path in paths {
-            self.entry(path).mark_unreadable(path);
+            self.changing_position(path, |values| values.entry(path).mark_unreadable(path));
         }
     }
     /// Releases unanswered paths when a chunk finishes.
@@ -457,6 +522,10 @@ impl TabValues {
     /// Accepts only outstanding reads. A successful reread replaces the old IPTC values.
     /// A failed reread keeps them until its retry also fails.
     pub fn record_iptc(&mut self, path: &Path, result: Result<&FilterValues, &str>) {
+        self.changing_position(path, |values| values.record_iptc_entry(path, result));
+    }
+
+    fn record_iptc_entry(&mut self, path: &Path, result: Result<&FilterValues, &str>) {
         let Some(e) = self.entries.get_mut(path) else {
             return;
         };
@@ -478,6 +547,7 @@ impl TabValues {
                     }
                     _ => ImagePosition::None,
                 };
+                e.catalog_position = false;
                 e.reread = false;
                 e.state = ReadState::NotAsked;
             }
@@ -488,14 +558,16 @@ impl TabValues {
     /// Schedules a fresh IPTC read after a write. Keeps the image name, Exif and any old IPTC
     /// values available while the fresh read is pending.
     pub fn forget_iptc(&mut self, path: &Path) {
-        let Some(e) = self.entries.get_mut(path) else {
-            return;
-        };
-        e.reread = e.written || e.image.is_read(Group::Iptc);
-        e.state = ReadState::NotAsked;
-        if e.position == ImagePosition::Unreadable {
-            e.position = ImagePosition::Unknown;
-        }
+        self.changing_position(path, |values| {
+            let Some(e) = values.entries.get_mut(path) else {
+                return;
+            };
+            e.reread = e.written || e.image.is_read(Group::Iptc);
+            e.state = ReadState::NotAsked;
+            if e.position == ImagePosition::Unreadable {
+                e.position = ImagePosition::Unknown;
+            }
+        });
     }
     /// Lists images awaiting inspection in the caller's order.
     pub fn exif_wanted(&self, order: &[PathBuf]) -> Vec<PathBuf> {

@@ -6,6 +6,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rawstride_catalog::HitFlags;
 
@@ -24,6 +25,54 @@ impl fmt::Display for TooManyFiles {
 }
 
 impl std::error::Error for TooManyFiles {}
+
+/// The last number `ChangeStamp` took, for the whole program.
+static LAST_STAMP: AtomicU64 = AtomicU64::new(0);
+
+/// A number that tells that a part of a tab changed (ADR 0028 L-Q22, T617): each new stamp and
+/// each `renew` takes the next number of one counter for the whole program, so a stamp never
+/// takes a number any stamp had before. A copy (`Clone`, `Default`) takes a new number too, so
+/// two lists never share one. Stamps always compare equal, so the comparisons of whole tabs and
+/// lists leave them out.
+#[derive(Debug)]
+pub struct ChangeStamp(u64);
+
+impl ChangeStamp {
+    pub(crate) fn new() -> Self {
+        Self(next_stamp())
+    }
+
+    /// Takes a new number: the part changed.
+    pub(crate) fn renew(&mut self) {
+        self.0 = next_stamp();
+    }
+
+    pub(crate) fn get(&self) -> u64 {
+        self.0
+    }
+}
+
+fn next_stamp() -> u64 {
+    LAST_STAMP.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+impl Default for ChangeStamp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for ChangeStamp {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for ChangeStamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// The ordered image list used by a tab, independent of how it stores paths.
 pub trait FileList {
@@ -323,6 +372,9 @@ pub struct TabFiles {
     by_path: HashMap<FolderPath, u32>,
     images: Vec<Image>,
     catalog: Option<Vec<CatalogEntry>>,
+    /// Renewed by every change of the images, their order, paths or catalog entries (T617); left
+    /// out of the comparison.
+    change: ChangeStamp,
 }
 
 impl PartialEq for TabFiles {
@@ -353,7 +405,16 @@ impl TabFiles {
         self.catalog.as_ref()?.get(index)
     }
 
+    /// The number that changes with every change of the list (T617): a new list has a number no
+    /// list had before, and each change below takes another (`ChangeStamp`). A change through
+    /// `catalog_entry_mut`, `catalog_folder_mut` or `catalog_folders_mut` counts when it is asked
+    /// for, whether or not a value is then written.
+    pub(crate) fn change(&self) -> u64 {
+        self.change.get()
+    }
+
     pub fn catalog_entry_mut(&mut self, index: usize) -> Option<&mut CatalogEntry> {
+        self.change.renew();
         self.catalog.as_mut()?.get_mut(index)
     }
 
@@ -364,6 +425,7 @@ impl TabFiles {
     }
 
     pub fn catalog_folder_mut(&mut self, index: usize) -> Option<&mut CatalogFolder> {
+        self.change.renew();
         self.folder_entry_mut(self.folder_index(index)?)?
             .catalog
             .as_deref_mut()
@@ -422,6 +484,7 @@ impl TabFiles {
     }
 
     pub(crate) fn catalog_folders_mut(&mut self) -> impl Iterator<Item = &mut CatalogFolder> {
+        self.change.renew();
         self.folders
             .iter_mut()
             .flatten()
@@ -445,6 +508,7 @@ impl TabFiles {
             previous = folder.same_path;
         }
         check_count(self.folders.len(), 1)?;
+        self.change.renew();
         let index = self.folders.len() as u32;
         let path = FolderPath(Arc::new(path.to_path_buf()));
         let same_path = self.by_path.insert(path.clone(), index);
@@ -479,6 +543,7 @@ impl TabFiles {
         else {
             return Err(TooManyFiles);
         };
+        self.change.renew();
         folder_entry.images.push(index);
         self.images.push(Image { folder, name });
         entries.push(entry);
@@ -906,6 +971,7 @@ impl TabFiles {
         check_count(self.len(), 1)?;
         let index = self.len() as u32;
         let image = self.make_image(&path)?;
+        self.change.renew();
         if let Some(folder) = self.folder_entry_mut(image.folder) {
             folder.images.push(index);
         }
@@ -933,6 +999,7 @@ impl TabFiles {
                 name: name.into(),
             });
         }
+        self.change.renew();
         self.folders.append(&mut new_folders.folders);
         self.by_path.extend(new_folders.by_path);
         for image in images {
@@ -951,6 +1018,7 @@ impl TabFiles {
         }
         check_count(self.len(), 1)?;
         let image = self.make_image(&path)?;
+        self.change.renew();
         self.images.insert(index, image);
         self.rebuild_positions();
         Ok(true)
@@ -958,6 +1026,7 @@ impl TabFiles {
 
     pub fn remove(&mut self, index: usize) -> Option<PathBuf> {
         let path = self.path(index)?;
+        self.change.renew();
         self.images.remove(index);
         if let Some(entries) = &mut self.catalog {
             entries.remove(index);
@@ -969,6 +1038,9 @@ impl TabFiles {
     pub fn retain(&mut self, mut keep: impl FnMut(&Path) -> bool) {
         // Evaluate the predicate before changing the list so a caller panic keeps the index valid.
         let kept = self.iter().map(|path| keep(&path)).collect::<Vec<_>>();
+        if kept.contains(&false) {
+            self.change.renew();
+        }
         let mut keep_images = kept.iter().copied();
         self.images.retain(|_| keep_images.next() == Some(true));
         if let Some(entries) = &mut self.catalog {
@@ -979,6 +1051,7 @@ impl TabFiles {
     }
 
     pub fn reverse(&mut self) {
+        self.change.renew();
         self.images.reverse();
         if let Some(entries) = &mut self.catalog {
             entries.reverse();
@@ -995,11 +1068,13 @@ impl TabFiles {
         }) {
             return false;
         }
+        self.change.renew();
         self.rebuild_positions();
         true
     }
 
     pub fn clear(&mut self) {
+        self.change.renew();
         self.images.clear();
         if let Some(entries) = &mut self.catalog {
             entries.clear();
@@ -1013,6 +1088,7 @@ impl TabFiles {
             return Ok(false);
         }
         let image = self.make_image(&path)?;
+        self.change.renew();
         if let Some(entry) = self.images.get_mut(index) {
             *entry = image;
         }
@@ -1027,6 +1103,7 @@ impl TabFiles {
         let Some(Some(folder)) = self.folders.get_mut(index as usize) else {
             return false;
         };
+        self.change.renew();
         let existing = self.by_path.get(path.as_path()).copied();
         self.by_path.remove(folder.path.0.as_path());
         if let Some(existing) = existing.filter(|&existing| existing != index) {
@@ -1148,8 +1225,15 @@ impl FileList for TabFiles {
         self.set(index, path)
     }
 
+    /// A new list from `paths`; when it lists the same paths as a list without catalog entries,
+    /// it keeps the list's change number (`change`, T617): nothing changed.
     fn replace_all(&mut self, paths: Vec<PathBuf>) -> Result<(), TooManyFiles> {
+        let same = self.catalog.is_none() && self.same_paths(&paths);
+        let change = std::mem::take(&mut self.change);
         *self = Self::from_paths(paths)?;
+        if same {
+            self.change = change;
+        }
         Ok(())
     }
 

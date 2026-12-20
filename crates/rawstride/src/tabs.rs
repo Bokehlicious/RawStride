@@ -14,7 +14,7 @@ use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
 use crate::shell_text::{ShellText, shell_text};
 use crate::sort::{CaptureTime, CaptureTimes, SortOrder, SortPlan, plan};
-use crate::tab_files::{CatalogIdentity, FollowMerged};
+use crate::tab_files::{CatalogIdentity, ChangeStamp, FollowMerged};
 use crate::{FileList, TabFiles, TooManyFiles};
 
 /// The per-tab view shown for a folder.
@@ -76,9 +76,36 @@ pub struct Tab {
     /// `clear_read` once their ratings are known; `Tab::open` and `clear` empty it, and every
     /// change of `files` keeps it a subset of them.
     pub unread: Vec<PathBuf>,
+    /// Renewed by `refilter` when `visible` changes (T617), for `change_value`.
+    pub visible_change: ChangeStamp,
+}
+
+/// What `Tab::change_value` gives (ADR 0028 L-Q22, T617): equal values mean the shown images,
+/// their order, the tab's files and the positions the map takes are as they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabChange {
+    files: u64,
+    positions: u64,
+    visible: u64,
 }
 
 impl Tab {
+    /// A value, read at a cost that does not grow with the number of images, that differs after
+    /// any change of the shown images (`visible`: a filter, the search box, Show All, a reload),
+    /// their order (a sort), the tab's files (an image added, removed, moved or renamed, a catalog
+    /// answer, a relist that changed the list) or the position the map takes for an image (read,
+    /// written, removed, unreadable, unknown for a reread; F5 empties them, so it always counts),
+    /// and never returns to an earlier one (ADR 0028 L-Q22, T617). Each part is a number from one
+    /// counter for the whole program (`ChangeStamp`), so a list that replaces the whole list has
+    /// a number no list had. It stays when only the marking, the current image, the scrolling or
+    /// a catalog tab's loaded details change. Two tabs may give equal values.
+    pub fn change_value(&self) -> TabChange {
+        TabChange {
+            files: self.files.change(),
+            positions: self.filter_values.position_change(),
+            visible: self.visible_change.get(),
+        }
+    }
     fn open(
         &mut self,
         folder: PathBuf,
@@ -280,6 +307,7 @@ impl Tab {
         let follow = |path: &PathBuf| moved_paths.get(path).cloned();
         self.capture.retain(|path| !left.contains(path));
         self.filter_values.retain(&self.files);
+        self.filter_values.follow_catalog_positions(&self.files);
         self.unread.retain(|path| !left.contains(path));
         self.unplaced.retain(|path| !left.contains(path));
         self.exports_hidden.retain(|path| !left.contains(path));

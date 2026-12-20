@@ -37789,6 +37789,174 @@ mod tests {
                 assert_eq!(xmp_gps(&files[1]), (None, None, false));
             }
 
+            // ---------- a tab's change value (ADR 0028 L-Q22, T617) ----------
+
+            /// Draws frames until the map has read the position of every one of `files` and no
+            /// filter value read is in flight or waiting to end (T617).
+            fn until_positions_read(window: &mut MapWindow, files: &[PathBuf]) {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    window.frame(vec![]);
+                    let unknown: Vec<_> = files
+                        .iter()
+                        .filter(|path| {
+                            window.tab().filter_values.position(path) == ImagePosition::Unknown
+                        })
+                        .collect();
+                    let in_flight = window.loupe.metadata.filter_read_in_flight();
+                    let chunk = &window.loupe.filter_read_paths;
+                    if unknown.is_empty() && !in_flight && chunk.is_empty() {
+                        return;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the map's position reads: still unknown {unknown:?}, read in flight {in_flight}, chunk {chunk:?}"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+
+            /// T617: with the map shown and the positions read, the tab's change value stays the
+            /// same after a frame where nothing happened, Ctrl+A, a move to another image and a
+            /// rating with no filter, once the rating's write and the reread of each rated file
+            /// are done (with the map shown a written file is read again).
+            #[test]
+            fn the_change_value_stays_after_an_idle_frame_select_all_a_move_and_a_rating() {
+                let mut window = MapWindow::with_journal("change-value-unchanged");
+                let files = window.photos(3);
+                window.key(egui::Key::T, false);
+                assert!(window.tab().map.shown);
+                until_positions_read(&mut window, &files);
+                let before = window.tab().change_value();
+
+                window.frame(vec![]);
+                assert_eq!(
+                    window.tab().change_value(),
+                    before,
+                    "a frame where nothing happened"
+                );
+
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                assert_eq!(window.tab().selection.count(), 3);
+                assert_eq!(window.tab().change_value(), before, "Ctrl+A");
+
+                let current = window.tab().current;
+                window.key(egui::Key::ArrowRight, false);
+                assert_ne!(window.tab().current, current);
+                assert_eq!(
+                    window.tab().change_value(),
+                    before,
+                    "a move to another image"
+                );
+
+                window.key(egui::Key::Num3, false);
+                let rated: Vec<PathBuf> = files
+                    .iter()
+                    .filter(|path| window.loupe.metadata.current_rating(path).stars == Some(3))
+                    .cloned()
+                    .collect();
+                assert!(!rated.is_empty());
+                assert!(window.loupe.metadata.pending_rating_writes() > 0);
+                let mut reread = HashSet::new();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    window.frame(vec![]);
+                    reread.extend(window.loupe.filter_read_paths.iter().cloned());
+                    let writes = window.loupe.metadata.pending_rating_writes();
+                    let in_flight = window.loupe.metadata.filter_read_in_flight();
+                    let chunk = &window.loupe.filter_read_paths;
+                    if writes == 0
+                        && !in_flight
+                        && chunk.is_empty()
+                        && rated.iter().all(|path| reread.contains(path))
+                    {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the rating's writes and the rereads: {writes} writes pending, reread {reread:?} of {rated:?}, read in flight {in_flight}, chunk {chunk:?}"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                for path in &files {
+                    assert_eq!(
+                        window.tab().filter_values.position(path),
+                        ImagePosition::None
+                    );
+                }
+                assert_eq!(
+                    window.tab().change_value(),
+                    before,
+                    "a rating, after its write and the reread"
+                );
+                assert_eq!(window.tab().visible.len(), 3);
+            }
+
+            /// T617: F5 in a folder tab whose positions were read changes its change value (the
+            /// read values are emptied), also when the folder lists the same files.
+            #[test]
+            fn the_change_value_changes_after_f5_once_the_positions_were_read() {
+                let mut window = MapWindow::new("change-value-reload");
+                let files = window.paths.to_vec();
+                window.key(egui::Key::T, false);
+                until_positions_read(&mut window, &files);
+                let before = window.tab().change_value();
+                window.frame(vec![]);
+                assert_eq!(window.tab().change_value(), before);
+                window.key(egui::Key::F5, false);
+                assert_eq!(window.tab().files.to_vec(), files);
+                assert_ne!(window.tab().change_value(), before);
+            }
+
+            /// T617: a position read for an image whose position was not known changes the
+            /// change value; the test waits until the map's read has made it known.
+            #[test]
+            fn the_change_value_changes_when_an_unknown_position_is_read() {
+                let mut window = MapWindow::new("change-value-read");
+                let first = window.paths[0].clone();
+                add_position(&first, 20.0, 40.0, false);
+                window.key(egui::Key::T, false);
+                assert!(window.tab().map.shown);
+                assert_eq!(
+                    window.tab().filter_values.position(&first),
+                    ImagePosition::Unknown
+                );
+                let before = window.tab().change_value();
+                frames_until(
+                    &mut window,
+                    "the first image's position to be read",
+                    |window, _| {
+                        window.tab().filter_values.position(&first) != ImagePosition::Unknown
+                    },
+                );
+                assert_eq!(
+                    window.tab().filter_values.position(&first),
+                    ImagePosition::At {
+                        latitude: 20.0,
+                        longitude: 40.0
+                    }
+                );
+                assert_ne!(window.tab().change_value(), before);
+            }
+
+            /// T617: Remove Position from the Location section writes the file and changes the
+            /// change value.
+            #[test]
+            fn the_change_value_changes_after_remove_position_writes_the_file() {
+                let mut window = MapWindow::with_journal("change-value-remove");
+                window.show_location(Collapsed);
+                let files = window.photos(2);
+                add_position(&files[0], 20.0, 40.0, false);
+                window.wait_for_text("Source: Added");
+                window.click_text(REMOVE);
+                window.wait_for_text("Remove the position of 1 image?");
+                let before = window.tab().change_value();
+                click_question_remove(&mut window);
+                until_written(&mut window);
+                assert_eq!(xmp_gps(&files[0]), (None, None, false));
+                assert_ne!(window.tab().change_value(), before);
+            }
+
             #[test]
             fn three_marked_remove_only_the_two_added_and_the_cameras_pin_is_kept() {
                 let mut window = MapWindow::with_journal("remove-position-three");
@@ -49618,6 +49786,287 @@ mod tests {
                             assert_eq!(rating.stars, Some(3), "{name}");
                             assert_eq!(rating.label.as_deref(), Some(label(index)), "{name}");
                         }
+                    }
+
+                    // ---------- a tab's change value (ADR 0028 L-Q22, T617) ----------
+
+                    impl SearchWindow {
+                        /// Draws frames until the active folder tab is in the chosen order and no
+                        /// capture time or filter value read is in flight or waiting to end, so
+                        /// its change value (T617) moves only with what the test does next.
+                        fn settle_folder_tab(&mut self, what: &str) {
+                            let start = Instant::now();
+                            loop {
+                                self.draw_frame(Vec::new());
+                                let loupe = &self.window.loupe;
+                                let tab = loupe.tabs.active().unwrap();
+                                let order = loupe.settings.shell.sort;
+                                let sorted = tab.sorted == Some(order);
+                                let reading = loupe.metadata.filter_read_in_flight()
+                                    || !loupe.filter_read_paths.is_empty()
+                                    || !loupe.capture_reads.capture_in_flight.is_empty();
+                                if sorted && !reading {
+                                    return;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "waiting for {what}: the tab in {:?} for {order:?}, filter read in flight {}, chunk {:?}, capture reads {:?}",
+                                    tab.sorted,
+                                    loupe.metadata.filter_read_in_flight(),
+                                    loupe.filter_read_paths,
+                                    loupe.capture_reads.capture_in_flight
+                                );
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                        }
+
+                        /// Draws frames until `done` holds for the delete (at most 10 s).
+                        fn until_delete(
+                            &mut self,
+                            what: &str,
+                            done: impl Fn(&crate::Loupe) -> bool,
+                        ) {
+                            let start = Instant::now();
+                            loop {
+                                self.draw_frame(Vec::new());
+                                let loupe = &self.window.loupe;
+                                if done(loupe) {
+                                    return;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "waiting for {what}, saw {:?}, message {:?}",
+                                    loupe.delete,
+                                    loupe.message
+                                );
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                        }
+                    }
+
+                    /// T617: a sort to another order (the command bar's direction button), the
+                    /// search box, Show All (as View ▸ Filter ▸ Show All chooses it) and a filter
+                    /// (the command bar's star list) each change a folder tab's change value.
+                    #[test]
+                    fn the_change_value_changes_after_a_sort_the_search_box_show_all_and_a_filter()
+                    {
+                        use rawstride::StarFilter;
+
+                        let Some(mut search) = SearchWindow::new("change-value-view") else {
+                            return;
+                        };
+                        search.window.loupe.settings.shell.sort = SortOrder {
+                            key: SortKey::Name,
+                            descending: false,
+                        };
+                        search.settle_folder_tab("the name order");
+                        let value = |search: &SearchWindow| search.tab().change_value();
+
+                        let before = value(&search);
+                        let names = search.tab().files.to_vec();
+                        assert_eq!(names.len(), 3);
+                        search.click_label(rawstride::sort_direction_text(false));
+                        assert!(search.window.loupe.settings.shell.sort.descending);
+                        search.settle_folder_tab("the descending name order");
+                        let reversed: Vec<_> = names.iter().rev().cloned().collect();
+                        assert_eq!(search.tab().files.to_vec(), reversed);
+                        assert_ne!(value(&search), before, "a sort to another order");
+
+                        let before = value(&search);
+                        search.type_search("alder");
+                        search.finish_delay();
+                        assert_eq!(search.tab().meta_filter.search(), "alder");
+                        assert_ne!(search.tab().visible.len(), 3);
+                        assert_ne!(value(&search), before, "the search box");
+                        search.settle_folder_tab("the search's reads");
+
+                        let before = value(&search);
+                        assert_ne!(search.tab().visible.len(), 3);
+                        search.window.loupe.apply_filter_menu_choice(
+                            &search.window.ctx,
+                            crate::FilterMenuChoice::ShowAll,
+                        );
+                        assert!(search.tab().meta_filter.search().is_empty());
+                        assert_eq!(search.tab().visible.len(), 3);
+                        assert_ne!(value(&search), before, "Show All");
+                        search.settle_folder_tab("Show All");
+
+                        // The images are unrated (and with the ratings not read yet nothing is
+                        // shown under a star filter either): three stars shows none.
+                        let before = value(&search);
+                        search.click_label(rawstride::star_filter_text(StarFilter::All));
+                        search.click_label(rawstride::star_filter_text(StarFilter::Stars(3)));
+                        assert_eq!(search.tab().filter.stars, StarFilter::Stars(3));
+                        assert!(search.tab().visible.is_empty());
+                        assert_ne!(value(&search), before, "a filter");
+                    }
+
+                    /// T617: a delete of a shown image changes the folder tab's change value. The
+                    /// Recycle Bin's stand-in removes the fixture's file instead, as in the delete
+                    /// measurement; it is dropped after the window and its workers.
+                    #[cfg(windows)]
+                    #[test]
+                    fn the_change_value_changes_after_a_delete_of_a_shown_image() {
+                        let _stand_in;
+                        // With the write journal, which a delete needs.
+                        let Some(mut search) =
+                            SearchWindow::with_writes("change-value-delete", false)
+                        else {
+                            return;
+                        };
+                        _stand_in = rawstride_metadata::recycle::stand_in_for_recycle_bin(
+                            &search.window.dir.0,
+                        )
+                        .unwrap();
+                        search.settle_folder_tab("the folder tab's order");
+                        let before = search.tab().change_value();
+                        let count = search.tab().files.len();
+                        let tab = search.tab();
+                        assert!(tab.position().is_some());
+                        let deleted = tab.files.path(tab.current).unwrap();
+                        search.press(egui::Key::Delete, egui::Modifiers::NONE);
+                        search.until_delete("the delete confirmation", |loupe| {
+                            matches!(loupe.delete, DeleteStep::Confirming(_))
+                        });
+                        search.click_label(delete_button_text());
+                        search.until_delete("the end of the delete", |loupe| {
+                            matches!(loupe.delete, DeleteStep::Idle)
+                        });
+                        let loupe = &search.window.loupe;
+                        let errors: Vec<_> = loupe.tasks.errors().collect();
+                        assert!(
+                            !deleted.exists(),
+                            "message {:?}, errors {errors:?}",
+                            loupe.message
+                        );
+                        assert_eq!(search.tab().files.len(), count - 1);
+                        assert!(!search.tab().files.holds(&deleted));
+                        assert_ne!(search.tab().change_value(), before);
+                    }
+
+                    /// T617: a catalog answer changes the catalog tab's change value, also when it
+                    /// lists the same images.
+                    #[test]
+                    fn the_change_value_changes_after_a_catalog_answer() {
+                        let Some(mut search) = SearchWindow::new("change-value-answer") else {
+                            return;
+                        };
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        let files = search.tab().files.to_vec();
+                        assert!(!files.is_empty());
+                        let before = search.tab().change_value();
+                        search.window.loupe.refresh_catalog_tab();
+                        search.answer_catalog_with_offline(&[]);
+                        assert_eq!(search.tab().files.to_vec(), files);
+                        assert_ne!(search.tab().change_value(), before);
+                    }
+
+                    /// T617: in a catalog tab of more hits than `CATALOG_DETAILS_LIMIT` (5,000),
+                    /// scrolling loads the shown rows' details, with the catalog's position, and
+                    /// drops the oldest above the limit; the change value stays. The hits are on a
+                    /// disk never connected, so they are listed offline and no thumbnail read
+                    /// marks one Missing.
+                    #[test]
+                    fn scrolling_a_catalog_tab_that_loads_and_drops_details_leaves_the_change_value()
+                     {
+                        use rawstride::filter_values::ImagePosition;
+
+                        const COUNT: usize = crate::CATALOG_DETAILS_LIMIT + 300;
+                        let Some(mut search) = SearchWindow::new("change-value-details") else {
+                            return;
+                        };
+                        let mut record = search.record(0);
+                        record.volume_key = "change-value-details-disk".into();
+                        record.title = Some("shearwater".into());
+                        record.latitude = Some(20.0);
+                        record.longitude = Some(40.0);
+                        search.write_changes(
+                            (0..COUNT)
+                                .map(|index| {
+                                    let mut row = record.clone();
+                                    row.file_name = format!("row-{index:05}.jpg");
+                                    Change::Upsert(row)
+                                })
+                                .collect(),
+                        );
+                        search.open_catalog_with_offline(CatalogKind::AllPhotos, &[]);
+                        search.window.loupe.set_search("shearwater");
+                        search.answer_catalog_with_offline(&[]);
+                        assert_eq!(search.tab().visible.len(), COUNT);
+                        search.window.loupe.thumb_size = crate::MIN_THUMBNAIL_SIZE;
+                        let id = search.search().id;
+                        let path_at = |search: &SearchWindow, row: usize| {
+                            let tab = search.tab();
+                            tab.visible
+                                .get(row)
+                                .and_then(|&index| tab.files.path(index))
+                                .unwrap()
+                        };
+                        // The current image's details are always kept: the second row's are
+                        // among the oldest that can be dropped.
+                        let oldest = path_at(&search, 1);
+                        assert_ne!(
+                            search.tab().files.path(search.tab().current),
+                            Some(oldest.clone())
+                        );
+                        assert!(search.search().details.contains_key(&oldest));
+                        assert_ne!(
+                            search.tab().filter_values.position(&oldest),
+                            ImagePosition::Unknown
+                        );
+                        let before = search.tab().change_value();
+
+                        let mut row = 0;
+                        while search.search().details.contains_key(&oldest) {
+                            // The next screen: the rows after the last one shown.
+                            let shown = search
+                                .window
+                                .loupe
+                                .catalog_detail_states
+                                .get(&id)
+                                .map_or(0, |state| state.shown.len());
+                            assert!(
+                                row < COUNT - 1,
+                                "the second row's details were never dropped: {} details kept",
+                                search.search().details.len()
+                            );
+                            row = (row + shown.saturating_sub(1).max(1)).min(COUNT - 1);
+                            let target = path_at(&search, row);
+                            search.window.loupe.scroll_request = Some(row);
+                            let start = Instant::now();
+                            loop {
+                                search.draw_frame(Vec::new());
+                                let Window { ctx, loupe, .. } = &mut search.window;
+                                loupe.send_catalog_details(ctx);
+                                loupe.poll_catalog_queries();
+                                let shown =
+                                    loupe.catalog_detail_states.get(&id).is_some_and(|state| {
+                                        state.shown.values().any(|path| *path == target)
+                                    });
+                                let loaded = loupe
+                                    .tabs
+                                    .active()
+                                    .and_then(|tab| tab.catalog.as_ref())
+                                    .is_some_and(|search| search.details.contains_key(&target));
+                                if shown && loaded && shown_details_settled(loupe) {
+                                    break;
+                                }
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "waiting for row {row}'s details: shown {shown}, loaded {loaded}, settled {}",
+                                    shown_details_settled(loupe)
+                                );
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            assert_eq!(
+                                search.tab().change_value(),
+                                before,
+                                "after scrolling to row {row}"
+                            );
+                        }
+                        let kept = search.search().details.len();
+                        assert!(kept <= crate::CATALOG_DETAILS_LIMIT, "{kept} details kept");
+                        assert!(search.search().details.contains_key(&path_at(&search, row)));
                     }
 
                     /// A catalog tab of `count` made-up hits on a connected volume, all with two

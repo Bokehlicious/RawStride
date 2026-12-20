@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T617](T617-tab-change-value.md) | ADR 0028 L-Q22: a tab tells cheaply that its shown images or positions changed | Open |
-| [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: waits for T617 |
+| [T618](T618-map-pins-without-per-frame-work.md) | ADR 0028 L-Q22: the Map view over 500,000 without work over every pin in each frame | Blocked: written again against the code before its cold read |
 
 ## Writing a task (owner and reviewer)
 
