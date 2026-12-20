@@ -192,6 +192,10 @@
   the folder (ADR 0029), shortcuts. Whether the owner's RAW editor still finds its edits after a
   folder is renamed (its edit files lie beside the images and follow them) is checked on the
   owner's real files before FO1 (level C, as ADR 0021 N-Q4) (FO-Q14).
+- **Checked by the owner, 2026-12-20 (FO-Q14):** on copies of the owner's files, a folder renamed
+  and a folder moved within one drive in File Explorer: DxO PhotoLab still showed the edits, and,
+  since it works from the folders on disk, it showed the new name and place by itself, as File
+  Explorer does. Nothing in RawStride has to follow for it.
 
 ## 3. Edge cases (`docs/tasks/reviewing.md` §6)
 
@@ -225,7 +229,7 @@
 | FO-Q11 | What follows | Open tabs, favourites, recent folders and the catalog's rows follow to the new path |
 | FO-Q12 | A crash | No journal within one drive; a move journal for another drive, finished or rolled back at the next start (§2.6) |
 | FO-Q13 | Undo | Ctrl+Z within one drive, in U9b's list; none for another drive |
-| FO-Q14 | The owner's RAW editor | Checked on real files before FO1 |
+| FO-Q14 | The owner's RAW editor | Checked on real files before FO1. **Done (owner, 2026-12-20):** DxO PhotoLab keeps its edits and follows a renamed or moved folder by itself (§2.9) |
 | FO-Q15 | "New Folder…" | Not in this ADR (§6) |
 | FO-Q16 | Where in the plan | Within one drive (FO1, FO3a, FO4a): after ADR 0030 K9, before ADR 0028 L6 (owner, 2026-12-14). Another drive (FO2, FO3b, FO4b): after ADR 0021 N6, which builds the verified copy and move (N4). Before: everything after N6 and K6d (2026-12-11) |
 | FO-Q17 | How a drag works | **Approved (owner, 2026-12-11):** as §2.4: starts after a few pixels, the target marked, a line saying what will happen, a closed folder opens after about a second, the tree scrolls at its edges, Esc cancels |
