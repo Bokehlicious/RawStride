@@ -1,9 +1,9 @@
 //! Painting and pointer controls for the Map view (ADR 0028 L3), and the street map's tiles
 //! drawn over the built-in map (L9, §2.7).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{
@@ -14,7 +14,6 @@ use rawstride_map::{
     TileSource, TileTheme, WorldPoint, built_in, scene, tile_zoom, tiles_in_view, to_world,
 };
 
-use crate::FileList;
 use crate::map_text::{
     COPYRIGHT_PAGE_ADDRESS, copyright_page_hover, has_position_text, map_tiles_failed_text,
     no_position_text, show_all_places_hover, show_all_places_text, zoom_in_hover, zoom_in_text,
@@ -111,35 +110,70 @@ pub enum MapPinStyle {
     Current,
 }
 
-#[derive(Debug)]
-pub struct PinSelection {
-    current: Option<PathBuf>,
-    marked: HashSet<PathBuf>,
+type Style = (MapPinStyle, bool);
+type StyleBucket = Vec<(rawstride_map::ClusterKey, Style)>;
+
+// ClusterKey is opaque and implements Eq but not Hash. Bucket by the drawn
+// position and count, and always check the actual key (also across zooms).
+#[derive(Debug, Default)]
+pub(crate) struct PinStyles(RefCell<Styles>);
+
+#[derive(Debug, Default)]
+struct Styles {
+    selection: Option<(usize, u64)>,
+    items: HashMap<(u64, u64, u32), StyleBucket>,
 }
 
-impl PinSelection {
-    pub fn from_tab(tab: &Tab) -> Self {
-        let current = tab.position().and_then(|_| tab.files.path(tab.current));
-        let marked = tab
-            .visible
-            .iter()
-            .filter(|&&index| tab.selection.is_marked(index))
-            .filter_map(|&index| tab.files.path(index))
-            .collect();
-        Self { current, marked }
+#[derive(Debug)]
+pub struct PinSelection<'a> {
+    current: usize,
+    marked: &'a crate::Selection,
+}
+
+impl<'a> PinSelection<'a> {
+    pub fn from_tab(tab: &'a Tab) -> Self {
+        Self {
+            current: tab.current,
+            marked: &tab.selection,
+        }
     }
 
-    fn style(&self, built: &BuiltClusters, pin: ClusterItem) -> (MapPinStyle, bool) {
+    fn style(&self, built: &BuiltClusters, pin: ClusterItem) -> Style {
+        let Ok(mut styles) = built.styles.0.try_borrow_mut() else {
+            return self.member_style(built, pin);
+        };
+        let selection = Some((self.current, self.marked.change_value()));
+        if styles.selection != selection {
+            styles.items.clear();
+            styles.selection = selection;
+        }
+        let bucket = styles
+            .items
+            .entry((
+                pin.position.x.to_bits(),
+                pin.position.y.to_bits(),
+                pin.count,
+            ))
+            .or_default();
+        if let Some((_, style)) = bucket.iter().find(|(key, _)| *key == pin.key) {
+            return *style;
+        }
+        let style = self.member_style(built, pin);
+        bucket.push((pin.key, style));
+        style
+    }
+
+    fn member_style(&self, built: &BuiltClusters, pin: ClusterItem) -> Style {
         let mut current = false;
         let mut marked = false;
-        for path in built
+        for file in built
             .index
             .members(pin.key)
             .into_iter()
-            .filter_map(|index| built.pins.get(index as usize).map(|pin| pin.path.as_path()))
+            .filter_map(|index| built.pins.get(index as usize).map(|pin| pin.file))
         {
-            current |= self.current.as_deref() == Some(path);
-            marked |= self.marked.contains(path);
+            current |= self.current == file;
+            marked |= self.marked.is_marked(file);
         }
         let style = if current {
             MapPinStyle::Current
@@ -988,11 +1022,11 @@ mod tests {
             pins: positions
                 .iter()
                 .enumerate()
-                .map(|(index, &point)| MapPin {
-                    point,
-                    path: format!("{index}.jpg").into(),
-                })
-                .collect(),
+                .map(|(index, &point)| MapPin { point, file: index })
+                .collect::<Vec<_>>()
+                .into(),
+            change: Tab::default().change_value(),
+            styles: Default::default(),
         }
     }
 
@@ -1069,8 +1103,8 @@ mod tests {
         points.extend([right; 100]);
         let built = clusters(&points);
         let selection = PinSelection {
-            current: Some(PathBuf::from("0.jpg")),
-            marked: HashSet::new(),
+            current: 0,
+            marked: &crate::Selection::default(),
         };
         let pins: Vec<_> = drawn_pins(rect, view, &built).collect();
         let [(first, left), (last, right)] = pins.as_slice() else {
@@ -1094,9 +1128,11 @@ mod tests {
         ]);
         let view = MapView::new(256.0, 256.0, 12.0).unwrap();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(256.0, 256.0));
+        let mut marked = crate::Selection::default();
+        marked.all(&[1, 2]);
         let selection = PinSelection {
-            current: Some(PathBuf::from("0.jpg")),
-            marked: [PathBuf::from("1.jpg"), PathBuf::from("2.jpg")].into(),
+            current: 0,
+            marked: &marked,
         };
         let styles: Vec<_> = drawn_pins(rect, view, &built)
             .map(|(pin, _)| selection.style(&built, pin))

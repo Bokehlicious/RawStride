@@ -6,18 +6,28 @@
 
 use std::collections::BTreeSet;
 
+use crate::tab_files::ChangeStamp;
 use crate::tabs::ViewMode;
 
 /// The marked images of a tab and the anchor of a Shift range.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selection {
+    change: ChangeStamp,
     marked: BTreeSet<usize>,
     anchor: Option<usize>,
 }
 
+// ChangeStamp compares equal regardless of its counter.
+impl Eq for Selection {}
+
 impl Selection {
+    pub(crate) fn change_value(&self) -> u64 {
+        self.change.get()
+    }
+
     /// A plain click: clears the marking; the clicked image becomes the anchor.
     pub fn click(&mut self, index: usize) {
+        self.change.renew();
         self.marked.clear();
         self.anchor = Some(index);
     }
@@ -25,6 +35,7 @@ impl Selection {
     /// Ctrl+click: toggles `index`. With nothing marked, `current` is marked first; the only marked
     /// image stays marked. The clicked image becomes the anchor.
     pub fn ctrl_click(&mut self, current: usize, index: usize) {
+        self.change.renew();
         if self.marked.is_empty() {
             self.marked.insert(current);
         }
@@ -51,6 +62,7 @@ impl Selection {
         if !ctrl {
             self.all(files);
         } else if files.iter().all(|index| self.marked.contains(index)) {
+            self.change.renew();
             for index in files {
                 self.marked.remove(index);
             }
@@ -67,6 +79,7 @@ impl Selection {
             if self.marked.is_empty() {
                 self.marked.insert(current);
             }
+            self.change.renew();
             self.marked.extend(files.iter().copied());
         }
         first
@@ -86,6 +99,7 @@ impl Selection {
         let from = self
             .anchor
             .and_then(|anchor| visible.iter().position(|&shown| shown == anchor));
+        self.change.renew();
         self.marked.clear();
         match from {
             Some(from) => {
@@ -101,19 +115,25 @@ impl Selection {
     /// Ctrl+A: the marking becomes every visible image, as `pickAll` does (`clearPicked` first);
     /// the anchor is unchanged.
     pub fn all(&mut self, visible: &[usize]) {
+        self.change.renew();
         self.marked.clear();
         self.marked.extend(visible.iter().copied());
     }
 
     /// Escape or a plain step: unmarks every image; the anchor is unchanged.
     pub fn clear(&mut self) {
+        self.change.renew();
         self.marked.clear();
     }
 
     /// Unmarks the images the filter hides (§2.8).
     pub fn retain_visible(&mut self, visible: &[usize]) {
         let shown: BTreeSet<usize> = visible.iter().copied().collect();
+        let before = self.count();
         self.marked.retain(|index| shown.contains(index));
+        if self.count() != before {
+            self.change.renew();
+        }
     }
 
     /// The number of marked images.

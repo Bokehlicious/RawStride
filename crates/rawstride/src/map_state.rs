@@ -1,14 +1,14 @@
 //! Per-tab state, positions and framing for the Map view (ADR 0028 L3).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rawstride_map::{CLUSTER_MAX_ZOOM, ClusterKey, LatLon, MapView, WorldPoint, to_world};
 
 use crate::FileList;
 use crate::filter_values::ImagePosition;
 use crate::map_clusters::BuiltClusters;
-use crate::tabs::{Tab, ViewMode};
+use crate::tabs::{Tab, TabChange, ViewMode};
 
 pub const FIT_MARGIN: f64 = 60.0;
 pub const FIT_MAX_ZOOM: f64 = 10.0;
@@ -92,13 +92,15 @@ pub fn has_other_position(known: ImagePosition, latitude: f64, longitude: f64) -
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPin {
-    pub path: PathBuf,
+    pub file: usize,
     pub point: WorldPoint,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MapImages {
-    pub pins: Vec<MapPin>,
+    pub pins: Arc<Vec<MapPin>>,
+    pub change: TabChange,
+    fitted: Option<MapView>,
     pub without: usize,
     pub unreadable: usize,
     pub unknown: usize,
@@ -111,11 +113,11 @@ enum Position {
     Unknown,
 }
 
-fn visible_positions(tab: &Tab) -> impl Iterator<Item = (usize, PathBuf, Position)> {
+fn visible_positions(tab: &Tab) -> impl Iterator<Item = (usize, Position)> {
     tab.visible.iter().filter_map(|&index| {
         let path = tab.files.path(index)?;
         let position = to_map_position(tab.image_position_at(index, &path));
-        Some((index, path, position))
+        Some((index, position))
     })
 }
 
@@ -189,21 +191,50 @@ pub fn position_mark(tab: &Tab, path: &Path) -> Option<bool> {
 }
 
 pub fn map_images(tab: &Tab) -> MapImages {
-    let mut images = MapImages::default();
-    for (_, path, position) in visible_positions(tab) {
+    let mut pins = Vec::new();
+    let (mut without, mut unreadable, mut unknown) = (0, 0, 0);
+    for (file, position) in visible_positions(tab) {
         match position {
-            Position::Pin(point) => images.pins.push(MapPin { path, point }),
-            Position::Without => images.without += 1,
-            Position::Unreadable => images.unreadable += 1,
-            Position::Unknown => images.unknown += 1,
+            Position::Pin(point) => pins.push(MapPin { file, point }),
+            Position::Without => without += 1,
+            Position::Unreadable => unreadable += 1,
+            Position::Unknown => unknown += 1,
         }
     }
-    images
+    MapImages {
+        pins: Arc::new(pins),
+        change: tab.change_value(),
+        fitted: None,
+        without,
+        unreadable,
+        unknown,
+    }
+}
+
+impl MapImages {
+    pub fn view(
+        &mut self,
+        map: &TabMap,
+        width: f64,
+        height: f64,
+        max_zoom: f64,
+    ) -> Option<MapView> {
+        if map.view.is_some() {
+            return shown_view(map, &self.pins, width, height, max_zoom);
+        }
+        if self
+            .fitted
+            .is_none_or(|v| (v.width, v.height, v.max_zoom) != (width, height, max_zoom))
+        {
+            self.fitted = fitted_view(&self.pins, width, height, max_zoom);
+        }
+        self.fitted
+    }
 }
 
 pub fn images_without_position(tab: &Tab) -> Vec<usize> {
     visible_positions(tab)
-        .filter_map(|(index, _, position)| matches!(position, Position::Without).then_some(index))
+        .filter_map(|(index, position)| matches!(position, Position::Without).then_some(index))
         .collect()
 }
 
@@ -215,23 +246,16 @@ pub fn strip_list(tab: &Tab) -> Vec<usize> {
     }
 }
 
-/// Resolves possibly older cluster members against the tab's current visible list.
+/// Members are sorted by pin number, hence in display order for this build.
 pub fn cluster_files(tab: &Tab, built: &BuiltClusters, key: ClusterKey) -> Vec<usize> {
-    let paths: HashSet<_> = built
+    if built.change != tab.change_value() {
+        return Vec::new();
+    }
+    built
         .index
         .members(key)
         .into_iter()
-        .filter_map(|index| built.pins.get(index as usize))
-        .map(|pin| pin.path.as_path())
-        .collect();
-    tab.visible
-        .iter()
-        .copied()
-        .filter(|&index| {
-            tab.files
-                .path(index)
-                .is_some_and(|path| paths.contains(path.as_path()))
-        })
+        .filter_map(|index| built.pins.get(index as usize).map(|pin| pin.file))
         .collect()
 }
 
@@ -391,9 +415,9 @@ mod tests {
         WorldPoint { x, y }
     }
 
-    fn pin(path: &str, x: f64, y: f64) -> MapPin {
+    fn pin(file: usize, x: f64, y: f64) -> MapPin {
         MapPin {
-            path: path.into(),
+            file,
             point: point(x, y),
         }
     }
@@ -414,7 +438,9 @@ mod tests {
         let points: Vec<_> = pins.iter().map(|pin| pin.point).collect();
         BuiltClusters {
             index: rawstride_map::ClusterIndex::build(&points, &|| false).unwrap(),
-            pins,
+            pins: Arc::new(pins),
+            change: Tab::default().change_value(),
+            styles: Default::default(),
         }
     }
 
@@ -446,32 +472,28 @@ mod tests {
     }
 
     #[test]
-    fn cluster_files_match_paths_in_the_new_display_order() {
-        let built = built(vec![
-            pin("first.jpg", 0.5, 0.5),
-            pin("filtered.jpg", 0.5, 0.5),
-            pin("gone.jpg", 0.5, 0.5),
-            pin("last.jpg", 0.5, 0.5),
-        ]);
-        let files = ["new.jpg", "last.jpg", "filtered.jpg", "first.jpg"].map(PathBuf::from);
+    fn a_click_on_clusters_from_an_earlier_list_does_nothing() {
         let mut tabs = Tabs::default();
-        tabs.open_in_active("photos".into(), files.to_vec(), 0)
+        tabs.open_in_active("photos".into(), vec!["a.jpg".into(), "b.jpg".into()], 0)
             .unwrap();
         let tab = tabs.active_mut().unwrap();
-        tab.visible = vec![3, 0, 1];
-        assert_eq!(cluster_files(tab, &built, group(&built)), [3, 1]);
-        tab.visible = vec![0];
-        assert!(cluster_files(tab, &built, group(&built)).is_empty());
+        let mut old = built(vec![pin(0, 0.5, 0.5), pin(1, 0.5, 0.5)]);
+        old.change = tab.change_value();
+        assert_eq!(cluster_files(tab, &old, group(&old)), [0, 1]);
+        tab.exports_hidden.insert("b.jpg".into());
+        tab.refilter(true, &|_| None, None);
+        assert_eq!(tab.visible, [0]);
+        assert!(cluster_files(tab, &old, group(&old)).is_empty());
     }
 
     #[test]
     fn the_first_splitting_zoom_respects_the_limit_and_coincident_points_do_not_split() {
-        let separate = built(vec![pin("a.jpg", 0.5, 0.5), pin("b.jpg", 0.51, 0.5)]);
+        let separate = built(vec![pin(0, 0.5, 0.5), pin(1, 0.51, 0.5)]);
         let key = group(&separate);
         assert_eq!(splitting_zoom(&separate, key, 0.6, 12.0), Some(4.0));
         assert_eq!(splitting_zoom(&separate, key, 3.0, 3.0), None);
         assert_eq!(splitting_zoom(&separate, key, 0.6, 3.0), None);
-        let coincident = built(vec![pin("a.jpg", 0.5, 0.5), pin("b.jpg", 0.5, 0.5)]);
+        let coincident = built(vec![pin(0, 0.5, 0.5), pin(1, 0.5, 0.5)]);
         assert_eq!(
             splitting_zoom(&coincident, group(&coincident), 0.0, 12.0),
             None
@@ -534,7 +556,9 @@ mod tests {
         assert_eq!(
             images,
             MapImages {
-                pins: vec![pin("west.arw", 0.25, 0.5), pin("east.arw", 0.75, 0.5)],
+                pins: Arc::new(vec![pin(4, 0.25, 0.5), pin(0, 0.75, 0.5)]),
+                change: tab.change_value(),
+                fitted: None,
                 without: 2,
                 unreadable: 1,
                 unknown: 1,
@@ -672,7 +696,7 @@ mod tests {
 
     #[test]
     fn fitting_one_pin_caps_the_zoom_and_keeps_its_centre() {
-        let pins = [pin("a.jpg", 0.25, 0.75)];
+        let pins = [pin(0, 0.25, 0.75)];
         let view = fitted_view(&pins, 700.0, 500.0, SOURCE_A_MAX_ZOOM).unwrap();
         assert_eq!(view.zoom, 10.0);
         assert_eq!(view.max_zoom, SOURCE_A_MAX_ZOOM);
@@ -685,7 +709,7 @@ mod tests {
 
     #[test]
     fn fitting_far_apart_pins_leaves_the_margin_on_all_edges() {
-        let pins = [pin("a.jpg", 0.1, 0.9), pin("b.jpg", 0.9, 0.1)];
+        let pins = [pin(0, 0.1, 0.9), pin(1, 0.9, 0.1)];
         let view = fitted_view(&pins, 900.0, 600.0, SOURCE_A_MAX_ZOOM).unwrap();
         let margin = FIT_MARGIN - 1.0;
         for pin in pins {
@@ -698,7 +722,7 @@ mod tests {
     #[test]
     fn a_kept_view_uses_its_zoom_and_clamps_its_centre_at_the_new_size() {
         let map = kept();
-        let pins = [pin("a.jpg", 0.75, 0.25)];
+        let pins = [pin(0, 0.75, 0.25)];
         let small = shown_view(&map, &pins, 256.0, 256.0, SOURCE_A_MAX_ZOOM).unwrap();
         let large = shown_view(&map, &pins, 1024.0, 1536.0, SOURCE_A_MAX_ZOOM).unwrap();
         assert_eq!(small.centre, point(0.125, 0.75));
@@ -714,7 +738,7 @@ mod tests {
         if let Some(view) = &mut map.view {
             view.zoom = 19.0;
         }
-        let pins = [pin("a.jpg", 0.75, 0.25)];
+        let pins = [pin(0, 0.75, 0.25)];
         let built_in = shown_view(&map, &pins, 700.0, 500.0, SOURCE_A_MAX_ZOOM).unwrap();
         assert_eq!(built_in.zoom, SOURCE_A_MAX_ZOOM);
         assert_eq!(built_in.max_zoom, SOURCE_A_MAX_ZOOM);

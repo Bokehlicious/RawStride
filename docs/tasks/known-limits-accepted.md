@@ -812,6 +812,13 @@ under the headings below; not asked about again unless seen in use.
   stayed below 16 ms and the map opened in 33 ms (limit 1 s). It did not feel slow in L3's hand
   check (ADR 0028 L-Q22). (T580 review, 2026-12-16.) Accepted for good, 2026-12-16 (owner, at the
   sort after ADR 0028 L3).
+- **The map's menu closes by itself for a moment's change.** *You notice:* a right-click menu
+  open on the map closes on its own when the tab's images, their order or a position changes
+  while it is open, for example while a folder's positions are still being read; a new
+  right-click opens it again once the map has caught up (under 1 s at 500,000 images).
+  *Details:* while the clusters are built again a right-click opens no menu (ADR 0028 L-Q22),
+  and T618 also closes a menu already open then; no image is marked or written by it. Accepted
+  for good, 2026-12-20 (owner, in T618's review).
 
 ## Exports on thumbnails (ADR 0030 K8c)
 

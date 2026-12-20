@@ -8,15 +8,20 @@ use std::thread::{self, JoinHandle};
 
 use rawstride_map::ClusterIndex;
 
-use crate::map_state::MapPin;
+use crate::map_draw::PinStyles;
+use crate::map_state::{MapImages, MapPin};
+use crate::tabs::TabChange;
 
 #[derive(Debug)]
 pub struct BuiltClusters {
-    pub pins: Vec<MapPin>,
+    pub pins: Arc<Vec<MapPin>>,
+    pub change: TabChange,
+    pub(crate) styles: PinStyles,
     pub index: ClusterIndex,
 }
 
 struct Request {
+    change: TabChange,
     generation: u64,
     pins: Arc<Vec<MapPin>>,
 }
@@ -29,7 +34,7 @@ pub struct MapClusters {
     answers: Receiver<Answer>,
     generation: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
-    last_requested: Option<Arc<Vec<MapPin>>>,
+    last_requested: Option<TabChange>,
     built: Option<BuiltClusters>,
     building: bool,
 }
@@ -53,10 +58,18 @@ impl MapClusters {
                     let Some(index) = ClusterIndex::build(&positions, &stop) else {
                         continue;
                     };
-                    let pins = request.pins.as_ref().clone();
+                    let pins = request.pins;
                     if !stop() {
                         if reply
-                            .send((request.generation, BuiltClusters { pins, index }))
+                            .send((
+                                request.generation,
+                                BuiltClusters {
+                                    pins,
+                                    index,
+                                    change: request.change,
+                                    styles: Default::default(),
+                                },
+                            ))
                             .is_err()
                         {
                             return;
@@ -77,22 +90,23 @@ impl MapClusters {
     }
 
     /// Builds for `pins` unless they are the last ones asked for. A build under way is stopped.
-    pub fn request(&mut self, pins: Vec<MapPin>) {
-        if self.last_requested.as_deref() == Some(&pins) {
-            return;
+    pub fn request(&mut self, images: &MapImages) -> bool {
+        if self.last_requested == Some(images.change) {
+            return false;
         }
         let Some(requests) = &self.requests else {
-            return;
+            return false;
         };
         let generation = self.generation.fetch_add(1, Relaxed).wrapping_add(1);
-        let pins = Arc::new(pins);
         self.building = requests
             .send(Request {
                 generation,
-                pins: pins.clone(),
+                pins: images.pins.clone(),
+                change: images.change,
             })
             .is_ok();
-        self.last_requested = self.building.then_some(pins);
+        self.last_requested = self.building.then_some(images.change);
+        self.building
     }
 
     /// Takes a finished answer, if any, and gives the newest clusters built.
@@ -143,11 +157,17 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    fn pin(path: &str, x: f64) -> MapPin {
+    fn pin(file: usize, x: f64) -> MapPin {
         MapPin {
-            path: path.into(),
+            file,
             point: WorldPoint { x, y: 0.5 },
         }
+    }
+
+    fn images(pins: Vec<MapPin>) -> MapImages {
+        let mut images = crate::map_images(&crate::Tab::default());
+        images.pins = Arc::new(pins);
+        images
     }
 
     fn worker() -> (MapClusters, Receiver<()>) {
@@ -162,13 +182,13 @@ mod tests {
     #[test]
     fn an_answer_keeps_the_pins_and_their_member_numbers() {
         let (mut worker, woken) = worker();
-        let pins = vec![pin("a.jpg", 0.2), pin("b.jpg", 0.8), pin("c.jpg", 0.2)];
-        worker.request(pins.clone());
+        let pins = images(vec![pin(0, 0.2), pin(1, 0.8), pin(2, 0.2)]);
+        worker.request(&pins);
         assert!(worker.building());
         woken.recv_timeout(DEADLINE).unwrap();
         let built = worker.built().unwrap();
-        assert_eq!(built.pins, pins);
-        assert_eq!(built.index.len(), pins.len());
+        assert_eq!(built.pins, pins.pins);
+        assert_eq!(built.index.len(), pins.pins.len());
         let items = built.index.query(
             12.0,
             WorldPoint { x: 0.0, y: 0.0 },
@@ -183,14 +203,14 @@ mod tests {
     #[test]
     fn identical_requests_build_once_before_and_after_the_answer() {
         let (mut worker, woken) = worker();
-        let pins = vec![pin("a.jpg", 0.5)];
-        worker.request(pins.clone());
+        let pins = images(vec![pin(0, 0.5)]);
+        worker.request(&pins);
         let generation = worker.generation.load(Relaxed);
-        worker.request(pins.clone());
+        worker.request(&pins);
         assert_eq!(worker.generation.load(Relaxed), generation);
         woken.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(worker.built().unwrap().pins, pins);
-        worker.request(pins);
+        assert_eq!(worker.built().unwrap().pins, pins.pins);
+        worker.request(&pins);
         assert_eq!(worker.generation.load(Relaxed), generation);
         assert!(!worker.building());
     }
@@ -207,45 +227,47 @@ mod tests {
             }
         }))
         .unwrap();
-        let old = vec![pin("old.jpg", 0.1)];
-        let newest = vec![pin("newest.jpg", 0.9)];
-        worker.request(old.clone());
+        let old = images(vec![pin(0, 0.1)]);
+        let newest = images(vec![pin(0, 0.9)]);
+        worker.request(&old);
         woken.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(worker.built().unwrap().pins, old);
+        assert_eq!(worker.built().unwrap().pins, old.pins);
 
-        worker.request(vec![pin("replaced.jpg", 0.5)]);
-        worker.request(newest.clone());
-        assert_eq!(worker.built().unwrap().pins, old);
+        worker.request(&images(vec![pin(0, 0.5)]));
+        worker.request(&newest);
+        assert_eq!(worker.built().unwrap().pins, old.pins);
         assert!(worker.building());
         resume.send(()).unwrap();
         woken.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(worker.built().unwrap().pins, newest);
+        assert_eq!(worker.built().unwrap().pins, newest.pins);
         assert!(!worker.building());
     }
 
     #[test]
     fn clear_discards_an_uncollected_answer_and_allows_the_same_request_again() {
         let (mut worker, woken) = worker();
-        let pins = vec![pin("a.jpg", 0.5)];
-        worker.request(pins.clone());
+        let pins = images(vec![pin(0, 0.5)]);
+        worker.request(&pins);
         woken.recv_timeout(DEADLINE).unwrap();
         worker.clear();
         assert!(!worker.building());
         assert!(worker.built().is_none());
 
-        worker.request(pins.clone());
+        worker.request(&pins);
         assert!(worker.building());
         woken.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(worker.built().unwrap().pins, pins);
+        assert_eq!(worker.built().unwrap().pins, pins.pins);
     }
 
     #[test]
     fn dropping_the_worker_with_a_build_outstanding_returns() {
         let (mut worker, _) = worker();
-        let pins = (0..100_000)
-            .map(|index| pin("a.jpg", f64::from(index) / 100_000.0))
-            .collect();
-        worker.request(pins);
+        let pins = images(
+            (0..100_000)
+                .map(|index| pin(0, f64::from(index) / 100_000.0))
+                .collect(),
+        );
+        worker.request(&pins);
         assert!(worker.building());
         let (finished, dropped) = mpsc::channel();
         let dropper = thread::spawn(move || {

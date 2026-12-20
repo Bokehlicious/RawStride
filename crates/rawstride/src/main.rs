@@ -206,7 +206,7 @@ use rawstride::{
     map_switch_text, no_positions_text, only_without_text, others_have_position_text,
     position_counts_text, position_mark, reading_positions_text, replace_button_text,
     replace_position_question, set_position_button_text, set_position_for_marked_text,
-    set_position_question, shown_view, strip_list, write_running_text,
+    set_position_question, strip_list, write_running_text,
 };
 use rawstride::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
@@ -3154,6 +3154,10 @@ struct Loupe {
     /// first shows a map.
     location_background: Option<MapBackground>,
     map_clusters: Option<MapClusters>,
+    map_images: Option<rawstride::MapImages>,
+    map_first_click: bool,
+    #[cfg(test)]
+    map_work: (usize, usize),
     /// The street map's tile worker (ADR 0028 L9, T588, T590): started by `follow_map_tiles` when
     /// a frame draws a map with the street map on, dropped by a Save that changes the map's source,
     /// address or disk space, and stopped by Empty on its own thread (T589).
@@ -11361,6 +11365,8 @@ impl Loupe {
     }
 
     fn clear_map_clusters(&mut self) {
+        self.map_images = None;
+        self.map_first_click = false;
         if let Some(worker) = &mut self.map_clusters {
             worker.clear();
         }
@@ -11612,14 +11618,25 @@ impl Loupe {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let mut images = map_images(tab);
+        let mut images = self
+            .map_images
+            .take()
+            .filter(|images| images.change == tab.change_value())
+            .unwrap_or_else(|| {
+                #[cfg(test)]
+                {
+                    self.map_work.0 += 1;
+                }
+                map_images(tab)
+            });
         let width = f64::from(rect.width());
         let height = f64::from(rect.height());
         let no_positions = images.pins.is_empty() && images.unknown == 0 && images.without > 0;
         let max_zoom = self.map_max_zoom();
         // Also with no position the map takes the wheel, the drag and the buttons and keeps its
         // view; only an open dialog disables it (ADR 0028 L5-Q15).
-        let Some(view) = shown_view(&tab.map, &images.pins, width, height, max_zoom) else {
+        let Some(view) = images.view(&tab.map, width, height, max_zoom) else {
+            self.map_images = Some(images);
             return;
         };
         let enabled = !self.dialog_open();
@@ -11641,12 +11658,19 @@ impl Loupe {
                     zoom: moved.zoom,
                 });
             }
-            let current = tab.position().and_then(|_| tab.files.path(tab.current));
+            let current = tab
+                .visible
+                .binary_search(&tab.current)
+                .ok()
+                .and_then(|_| tab.files.path(tab.current));
             let target = tab.map.follow_target.take();
             if let (Some(previous), Some(current)) = (tab.map.followed.as_ref(), current.as_ref())
                 && current != previous
                 && target.as_ref() == Some(current)
-                && let Some(pin) = images.pins.iter().find(|pin| pin.path == *current)
+                && let Ok(index) = images
+                    .pins
+                    .binary_search_by_key(&tab.current, |pin| pin.file)
+                && let Some(pin) = images.pins.get(index)
             {
                 let [x, y] = view.to_screen(pin.point);
                 if (!(0.0..=width).contains(&x) || !(0.0..=height).contains(&y))
@@ -11675,9 +11699,6 @@ impl Loupe {
                 if (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y) {
                     let place = to_lat_lon(point);
                     self.ask_set_position(drag.images, place.lat, place.lon);
-                    if let Some(tab) = self.tabs.active() {
-                        images = map_images(tab);
-                    }
                     ui.ctx().request_repaint();
                 }
             }
@@ -11691,7 +11712,9 @@ impl Loupe {
         let clicked = response.clicked_by(egui::PointerButton::Primary);
         // The second click of a double click whose first click placed an image (T595).
         let after_placing = self.map_placed_click && double;
+        let first_accepted = self.map_first_click;
         if clicked || double {
+            self.map_first_click = false;
             self.map_placed_click = false;
         }
         let placing = self.placing_image().map(Path::to_path_buf);
@@ -11715,17 +11738,15 @@ impl Loupe {
                     self.end_placing();
                     self.map_placed_click = true;
                     self.ask_set_position(vec![image], place.lat, place.lon);
-                    if let Some(tab) = self.tabs.active() {
-                        images = map_images(tab);
-                    }
                 }
             }
         } else if enabled
             && !after_placing
             && (double || clicked)
+            && (!double || first_accepted)
             && let Some(pointer) = response.interact_pointer_pos()
             && let (Some(tab), Some(built)) = (self.tabs.active(), built)
-            && !images.pins.is_empty()
+            && built.change == tab.change_value()
             && let Some(pin) = hit_pin(rect, changed, built, &PinSelection::from_tab(tab), pointer)
         {
             let files = cluster_files(tab, built, pin.key);
@@ -11748,29 +11769,28 @@ impl Loupe {
                     }
                 }
                 _ => {
+                    self.map_first_click = true;
                     self.click_group(&files, ui.input(|input| input.modifiers.ctrl));
-                    if let Some(tab) = self.tabs.active() {
-                        images = map_images(tab);
-                    }
                 }
             }
         }
         if let Some((latitude, longitude, targets)) =
-            self.map_menu(&response, rect, changed, built, &images, commands)
+            self.map_menu(&response, rect, changed, built, commands)
         {
             self.ask_set_position(targets, latitude, longitude);
         }
-        // A right-click on a pin marks its images, as the click above does.
-        if response.secondary_clicked()
-            && let Some(tab) = self.tabs.active()
-        {
-            images = map_images(tab);
-        }
-
         let Some(tab) = self.tabs.active() else {
             self.map_clusters = worker;
             return;
         };
+        // Placing or dropping images may have changed positions during this frame.
+        if images.change != tab.change_value() {
+            #[cfg(test)]
+            {
+                self.map_work.0 += 1;
+            }
+            images = map_images(tab);
+        }
         let theme = self.settings.shell.theme;
         let colours = map_colours(theme);
         let painter = ui.painter_at(rect);
@@ -11803,7 +11823,7 @@ impl Loupe {
                 &PinSelection::from_tab(tab),
                 theme,
             );
-            built.pins == images.pins
+            built.change == images.change
         } else {
             false
         };
@@ -11832,8 +11852,13 @@ impl Loupe {
                 .as_ref()
                 .is_none_or(|search| search.request == search.answered);
         if let Some(worker) = &mut worker {
-            worker.request(images.pins);
+            let _requested = worker.request(&images);
+            #[cfg(test)]
+            {
+                self.map_work.1 += usize::from(_requested);
+            }
         }
+        self.map_images = Some(images);
         self.map_clusters = worker;
         let (show_all, column) = map_controls(ui, rect, enabled, &mut changed);
         let mut covers = vec![column];
@@ -11874,7 +11899,11 @@ impl Loupe {
         // answer before the next frame's fit (K-Q156).
         self.map_drawn_view = (!show_all).then_some((tab_index, changed));
         if let Some(tab) = self.tabs.active_mut() {
-            tab.map.followed = tab.position().and_then(|_| tab.files.path(tab.current));
+            tab.map.followed = tab
+                .visible
+                .binary_search(&tab.current)
+                .ok()
+                .and_then(|_| tab.files.path(tab.current));
             if show_all {
                 tab.map.view = None;
                 ui.ctx().request_repaint();
@@ -11910,11 +11939,12 @@ impl Loupe {
         rect: egui::Rect,
         view: rawstride_map::MapView,
         built: Option<&rawstride::BuiltClusters>,
-        images: &rawstride::MapImages,
         commands: &mut Vec<Command>,
     ) -> Option<(f64, f64, Vec<PathBuf>)> {
         // While placing a right-click opens no menu and marks nothing (T595).
-        let enabled = !self.dialog_open() && self.placing_image().is_none();
+        let enabled = !self.dialog_open()
+            && self.placing_image().is_none()
+            && matches!((self.tabs.active(), built), (Some(tab), Some(build)) if tab.change_value() == build.change);
         let clicked_at = response
             .secondary_clicked()
             .then(|| response.interact_pointer_pos())
@@ -11922,7 +11952,7 @@ impl Loupe {
         // The pin's images; an empty list is off a pin.
         let pin_files = clicked_at
             .and_then(|pointer| match (self.tabs.active(), built) {
-                (Some(tab), Some(built)) if !images.pins.is_empty() => {
+                (Some(tab), Some(built)) if enabled => {
                     let selection = PinSelection::from_tab(tab);
                     hit_pin(rect, view, built, &selection, pointer)
                         .map(|pin| cluster_files(tab, built, pin.key))
@@ -27632,6 +27662,10 @@ fn prepare_loupe(
             map_background: None,
             location_background: None,
             map_clusters: None,
+            map_images: None,
+            map_first_click: false,
+            #[cfg(test)]
+            map_work: (0, 0),
             map_tiles: None,
             tile_textures: TileTextures::new(inspector::INSPECTOR_READ_DELAY),
             map_tiles_failed: false,
@@ -35967,6 +36001,221 @@ mod tests {
                 assert!(window.tab().map.shown);
             }
 
+            impl MapWindow {
+                // Wait on the worker's actual answer without advancing egui's
+                // clock between the two clicks of a double click.
+                fn wait_for_build(&mut self) {
+                    let expected = self.tab().change_value();
+                    let worker = self.loupe.map_clusters.as_mut().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        let seen = worker.built().map(|built| built.change);
+                        if seen == Some(expected) {
+                            return;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "waiting for clusters {expected:?}, saw {seen:?}, building {}",
+                            worker.building()
+                        );
+                        std::thread::yield_now();
+                    }
+                }
+
+                fn one_frame_click(
+                    &mut self,
+                    pos: egui::Pos2,
+                    button: egui::PointerButton,
+                ) -> Vec<egui::epaint::ClippedShape> {
+                    let event = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    self.frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        event(true),
+                        event(false),
+                    ])
+                }
+
+                fn named_pins(&mut self) -> (egui::Pos2, egui::Pos2) {
+                    self.photos(3);
+                    self.loupe.settings.shell.sort = crate::SortOrder {
+                        key: crate::SortKey::Name,
+                        descending: false,
+                    };
+                    self.fill_positions(&[Some((0., -50.)), Some((0., -50.)), Some((0., 50.))]);
+                    self.key(egui::Key::T, false);
+                    let shapes = self.until_kept();
+                    let mut pins = pin_centres(&shapes);
+                    pins.sort_by(|a, b| a.x.total_cmp(&b.x));
+                    assert_eq!(pins.len(), 2);
+                    (pins[0], pins[1])
+                }
+            }
+
+            #[test]
+            fn map_work_follows_changed_order_and_written_positions_only() {
+                let mut window = MapWindow::with_journal("map-work");
+                let (group, _) = window.named_pins();
+                let (lists, requests) = window.loupe.map_work;
+                window.frame(vec![]);
+                assert_eq!(window.loupe.map_work, (lists, requests));
+                let before = window.tab().map.view;
+                let end = group + egui::vec2(30., 15.);
+                window.frame(vec![egui::Event::PointerMoved(group)]);
+                window.frame(vec![pointer_button(group, true)]);
+                window.frame(vec![egui::Event::PointerMoved(end)]);
+                window.frame(vec![pointer_button(end, false)]);
+                assert_ne!(before, window.tab().map.view);
+                assert_eq!(window.loupe.map_work, (lists, requests));
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.frame(vec![]);
+                assert_eq!(window.tab().selection.count(), 3);
+                assert_eq!(window.loupe.map_work, (lists, requests));
+                window
+                    .loupe
+                    .run_command(&window.ctx, Command::Sort(crate::SortKey::Name));
+                window.frame(vec![]);
+                assert_eq!(window.loupe.map_work, (lists, requests));
+                window
+                    .loupe
+                    .run_command(&window.ctx, Command::SortDescending);
+                let rect = map_rect(&window.frame(vec![]));
+                assert_eq!(window.loupe.map_work, (lists + 1, requests + 1));
+                window.wait_for_build();
+                mark_only(&mut window, &[0]);
+                let pos = rect.center() + egui::vec2(0., 60.);
+                let place = place_at(&window, rect, pos);
+                let path = window.tab().files.path(0).unwrap();
+                set_position_at(&mut window, pos);
+                window.click_text("Replace");
+                until_written(&mut window);
+                assert_written_at(&path, place);
+                until_pin_at(&mut window, pos, "the new position after a write");
+                assert!(
+                    window.loupe.map_work.0 > lists + 1 && window.loupe.map_work.1 > requests + 1
+                );
+            }
+
+            #[test]
+            fn map_clicks_on_the_pre_sort_build_are_refused_even_off_a_pin() {
+                use egui::PointerButton::{Primary, Secondary};
+                for (case, button) in [
+                    ("group", Primary),
+                    ("pin", Secondary),
+                    ("away", Secondary),
+                    ("double", Primary),
+                ] {
+                    let mut window = MapWindow::new(&format!("map-sort-{case}"));
+                    let (group, single) = window.named_pins();
+                    let pos = match case {
+                        "away" => group + egui::vec2(0., 65.),
+                        "double" => single,
+                        _ => group,
+                    };
+                    let names = window.tab().files.to_vec();
+                    let before = window.tab().change_value();
+                    window
+                        .loupe
+                        .run_command(&window.ctx, Command::SortDescending);
+                    assert_eq!(
+                        window.tab().files.to_vec(),
+                        names.into_iter().rev().collect::<Vec<_>>()
+                    );
+                    assert_ne!(window.tab().change_value(), before);
+                    let current = window.tab().current;
+                    let shapes = window.one_frame_click(pos, button);
+                    assert!(pin_centres(&shapes).contains(&group));
+                    assert!(pin_centres(&shapes).contains(&single));
+                    assert!(window.loupe.map_clusters.as_ref().unwrap().building());
+                    assert_eq!(window.tab().current, current);
+                    assert_eq!(window.tab().selection.count(), 0);
+                    assert!(!window.loupe.map_pin_menu && window.loupe.map_menu_point.is_none());
+                    assert!(!egui::Popup::is_any_open(&window.ctx));
+                    window.wait_for_build();
+                    if case == "double" {
+                        window.one_frame_click(pos, Primary);
+                        assert!(
+                            window
+                                .ctx
+                                .input(|i| i.pointer.button_double_clicked(Primary))
+                        );
+                        assert_eq!(window.tab().mode, ViewMode::Grid);
+                        assert_eq!(window.tab().current, current);
+                    } else if case == "group" {
+                        window.time += 1.;
+                        window.one_frame_click(group, Primary);
+                        assert_eq!(
+                            window.tab().selection.marked_in(&window.tab().visible),
+                            [1, 2]
+                        );
+                        assert_eq!(window.tab().current, 1);
+                    }
+                }
+            }
+
+            #[test]
+            fn map_click_in_the_close_frame_cannot_mark_the_other_tab() {
+                let mut window = MapWindow::new("map-close-click");
+                let (group, _) = window.named_pins();
+                let first = window.tab().files.to_vec();
+                window
+                    .loupe
+                    .tabs
+                    .open_new(window.dir.join("other"), window.paths.to_vec(), 0)
+                    .unwrap();
+                window.loupe.load_active_tab();
+                window.fill_positions(&[Some((0., 0.)), Some((0., 0.))]);
+                window.key(egui::Key::T, false);
+                window.until_kept();
+                window.loupe.tab_action(crate::TabAction::Previous);
+                window.frame(vec![]);
+                window.wait_for_build();
+                assert!(pin_centres(&window.frame(vec![])).contains(&group));
+                assert_eq!(window.tab().files.to_vec(), first);
+                window.loupe.tab_action(crate::TabAction::Close);
+                let shapes = window.one_frame_click(group, egui::PointerButton::Primary);
+                assert!(window.tab().map.shown);
+                assert_eq!(window.tab().files.to_vec(), window.paths);
+                assert!(pin_centres(&shapes).is_empty());
+                assert_eq!(window.tab().selection.count(), 0);
+            }
+
+            #[test]
+            fn map_cluster_colours_follow_select_all_and_a_single_click() {
+                let mut window = MapWindow::new("map-style");
+                let (group, single) = window.named_pins();
+                let fill = |window: &mut MapWindow, pos| {
+                    window
+                        .frame(vec![])
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Circle(c)
+                                if c.center == pos
+                                    && c.stroke.color == map_colours(Theme::Dark).ring =>
+                            {
+                                Some(c.fill)
+                            }
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                let current = fill(&mut window, group);
+                let plain = fill(&mut window, single);
+                assert_ne!(current, plain);
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                let marked = fill(&mut window, single);
+                assert_ne!(marked, plain);
+                assert_ne!(marked, current);
+                assert_eq!(fill(&mut window, group), current);
+                window.one_frame_click(single, egui::PointerButton::Primary);
+                assert_eq!(fill(&mut window, group), plain);
+                assert_eq!(fill(&mut window, single), current);
+            }
+
             #[test]
             fn map_clicks_mark_groups_rate_them_and_keep_the_marks_in_the_contact_sheet() {
                 let mut window = MapWindow::new("map-mark-groups");
@@ -36831,6 +37080,8 @@ mod tests {
 
             /// Right-clicks `pos` on the map and chooses Set Position for Marked.
             fn set_position_at(window: &mut MapWindow, pos: egui::Pos2) {
+                window.frame(vec![]);
+                window.wait_for_build();
                 right_click(window, pos);
                 window.click_text(SET_POSITION);
             }
@@ -36934,6 +37185,7 @@ mod tests {
                 let pos = rect.center() + egui::vec2(60.0, -40.0);
 
                 // Greyed with none marked: choosing it does nothing.
+                window.wait_for_build();
                 right_click(&mut window, pos);
                 let shapes = window.wait_for_text(SET_POSITION);
                 let item = visible_menu_label(&shapes, SET_POSITION).unwrap();
@@ -37543,7 +37795,7 @@ mod tests {
                 );
                 let pins = rawstride::map_images(window.tab()).pins;
                 assert!(
-                    pins.iter().any(|pin| pin.path == files[1]
+                    pins.iter().any(|pin| pin.file == 1
                         && Some(pin.point)
                             == rawstride_map::to_world(rawstride_map::LatLon {
                                 lat: 20.0,
