@@ -1,4 +1,4 @@
-# T630. Canon CR3 listed: viewer, import and sidecar — Blocked
+# T630. Canon CR3 listed: viewer, import and sidecar — Open
 
 - **Why:** ADR 0036 (owner, 2026-12-20), step CR1, task 2 of §5. T629 lets `rawstride-raw` read a
   CR3 file. This task adds `cr3` to the two lists that decide what RawStride shows, imports and
@@ -60,3 +60,4 @@
 |---|---|---|
 | 2026-12-20 | Open | Added (ADR 0036 §5, task 2), after T629 Done. Names read in the code by the reviewer: `is_listed`, `raf_files_are_listed`, `exif_supported`, `which_file_holds_the_rating`, `read_ratings`, `write_rating_safely`, `raf_files_are_scanned_and_planned` |
 | 2026-12-20 | Blocked | Cold read: a CR3 rated in the camera (a non-zero `xmp:Rating` in its XMP box) fills the rating in `read_metadata` (`reconcile.rs` 245–251, only 0 skipped at 331), while the contact sheet reads the sidecar only; giving the same stars in RawStride is then `Unchanged` and no sidecar is written (`edit.rs` 737–741, 1166–1170), so the rating is lost at the next reload. Contradicts CR-Q3; asked the owner. Also: a delete test added (ADR 0036 §5 names delete); the `read_ratings` sentence no longer claims to test the camera XMP; the existing ignored tests that now read CR3 named |
+| 2026-12-20 | Open | Owner, 2026-12-20: showing the camera's stars goes to `backlog.md`; the fault is recorded in `known-limits.md` ("Metadata", "Stars set in the camera") and in ADR 0036 CR-Q3. The fault is not caused by this task (Sony already has it), so the task goes on unchanged |

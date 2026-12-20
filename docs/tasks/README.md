@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T630](T630-cr3-listed-everywhere.md) | Canon CR3 listed: viewer, import and sidecar | Blocked |
+| [T630](T630-cr3-listed-everywhere.md) | Canon CR3 listed: viewer, import and sidecar | Open |
 
 ## Writing a task (owner and reviewer)
 

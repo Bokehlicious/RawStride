@@ -33,6 +33,17 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     and nothing written before the user accepts.
   - *Which fields:* Location Created, the older City and Country fields, or both.
 
+- **Stars set in the camera shown** (owner, 2026-12-20; found by T630's cold read). Sony ARW and
+  Canon CR3 files carry the stars set in the camera. Today the contact sheet, the catalog and the
+  filters read the sidecar only (`rawstride-metadata` `read_folder_values`), while the metadata
+  window shows the camera's stars (the camera XMP rule, ADR 0007 §4.2); `known-limits.md`,
+  "Metadata", says what the user meets meanwhile. To decide before an ADR part: the sidecar
+  always wins; removing the stars in RawStride writes an explicit 0 so the camera's stars do not
+  come back; which makes (Sony and Canon first, the others after a survey). Read by
+  `rawstride-raw` while the file is inspected, not by ExifTool per file. Needs test files with
+  1–5 stars set in a Sony camera and in the R6 Mark II. About one step of 3–4 tasks with a hand
+  check.
+
 - **DNG ratings can still fail while stepping very fast** (T450 hand check, 2026-12-05).
   The short retry helps at a moderate pace. The lock precheck still refuses some writes during
   very fast stepping, reproduced on copies. Decide whether to coordinate preview reads with
