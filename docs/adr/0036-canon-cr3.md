@@ -2,7 +2,7 @@
 
 - Status: **accepted by the owner (2026-12-20):** the walkthrough (§2) as the step's goal and every
   question in §4 (CR-Q1–CR-Q13) answered as proposed. One step, CR1 (§5), placed in
-  `plans/adr-0018-0025-steps.md`.
+  `plans/adr-0018-0025-steps.md`. **CR1 done** (T629–T631), hand-checked by the owner 2026-12-20.
 - Date: 2026-12-20
 
 ## 1. Context
