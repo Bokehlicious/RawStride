@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T637](T637-whole-folder-held.md) | The whole folder held in the readers that open image files (ADR 0035 FO4a) | Open |
 
 ## Writing a task (owner and reviewer)
 

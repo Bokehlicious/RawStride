@@ -128,7 +128,20 @@ struct CacheEntry {
     last_used: u64,
 }
 
+#[derive(Debug)]
+struct FolderHold {
+    folder: PathBuf,
+    matches: fn(&Path, &Path) -> bool,
+}
+
+impl FolderHold {
+    fn contains(&self, path: &Path) -> bool {
+        (self.matches)(path, &self.folder)
+    }
+}
+
 struct State {
+    folder_hold: Option<FolderHold>,
     generation: u64,
     visible: Option<Range<usize>>,
     queue: Vec<QueuedRequest>,
@@ -234,6 +247,7 @@ impl ThumbWorker {
                 in_flight: HashMap::new(),
                 next_sequence: 0,
                 paused: false,
+                folder_hold: None,
                 stopped: false,
                 cache: HashMap::new(),
                 cache_bytes: 0,
@@ -411,6 +425,31 @@ impl ThumbWorker {
         self.shared.wake.notify_all();
     }
 
+    /// Keep requests under this folder queued, using the shell's comparison (path, folder).
+    pub fn hold_folder(&self, folder: &Path, matches: fn(&Path, &Path) -> bool) {
+        lock_state(&self.shared).folder_hold = Some(FolderHold {
+            folder: folder.to_owned(),
+            matches,
+        });
+    }
+
+    /// Whether a thumbnail in the held folder is still being made.
+    pub fn folder_busy(&self) -> bool {
+        let state = lock_state(&self.shared);
+        state.folder_hold.as_ref().is_some_and(|hold| {
+            state
+                .in_flight
+                .values()
+                .any(|request| hold.contains(&request.path))
+        })
+    }
+
+    /// Make the held requests eligible again, subject to the ordinary pause.
+    pub fn end_folder_hold(&self) {
+        lock_state(&self.shared).folder_hold = None;
+        self.shared.wake.notify_all();
+    }
+
     /// Pauses workers before they take another queued job.
     pub fn pause(&self) {
         lock_state(&self.shared).paused = true;
@@ -482,19 +521,29 @@ fn run_worker(shared: Arc<Shared>) {
                 let selected = if state.paused {
                     None
                 } else {
-                    state.queue.iter().enumerate().min_by_key(|(_, queued)| {
-                        let visible = state.visible.as_ref();
-                        (
-                            !visible.is_some_and(|range| {
-                                queued.request.index >= range.start
-                                    && queued.request.index < range.end
-                            }),
-                            visible.map_or(0, |range| {
-                                distance_to_visible(range, queued.request.index)
-                            }),
-                            queued.sequence,
-                        )
-                    })
+                    state
+                        .queue
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, queued)| {
+                            !state
+                                .folder_hold
+                                .as_ref()
+                                .is_some_and(|hold| hold.contains(&queued.request.path))
+                        })
+                        .min_by_key(|(_, queued)| {
+                            let visible = state.visible.as_ref();
+                            (
+                                !visible.is_some_and(|range| {
+                                    queued.request.index >= range.start
+                                        && queued.request.index < range.end
+                                }),
+                                visible.map_or(0, |range| {
+                                    distance_to_visible(range, queued.request.index)
+                                }),
+                                queued.sequence,
+                            )
+                        })
                 };
                 if let Some((queue_index, _)) = selected {
                     let queued = state.queue.remove(queue_index);
@@ -749,6 +798,48 @@ mod tests {
             .unwrap_or_else(|error| error.into_inner())
             .calls
             .clone()
+    }
+
+    fn under(path: &Path, folder: &Path) -> bool {
+        Path::new(&path.to_string_lossy().to_lowercase())
+            .starts_with(folder.to_string_lossy().to_lowercase())
+    }
+
+    #[test]
+    fn folder_hold_skips_queued_requests_even_after_resume_and_tracks_in_flight_work() {
+        let (worker, state, gate) = gated_worker();
+        worker.request(request(0, 0, "summer/running"));
+        wait_until_started(&gate);
+        worker.hold_folder(Path::new("Summer"), under);
+        assert!(worker.folder_busy());
+        worker.pause();
+        for (index, path) in ["Summer/sub/a", "SUMMER/b", "Summer 2/c", "Winter/d"]
+            .into_iter()
+            .enumerate()
+        {
+            worker.request(request(0, index + 1, path));
+        }
+        worker.resume();
+        open_gate(&gate);
+        let receive = |index| {
+            let event = worker
+                .events
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for thumbnail {index}, calls={:?}: {error}",
+                        calls(&state)
+                    )
+                });
+            assert_eq!(event.index, index);
+        };
+        receive(0);
+        receive(3);
+        receive(4);
+        assert!(!worker.folder_busy());
+        worker.end_folder_hold();
+        receive(1);
+        receive(2);
     }
 
     #[test]

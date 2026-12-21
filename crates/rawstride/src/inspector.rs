@@ -7,8 +7,9 @@
 //! answered is out of date and dropped. The rows are made by pure functions from
 //! `rawstride_raw::ImageInfo` and the XMP capture time (U2-Q2, ADR 0023 A3, ADR 0020 C1 and C2).
 
+use rawstride::FileRequests;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use rawstride_metadata::date::capture_time_corrected;
@@ -237,7 +238,7 @@ pub(crate) trait ExifSubmit {
 /// The Exif reader: one thread it owns, which reads one image at a time with `rawstride_raw::inspect`.
 /// The thread ends when the reader is dropped.
 pub(crate) struct ExifReader {
-    requests: Sender<PathBuf>,
+    requests: FileRequests<()>,
     results: Receiver<ExifRead>,
 }
 
@@ -245,28 +246,44 @@ impl ExifReader {
     /// Starts the thread. When it cannot be started, every read fails with `ReaderStopped`
     /// (the inspector then shows `InspectorText::ReaderStopped`); RawStride still runs.
     pub fn start() -> Self {
-        let (requests, request_receiver) = mpsc::channel::<PathBuf>();
-        let (result_sender, results) = mpsc::channel();
-        let started = std::thread::Builder::new()
-            .name("pw-exif-reader".into())
-            .spawn(move || {
-                for path in request_receiver {
-                    let result = rawstride_raw::inspect(&path).map_err(|error| error.to_string());
-                    if result_sender.send(ExifRead { path, result }).is_err() {
-                        return;
-                    }
-                }
-            });
-        if let Err(error) = started {
-            eprintln!("rawstride: the Exif reader could not be started: {error}");
-        }
+        Self::start_with(rawstride_raw::inspect)
+    }
+
+    fn start_with(
+        inspect: impl Fn(&Path) -> rawstride_raw::Result<rawstride_raw::ImageInfo> + Send + 'static,
+    ) -> Self {
+        let (requests, results) = FileRequests::start("pw-exif-reader", move |path, ()| {
+            let result = inspect(&path).map_err(|error| error.to_string());
+            ExifRead { path, result }
+        });
         Self { requests, results }
+    }
+
+    /// Defer reads under this folder without waiting for a running read.
+    #[allow(dead_code)] // FO4a task 4 uses this.
+    pub fn hold_folder(&self, folder: &Path) {
+        self.requests.hold_folder(folder);
+    }
+
+    /// Whether a read in the held folder is still running.
+    #[allow(dead_code)] // FO4a task 4 uses this.
+    pub fn folder_busy(&self) -> bool {
+        self.requests.folder_busy()
+    }
+
+    /// Resume deferred reads.
+    #[allow(dead_code)] // FO4a task 4 uses this.
+    pub fn end_folder_hold(&self) {
+        self.requests.end_folder_hold();
     }
 }
 
 impl ExifSubmit for ExifReader {
     fn read_exif(&mut self, image: PathBuf) -> Result<(), ReaderStopped> {
-        self.requests.send(image).map_err(|_| ReaderStopped)
+        self.requests
+            .send(image, ())
+            .then_some(())
+            .ok_or(ReaderStopped)
     }
 
     fn try_recv(&mut self) -> Result<ExifRead, TryRecvError> {
@@ -1149,6 +1166,59 @@ mod tests {
         assert_eq!(reader.reads.len(), 2, "a read image is not read again");
         exif.request(Some(&second), true, t, &mut reader);
         assert_eq!(exif.shown(&third), ExifShown::Loading);
+    }
+
+    #[test]
+    fn folder_hold_defers_only_matching_reads_and_counts_only_the_running_one() {
+        let (started, entered) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let mut reader = ExifReader::start_with(move |path| {
+            if path.ends_with("running.ARW") {
+                started.send(()).unwrap();
+                gate.recv_timeout(timeout)
+                    .expect("running read still waiting for resume");
+            }
+            Ok(rawstride_raw::ImageInfo {
+                orientation: 6,
+                ..Default::default()
+            })
+        });
+        reader.read_exif("summer/running.ARW".into()).unwrap();
+        entered
+            .recv_timeout(timeout)
+            .expect("running.ARW did not enter the read function");
+        reader.hold_folder(Path::new("Summer"));
+        assert!(reader.folder_busy());
+        for path in [
+            "Summer/sub/a.ARW",
+            "SUMMER/b.ARW",
+            "Summer 2/c.ARW",
+            "Winter/d.ARW",
+        ] {
+            reader.read_exif(path.into()).unwrap();
+        }
+        resume.send(()).unwrap();
+        let receive = |expected: &str| {
+            let answer = reader
+                .results
+                .recv_timeout(timeout)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for {expected}, busy={}: {error}",
+                        reader.folder_busy()
+                    )
+                });
+            assert_eq!(answer.path, Path::new(expected));
+            assert_eq!(answer.result.unwrap().orientation, 6);
+        };
+        receive("summer/running.ARW");
+        receive("Summer 2/c.ARW");
+        receive("Winter/d.ARW");
+        assert!(!reader.folder_busy());
+        reader.end_folder_hold();
+        receive("Summer/sub/a.ARW");
+        receive("SUMMER/b.ARW");
     }
 
     #[test]

@@ -838,5 +838,8 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### Tests that fail now and then
 
-- None at present.
+- *`watcher::tests::watch_again_right_after_a_set_without_the_folder_opens_nothing`:* timed out
+  once in T637's first ordinary run (2026-12-21) and passed in the unchanged rerun; T637 does not
+  touch the watcher. The test takes `wait_until_applied(STOP_WAIT + 1 s)` returning in time as
+  given (`crates/rawstride/src/watcher.rs:2112`), which `docs/TESTING.md` §4.8 does not allow.
 

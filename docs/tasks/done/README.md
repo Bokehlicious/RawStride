@@ -643,3 +643,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T634](T634-catalog-follows-a-moved-folder.md) | The catalog follows a folder RawStride renamed or moved on one drive (ADR 0035 FO3a) |
 | [T635](T635-folder-change-in-metadata-worker.md) | A folder rename or move, and its undo, as a request to the metadata worker (ADR 0035 FO4a) |
 | [T636](T636-what-follows-a-moved-folder.md) | What follows a renamed or moved folder: tabs, kept paths, undo list, catalog change and the refusals before it (ADR 0035 FO4a) |
+| [T637](T637-whole-folder-held.md) | The whole folder held in the readers that open image files: view cores, thumbnail worker, histogram and inspect readers (ADR 0035 FO4a) |

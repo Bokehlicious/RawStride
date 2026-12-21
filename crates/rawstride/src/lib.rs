@@ -221,10 +221,10 @@ pub use grid::{
     top_position, visible_range,
 };
 pub use histogram::{
-    FileStamp, HISTOGRAM_BINS, HistogramBars, HistogramInspector, HistogramPanel, HistogramRead,
-    HistogramReader, HistogramReaderStopped, HistogramReads, HistogramScale, HistogramSubmit,
-    HistogramView, KEPT_HISTOGRAMS, file_stamp, histogram_bars, histogram_bars_ev, histogram_panel,
-    histogram_source, histogram_source_text, histogram_view, read_statistics,
+    FileRequests, FileStamp, HISTOGRAM_BINS, HistogramBars, HistogramInspector, HistogramPanel,
+    HistogramRead, HistogramReader, HistogramReaderStopped, HistogramReads, HistogramScale,
+    HistogramSubmit, HistogramView, KEPT_HISTOGRAMS, file_stamp, histogram_bars, histogram_bars_ev,
+    histogram_panel, histogram_source, histogram_source_text, histogram_view, read_statistics,
 };
 pub use http::{HttpAnswer as TileHttpAnswer, HttpError, HttpRequest};
 pub use import::{Field, FieldError, ImportForm, ItemAction, Preview, PreviewLine, Validated};

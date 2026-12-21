@@ -396,11 +396,111 @@ pub fn read_statistics<B: Backend>(
     })
 }
 
+/// Requests for one serial file reader. Each reader has its own folder hold.
+/// The worker owns the deferred queue, so checking the hold never waits for I/O.
+#[derive(Debug)]
+pub struct FileRequests<T> {
+    sender: Sender<FileCommand<T>>,
+    state: Arc<Mutex<ReadState>>,
+}
+
+enum FileCommand<T> {
+    Read(PathBuf, T),
+    Retry,
+}
+
+#[derive(Default, Debug)]
+struct ReadState {
+    folder: Option<PathBuf>,
+    running: Option<PathBuf>,
+}
+
+impl ReadState {
+    fn held(&self, path: &Path) -> bool {
+        self.folder
+            .as_ref()
+            .is_some_and(|folder| crate::at_or_under(path, folder))
+    }
+}
+
+impl<T: Send + 'static> FileRequests<T> {
+    /// Start a reader that returns one answer per request.
+    pub fn start<R: Send + 'static>(
+        name: &str,
+        read: impl Fn(PathBuf, T) -> R + Send + 'static,
+    ) -> (Self, Receiver<R>) {
+        let (sender, commands) = mpsc::channel();
+        let (answers, results) = mpsc::channel();
+        let requests = Self {
+            sender,
+            state: Arc::default(),
+        };
+        let state = requests.state.clone();
+        let started = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let mut deferred = Vec::new();
+                for command in commands {
+                    let mut retry = Vec::new();
+                    let next = match command {
+                        FileCommand::Read(path, args) => Some((path, args)),
+                        FileCommand::Retry => {
+                            std::mem::swap(&mut retry, &mut deferred);
+                            None
+                        }
+                    };
+                    for (path, args) in next.into_iter().chain(retry) {
+                        // Reserve the read under the same lock that starts the hold.
+                        {
+                            let mut current = lock(&state);
+                            if current.held(&path) {
+                                deferred.push((path, args));
+                                continue;
+                            }
+                            current.running = Some(path.clone());
+                        }
+                        let answer = read(path, args);
+                        lock(&state).running = None;
+                        if answers.send(answer).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        if let Err(error) = started {
+            eprintln!("rawstride: {name} could not be started: {error}");
+        }
+        (requests, results)
+    }
+
+    /// False if the reader has stopped.
+    pub fn send(&self, path: PathBuf, args: T) -> bool {
+        self.sender.send(FileCommand::Read(path, args)).is_ok()
+    }
+
+    /// Defer reads in this folder until the shell ends the hold.
+    pub fn hold_folder(&self, folder: &Path) {
+        lock(&self.state).folder = Some(folder.to_owned());
+    }
+
+    /// Only a running read in the held folder counts.
+    pub fn folder_busy(&self) -> bool {
+        let state = lock(&self.state);
+        state.running.as_ref().is_some_and(|path| state.held(path))
+    }
+
+    /// Wake the worker even if no more requests arrive.
+    pub fn end_folder_hold(&self) {
+        lock(&self.state).folder = None;
+        let _ = self.sender.send(FileCommand::Retry);
+    }
+}
+
 /// The inspector's reader (U7c-Q2): one thread it owns, which reads one image at a time with the
 /// view core's backend. The thread ends when the reader is dropped.
 #[derive(Debug)]
 pub struct HistogramReader {
-    requests: Sender<(PathBuf, Source, Levels)>,
+    requests: FileRequests<(Source, Levels)>,
     results: Receiver<HistogramRead>,
     reads: HistogramReads,
 }
@@ -411,36 +511,49 @@ impl HistogramReader {
     /// be started, every read fails with `HistogramReaderStopped` (the section then says the
     /// file has no histogram); RawStride still runs.
     pub fn start<B: Backend>(backend: B, reads: HistogramReads) -> Self {
-        let (requests, request_receiver) = mpsc::channel::<(PathBuf, Source, Levels)>();
-        let (result_sender, results) = mpsc::channel();
+        Self::start_with(reads, move |path, source, levels| {
+            read_statistics(&backend, path, source, levels)
+        })
+    }
+
+    fn start_with(
+        reads: HistogramReads,
+        read: impl Fn(&Path, Source, Levels) -> ImageStatistics + Send + 'static,
+    ) -> Self {
         let held = reads.clone();
-        let started = std::thread::Builder::new()
-            .name("pw-histogram-reader".into())
-            .spawn(move || {
-                for (path, source, levels) in request_receiver {
-                    let stamp = file_stamp(&path);
-                    let statistics = read_statistics(&backend, &path, source, levels);
-                    held.finished(&path);
-                    let read = HistogramRead {
-                        path,
-                        source,
-                        levels,
-                        stamp,
-                        statistics,
-                    };
-                    if result_sender.send(read).is_err() {
-                        return;
-                    }
+        let (requests, results) =
+            FileRequests::start("pw-histogram-reader", move |path, (source, levels)| {
+                let stamp = file_stamp(&path);
+                let statistics = read(&path, source, levels);
+                held.finished(&path);
+                HistogramRead {
+                    path,
+                    source,
+                    levels,
+                    stamp,
+                    statistics,
                 }
             });
-        if let Err(error) = started {
-            eprintln!("rawstride: the histogram reader could not be started: {error}");
-        }
         Self {
             requests,
             results,
             reads,
         }
+    }
+
+    /// Defer reads under this folder without waiting for a running read.
+    pub fn hold_folder(&self, folder: &Path) {
+        self.requests.hold_folder(folder);
+    }
+
+    /// Whether a read in the held folder is still running.
+    pub fn folder_busy(&self) -> bool {
+        self.requests.folder_busy()
+    }
+
+    /// Resume deferred reads.
+    pub fn end_folder_hold(&self) {
+        self.requests.end_folder_hold();
     }
 }
 
@@ -453,12 +566,12 @@ impl HistogramSubmit for HistogramReader {
     ) -> Result<(), HistogramReaderStopped> {
         // listed before it is sent, so a write asked for meanwhile already waits for it
         self.reads.asked(&path);
-        self.requests
-            .send((path, source, levels))
-            .map_err(|mpsc::SendError((path, _, _))| {
-                self.reads.finished(&path);
-                HistogramReaderStopped
-            })
+        if self.requests.send(path.clone(), (source, levels)) {
+            Ok(())
+        } else {
+            self.reads.finished(&path);
+            Err(HistogramReaderStopped)
+        }
     }
 
     fn try_recv(&mut self) -> Result<HistogramRead, TryRecvError> {
@@ -2002,6 +2115,69 @@ mod tests {
         fn statistics(&self, _: &mut (), _levels: Levels) -> Option<Statistics> {
             Some(statistics(StatisticsOrigin::RawData))
         }
+    }
+
+    #[test]
+    fn folder_hold_defers_only_matching_reads_and_counts_only_the_running_one() {
+        let (started, entered) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let mut reader =
+            HistogramReader::start_with(HistogramReads::default(), move |path, source, levels| {
+                if path.ends_with("running.ARW") {
+                    started.send(()).unwrap();
+                    gate.recv_timeout(timeout)
+                        .expect("running read still waiting for resume");
+                }
+                read_statistics(&Fake, path, source, levels)
+            });
+        reader
+            .read_histogram("summer/running.ARW".into(), Source::Raw, Levels::DEFAULT)
+            .unwrap();
+        entered
+            .recv_timeout(timeout)
+            .expect("running.ARW did not enter the read function");
+        reader.hold_folder(Path::new("Summer"));
+        assert!(reader.folder_busy());
+        for path in [
+            "Summer/sub/a.ARW",
+            "SUMMER/b.ARW",
+            "Summer 2/c.ARW",
+            "Winter/d.ARW",
+        ] {
+            reader
+                .read_histogram(path.into(), Source::Raw, Levels::DEFAULT)
+                .unwrap();
+        }
+        resume.send(()).unwrap();
+        let receive = |expected: &str| {
+            let answer = reader
+                .results
+                .recv_timeout(timeout)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for {expected}, busy={}: {error}",
+                        reader.folder_busy()
+                    )
+                });
+            assert_eq!(answer.path, Path::new(expected));
+            assert_eq!(
+                answer.statistics,
+                ImageStatistics::Available(Arc::new(statistics(StatisticsOrigin::RawData)))
+            );
+        };
+        receive("summer/running.ARW");
+        receive("Summer 2/c.ARW");
+        receive("Winter/d.ARW");
+        assert!(!reader.folder_busy());
+        assert!(
+            !reader
+                .reads()
+                .wait_for(Path::new("SUMMER/b.ARW"), Duration::ZERO)
+        );
+        reader.end_folder_hold();
+        receive("Summer/sub/a.ARW");
+        receive("SUMMER/b.ARW");
     }
 
     #[test]

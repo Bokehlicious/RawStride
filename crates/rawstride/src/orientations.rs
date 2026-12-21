@@ -5,9 +5,10 @@
 //! the menu, the metadata cache and the view are wired to it in T237. Its texts are in
 //! `rating_text.rs`.
 
+use crate::FileRequests;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use rawstride_metadata::{
     MetadataWorker, RequestId, SubmitError, supports_embedded, supports_rating,
@@ -489,36 +490,44 @@ pub struct ReaderStopped;
 /// known value. The thread ends when the reader is dropped.
 #[derive(Debug)]
 pub struct EmbeddedOrientationReader {
-    requests: Sender<PathBuf>,
+    requests: FileRequests<()>,
     results: Receiver<(PathBuf, Option<u16>)>,
 }
 
 impl EmbeddedOrientationReader {
     pub fn start() -> Self {
-        let (requests, request_receiver) = mpsc::channel::<PathBuf>();
-        let (result_sender, results) = mpsc::channel();
-        let started = std::thread::Builder::new()
-            .name("pw-orientation-reader".into())
-            .spawn(move || {
-                for path in request_receiver {
-                    let orientation = rawstride_raw::inspect(&path)
-                        .ok()
-                        .map(|info| info.orientation);
-                    if result_sender.send((path, orientation)).is_err() {
-                        return;
-                    }
-                }
-            });
-        if let Err(error) = started {
-            eprintln!("rawstride: the orientation reader could not be started: {error}");
-        }
+        Self::start_with(rawstride_raw::inspect)
+    }
+
+    fn start_with(
+        inspect: impl Fn(&Path) -> rawstride_raw::Result<rawstride_raw::ImageInfo> + Send + 'static,
+    ) -> Self {
+        let (requests, results) = FileRequests::start("pw-orientation-reader", move |path, ()| {
+            let orientation = inspect(&path).ok().map(|info| info.orientation);
+            (path, orientation)
+        });
         Self { requests, results }
+    }
+
+    /// Defer reads under this folder without waiting for a running read.
+    pub fn hold_folder(&self, folder: &Path) {
+        self.requests.hold_folder(folder);
+    }
+
+    /// Whether a read in the held folder is still running.
+    pub fn folder_busy(&self) -> bool {
+        self.requests.folder_busy()
+    }
+
+    /// Resume deferred reads.
+    pub fn end_folder_hold(&self) {
+        self.requests.end_folder_hold();
     }
 
     /// Asks for the embedded orientation of `path`; false when the reader has stopped (the
     /// caller then reads the value itself).
     pub fn request(&self, path: PathBuf) -> bool {
-        self.requests.send(path).is_ok()
+        self.requests.send(path, ())
     }
 
     /// An answer that has come back: `Ok(None)` when none has come yet, `Err(ReaderStopped)`
@@ -1125,6 +1134,58 @@ mod tests {
                 "Could not save the rotation for 2 images. Last: rawstride-turn-failures-b.ARW: fel B"
             )
         );
+    }
+
+    #[test]
+    fn folder_hold_defers_only_matching_reads_and_counts_only_the_running_one() {
+        let (started, entered) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let reader = EmbeddedOrientationReader::start_with(move |path| {
+            if path.ends_with("running.ARW") {
+                started.send(()).unwrap();
+                gate.recv_timeout(timeout)
+                    .expect("running read still waiting for resume");
+            }
+            Ok(rawstride_raw::ImageInfo {
+                orientation: 6,
+                ..Default::default()
+            })
+        });
+        assert!(reader.request("summer/running.ARW".into()));
+        entered
+            .recv_timeout(timeout)
+            .expect("running.ARW did not enter the read function");
+        reader.hold_folder(Path::new("Summer"));
+        assert!(reader.folder_busy());
+        for path in [
+            "Summer/sub/a.ARW",
+            "SUMMER/b.ARW",
+            "Summer 2/c.ARW",
+            "Winter/d.ARW",
+        ] {
+            assert!(reader.request(path.into()));
+        }
+        resume.send(()).unwrap();
+        let receive = |expected: &str| {
+            let answer = reader
+                .results
+                .recv_timeout(timeout)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for {expected}, busy={}: {error}",
+                        reader.folder_busy()
+                    )
+                });
+            assert_eq!(answer, (PathBuf::from(expected), Some(6)));
+        };
+        receive("summer/running.ARW");
+        receive("Summer 2/c.ARW");
+        receive("Winter/d.ARW");
+        assert!(!reader.folder_busy());
+        reader.end_folder_hold();
+        receive("Summer/sub/a.ARW");
+        receive("SUMMER/b.ARW");
     }
 
     #[test]

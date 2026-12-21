@@ -813,6 +813,18 @@ pub(crate) enum AutoWb {
     Unavailable,
 }
 
+#[derive(Debug)]
+struct FolderHold {
+    folder: PathBuf,
+    matches: fn(&Path, &Path) -> bool,
+}
+
+impl FolderHold {
+    fn contains(&self, path: &Path) -> bool {
+        (self.matches)(path, &self.folder)
+    }
+}
+
 /// The core's state.
 #[derive(Debug)]
 pub(crate) struct State<S> {
@@ -916,6 +928,10 @@ pub(crate) struct State<S> {
     /// The paths a [`crate::Releaser::release`] is waiting for (once per call): no new session
     /// of them is opened meanwhile.
     releasing: Vec<PathBuf>,
+    folder_hold: Option<FolderHold>,
+    // Keep opens across generations. Discard a session caught by a hold
+    // even if the shell ends the hold before the open returns.
+    opening: HashMap<(u64, Key), (PathBuf, bool)>,
     session_bytes_of: HashMap<Key, u64>,
     session_lru: Vec<Key>,
     pub session_bytes: u64,
@@ -1003,6 +1019,8 @@ impl<S> State<S> {
             reading: HashMap::new(),
             released: HashMap::new(),
             releasing: Vec::new(),
+            folder_hold: None,
+            opening: HashMap::new(),
             session_bytes_of: HashMap::new(),
             session_lru: Vec::new(),
             session_bytes: 0,
@@ -2690,13 +2708,47 @@ impl<S> State<S> {
     /// The views of `path` are kept. Returns `(changed, none_left)`: whether a session was dropped
     /// or marked, and whether no session of `path` is lent any more.
     pub fn release(&mut self, path: &std::path::Path) -> (bool, bool) {
+        let changed = self.release_matching(|p| p == path);
+        let none_left = !self.lent_paths.values().any(|p| p.as_path() == path)
+            && !self.reading.values().any(|p| p.as_path() == path);
+        (changed, none_left)
+    }
+
+    pub fn hold_folder(&mut self, folder: &Path, matches: fn(&Path, &Path) -> bool) {
+        self.folder_hold = Some(FolderHold {
+            folder: folder.to_owned(),
+            matches,
+        });
+        self.release_matching(|path| matches(path, folder));
+        for (path, discard) in self.opening.values_mut() {
+            *discard |= matches(path, folder);
+        }
+    }
+
+    pub fn folder_busy(&self) -> bool {
+        self.lent_paths
+            .values()
+            .chain(self.reading.values())
+            .chain(self.opening.values().map(|(path, _)| path))
+            .any(|path| self.held(path))
+    }
+
+    pub fn end_folder_hold(&mut self) {
+        self.folder_hold = None;
+    }
+
+    fn held(&self, path: &Path) -> bool {
+        self.folder_hold
+            .as_ref()
+            .is_some_and(|hold| hold.contains(path))
+    }
+
+    fn release_matching(&mut self, matches: impl Fn(&Path) -> bool) -> bool {
         let mut changed = false;
         let owned: Vec<Key> = self
             .sessions
             .iter()
-            .filter(|(k, slot)| {
-                slot.is_some() && self.files.get(k.0).is_some_and(|p| p.as_path() == path)
-            })
+            .filter(|(k, slot)| slot.is_some() && self.files.get(k.0).is_some_and(|p| matches(p)))
             .map(|(k, _)| *k)
             .collect();
         for k in owned {
@@ -2709,7 +2761,7 @@ impl<S> State<S> {
             .iter()
             .filter(|((g, key, _), p)| {
                 *g == generation
-                    && p.as_path() == path
+                    && matches(p)
                     && self.lent.get(key) == Some(&generation)
                     && matches!(self.sessions.get(key), Some(None))
             })
@@ -2724,9 +2776,7 @@ impl<S> State<S> {
             self.released.insert(id, bytes);
             changed = true;
         }
-        let none_left = !self.lent_paths.values().any(|p| p.as_path() == path)
-            && !self.reading.values().any(|p| p.as_path() == path);
-        (changed, none_left)
+        changed
     }
 
     /// A release of `path` starts waiting: until [`State::end_release`], no new session of it is
@@ -2863,6 +2913,9 @@ impl<S> State<S> {
             if self.running.contains(&(generation, job)) || (interactive && Some(key) != ck) {
                 continue;
             }
+            if self.files.get(key.0).is_some_and(|path| self.held(path)) {
+                continue;
+            }
             if matches!(job, Job::Open(_) | Job::CameraJpeg(_))
                 && self
                     .files
@@ -2904,6 +2957,8 @@ impl<S> State<S> {
                         continue;
                     };
                     self.running.insert((generation, job));
+                    self.opening
+                        .insert((generation, key), (path.clone(), false));
                     return Some(Task::Open {
                         generation: self.generation,
                         key,
@@ -3115,9 +3170,13 @@ impl<S> State<S> {
         ms: f64,
     ) {
         self.running.remove(&(generation, Job::Open(key)));
+        let discard = self
+            .opening
+            .remove(&(generation, key))
+            .is_some_and(|(_, discard)| discard);
         self.stats.unpacks += 1;
         self.stats.unpack_ms.push(ms);
-        if generation != self.generation {
+        if discard || generation != self.generation {
             return;
         }
         match result {
@@ -6085,6 +6144,85 @@ mod tests {
         s.finish_render(generation, key, view, session, Ok(img()), 1.0);
         assert_eq!(s.release(&path(10)), (false, true));
         assert!(s.lent_paths.is_empty());
+    }
+
+    fn under(path: &Path, folder: &Path) -> bool {
+        Path::new(&path.to_string_lossy().to_lowercase())
+            .starts_with(folder.to_string_lossy().to_lowercase())
+    }
+
+    #[test]
+    fn folder_hold_filters_current_and_prefetch_opens_independently_of_image_releases() {
+        let mut s = state(1024);
+        s.files[10] = "Summer/sub/a.raw".into();
+        s.files[11] = "SUMMER/b.raw".into();
+        s.files[12] = "Summer 2/c.raw".into();
+        s.files[9] = "Winter/d.raw".into();
+        let file = s.files[10].clone();
+        s.hold_folder(Path::new("Summer"), under);
+        assert!(!s.folder_busy());
+        s.begin_release(&file);
+        assert!(s.release(&file).1);
+        s.end_release(&file);
+        assert!(s.pick(true).is_none());
+        let mut picked = Vec::new();
+        while let Some(Task::Open { path, .. }) = s.pick(false) {
+            assert!(!under(&path, Path::new("Summer")));
+            picked.push(path);
+        }
+        assert!(picked.contains(&s.files[12]) && picked.contains(&s.files[9]));
+        assert!(!s.folder_busy());
+        s.begin_release(&file);
+        s.end_folder_hold();
+        assert!(s.pick(true).is_none());
+        s.end_release(&file);
+        assert!(matches!(s.pick(true), Some(Task::Open { path, .. }) if path == file));
+        assert!(matches!(s.pick(false), Some(Task::Open { path, .. }) if path == s.files[11]));
+    }
+
+    #[test]
+    fn folder_hold_drops_owned_sessions_keeps_views_and_defers_fine_work() {
+        let mut s = state(1024);
+        for file in &mut s.files {
+            *file = Path::new("summer/sub").join(&*file);
+        }
+        let id = ready_for_fine(&mut s, None);
+        s.finish_open(s.generation, (10, Source::Jpeg), Ok((10, SIZE)), mb24, 1.0);
+        s.hold_folder(Path::new("Summer"), under);
+        assert!(!s.folder_busy());
+        assert!(!s.sessions.contains_key(&k(10)));
+        assert!(!s.sessions.contains_key(&(10, Source::Jpeg)));
+        assert!(exact_released(&s));
+        assert!(s.resident.iter().any(|r| r.id == id));
+        assert!(s.pick(false).is_none());
+        s.end_folder_hold();
+        let open = std::iter::from_fn(|| s.pick(false))
+            .take(30)
+            .find(|task| matches!(task, Task::Open { key, .. } if *key == k(10)));
+        assert!(
+            open.is_some(),
+            "no reopen for fine details, plan={:?}",
+            s.plan()
+        );
+        s.finish_open(s.generation, k(10), Ok((10, SIZE)), mb24, 1.0);
+        assert!(pick_fine(&mut s).is_some());
+    }
+
+    #[test]
+    fn folder_hold_defers_camera_jpeg_and_tracks_an_old_generations_read() {
+        let mut s = state(1024);
+        s.files[10] = "SUMMER/a.raw".into();
+        s.set_exposure_mode(ExposureMode::Camera);
+        s.hold_folder(Path::new("Summer"), under);
+        assert!(s.pick(true).is_none());
+        assert!(!s.folder_busy());
+        s.end_folder_hold();
+        let (generation, key, _) = pick_camera_jpeg(&mut s);
+        s.hold_folder(Path::new("Summer"), under);
+        s.open_folder(files(1));
+        assert!(s.folder_busy());
+        s.finish_camera_jpeg(generation, key, Err(JpegUnusable::NoJpeg));
+        assert!(!s.folder_busy());
     }
 
     #[test]

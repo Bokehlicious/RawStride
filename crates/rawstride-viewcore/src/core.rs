@@ -685,6 +685,25 @@ impl<B: Backend> ViewCore<B> {
         }
     }
 
+    /// Close owned sessions and prevent new reads under this folder without waiting
+    /// for workers. Supply the shell's path comparison (path, folder).
+    pub fn hold_folder(&self, folder: &Path, matches: fn(&Path, &Path) -> bool) {
+        let mut state = self.shared.state();
+        state.hold_folder(folder, matches);
+        state.stop_unwanted();
+    }
+
+    /// Whether a worker still has a session or read in the held folder.
+    pub fn folder_busy(&self) -> bool {
+        self.shared.state().folder_busy()
+    }
+
+    /// Let the workers take jobs in the folder again.
+    pub fn end_folder_hold(&self) {
+        self.shared.state().end_folder_hold();
+        self.shared.cv.notify_all();
+    }
+
     /// Stops the workers and waits for them. Called by `Drop`.
     pub fn shutdown(&mut self) {
         self.shared.state().stop = true;
@@ -789,6 +808,7 @@ mod tests {
     /// stays lent for as long as the test wants.
     #[derive(Clone, Default)]
     struct Gate {
+        block_open: bool,
         inner: Arc<(Mutex<GateState>, Condvar)>,
     }
 
@@ -847,6 +867,9 @@ mod tests {
         type Session = u32;
 
         fn open(&self, _path: &Path, _source: Source) -> Result<(u32, ImageSize), DecodeError> {
+            if self.block_open {
+                self.pass();
+            }
             Ok((
                 0,
                 ImageSize {
@@ -901,6 +924,43 @@ mod tests {
             "the session is counted while lent"
         );
         lent
+    }
+
+    #[test]
+    fn folder_hold_tracks_both_opening_and_lent_sessions_until_the_worker_drops_them() {
+        for block_open in [true, false] {
+            let gate = Gate {
+                block_open,
+                ..Gate::default()
+            };
+            let core = ViewCore::start(gate.clone(), Config::default()).unwrap();
+            let pending = Lent { gate, core };
+            pending
+                .core
+                .open_folder(vec![PathBuf::from("SUMMER/a.raw")]);
+            pending.gate.wait_for_a_render();
+            pending
+                .core
+                .hold_folder(Path::new("Summer"), |path, folder| {
+                    Path::new(&path.to_string_lossy().to_lowercase())
+                        .starts_with(folder.to_string_lossy().to_lowercase())
+                });
+            assert!(pending.core.folder_busy());
+            pending.gate.open();
+            let shared = &pending.core.shared;
+            let (state, _) = shared
+                .cv
+                .wait_timeout_while(shared.state(), Duration::from_secs(10), |s| s.folder_busy())
+                .unwrap();
+            assert!(
+                !state.folder_busy(),
+                "worker still holds SUMMER/a.raw, block_open={block_open}"
+            );
+            drop(state);
+            assert!(!pending.core.folder_busy());
+            assert_eq!(pending.core.memory().0, 0);
+            pending.core.end_folder_hold();
+        }
     }
 
     #[test]

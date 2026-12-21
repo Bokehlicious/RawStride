@@ -6,10 +6,11 @@
 
 use crate::FileList;
 
+use crate::FileRequests;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use rawstride_metadata::{LABELS, Rating};
@@ -383,41 +384,48 @@ pub struct CaptureRead {
 /// no date, so the sort still completes.
 #[derive(Debug)]
 pub struct CaptureReader {
-    requests: Sender<PathBuf>,
+    requests: FileRequests<()>,
     results: Receiver<CaptureRead>,
 }
 
 impl CaptureReader {
     pub fn start() -> Self {
-        let (requests, request_receiver) = mpsc::channel::<PathBuf>();
-        let (result_sender, results) = mpsc::channel();
-        let started = std::thread::Builder::new()
-            .name("pw-capture-reader".into())
-            .spawn(move || {
-                for path in request_receiver {
-                    let info = rawstride_raw::inspect(&path).ok();
-                    let exif = info.as_ref().map(crate::filter_values::exif_summary);
-                    let time = info
-                        .as_ref()
-                        .and_then(|i| i.date_time_original.as_deref())
-                        .and_then(CaptureTime::parse);
-                    if result_sender
-                        .send(CaptureRead { path, time, exif })
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            });
-        if let Err(error) = started {
-            eprintln!("rawstride: the capture-time reader could not be started: {error}");
-        }
+        Self::start_with(rawstride_raw::inspect)
+    }
+
+    fn start_with(
+        inspect: impl Fn(&Path) -> rawstride_raw::Result<rawstride_raw::ImageInfo> + Send + 'static,
+    ) -> Self {
+        let (requests, results) = FileRequests::start("pw-capture-reader", move |path, ()| {
+            let info = inspect(&path).ok();
+            let exif = info.as_ref().map(crate::filter_values::exif_summary);
+            let time = info
+                .as_ref()
+                .and_then(|i| i.date_time_original.as_deref())
+                .and_then(CaptureTime::parse);
+            CaptureRead { path, time, exif }
+        });
         Self { requests, results }
+    }
+
+    /// Defer reads under this folder without waiting for a running read.
+    pub fn hold_folder(&self, folder: &Path) {
+        self.requests.hold_folder(folder);
+    }
+
+    /// Whether a read in the held folder is still running.
+    pub fn folder_busy(&self) -> bool {
+        self.requests.folder_busy()
+    }
+
+    /// Resume deferred reads.
+    pub fn end_folder_hold(&self) {
+        self.requests.end_folder_hold();
     }
 
     /// Asks for the capture time of `path`; false when the reader has stopped.
     pub fn request(&self, path: PathBuf) -> bool {
-        self.requests.send(path).is_ok()
+        self.requests.send(path, ())
     }
 
     /// A read that has come back, if any.
@@ -1073,6 +1081,62 @@ mod tests {
             &capture,
             false
         ));
+    }
+
+    #[test]
+    fn folder_hold_defers_only_matching_reads_and_counts_only_the_running_one() {
+        let (started, entered) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let reader = CaptureReader::start_with(move |path| {
+            if path.ends_with("running.ARW") {
+                started.send(()).unwrap();
+                gate.recv_timeout(timeout)
+                    .expect("running read still waiting for resume");
+            }
+            Ok(rawstride_raw::ImageInfo {
+                date_time_original: Some("2025:07:04 12:34:56".into()),
+                ..Default::default()
+            })
+        });
+        assert!(reader.request("summer/running.ARW".into()));
+        entered
+            .recv_timeout(timeout)
+            .expect("running.ARW did not enter the read function");
+        reader.hold_folder(Path::new("Summer"));
+        assert!(reader.folder_busy());
+        for path in [
+            "Summer/sub/a.ARW",
+            "SUMMER/b.ARW",
+            "Summer 2/c.ARW",
+            "Winter/d.ARW",
+        ] {
+            assert!(reader.request(path.into()));
+        }
+        resume.send(()).unwrap();
+        let receive = |expected: &str| {
+            let answer = reader
+                .results
+                .recv_timeout(timeout)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for {expected}, busy={}: {error}",
+                        reader.folder_busy()
+                    )
+                });
+            assert_eq!(answer.path, Path::new(expected));
+            assert_eq!(
+                answer.time,
+                Some(CaptureTime::parse("2025:07:04 12:34:56").unwrap())
+            );
+        };
+        receive("summer/running.ARW");
+        receive("Summer 2/c.ARW");
+        receive("Winter/d.ARW");
+        assert!(!reader.folder_busy());
+        reader.end_folder_hold();
+        receive("Summer/sub/a.ARW");
+        receive("SUMMER/b.ARW");
     }
 
     #[test]
