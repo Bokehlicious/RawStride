@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::folder_change::follow_import_form;
 use crate::import_text::{ImportText, import_text};
 use crate::{Field, FieldError, ImportDone, ImportEvent, ImportForm, Preview, RequestId};
 
@@ -139,6 +140,29 @@ impl ImportDialog {
             preview: None,
             error: None,
         };
+    }
+
+    /// Makes the form's destination folder, backup folder and metadata template file follow the
+    /// folder `old`, renamed or moved to `new` (ADR 0035 §2.6, FO-Q25, FO-Q29;
+    /// `folder_change::follow_import_form`), so the dialog does not hand the old paths back when
+    /// it closes. While the form is edited (`Editing`, `Previewing`) a change goes through
+    /// `edit`, so the preview is made again where it reads the changed paths; in any other state
+    /// (a run, an eject, a finished import) only the form's paths change, and the state with the
+    /// shown result stays. Returns whether the form changed.
+    pub fn folder_moved(&mut self, old: &Path, new: &Path, now: Instant) -> bool {
+        let mut form = self.form.clone();
+        if !follow_import_form(&mut form, old, new) {
+            return false;
+        }
+        if matches!(
+            self.state,
+            ImportDialogState::Editing { .. } | ImportDialogState::Previewing
+        ) {
+            self.edit(|current| *current = form, now);
+        } else {
+            self.form = form;
+        }
+        true
     }
 
     /// Returns a debounced preview request with the current form.
@@ -1453,5 +1477,71 @@ mod tests {
 
         assert!(!refresh.due(now - CARD_REFRESH_INTERVAL, true));
         assert!(!refresh.due(now - Duration::from_millis(1), true));
+    }
+
+    #[test]
+    fn the_dialogs_form_follows_a_moved_folder_and_makes_the_preview_again() {
+        let root = std::env::current_dir().unwrap().join("fo4a-import");
+        let old = root.join("Photos");
+        let new = root.join("Pictures");
+        let t = Instant::now();
+        let mut dialog = ImportDialog::new(ImportForm {
+            source: root.join("Card").to_string_lossy().into_owned(),
+            dest: old.to_string_lossy().into_owned(),
+            backup_on: true,
+            backup: old.join("Backup").to_string_lossy().into_owned(),
+            template: Some(old.join("Studio.xmp")),
+            ..ImportForm::default()
+        });
+        previewed(&mut dialog, t, 31, preview(2));
+        assert!(is_current(&dialog, 2));
+
+        assert!(dialog.folder_moved(&old, &new, t + Duration::from_secs(1)));
+        let form = dialog.form();
+        assert_eq!(form.source, root.join("Card").to_string_lossy());
+        assert_eq!(form.dest, new.to_string_lossy());
+        assert_eq!(form.backup, new.join("Backup").to_string_lossy());
+        assert_eq!(form.template, Some(new.join("Studio.xmp")));
+        assert!(
+            !is_current(&dialog, 2),
+            "the preview read the old destination"
+        );
+        assert!(matches!(
+            dialog.tick(t + Duration::from_secs(1) + PREVIEW_DELAY),
+            Some(DialogRequest::Preview { form, .. }) if form.dest == new.to_string_lossy()
+        ));
+
+        // A folder elsewhere changes nothing.
+        let before = dialog.form().clone();
+        assert!(!dialog.folder_moved(&root.join("Other"), &old, t + Duration::from_secs(2)));
+        assert_eq!(dialog.form(), &before);
+    }
+
+    #[test]
+    fn a_finished_import_keeps_its_result_when_the_form_follows_a_moved_folder() {
+        let root = std::env::current_dir().unwrap().join("fo4a-import");
+        let old = root.join("Photos");
+        let new = root.join("Pictures");
+        let mut dialog = ImportDialog::new(ImportForm {
+            dest: old.to_string_lossy().into_owned(),
+            ..ImportForm::default()
+        });
+        let done = ImportDone {
+            copied: 3,
+            failed: vec!["IMG_002.ARW".into()],
+            ..ImportDone::default()
+        };
+        dialog.state = ImportDialogState::Done { done: done.clone() };
+        dialog.shown = Some(preview(3));
+        let changed_at = dialog.changed_at;
+
+        assert!(dialog.folder_moved(&old, &new, Instant::now()));
+        assert_eq!(dialog.form().dest, new.to_string_lossy());
+        assert!(matches!(
+            dialog.state(),
+            ImportDialogState::Done { done: shown } if shown == &done
+        ));
+        assert_eq!(dialog.shown, Some(preview(3)), "the shown result stays");
+        assert_eq!(dialog.changed_at, changed_at, "no preview is asked for");
     }
 }

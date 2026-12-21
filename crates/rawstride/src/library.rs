@@ -8,6 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::folder_change::{at_or_under, followed_path};
 use crate::library_text::{drive_text, expand_error_text, folder_list_name_text};
 use crate::settings::SavedLibrary;
 
@@ -568,6 +569,36 @@ impl FolderList {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.set_names();
+    }
+
+    /// Makes the folders at or under `old`, renamed or moved to `new`, follow (ADR 0035 §2.6,
+    /// FO-Q11; `folder_change::followed_path`), each keeping its place in the list and whether
+    /// it existed (the disk is not read). A folder that then names one earlier in the list is
+    /// dropped, so a folder stays in the list once; the list only shrinks, so its limit holds.
+    /// Returns whether the list changed.
+    pub fn folder_moved(&mut self, old: &Path, new: &Path) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if let Some(path) = followed_path(&entry.path, old, new) {
+                entry.path = path;
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let mut kept: Vec<ListEntry> = Vec::with_capacity(self.entries.len());
+        for entry in std::mem::take(&mut self.entries) {
+            let twice = kept.iter().any(|known| {
+                at_or_under(&known.path, &entry.path) && at_or_under(&entry.path, &known.path)
+            });
+            if !twice {
+                kept.push(entry);
+            }
+        }
+        self.entries = kept;
+        self.set_names();
+        true
     }
 
     /// Looks again whether each folder exists.
@@ -1195,5 +1226,60 @@ mod tests {
         library.refresh(&[]);
         assert!(!library.favourites.entries()[0].exists);
         assert!(!library.recent.entries()[0].exists);
+    }
+
+    #[test]
+    fn favourites_and_recent_folders_follow_a_moved_folder_in_their_order() {
+        let root = std::env::current_dir().unwrap().join("fo4a-library");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let mut favourites = FolderList::from_paths(
+            &[
+                root.join("Other"),
+                old.clone(),
+                old.join("Day 1"),
+                root.join("Summer 2"),
+            ],
+            None,
+        );
+        assert!(favourites.folder_moved(&old, &new));
+        assert_eq!(
+            favourites.paths(),
+            [
+                root.join("Other"),
+                new.clone(),
+                new.join("Day 1"),
+                root.join("Summer 2"),
+            ]
+        );
+        let names: Vec<&str> = favourites
+            .entries()
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["Other", "Autumn", "Day 1", "Summer 2"]);
+        assert!(!favourites.folder_moved(&root.join("Elsewhere"), &new));
+
+        // A full recent list keeps its order and its limit.
+        let mut paths: Vec<PathBuf> = (0..RECENT_LIMIT - 1)
+            .map(|n| root.join(format!("f{n}")))
+            .collect();
+        paths.insert(3, old.join("Day 2"));
+        let mut recent = FolderList::from_paths(&paths, Some(RECENT_LIMIT));
+        assert!(recent.folder_moved(&old, &new));
+        paths[3] = new.join("Day 2");
+        assert_eq!(recent.paths(), paths);
+        assert_eq!(recent.entries().len(), RECENT_LIMIT);
+    }
+
+    #[test]
+    fn a_followed_folder_already_in_the_list_is_kept_once_at_its_first_place() {
+        let root = std::env::current_dir().unwrap().join("fo4a-library");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let mut favourites =
+            FolderList::from_paths(&[new.clone(), root.join("Other"), old.clone()], None);
+        assert!(favourites.folder_moved(&old, &new));
+        assert_eq!(favourites.paths(), [new, root.join("Other")]);
     }
 }

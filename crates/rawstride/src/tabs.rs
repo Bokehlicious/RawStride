@@ -7,8 +7,10 @@ use rawstride_metadata::Rating;
 
 use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
 use crate::catalog_text::catalog_tab_title_text;
+use crate::deletes::same_path_key;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, ImagePosition, TabValues};
+use crate::folder_change::{at_or_under, followed_path, part_under};
 use crate::map_state::TabMap;
 use crate::meta_filter::{Filter as MetaFilter, Group};
 use crate::selection::Selection;
@@ -138,6 +140,68 @@ impl Tab {
         self.exports_hidden.clear();
         // Without a filter every file is shown; no rating is needed for that.
         self.refilter(true, &|_| None, None);
+        Ok(())
+    }
+
+    /// `open` on `new_folder` with `files`, for a tab on `folder` that was renamed or moved
+    /// (`Tabs::follow_folder_move`), keeping the marking, the anchor, the current image, both
+    /// filters, the view mode and whether the map is shown with its "only without a position"
+    /// option (as F5 does): the images by their part under the folder. On an error the tab is
+    /// unchanged.
+    fn reopen_moved(
+        &mut self,
+        folder: &Path,
+        new_folder: PathBuf,
+        files: Vec<PathBuf>,
+    ) -> Result<(), TooManyFiles> {
+        let key_of =
+            |path: &Path, folder: &Path| part_under(path, folder).map(|part| same_path_key(&part));
+        let old_key = |index: usize| {
+            self.files
+                .path(index)
+                .and_then(|path| key_of(&path, folder))
+        };
+        let marked: Vec<_> = (0..self.files.len())
+            .filter(|&index| self.selection.is_marked(index))
+            .filter_map(old_key)
+            .collect();
+        let anchor = self.selection.anchor().and_then(old_key);
+        let current = old_key(self.current);
+        let filter = self.filter;
+        let meta_filter = std::mem::take(&mut self.meta_filter);
+        let mode = self.mode;
+        // A reload like F5 keeps the map shown and its option; the map's other fields hold the
+        // old paths and are reset by `open`.
+        let (map_shown, map_only_without) = (self.map.shown, self.map.only_without);
+
+        if let Err(error) = self.open(new_folder.clone(), files, 0) {
+            self.meta_filter = meta_filter;
+            return Err(error);
+        }
+        let new_index: HashMap<Vec<String>, usize> = self
+            .files
+            .paths()
+            .enumerate()
+            .filter_map(|(index, path)| Some((key_of(&path, &new_folder)?, index)))
+            .collect();
+        let find = |key: &Vec<String>| new_index.get(key).copied();
+        let mut selection = Selection::default();
+        if let Some(anchor) = anchor.as_ref().and_then(find) {
+            selection.click(anchor);
+        }
+        let marked: Vec<usize> = marked.iter().filter_map(find).collect();
+        if !marked.is_empty() {
+            selection.all(&marked);
+        }
+        self.selection = selection;
+        self.current = current.as_ref().and_then(find).unwrap_or(0);
+        self.filter = filter;
+        self.meta_filter = meta_filter;
+        self.mode = mode;
+        self.map.shown = map_shown;
+        self.map.only_without = map_only_without;
+        // The ratings and metadata of the new paths are read again.
+        self.refilter(false, &|_| None, None);
         Ok(())
     }
 
@@ -418,6 +482,18 @@ pub struct FollowMerge {
     pub changed: bool,
     /// A kept image's path changed form (a folder moved, a volume came back or went).
     pub renamed: bool,
+}
+
+/// What `Tabs::follow_folder_move` did (ADR 0035 §2.6, FO-Q28).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderTabsMoved {
+    /// The number of tabs opened again on their new folder.
+    pub reopened: usize,
+    /// The shown set's active tab was one of them.
+    pub active: bool,
+    /// The new folders whose tab could not be opened again (no listing, or too many files); those
+    /// tabs are left as they were.
+    pub failed: Vec<PathBuf>,
 }
 
 /// What `Tab::follow_sort` did.
@@ -894,6 +970,105 @@ impl Tabs {
         active_cleared
     }
 
+    /// The new folders of the folder tabs, in both sets, that follow the folder `old` renamed or
+    /// moved to `new` (ADR 0035 §2.6, FO-Q28; `folder_change::at_or_under`): the folders the shell
+    /// lists for `follow_folder_move`, each once, in the order of the tabs.
+    pub fn folders_after_move(&self, old: &Path, new: &Path) -> Vec<PathBuf> {
+        let mut keys = HashSet::new();
+        self.tabs_all()
+            .filter(|tab| tab.catalog.is_none())
+            .filter_map(|tab| followed_path(tab.folder.as_deref()?, old, new))
+            .filter(|folder| keys.insert(moved_folder_key(folder)))
+            .collect()
+    }
+
+    /// Opens every folder tab of both sets on `old` or a folder under it again on its new folder
+    /// after `old` was renamed or moved to `new` (ADR 0035 §2.6, FO-Q28), from the listing the
+    /// shell gives for that folder (`listing`, a list of paths as `list_folder` gives; nothing
+    /// here reads the disk). `listing` is asked once for each folder `folders_after_move` gives,
+    /// with that spelling, and every tab whose new folder is that folder without regard to case
+    /// (`same_path_key`) is opened on it. A tab is opened as `Tab::open` does, except that it
+    /// keeps its marking (and the
+    /// anchor), current image, `filter`, `meta_filter`, view mode and shown map (as F5 does):
+    /// the images by their part
+    /// under the folder, without regard to case. An image missing from the new listing is not
+    /// marked; with the current image gone, the first image is current, as when a folder is
+    /// opened. Ratings, metadata and thumbnails are read again by the shell as for any opened
+    /// folder, so the tab is filtered as while its ratings load. A tab whose folder has no
+    /// listing (`None`) or too many files is left as it was and its new folder returned in
+    /// `failed`. Tabs elsewhere, catalog tabs and a tab on a parent of `old` are left.
+    pub fn follow_folder_move(
+        &mut self,
+        old: &Path,
+        new: &Path,
+        listing: &dyn Fn(&Path) -> Option<Vec<PathBuf>>,
+    ) -> FolderTabsMoved {
+        let listed: HashMap<Vec<String>, (PathBuf, Option<Vec<PathBuf>>)> = self
+            .folders_after_move(old, new)
+            .into_iter()
+            .map(|folder| {
+                let files = listing(&folder);
+                (moved_folder_key(&folder), (folder, files))
+            })
+            .collect();
+        let mut moved = FolderTabsMoved::default();
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
+            if tab.catalog.is_some() {
+                continue;
+            }
+            let Some(folder) = tab.folder.clone() else {
+                continue;
+            };
+            let Some(followed) = followed_path(&folder, old, new) else {
+                continue;
+            };
+            let Some((new_folder, files)) = listed.get(&moved_folder_key(&followed)) else {
+                moved.failed.push(followed);
+                continue;
+            };
+            let new_folder = new_folder.clone();
+            let Some(files) = files.clone() else {
+                moved.failed.push(new_folder);
+                continue;
+            };
+            if tab
+                .reopen_moved(&folder, new_folder.clone(), files)
+                .is_err()
+            {
+                moved.failed.push(new_folder);
+                continue;
+            }
+            moved.reopened = moved.reopened.saturating_add(1);
+            moved.active |= is_active;
+        }
+        moved
+    }
+
+    /// Makes the follow due again (`CatalogSearch::follow_after_drop`, T609) in every catalog tab
+    /// of both sets with an image at or under the folder `old`, renamed or moved (ADR 0035 §2.6),
+    /// and returns those tabs' search ids, so the shell also throws away a follow answer it holds
+    /// for them (`catalog_follow_deferred`), as after an image move. A tab without such an image
+    /// is left.
+    pub fn catalog_tabs_after_folder_move(&mut self, old: &Path) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for tab in self.tabs_all_mut() {
+            let Some(search) = &mut tab.catalog else {
+                continue;
+            };
+            let mut seen: HashMap<&Path, bool> = HashMap::new();
+            let holds = tab.files.iter_parts().any(|(folder, _)| {
+                *seen
+                    .entry(folder)
+                    .or_insert_with(|| at_or_under(folder, old))
+            });
+            if holds {
+                search.follow_after_drop();
+                ids.push(search.id);
+            }
+        }
+        ids
+    }
+
     /// Remembers the current image of the active tab.
     pub fn set_current(&mut self, pos: usize) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -1258,6 +1433,13 @@ impl Tabs {
             })
             .collect()
     }
+}
+
+/// The one key of a folder after a folder change (`Tabs::folders_after_move`,
+/// `Tabs::follow_folder_move`): made absolute (no disk access) and taken by `same_path_key`, so
+/// two tabs on one folder in another letter case share it.
+fn moved_folder_key(folder: &Path) -> Vec<String> {
+    same_path_key(&std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf()))
 }
 
 /// Whether `a` and `b` name the same folder, however they are written (GR12): each is made
@@ -3651,5 +3833,196 @@ mod tests {
 
         tabs.catalog_folder_moved("disk", r"P\2024", "New");
         assert!(hidden(&tabs)[0].catalog.as_ref().unwrap().moved);
+    }
+
+    fn in_folder(folder: &Path, names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(|name| folder.join(name)).collect()
+    }
+
+    #[test]
+    fn folder_tabs_on_a_moved_folder_and_under_it_are_opened_again_on_the_new_folder() {
+        let root = std::env::current_dir().unwrap().join("fo4a-tabs");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let day = old.join("Day 1");
+        let beside = root.join("Summer 2");
+
+        let mut tabs = Tabs::default();
+        // The tab on a subfolder is in the hidden set.
+        tabs.open_new(day.clone(), in_folder(&day, &["p.arw", "q.arw"]), 1)
+            .unwrap();
+        tabs.switch_mode();
+        tabs.open_new(
+            old.clone(),
+            in_folder(&old, &["a.arw", "b.arw", "c.arw"]),
+            1,
+        )
+        .unwrap();
+        let tab = tabs.active_mut().unwrap();
+        tab.selection.click(0);
+        tab.selection.all(&[0, 2]);
+        tab.filter = red();
+        tab.meta_filter.set_search("beach");
+        tab.mode = ViewMode::Loupe;
+        tab.map.shown = true;
+        tab.map.only_without = true;
+        tab.map.followed = Some(old.join("b.arw"));
+        let meta_filter = tab.meta_filter.clone();
+        tabs.open_new(root.clone(), in_folder(&root, &["r.arw"]), 0)
+            .unwrap();
+        tabs.open_new(beside.clone(), in_folder(&beside, &["s.arw"]), 0)
+            .unwrap();
+        let parent_before = tabs.tabs()[1].clone();
+        let beside_before = tabs.tabs()[2].clone();
+
+        let new_day = new.join("Day 1");
+        assert_eq!(
+            tabs.folders_after_move(&old, &new),
+            [new.clone(), new_day.clone()]
+        );
+        let listings = HashMap::from([
+            // c.arw is gone from the new listing; the others are listed in another case.
+            (new.clone(), in_folder(&new, &["A.ARW", "B.ARW", "x.arw"])),
+            (new_day.clone(), in_folder(&new_day, &["p.arw"])),
+        ]);
+        let moved = tabs.follow_folder_move(&old, &new, &|folder| listings.get(folder).cloned());
+        assert_eq!(
+            moved,
+            FolderTabsMoved {
+                reopened: 2,
+                active: false,
+                failed: Vec::new(),
+            }
+        );
+
+        let tab = &tabs.tabs()[0];
+        assert_eq!(tab.folder.as_deref(), Some(new.as_path()));
+        assert_eq!(
+            tab.files.to_vec(),
+            in_folder(&new, &["A.ARW", "B.ARW", "x.arw"])
+        );
+        assert_eq!(tab.files.path(tab.current), Some(new.join("B.ARW")));
+        assert!(tab.selection.is_marked(0), "a.arw stays marked");
+        assert_eq!(tab.selection.count(), 1, "the missing c.arw is not marked");
+        assert_eq!(tab.selection.anchor(), Some(0));
+        assert_eq!(tab.filter, red());
+        assert_eq!(tab.meta_filter, meta_filter);
+        assert_eq!(tab.mode, ViewMode::Loupe);
+        assert!(tab.map.shown, "the map stays shown, as after F5");
+        assert!(tab.map.only_without);
+        assert_eq!(tab.map.followed, None, "the map's old paths are reset");
+        assert_eq!(tab.sorted, None, "the sort is applied again");
+
+        let day_tab = hidden(&tabs)[0];
+        assert_eq!(day_tab.folder.as_deref(), Some(new_day.as_path()));
+        assert_eq!(day_tab.files.to_vec(), in_folder(&new_day, &["p.arw"]));
+        assert_eq!(
+            day_tab.current, 0,
+            "the missing current image gives the first"
+        );
+
+        // The parent's tab and the tab beside are left.
+        assert_eq!(tabs.tabs()[1], parent_before);
+        assert_eq!(tabs.tabs()[2], beside_before);
+    }
+
+    #[test]
+    fn two_tabs_on_one_moved_folder_in_another_letter_case_share_its_one_listing() {
+        let root = std::env::current_dir().unwrap().join("fo4a-tabs");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let upper = root.join("SUMMER");
+        let mut tabs = Tabs::default();
+        tabs.open_new(old.clone(), in_folder(&old, &["a.arw"]), 0)
+            .unwrap();
+        tabs.switch_mode();
+        tabs.open_new(upper.clone(), in_folder(&upper, &["A.ARW"]), 0)
+            .unwrap();
+
+        assert_eq!(
+            tabs.folders_after_move(&old, &new),
+            std::slice::from_ref(&new)
+        );
+        let asked = RefCell::new(Vec::new());
+        let moved = tabs.follow_folder_move(&old, &new, &|folder| {
+            asked.borrow_mut().push(folder.to_path_buf());
+            (folder == new.as_path()).then(|| in_folder(folder, &["a.arw"]))
+        });
+        assert_eq!(
+            asked.into_inner(),
+            std::slice::from_ref(&new),
+            "one listing, asked once"
+        );
+        assert_eq!((moved.reopened, moved.failed), (2, Vec::new()));
+        for tab in tabs.tabs_all() {
+            assert_eq!(tab.folder.as_deref(), Some(new.as_path()));
+            assert_eq!(tab.files.to_vec(), [new.join("a.arw")]);
+        }
+    }
+
+    #[test]
+    fn a_moved_folder_tab_without_a_listing_is_left_and_reported() {
+        let root = std::env::current_dir().unwrap().join("fo4a-tabs");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let mut tabs = Tabs::default();
+        tabs.open_new(old.clone(), in_folder(&old, &["a.arw"]), 0)
+            .unwrap();
+        let before = tabs.tabs()[0].clone();
+        let moved = tabs.follow_folder_move(&old, &new, &|_| None);
+        assert_eq!(
+            moved,
+            FolderTabsMoved {
+                reopened: 0,
+                active: false,
+                failed: vec![new.clone()],
+            }
+        );
+        assert_eq!(tabs.tabs()[0], before);
+
+        let moved =
+            tabs.follow_folder_move(&old, &new, &|folder| Some(in_folder(folder, &["a.arw"])));
+        assert_eq!((moved.reopened, moved.active), (1, true));
+    }
+
+    #[test]
+    fn a_catalog_tab_with_an_image_under_the_moved_folder_follows_again() {
+        let root = std::env::current_dir().unwrap().join("fo4a-tabs");
+        let old = root.join("Summer");
+        let mut tabs = Tabs::default();
+        for hits in [
+            vec![root.join("r.arw"), old.join("Day 1").join("a.arw")],
+            vec![root.join("Summer 2").join("b.arw"), root.join("c.arw")],
+        ] {
+            tabs.open_catalog(
+                CatalogKind::Search,
+                Filter::default(),
+                MetaFilter::default(),
+                SortOrder::default(),
+                catalog_hits(&hits),
+                (0, 0),
+            )
+            .unwrap();
+        }
+        let ids: Vec<u64> = tabs
+            .tabs_all()
+            .filter_map(|tab| Some(tab.catalog.as_ref()?.id))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let now = std::time::Instant::now();
+        let due = |tabs: &Tabs, id| {
+            tabs.catalog_tab_by_id(id)
+                .and_then(|tab| tab.catalog.as_ref())
+                .and_then(|search| search.follow_wait(now, std::time::Duration::ZERO))
+                .is_some()
+        };
+        assert!(!due(&tabs, ids[0]) && !due(&tabs, ids[1]));
+
+        assert_eq!(tabs.catalog_tabs_after_folder_move(&old), [ids[0]]);
+        assert!(
+            due(&tabs, ids[0]),
+            "the tab with a file under the folder follows again"
+        );
+        assert!(!due(&tabs, ids[1]), "the tab without one is left");
     }
 }

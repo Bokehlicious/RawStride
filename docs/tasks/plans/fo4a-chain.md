@@ -114,6 +114,12 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
    - Review of T635: a move's answer is the target joined with the folder's name **as sent**,
      while Windows keeps the name on disk; the request sends the folder's long name in its letter
      case on disk (never an 8.3 short name), or the following compares without regard to case.
+   - Review of T636: the catalog matches `FollowFolderMove`'s `from` byte for byte
+     (`rawstride-catalog/src/schema.rs:315`), and `catalog_follow_change` keeps the old path's
+     spelling below the parents it shares with the new place; a path in another letter case (a
+     folder given on the command line) makes the catalog not follow, without a word. The old path
+     given to it is spelled as on disk in every part, read before the request while the folder
+     still exists.
    - Chain review: RawStride started inside the folder (its working directory, `main.rs:16133`)
      makes Windows refuse; this case is found and said, or the working directory is set elsewhere
      at start with relative paths still resolved.

@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T636](T636-what-follows-a-moved-folder.md) | What follows a renamed or moved folder, in plain Rust | Open |
 
 ## Writing a task (owner and reviewer)
 

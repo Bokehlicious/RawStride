@@ -38,6 +38,8 @@ pub mod filter_text;
 pub mod filter_values;
 pub mod filter_window;
 pub mod focus;
+mod folder_change;
+mod folder_change_text;
 mod grid;
 mod histogram;
 mod http;
@@ -203,6 +205,15 @@ pub use filter::{
     Filter, LABEL_CHOICES, LabelChoice, LabelFilter, STAR_CONDITIONS, STAR_FILTERS, StarCondition,
     StarFilter, matches, nearest_visible, visible,
 };
+pub use folder_change::{
+    BeforeChange, RunningImport, at_or_under, before_change, catalog_follow_change,
+    follow_import_form, followed_path,
+};
+#[cfg(windows)]
+pub use folder_change_text::refusal_text;
+pub use folder_change_text::{
+    catalog_not_followed_text, catalog_wait_text, import_running_text, name_error_text,
+};
 pub use grid::{
     DEFAULT_THUMBNAIL_SIZE, GridKeyAction, LoupeKeyAction, MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE,
     Navigation, THUMBNAIL_SIZE_STEP, anchored_offset, clamp_thumbnail_size, columns,
@@ -343,8 +354,8 @@ pub use tab_files::{
     CatalogEntry, CatalogFolder, CatalogIdentity, FileList, TabFiles, TooManyFiles,
 };
 pub use tabs::{
-    LibraryMode, SortFollow, Tab, Tabs, ViewMode, inside_lexically, same_absolute_folder,
-    same_folder,
+    FolderTabsMoved, LibraryMode, SortFollow, Tab, Tabs, ViewMode, inside_lexically,
+    same_absolute_folder, same_folder,
 };
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks,

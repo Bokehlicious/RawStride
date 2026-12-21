@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use rawstride_metadata::{Moved, Rating};
 
 use crate::deletes::same_path_key;
+use crate::folder_change::followed_path;
 
 /// The folder name rejected images are moved to, in the image's own folder (not translated).
 pub const REJECTED_FOLDER: &str = "_rejected";
@@ -304,6 +305,26 @@ impl UndoMoves {
             });
         }
         self.steps.retain(|step| !step.is_empty());
+    }
+
+    /// Makes the image steps follow the folder `old`, renamed or moved to `new` (ADR 0035 §2.6;
+    /// `folder_change::followed_path`): in every step, the image and each `Moved`'s `from` and
+    /// `to` are rewritten each on its own where they are at or under `old`, since they differ
+    /// when a `_rejected` or `_picked` folder itself is renamed or moved (`from` outside it, `to`
+    /// inside). Nothing else changes.
+    pub fn folder_moved(&mut self, old: &Path, new: &Path) {
+        let follow = |path: &mut PathBuf| {
+            if let Some(followed) = followed_path(path, old, new) {
+                *path = followed;
+            }
+        };
+        for entry in self.steps.iter_mut().flatten() {
+            follow(&mut entry.image);
+            for moved in &mut entry.moved {
+                follow(&mut moved.from);
+                follow(&mut moved.to);
+            }
+        }
     }
 }
 
@@ -701,6 +722,76 @@ mod tests {
         undo.forget_deleted(&[PathBuf::from("d:/X/FIRST/a.jpg")]);
         assert_eq!(undo.pop(), Some(step("second")));
         assert!(undo.is_empty());
+    }
+
+    #[test]
+    fn a_renamed_rejected_folder_rewrites_a_steps_to_but_not_its_from() {
+        let root = std::env::current_dir().unwrap().join("fo4a-moves");
+        let shoot = root.join("Shoot");
+        let elsewhere = root.join("Other");
+        let path = |folder: &Path, name: &str| folder.join(name).to_string_lossy().into_owned();
+        let entry = |folder: &Path, target: &Path| MovedImage {
+            image: folder.join("a.ARW"),
+            moved: vec![
+                moved(&path(folder, "a.ARW"), &path(target, "a.ARW")),
+                moved(&path(folder, "a.JPG"), &path(target, "a.JPG")),
+            ],
+            restore: Some(Rating::default()),
+        };
+        let old = shoot.join(REJECTED_FOLDER);
+        let new = shoot.join("Rejected 2024");
+        let mut undo = UndoMoves::default();
+        undo.push(vec![entry(&elsewhere, &elsewhere.join(REJECTED_FOLDER))]);
+        undo.push(vec![entry(&shoot, &old)]);
+
+        undo.folder_moved(&old, &new);
+        let step = undo.pop().unwrap();
+        assert_eq!(
+            step,
+            vec![MovedImage {
+                image: shoot.join("a.ARW"),
+                moved: vec![
+                    moved(&path(&shoot, "a.ARW"), &path(&new, "a.ARW")),
+                    moved(&path(&shoot, "a.JPG"), &path(&new, "a.JPG")),
+                ],
+                restore: Some(Rating::default()),
+            }],
+            "the image and each from stay, each to follows"
+        );
+        assert_eq!(
+            undo.pop(),
+            Some(vec![entry(&elsewhere, &elsewhere.join(REJECTED_FOLDER))]),
+            "a step elsewhere is unchanged"
+        );
+    }
+
+    #[test]
+    fn a_moved_shoot_folder_rewrites_the_image_and_both_ends() {
+        let root = std::env::current_dir().unwrap().join("fo4a-moves");
+        let old = root.join("Shoot");
+        let new = root.join("Archive").join("Shoot");
+        let mut undo = UndoMoves::default();
+        let file = |folder: &Path, name: &str| folder.join(name).to_string_lossy().into_owned();
+        undo.push(vec![MovedImage {
+            image: old.join("a.ARW"),
+            moved: vec![moved(
+                &file(&old, "a.ARW"),
+                &file(&old.join(PICKED_FOLDER), "a.ARW"),
+            )],
+            restore: None,
+        }]);
+        undo.folder_moved(&old, &new);
+        assert_eq!(
+            undo.pop(),
+            Some(vec![MovedImage {
+                image: new.join("a.ARW"),
+                moved: vec![moved(
+                    &file(&new, "a.ARW"),
+                    &file(&new.join(PICKED_FOLDER), "a.ARW"),
+                )],
+                restore: None,
+            }])
+        );
     }
 
     #[test]
