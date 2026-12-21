@@ -16,6 +16,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   you type, and Rename stays greyed with the reason while it is not allowed. Open tabs, favorites,
   recent folders, the import's folders and template, and the catalog follow the folder to its new
   name. If Windows refuses, nothing is changed and the status line and the Tasks list say why.
+  Ctrl+Z (Edit ▸ Undo Move) renames the folder back, in the same undo list as image moves, and
+  everything follows it back; while the catalog is checking that disk, Ctrl+Z says so and can be
+  pressed again later.
 
 ### Fixed
 

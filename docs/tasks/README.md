@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T639](T639-ctrl-z-for-a-folder.md) | Ctrl+Z for a folder | Open |
 
 ## Writing a task (owner and reviewer)
 

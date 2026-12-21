@@ -645,3 +645,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T636](T636-what-follows-a-moved-folder.md) | What follows a renamed or moved folder: tabs, kept paths, undo list, catalog change and the refusals before it (ADR 0035 FO4a) |
 | [T637](T637-whole-folder-held.md) | The whole folder held in the readers that open image files: view cores, thumbnail worker, histogram and inspect readers (ADR 0035 FO4a) |
 | [T638](T638-rename-folder-menus-and-run.md) | Rename Folder… in the menus, and the run: the window, the order before the change, what follows it, the refusals (ADR 0035 FO4a) |
+| [T639](T639-ctrl-z-for-a-folder.md) | Ctrl+Z for a folder: a folder step in the undo list, its undo run without a window, the refusals (ADR 0035 FO4a) |

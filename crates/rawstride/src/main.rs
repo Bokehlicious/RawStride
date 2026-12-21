@@ -101,9 +101,9 @@ use rawstride::{
 };
 use rawstride::{AdjustmentMark, adjustment_marks};
 use rawstride::{
-    Batch, MoveKind, MovedImage, UndoMoves, move_failed_text, move_running_text, moved_to_folders,
-    moves_failed_text, nothing_to_undo_text, same_folder, target_folder, undo_failed_text,
-    undone_text, worker_stopped_text,
+    Batch, MoveKind, MovedImage, UndoMoves, UndoStep, move_failed_text, move_running_text,
+    moved_to_folders, moves_failed_text, nothing_to_undo_text, same_folder, target_folder,
+    undo_failed_text, undone_text, worker_stopped_text,
 };
 use rawstride::{
     ButtonFacts, THUMB_BUTTONS, ThumbButton, button_at, button_rect, menu_items,
@@ -256,7 +256,7 @@ use rawstride_map::{
     CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme, WorldPoint, to_lat_lon,
 };
 #[cfg(windows)]
-use rawstride_metadata::{FolderAction, folder::Refusal};
+use rawstride_metadata::{FolderAction, FolderChangeKind, folder::Refusal};
 
 /// Starts the street map's tile worker (ADR 0028 L9, T590): [`MapTiles::start`] in the program,
 /// a fake network in the tests.
@@ -2372,10 +2372,32 @@ enum FolderPhase {
 
 #[derive(Debug)]
 struct FolderRun {
+    /// The folder's path before the change; for an undo, its current path (the step's new path).
     old: PathBuf,
+    /// For an undo, the change that puts the folder back (`undo_action`).
     #[cfg(windows)]
     action: rawstride_metadata::FolderAction,
     phase: FolderPhase,
+    /// The step being undone by Ctrl+Z (ADR 0035 §2.7, T639); `None` for a change. An undo has no
+    /// window: it starts at `Writes` and never enters `Editing` or `Catalog`.
+    undo: Option<rawstride::FolderStep>,
+}
+
+/// The change that puts the folder at `current` back as `step` says (T639): a rename to the old
+/// path's name, or a move into the old path's parent. `None` when the old path has neither.
+#[cfg(windows)]
+fn undo_action(step: &rawstride::FolderStep) -> Option<FolderAction> {
+    match step.kind {
+        rawstride::FolderStepKind::Rename => step
+            .old
+            .file_name()
+            .map(|name| FolderAction::Rename(name.to_string_lossy().into_owned())),
+        rawstride::FolderStepKind::Move => step
+            .old
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| FolderAction::MoveTo(parent.to_owned())),
+    }
 }
 
 impl FolderRun {
@@ -16148,6 +16170,7 @@ impl Loupe {
                 old,
                 action: FolderAction::Rename(name),
                 phase: FolderPhase::Editing,
+                undo: None,
             });
         }
     }
@@ -16286,10 +16309,19 @@ impl Loupe {
         let old = run.old.clone();
         let action = run.action.clone();
         let phase = run.phase;
-        let next = match self.folder_step(ctx, &old, &action, phase) {
+        let undo = run.undo.clone();
+        let next = match self.folder_step(ctx, &old, &action, phase, undo.as_ref()) {
             Ok(next) => next,
+            // An undo refused before its request was sent keeps its step (T639 point 4); after
+            // the request, Windows' refusal removes it (point 5, FO-Q27).
             Err(reason) => {
-                self.folder_error(reason);
+                match undo {
+                    Some(step) if phase != FolderPhase::Sent => {
+                        self.moves.undo.push_folder(step);
+                        self.message = Some(reason);
+                    }
+                    _ => self.folder_error(reason),
+                }
                 None
             }
         };
@@ -16322,9 +16354,9 @@ impl Loupe {
         old: &Path,
         action: &FolderAction,
         phase: FolderPhase,
+        undo: Option<&rawstride::FolderStep>,
     ) -> Result<Option<FolderPhase>, String> {
         use FolderPhase::*;
-        use rawstride::BeforeChange;
         // The metadata poll earlier in the frame also pumps queued ratings and turns.
         if matches!(phase, Catalog | Watches(_)) {
             if let Watches(start) = phase
@@ -16335,16 +16367,8 @@ impl Loupe {
                 }
                 return Ok(Some(phase));
             }
-            match self.before_folder(old) {
-                BeforeChange::ImportRunning => return Err(rawstride::import_running_text(old)),
-                BeforeChange::CatalogWork => return Ok(Some(Catalog)),
-                BeforeChange::Go => {}
-            }
-            if self.moves.busy() || self.delete.busy() {
+            if !self.folder_checks(old, undo.is_some())? {
                 return Ok(Some(Catalog));
-            }
-            if let Ok(cwd) = std::env::current_dir() {
-                check_folder_cwd(old, &cwd)?;
             }
         }
         match phase {
@@ -16384,10 +16408,20 @@ impl Loupe {
                 Ok(Some(phase))
             }
             Watches(_) => {
-                match self
-                    .metadata_worker
-                    .change_folder(old.to_owned(), action.clone())
-                {
+                let sent = match undo {
+                    Some(step) => self.metadata_worker.undo_folder_change(
+                        step.old.clone(),
+                        old.to_owned(),
+                        match step.kind {
+                            rawstride::FolderStepKind::Rename => FolderChangeKind::Rename,
+                            rawstride::FolderStepKind::Move => FolderChangeKind::Move,
+                        },
+                    ),
+                    None => self
+                        .metadata_worker
+                        .change_folder(old.to_owned(), action.clone()),
+                };
+                match sent {
                     Ok(_) => Ok(Some(Sent)),
                     Err(rawstride_metadata::SubmitError::QueueFull) => Ok(Some(phase)),
                     Err(error) => Err(rawstride::refusal_text(
@@ -16397,11 +16431,18 @@ impl Loupe {
                 }
             }
             Sent => {
-                let new = match self.metadata.take_folder_answer() {
+                let answer = if undo.is_some() {
+                    self.metadata.take_folder_undo_answer()
+                } else {
+                    self.metadata.take_folder_answer()
+                };
+                let new = match answer {
                     Ok(None) => return Ok(Some(Sent)),
                     Ok(Some(answer)) => {
                         answer.map_err(|error| rawstride::refusal_text(old, &error))?
                     }
+                    // The path the worker builds (T639 point 5): for an undo, the current
+                    // path's parent with the old name, or the old parent with the current name.
                     Err(_) => {
                         let new = match action {
                             FolderAction::Rename(name) => old.with_file_name(name),
@@ -16421,10 +16462,81 @@ impl Loupe {
                         }
                     }
                 };
-                self.folder_succeeded(ctx, old, &new, action);
+                self.folder_succeeded(ctx, old, &new, action, undo);
                 Ok(None)
             }
         }
+    }
+
+    /// The checks of `before_change` and what follows it (ADR 0035 §2.5, T638 point 1, T639
+    /// point 4), made before the holds and again after the watches: `Ok(true)` when the request
+    /// may be sent, `Ok(false)` when a change waits in its window (catalog work, an image move or
+    /// a delete), `Err` with the sentence when it is refused. An undo has no window and never
+    /// waits: what would make a change wait refuses it.
+    #[cfg(windows)]
+    fn folder_checks(&mut self, old: &Path, undo: bool) -> Result<bool, String> {
+        use rawstride::BeforeChange;
+        match self.before_folder(old) {
+            BeforeChange::ImportRunning => return Err(rawstride::import_running_text(old)),
+            BeforeChange::CatalogWork if undo => {
+                return Err(folder_text(FolderText::UndoCatalog(old)));
+            }
+            BeforeChange::CatalogWork => return Ok(false),
+            BeforeChange::Go => {}
+        }
+        if self.moves.busy() || self.delete.busy() {
+            if undo {
+                return Err(if self.delete.busy() {
+                    delete_running_text().to_owned()
+                } else {
+                    move_running_text().to_owned()
+                });
+            }
+            return Ok(false);
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            check_folder_cwd(old, &cwd)?;
+        }
+        Ok(true)
+    }
+
+    /// Ctrl+Z on a folder step (ADR 0035 §2.7, T639): the folder at the step's new path is put
+    /// back by T638's run, with no window. Refused before anything is sent (a folder run already
+    /// there, an import, catalog work, RawStride started inside the folder): nothing moves, the
+    /// step goes back on the list and the status line says why. The folder no longer there: the
+    /// step is removed, as for Windows' refusal (FO-Q27).
+    #[cfg(windows)]
+    fn undo_folder(&mut self, step: rawstride::FolderStep) {
+        if self.folder_run.is_some() {
+            self.message = Some(folder_text(FolderText::Busy));
+            self.moves.undo.push_folder(step);
+            return;
+        }
+        let Some(current) = rawstride::folder_spelling(&step.new) else {
+            self.folder_error(rawstride::refusal_text(&step.new, &Refusal::Missing));
+            return;
+        };
+        let Some(action) = undo_action(&step) else {
+            self.folder_error(rawstride::refusal_text(&current, &Refusal::Root));
+            return;
+        };
+        if let Err(reason) = self.folder_checks(&current, true) {
+            self.message = Some(reason);
+            self.moves.undo.push_folder(step);
+            return;
+        }
+        self.message = Some(folder_text(match step.kind {
+            rawstride::FolderStepKind::Rename => FolderText::RenamingBack(&current, &step.old),
+            rawstride::FolderStepKind::Move => FolderText::MovingBack(&current, &step.old),
+        }));
+        self.folder_run = Some(FolderRun {
+            old: current,
+            action,
+            phase: FolderPhase::Writes,
+            undo: Some(step),
+        });
+        // The folder leaves the watch set from the first step (T638 point 1).
+        self.follow_tab_folders();
     }
 
     #[cfg(windows)]
@@ -16434,6 +16546,7 @@ impl Loupe {
         old: &Path,
         new: &Path,
         action: &FolderAction,
+        undo: Option<&rawstride::FolderStep>,
     ) {
         let moved = self.tabs.follow_folder_move(old, new, &|folder| {
             list_folder(folder).ok().map(|(files, _)| files)
@@ -16461,15 +16574,34 @@ impl Loupe {
         {
             self.tasks.add_error(error, ClockTime::now());
         }
-        if let FolderAction::MoveTo(target) = action {
-            for error in self.relist_tabs(ctx, std::slice::from_ref(target)) {
+        // A move's target is listed again; after a move's undo, the folder it came from, which
+        // was the move's target (T639 point 3).
+        let relist = match (action, undo) {
+            (FolderAction::MoveTo(_), Some(_)) => old.parent().map(Path::to_path_buf),
+            (FolderAction::MoveTo(target), None) => Some(target.clone()),
+            (FolderAction::Rename(_), _) => None,
+        };
+        if let Some(folder) = relist {
+            for error in self.relist_tabs(ctx, std::slice::from_ref(&folder)) {
                 self.tasks.add_error(error.text(), ClockTime::now());
             }
         }
         self.follow_sort(ctx);
         self.library.favourites.folder_moved(old, new);
         self.library.recent.folder_moved(old, new);
+        // The remaining steps follow, after an undo too (T639 point 2); a change, not its undo,
+        // becomes a step of its own (point 1).
         self.moves.undo.folder_moved(old, new);
+        if undo.is_none() {
+            self.moves.undo.push_folder(rawstride::FolderStep {
+                old: old.to_owned(),
+                new: new.to_owned(),
+                kind: match action {
+                    FolderAction::Rename(_) => rawstride::FolderStepKind::Rename,
+                    FolderAction::MoveTo(_) => rawstride::FolderStepKind::Move,
+                },
+            });
+        }
         rawstride::follow_import_form(&mut self.last_form, old, new);
         if let Some(dialog) = &mut self.import_dialog {
             dialog.folder_moved(old, new, Instant::now());
@@ -16490,9 +16622,11 @@ impl Loupe {
         }
         self.library_action(LibraryAction::Refresh);
         self.follow_folder_in_catalog(old, new);
-        self.message = Some(folder_text(match action {
-            FolderAction::Rename(_) => FolderText::Renamed(old, new),
-            FolderAction::MoveTo(_) => FolderText::Moved(old, new),
+        self.message = Some(folder_text(match (action, undo.is_some()) {
+            (FolderAction::Rename(_), false) => FolderText::Renamed(old, new),
+            (FolderAction::MoveTo(_), false) => FolderText::Moved(old, new),
+            (FolderAction::Rename(_), true) => FolderText::RenamedBack(old, new),
+            (FolderAction::MoveTo(_), true) => FolderText::MovedBack(old, new),
         }));
     }
 
@@ -16610,7 +16744,12 @@ impl Loupe {
             return;
         }
         match self.moves.undo.pop() {
-            Some(step) => {
+            #[cfg(windows)]
+            Some(UndoStep::Folder(step)) => self.undo_folder(step),
+            // Only a folder change on Windows pushes a folder step.
+            #[cfg(not(windows))]
+            Some(UndoStep::Folder(step)) => self.moves.undo.push_folder(step),
+            Some(UndoStep::Images(step)) => {
                 self.moves.running = Some(MoveRun::Undo(
                     step.into_iter()
                         .map(|moved| UndoImage {
@@ -36030,6 +36169,229 @@ mod tests {
                 assert!(inside.is_dir());
                 remove_folder(&old);
             }
+
+            /// Draws frames (the moves, the folder run and the watcher followed) until `ready`.
+            fn drawn_until(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                what: &str,
+                ready: impl Fn(&Loupe) -> bool,
+            ) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !ready(loupe) {
+                    loupe.poll_folder_watcher();
+                    draw_frame(ctx, loupe, Vec::new());
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for {what}: run {:?}, moves busy {}, writes {}, status {:?}",
+                        loupe.folder_run,
+                        loupe.moves.busy(),
+                        loupe.metadata.pending_writes(),
+                        loupe.message
+                    );
+                    std::thread::yield_now();
+                }
+            }
+
+            /// Renames `folder` to `name` through the window and waits until the run has ended.
+            pub(super) fn rename_to(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                folder: &Path,
+                name: &str,
+            ) -> PathBuf {
+                loupe.open_rename(folder.to_owned());
+                loupe.folder_run.as_mut().unwrap().action = FolderAction::Rename(name.into());
+                button(ctx, loupe, "Rename");
+                wait(ctx, loupe, "rename", |l| l.folder_run.is_none());
+                let new = folder.with_file_name(name);
+                assert!(new.is_dir(), "{}: {:?}", new.display(), loupe.message);
+                new
+            }
+
+            /// Ctrl+Z, after the previous run has ended (no folder run left).
+            pub(super) fn ctrl_z(ctx: &egui::Context, loupe: &mut Loupe) {
+                assert!(loupe.folder_run.is_none());
+                press(ctx, loupe, egui::Key::Z, egui::Modifiers::CTRL);
+            }
+
+            #[test]
+            fn ctrl_z_renames_the_folder_back_and_everything_follows() {
+                let (ctx, mut loupe, old) = sheet("undo-rename");
+                let sub = old.join("day");
+                std::fs::create_dir(&sub).unwrap();
+                std::fs::copy(old.join("a.jpg"), sub.join("c.jpg")).unwrap();
+                loupe.tabs.active_mut().unwrap().selection.all(&[1]);
+                loupe.tabs.switch_mode();
+                loupe
+                    .tabs
+                    .open_new(sub.clone(), vec![sub.join("c.jpg")], 0)
+                    .unwrap();
+                loupe.tabs.active_mut().unwrap().selection.all(&[0]);
+                loupe.tabs.switch_mode();
+                loupe.library.favourites.add(old.clone());
+                let settings = old.with_file_name("settings.txt");
+                loupe.settings_path = Some(settings.clone());
+                loupe.follow_tab_folders();
+                wait(&ctx, &mut loupe, "old Started", |l| {
+                    l.watches_started.contains(&old)
+                });
+                let new = rename_to(&ctx, &mut loupe, &old, "After");
+                assert!(!loupe.moves.undo.is_empty(), "the rename is a step");
+
+                ctrl_z(&ctx, &mut loupe);
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::RenamingBack(&new, &old)))
+                );
+                assert!(loupe.folder_run.as_ref().is_some_and(|run| !run.window()));
+                assert!(!loupe.watches_started.contains(&new));
+                wait(&ctx, &mut loupe, "undo answer", |l| l.folder_run.is_none());
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::RenamedBack(&new, &old)))
+                );
+                assert!(old.join("day").join("c.jpg").is_file() && !new.exists());
+                for (folder, index) in [(&old, 1), (&sub, 0)] {
+                    let tab = loupe
+                        .tabs
+                        .tabs_all()
+                        .find(|t| t.folder.as_ref() == Some(folder))
+                        .unwrap_or_else(|| panic!("no tab on {}", folder.display()));
+                    assert!(tab.selection.is_marked(index));
+                }
+                let (_, library, errors) = rawstride::load_settings_and_library(&settings);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(library.favourites, std::slice::from_ref(&old));
+                assert!(loupe.moves.undo.is_empty(), "the undo pushes no step");
+                assert!(!loupe.readers_busy());
+                wait(&ctx, &mut loupe, "Started on the old paths", |l| {
+                    l.watches_started.contains(&old) && l.watches_started.contains(&sub)
+                });
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn ctrl_z_twice_renames_the_folder_back_then_moves_the_rejected_image_back() {
+                let (ctx, mut loupe, old) = sheet("undo-rejected");
+                loupe.settings.shell.move_to_subfolders = true;
+                wait(&ctx, &mut loupe, "ratings", |l| l.metadata.ratings_ready());
+                press(&ctx, &mut loupe, egui::Key::X, egui::Modifiers::NONE);
+                drawn_until(&ctx, &mut loupe, "the X move", |l| {
+                    !l.moves.busy() && l.metadata.pending_writes() == 0
+                });
+                assert!(old.join(rawstride::REJECTED_FOLDER).join("a.jpg").is_file());
+                let new = rename_to(&ctx, &mut loupe, &old, "After");
+                assert!(new.join(rawstride::REJECTED_FOLDER).join("a.jpg").is_file());
+
+                ctrl_z(&ctx, &mut loupe);
+                wait(&ctx, &mut loupe, "folder undo", |l| l.folder_run.is_none());
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::RenamedBack(&new, &old)))
+                );
+                assert!(
+                    old.join(rawstride::REJECTED_FOLDER).join("a.jpg").is_file() && !new.exists()
+                );
+
+                ctrl_z(&ctx, &mut loupe);
+                drawn_until(&ctx, &mut loupe, "the image undo", |l| {
+                    !l.moves.busy() && l.metadata.pending_writes() == 0
+                });
+                assert!(old.join("a.jpg").is_file(), "{:?}", loupe.message);
+                assert!(!old.join(rawstride::REJECTED_FOLDER).join("a.jpg").exists());
+                assert!(loupe.moves.undo.is_empty());
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn ctrl_z_twice_after_a_child_and_its_parent_were_renamed_puts_both_back() {
+                let (ctx, mut loupe, old) = sheet("undo-nested");
+                let child = old.join("child");
+                std::fs::create_dir(&child).unwrap();
+                let kid = rename_to(&ctx, &mut loupe, &child, "Kid");
+                let parent = rename_to(&ctx, &mut loupe, &old, "Parent");
+                assert!(parent.join("Kid").is_dir() && !kid.exists());
+
+                ctrl_z(&ctx, &mut loupe);
+                wait(&ctx, &mut loupe, "parent undo", |l| l.folder_run.is_none());
+                assert!(kid.is_dir() && !parent.exists(), "{:?}", loupe.message);
+                ctrl_z(&ctx, &mut loupe);
+                wait(&ctx, &mut loupe, "child undo", |l| l.folder_run.is_none());
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::RenamedBack(&kid, &child)))
+                );
+                assert!(child.is_dir() && !kid.exists());
+                assert!(loupe.moves.undo.is_empty());
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn ctrl_z_moves_a_moved_folder_back_to_its_old_parent() {
+                let (ctx, mut loupe, old) = sheet("undo-move");
+                let target = old.with_file_name("Target");
+                std::fs::create_dir(&target).unwrap();
+                edit(&ctx, &mut loupe, "unused");
+                loupe.folder_run.as_mut().unwrap().action = FolderAction::MoveTo(target.clone());
+                button(&ctx, &mut loupe, "Rename");
+                wait(&ctx, &mut loupe, "move", |l| l.folder_run.is_none());
+                let moved = target.join(old.file_name().unwrap());
+                assert!(moved.join("a.jpg").is_file() && !old.exists());
+
+                ctrl_z(&ctx, &mut loupe);
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::MovingBack(&moved, &old)))
+                );
+                wait(&ctx, &mut loupe, "move undo", |l| l.folder_run.is_none());
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::MovedBack(&moved, &old)))
+                );
+                assert!(old.join("a.jpg").is_file() && !moved.exists() && target.is_dir());
+                assert!(
+                    loupe
+                        .tabs
+                        .tabs_all()
+                        .any(|t| t.folder.as_ref() == Some(&old))
+                );
+                assert!(loupe.moves.undo.is_empty());
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn an_undo_refused_by_windows_leaves_the_folder_and_removes_the_step() {
+                use std::os::windows::fs::OpenOptionsExt;
+                let (ctx, mut loupe, old) = sheet("undo-open");
+                let new = rename_to(&ctx, &mut loupe, &old, "After");
+                wait(&ctx, &mut loupe, "new Started", |l| {
+                    l.watches_started.contains(&new)
+                });
+                let held = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(3)
+                    .open(new.join("a.jpg"))
+                    .unwrap();
+                ctrl_z(&ctx, &mut loupe);
+                assert!(!loupe.watches_started.contains(&new));
+                wait(&ctx, &mut loupe, "refusal", |l| l.folder_run.is_none());
+                let text = rawstride::refusal_text(&new, &Refusal::OpenFileOrPermissionDenied);
+                assert_eq!(loupe.message.as_ref(), Some(&text));
+                assert!(loupe.tasks.errors().any(|e| e.text == text));
+                assert!(new.join("a.jpg").is_file() && !old.exists());
+                assert!(loupe.moves.undo.is_empty(), "the step is removed");
+                wait(&ctx, &mut loupe, "Started again", |l| {
+                    l.watches_started.contains(&new)
+                });
+                drop(held);
+                drop(loupe);
+                remove_folder(&new);
+            }
         }
 
         mod map_view {
@@ -42164,6 +42526,83 @@ mod tests {
                         && old.is_dir()
                         && !old.with_file_name("After").exists()
                 );
+                loupe.catalog_index.stop();
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn ctrl_z_on_a_folder_step_is_refused_during_catalog_work_and_keeps_the_step() {
+                use super::rename_folder::{ctrl_z, modal, wait};
+                use crate::{FolderPhase, FolderText, folder_text};
+                use rawstride::{FolderStep, FolderStepKind, UndoStep};
+                let mut window = Window::with_journal("undo-catalog", true);
+                window.open();
+                let Window {
+                    ctx, loupe, dir, ..
+                } = &mut window;
+                let old = &dir.0;
+                let place = rawstride::catalog_place(old).unwrap();
+                let root = IndexRoot {
+                    volume_key: place.volume_key,
+                    label: place.label,
+                    letter: place.letter,
+                    path: place.path,
+                };
+                loupe.catalog_places = Some(crate::CatalogPlaces {
+                    built: Instant::now(),
+                    roots: vec![root.clone()],
+                    parents: Default::default(),
+                });
+                loupe.folder_timeout = Duration::from_secs(120);
+                loupe.follow_tab_folders();
+                wait(ctx, loupe, "Started", |l| l.watches_started.contains(old));
+                // The shell put in that state directly: the folder was renamed from "Before".
+                let step = FolderStep {
+                    old: old.with_file_name("Before"),
+                    new: old.clone(),
+                    kind: FolderStepKind::Rename,
+                };
+                loupe.moves.undo.push_folder(step.clone());
+                let refused = folder_text(FolderText::UndoCatalog(old));
+
+                // Catalog work at the first check.
+                loupe.catalog_index.pause();
+                loupe.catalog_index.start(vec![root.clone()], false);
+                ctrl_z(ctx, loupe);
+                assert_eq!(loupe.message.as_ref(), Some(&refused));
+                assert!(loupe.folder_run.is_none(), "no window, nothing waits");
+                assert!(visible_menu_label(&modal(ctx, loupe, vec![]), "Rename Folder").is_none());
+                assert!(old.is_dir() && !step.old.exists());
+                assert_eq!(loupe.moves.undo.pop(), Some(UndoStep::Folder(step.clone())));
+                loupe.moves.undo.push_folder(step.clone());
+                loupe.catalog_index.stop();
+
+                // Catalog work that starts after the holds, at the second check.
+                ctrl_z(ctx, loupe);
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::RenamingBack(old, &step.old)))
+                );
+                wait(ctx, loupe, "the watches phase", |l| {
+                    matches!(
+                        l.folder_run.as_ref().map(|run| run.phase),
+                        Some(FolderPhase::Watches(_))
+                    )
+                });
+                loupe.catalog_index.pause();
+                loupe.catalog_index.start(vec![root], false);
+                wait(ctx, loupe, "the second check", |l| {
+                    l.folder_run.as_ref().is_none_or(|run| run.window())
+                });
+                assert!(loupe.folder_run.is_none(), "{:?}", loupe.folder_run);
+                assert_eq!(loupe.message.as_ref(), Some(&refused));
+                assert!(visible_menu_label(&modal(ctx, loupe, vec![]), "Rename Folder").is_none());
+                assert!(old.is_dir() && !step.old.exists());
+                assert_eq!(loupe.moves.undo.pop(), Some(UndoStep::Folder(step)));
+                assert!(!loupe.readers_busy());
+                wait(ctx, loupe, "Started again", |l| {
+                    l.watches_started.contains(old)
+                });
                 loupe.catalog_index.stop();
             }
 
@@ -52326,6 +52765,7 @@ mod tests {
                             old: last.parent().unwrap().to_owned(),
                             action: FolderAction::Rename("After".into()),
                             phase: FolderPhase::Writes,
+                            undo: None,
                         });
                         loupe.advance_folder(ctx);
                         assert_eq!(

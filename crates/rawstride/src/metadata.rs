@@ -562,6 +562,10 @@ pub(crate) struct MetadataCache {
     moves: Vec<MoveAnswer>,
     #[cfg(windows)]
     folder_answer: Option<Result<PathBuf, rawstride_metadata::folder::Refusal>>,
+    /// The answer of a folder change's undo (ADR 0035 §2.7, T639), taken by
+    /// `take_folder_undo_answer`.
+    #[cfg(windows)]
+    folder_undo_answer: Option<Result<PathBuf, rawstride_metadata::folder::Refusal>>,
     #[cfg(windows)]
     folder_worker_stopped: bool,
     /// The answers of the delete requests since `main.rs` last took them, in the order they came
@@ -2245,6 +2249,19 @@ impl MetadataCache {
         Ok(self.folder_answer.take())
     }
 
+    /// The answer of a folder change's undo (ADR 0035 §2.7, T639), as `take_folder_answer` gives
+    /// the change's: the path the folder was put back to, or Windows' refusal; `Disconnected`
+    /// once the worker has stopped with no answer left.
+    #[cfg(windows)]
+    pub(crate) fn take_folder_undo_answer(
+        &mut self,
+    ) -> Result<Option<Result<PathBuf, rawstride_metadata::folder::Refusal>>, TryRecvError> {
+        if self.folder_undo_answer.is_none() && self.folder_worker_stopped {
+            return Err(TryRecvError::Disconnected);
+        }
+        Ok(self.folder_undo_answer.take())
+    }
+
     /// The answers of the moves and the moves back since the last call, in the order they came
     /// (ADR 0017 U9b, T173).
     pub(crate) fn take_moves(&mut self) -> Vec<MoveAnswer> {
@@ -2654,7 +2671,9 @@ impl MetadataCache {
             #[cfg(windows)]
             WorkerEvent::FolderChanged { result, .. } => self.folder_answer = Some(result),
             #[cfg(windows)]
-            WorkerEvent::FolderChangeUndone { .. } => {}
+            WorkerEvent::FolderChangeUndone { result, .. } => {
+                self.folder_undo_answer = Some(result)
+            }
             // The moves (T170): `main.rs` takes their answers with `take_moves` (T173).
             WorkerEvent::Moved { id, image, result } => {
                 self.moves.push(MoveAnswer::Moved { id, image, result });

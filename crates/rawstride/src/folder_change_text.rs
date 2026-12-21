@@ -131,6 +131,14 @@ pub enum FolderText<'a> {
     Moving(&'a Path),
     Renamed(&'a Path, &'a Path),
     Moved(&'a Path, &'a Path),
+    /// Ctrl+Z on a folder step (ADR 0035 §2.7, FO-Q33, T639): the folder's current path and the
+    /// path it is put back to.
+    RenamingBack(&'a Path, &'a Path),
+    MovingBack(&'a Path, &'a Path),
+    RenamedBack(&'a Path, &'a Path),
+    MovedBack(&'a Path, &'a Path),
+    /// Ctrl+Z on a folder step refused while catalog work runs on its disk (FO-Q31, T639).
+    UndoCatalog(&'a Path),
     Reading(&'a Path),
     Watching(&'a Path),
     StartedInside(&'a Path),
@@ -161,6 +169,11 @@ pub fn folder_text(text: FolderText<'_>) -> String {
         Moving(path) => format!("Moving {}…", path.display()),
         Renamed(old, new) => format!("Renamed {} to {}.", old.display(), new.display()),
         Moved(old, new) => format!("Moved {} to {}.", old.display(), new.display()),
+        RenamingBack(from, to) => format!("Renaming {} back to {}…", from.display(), to.display()),
+        MovingBack(from, to) => format!("Moving {} back to {}…", from.display(), to.display()),
+        RenamedBack(from, to) => format!("Renamed {} back to {}.", from.display(), to.display()),
+        MovedBack(from, to) => format!("Moved {} back to {}.", from.display(), to.display()),
+        UndoCatalog(path) => format!("{} can be renamed or moved back when the catalog has finished checking and reading images on its disk.", path.display()),
         Reading(path) => format!("{} could not be renamed or moved because RawStride is probably still reading a file in it.", path.display()),
         Watching(path) => format!("RawStride could not stop watching {} in time to rename or move it.", path.display()),
         StartedInside(path) => format!("{} cannot be renamed or moved because RawStride started in that folder or a folder inside it.", path.display()),
@@ -267,6 +280,31 @@ mod tests {
         assert_eq!(
             catalog_not_followed_text(folder(), &CatalogError::Closed),
             None
+        );
+    }
+
+    #[test]
+    fn the_undo_texts_say_it_is_an_undo_and_name_both_paths() {
+        let back = Path::new(r"D:\Photos\Holiday");
+        assert_eq!(
+            folder_text(FolderText::RenamedBack(back, folder())),
+            r"Renamed D:\Photos\Holiday back to D:\Photos\Summer."
+        );
+        assert_eq!(
+            folder_text(FolderText::MovedBack(back, folder())),
+            r"Moved D:\Photos\Holiday back to D:\Photos\Summer."
+        );
+        assert_eq!(
+            folder_text(FolderText::RenamingBack(back, folder())),
+            r"Renaming D:\Photos\Holiday back to D:\Photos\Summer…"
+        );
+        assert_eq!(
+            folder_text(FolderText::MovingBack(back, folder())),
+            r"Moving D:\Photos\Holiday back to D:\Photos\Summer…"
+        );
+        assert_eq!(
+            folder_text(FolderText::UndoCatalog(back)),
+            r"D:\Photos\Holiday can be renamed or moved back when the catalog has finished checking and reading images on its disk."
         );
     }
 

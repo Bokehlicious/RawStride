@@ -284,8 +284,8 @@ pub use monitor_profile::{
     MonitorProfile, ProfileSource, load_monitor_profile, primary_monitor_profile_path,
 };
 pub use moves::{
-    Batch, BatchResult, MoveKind, MovedImage, PICKED_FOLDER, REJECTED_FOLDER, UNDO_STEPS,
-    UndoMoves, moved_to_folders, target_folder,
+    Batch, BatchResult, FolderStep, FolderStepKind, MoveKind, MovedImage, PICKED_FOLDER,
+    REJECTED_FOLDER, UNDO_STEPS, UndoMoves, UndoStep, moved_to_folders, target_folder,
 };
 pub use moves_text::{
     move_failed_text, move_running_text, moves_failed_text, nothing_to_undo_text, undo_failed_text,

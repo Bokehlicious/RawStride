@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use rawstride_metadata::{Moved, Rating};
 
 use crate::deletes::same_path_key;
-use crate::folder_change::followed_path;
+use crate::folder_change::{followed_path, part_under};
 
 /// The folder name rejected images are moved to, in the image's own folder (not translated).
 pub const REJECTED_FOLDER: &str = "_rejected";
@@ -253,27 +253,64 @@ pub fn moved_to_folders(images: &[MovedImage]) -> Vec<PathBuf> {
     folders
 }
 
-/// The moves that can be undone (U9-Q8): at most `UNDO_STEPS` steps, one per batch, for the
-/// running session only; one list for the whole program, not per tab.
+/// Which change a folder step undoes (ADR 0035 §2.7): a rename puts the old name back, a move
+/// puts the folder back in its old parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderStepKind {
+    Rename,
+    Move,
+}
+
+/// A folder renamed or moved within one drive (ADR 0035 §2.7, FO-Q13, T639): `old` as the shell
+/// sent it (its spelling on disk), `new` from the worker's answer, and the kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderStep {
+    pub old: PathBuf,
+    pub new: PathBuf,
+    pub kind: FolderStepKind,
+}
+
+/// One step of the undo list: the images of one batch, or one folder change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UndoStep {
+    Images(Vec<MovedImage>),
+    Folder(FolderStep),
+}
+
+/// The moves that can be undone (U9-Q8): at most `UNDO_STEPS` steps, one per batch or folder
+/// change (ADR 0035 §2.7), for the running session only; one list for the whole program, not per
+/// tab.
 #[derive(Clone, Debug, Default)]
 pub struct UndoMoves {
-    steps: VecDeque<Vec<MovedImage>>,
+    steps: VecDeque<UndoStep>,
 }
 
 impl UndoMoves {
-    /// Adds a step; an empty step is not pushed, and a step past `UNDO_STEPS` drops the oldest.
+    /// Adds a step of images; an empty step is not pushed, and a step past `UNDO_STEPS` drops the
+    /// oldest of either kind.
     pub fn push(&mut self, step: Vec<MovedImage>) {
         if step.is_empty() {
             return;
         }
+        self.push_step(UndoStep::Images(step));
+    }
+
+    /// Adds a folder step (ADR 0035 §2.7, T639), after a successful change, or again after its
+    /// undo was refused before anything was sent; past `UNDO_STEPS` the oldest step of either kind
+    /// is dropped.
+    pub fn push_folder(&mut self, step: FolderStep) {
+        self.push_step(UndoStep::Folder(step));
+    }
+
+    fn push_step(&mut self, step: UndoStep) {
         while self.steps.len() >= UNDO_STEPS {
             let _ = self.steps.pop_front();
         }
         self.steps.push_back(step);
     }
 
-    /// Takes the newest step.
-    pub fn pop(&mut self) -> Option<Vec<MovedImage>> {
+    /// Takes the newest step, of either kind.
+    pub fn pop(&mut self) -> Option<UndoStep> {
         self.steps.pop_back()
     }
 
@@ -285,10 +322,14 @@ impl UndoMoves {
     /// `same_path`: in each step, every image with a `Moved::to` among `deleted` is dropped, then
     /// a partner's entry with no moves of its own whose image is a `Moved::from` of an entry
     /// dropped in the same step; a step left empty is dropped. The dropped entries' `restore`
-    /// ratings are lost: the files are gone.
+    /// ratings are lost: the files are gone. A folder step stays as it is: a delete sends files,
+    /// never a folder (T639).
     pub fn forget_deleted(&mut self, deleted: &[PathBuf]) {
         let deleted: HashSet<_> = deleted.iter().map(|file| same_path_key(file)).collect();
-        for step in &mut self.steps {
+        for step in self.steps.iter_mut().filter_map(|step| match step {
+            UndoStep::Images(images) => Some(images),
+            UndoStep::Folder(_) => None,
+        }) {
             let mut froms = HashSet::new();
             step.retain(|entry| {
                 let gone = entry
@@ -304,25 +345,46 @@ impl UndoMoves {
                 !(entry.moved.is_empty() && froms.contains(&same_path_key(&entry.image)))
             });
         }
-        self.steps.retain(|step| !step.is_empty());
+        self.steps.retain(|step| match step {
+            UndoStep::Images(images) => !images.is_empty(),
+            UndoStep::Folder(_) => true,
+        });
     }
 
-    /// Makes the image steps follow the folder `old`, renamed or moved to `new` (ADR 0035 §2.6;
-    /// `folder_change::followed_path`): in every step, the image and each `Moved`'s `from` and
-    /// `to` are rewritten each on its own where they are at or under `old`, since they differ
+    /// Makes the steps follow the folder `old`, renamed or moved to `new` (ADR 0035 §2.6;
+    /// `folder_change::followed_path`). In every image step, the image and each `Moved`'s `from`
+    /// and `to` are rewritten each on its own where they are at or under `old`, since they differ
     /// when a `_rejected` or `_picked` folder itself is renamed or moved (`from` outside it, `to`
-    /// inside). Nothing else changes.
+    /// inside). In every folder step (T639 point 2), the new path is rewritten where it is at or
+    /// under `old`, and the old path only where it lies strictly under `old` (a parent's change):
+    /// the old path names a place left empty, so a folder changed exactly there later is another
+    /// folder, or the same one in another letter case, and the name to restore stays as it is.
+    /// Nothing else changes.
     pub fn folder_moved(&mut self, old: &Path, new: &Path) {
         let follow = |path: &mut PathBuf| {
             if let Some(followed) = followed_path(path, old, new) {
                 *path = followed;
             }
         };
-        for entry in self.steps.iter_mut().flatten() {
-            follow(&mut entry.image);
-            for moved in &mut entry.moved {
-                follow(&mut moved.from);
-                follow(&mut moved.to);
+        for step in &mut self.steps {
+            match step {
+                UndoStep::Images(images) => {
+                    for entry in images {
+                        follow(&mut entry.image);
+                        for moved in &mut entry.moved {
+                            follow(&mut moved.from);
+                            follow(&mut moved.to);
+                        }
+                    }
+                }
+                UndoStep::Folder(folder) => {
+                    follow(&mut folder.new);
+                    if let Some(rest) = part_under(&folder.old, old)
+                        && !rest.as_os_str().is_empty()
+                    {
+                        folder.old = new.join(rest);
+                    }
+                }
             }
         }
     }
@@ -655,9 +717,12 @@ mod tests {
             popped.push(step);
         }
         assert_eq!(popped.len(), UNDO_STEPS);
-        assert_eq!(popped.first(), Some(&step(UNDO_STEPS + 1)));
+        assert_eq!(
+            popped.first(),
+            Some(&UndoStep::Images(step(UNDO_STEPS + 1)))
+        );
         // Step 1 was dropped; step 2 is the oldest kept.
-        assert_eq!(popped.last(), Some(&step(2)));
+        assert_eq!(popped.last(), Some(&UndoStep::Images(step(2))));
         assert!(undo.is_empty());
     }
 
@@ -668,7 +733,7 @@ mod tests {
         assert!(undo.is_empty());
         undo.push(step(1));
         undo.push(Vec::new());
-        assert_eq!(undo.pop(), Some(step(1)));
+        assert_eq!(undo.pop(), Some(UndoStep::Images(step(1))));
         assert_eq!(undo.pop(), None);
     }
 
@@ -691,7 +756,7 @@ mod tests {
             PathBuf::from("d:/x/_REJECTED/a.arw"),
             PathBuf::from("D:/x/_rejected/b.ARW"),
         ]);
-        assert_eq!(undo.pop(), Some(vec![entry("c.ARW")]));
+        assert_eq!(undo.pop(), Some(UndoStep::Images(vec![entry("c.ARW")])));
         assert_eq!(undo.pop(), None, "a's step was left empty and dropped");
     }
 
@@ -720,7 +785,7 @@ mod tests {
         undo.push(step("first"));
         undo.push(step("second"));
         undo.forget_deleted(&[PathBuf::from("d:/X/FIRST/a.jpg")]);
-        assert_eq!(undo.pop(), Some(step("second")));
+        assert_eq!(undo.pop(), Some(UndoStep::Images(step("second"))));
         assert!(undo.is_empty());
     }
 
@@ -748,19 +813,22 @@ mod tests {
         let step = undo.pop().unwrap();
         assert_eq!(
             step,
-            vec![MovedImage {
+            UndoStep::Images(vec![MovedImage {
                 image: shoot.join("a.ARW"),
                 moved: vec![
                     moved(&path(&shoot, "a.ARW"), &path(&new, "a.ARW")),
                     moved(&path(&shoot, "a.JPG"), &path(&new, "a.JPG")),
                 ],
                 restore: Some(Rating::default()),
-            }],
+            }]),
             "the image and each from stay, each to follows"
         );
         assert_eq!(
             undo.pop(),
-            Some(vec![entry(&elsewhere, &elsewhere.join(REJECTED_FOLDER))]),
+            Some(UndoStep::Images(vec![entry(
+                &elsewhere,
+                &elsewhere.join(REJECTED_FOLDER)
+            )])),
             "a step elsewhere is unchanged"
         );
     }
@@ -783,14 +851,156 @@ mod tests {
         undo.folder_moved(&old, &new);
         assert_eq!(
             undo.pop(),
-            Some(vec![MovedImage {
+            Some(UndoStep::Images(vec![MovedImage {
                 image: new.join("a.ARW"),
                 moved: vec![moved(
                     &file(&new, "a.ARW"),
                     &file(&new.join(PICKED_FOLDER), "a.ARW"),
                 )],
                 restore: None,
-            }])
+            }]))
+        );
+    }
+
+    fn folder_step(old: &Path, new: &Path, kind: FolderStepKind) -> FolderStep {
+        FolderStep {
+            old: old.to_path_buf(),
+            new: new.to_path_buf(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn folder_and_image_steps_share_one_list_newest_first_and_the_oldest_is_dropped() {
+        let root = std::env::current_dir().unwrap().join("fo4a-undo");
+        let folder = |n: usize| {
+            folder_step(
+                &root.join(format!("A{n}")),
+                &root.join(format!("B{n}")),
+                FolderStepKind::Rename,
+            )
+        };
+        let mut undo = UndoMoves::default();
+        // The oldest step is a folder step: dropped past UNDO_STEPS like an image step.
+        undo.push_folder(folder(0));
+        for name in 1..UNDO_STEPS {
+            if name % 2 == 0 {
+                undo.push_folder(folder(name));
+            } else {
+                undo.push(step(name));
+            }
+        }
+        undo.push(step(UNDO_STEPS));
+        let mut popped = Vec::new();
+        while let Some(step) = undo.pop() {
+            popped.push(step);
+        }
+        assert_eq!(popped.len(), UNDO_STEPS);
+        assert_eq!(popped.first(), Some(&UndoStep::Images(step(UNDO_STEPS))));
+        // Newest first: each step where it was pushed, whatever its kind.
+        let expected: Vec<UndoStep> = (1..=UNDO_STEPS)
+            .rev()
+            .map(|name| {
+                if name % 2 == 0 && name < UNDO_STEPS {
+                    UndoStep::Folder(folder(name))
+                } else {
+                    UndoStep::Images(step(name))
+                }
+            })
+            .collect();
+        assert_eq!(popped, expected);
+        assert_eq!(popped.last(), Some(&UndoStep::Images(step(1))));
+        assert!(
+            !popped.contains(&UndoStep::Folder(folder(0))),
+            "the oldest folder step was dropped"
+        );
+
+        // A folder step then an image step: the image step comes first.
+        undo.push_folder(folder(1));
+        undo.push(step(1));
+        assert_eq!(undo.pop(), Some(UndoStep::Images(step(1))));
+        assert_eq!(undo.pop(), Some(UndoStep::Folder(folder(1))));
+        assert!(undo.is_empty());
+    }
+
+    #[test]
+    fn folder_moved_rewrites_a_folder_steps_paths_each_on_its_own() {
+        let root = std::env::current_dir().unwrap().join("fo4a-undo");
+        let parent = root.join("Photos");
+        let old = parent.join("Summer");
+        let new = parent.join("Summer 2024");
+        let mut undo = UndoMoves::default();
+        undo.push_folder(folder_step(&old, &new, FolderStepKind::Rename));
+
+        // A change of the folder itself (at the new path): only the new path follows.
+        let renamed = parent.join("Holiday");
+        undo.folder_moved(&new, &renamed);
+        assert_eq!(
+            undo.pop(),
+            Some(UndoStep::Folder(folder_step(
+                &old,
+                &renamed,
+                FolderStepKind::Rename
+            )))
+        );
+
+        // A parent's change: both paths follow.
+        undo.push_folder(folder_step(&old, &new, FolderStepKind::Move));
+        let archive = root.join("Archive");
+        undo.folder_moved(&parent, &archive);
+        assert_eq!(
+            undo.pop(),
+            Some(UndoStep::Folder(folder_step(
+                &archive.join("Summer"),
+                &archive.join("Summer 2024"),
+                FolderStepKind::Move
+            )))
+        );
+
+        // Another folder renamed to the old path's name, then renamed again: the old path stays.
+        undo.push_folder(folder_step(&old, &new, FolderStepKind::Rename));
+        undo.folder_moved(&parent.join("Other"), &old);
+        undo.folder_moved(&old, &parent.join("Elsewhere"));
+        // A change of letter case exactly at the old path: the old path stays too.
+        undo.folder_moved(&old, &parent.join("SUMMER"));
+        assert_eq!(
+            undo.pop(),
+            Some(UndoStep::Folder(folder_step(
+                &old,
+                &new,
+                FolderStepKind::Rename
+            )))
+        );
+
+        // A change of letter case of the folder itself follows at the new path.
+        undo.push_folder(folder_step(&old, &new, FolderStepKind::Rename));
+        let upper = parent.join("SUMMER 2024");
+        undo.folder_moved(&new, &upper);
+        assert_eq!(
+            undo.pop(),
+            Some(UndoStep::Folder(folder_step(
+                &old,
+                &upper,
+                FolderStepKind::Rename
+            )))
+        );
+    }
+
+    #[test]
+    fn forget_deleted_leaves_a_folder_step() {
+        let root = std::env::current_dir().unwrap().join("fo4a-undo");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let mut undo = UndoMoves::default();
+        undo.push_folder(folder_step(&old, &new, FolderStepKind::Rename));
+        undo.forget_deleted(&[new.clone(), new.join("a.ARW"), old.clone()]);
+        assert_eq!(
+            undo.pop(),
+            Some(UndoStep::Folder(folder_step(
+                &old,
+                &new,
+                FolderStepKind::Rename
+            )))
         );
     }
 
