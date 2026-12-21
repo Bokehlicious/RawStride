@@ -108,6 +108,10 @@
   drive's root, a link, gone) opens no window; the status line says why, as for Rename Folder
   (FO-Q35). The targets are checked on disk when the window opens, only those that exist; a
   sleeping network drive among them can make the window open slowly, which is accepted (FO-Q36).
+- **A target reached through a link** (a junction or a folder symbolic link, the target itself or
+  one of its parents) is not allowed: greyed with the reason "This folder is reached through a
+  link."; the real folder is chosen with the folder dialog instead, so the tabs and the catalog
+  never keep the folder under a second path (decided, owner, 2026-12-21, FO-Q37).
 
 ### 2.4 Dragging (decided, FO-Q17–FO-Q20)
 
@@ -143,6 +147,10 @@
   While it waits, the window stays open with the line that it waits and a Cancel button; nothing
   is locked meanwhile: the folder's images are refused for writes, X, P, Delete and Ctrl+Z only
   from when the change itself starts until it is done (decided, owner, 2026-12-21, FO-Q30).
+- **For a move, the place the folder lands counts too** (decided, owner, 2026-12-21, FO-Q38): the
+  move waits as above while catalog work runs on the disk where a catalog folder holds the new
+  place or lies inside it, and is refused when the new place is, lies in or holds a running
+  import's destination or backup folder.
 
 ### 2.6 Doing it
 
@@ -280,6 +288,8 @@
 | FO-Q34 | A target's reason in Move Folder To…'s window | **Decided (owner, 2026-12-21, FO4a's task 6 cold read):** a short reason of its own on a wrapped line under the target (§2.3) |
 | FO-Q35 | A folder that cannot be moved at all | **Decided (owner, 2026-12-21, FO4a's task 6 cold read):** no window; the status line says why (§2.3) |
 | FO-Q36 | The window's check of its targets | **Decided (owner, 2026-12-21, FO4a's task 6 cold read):** only targets that exist, when the window opens; a slow opening with a sleeping network drive accepted (§2.3) |
+| FO-Q37 | A target reached through a link | **Decided (owner, 2026-12-21, FO4a's task 7 cold read):** not allowed, greyed with its reason; the real folder is chosen instead (§2.3) |
+| FO-Q38 | The target in the catalog wait and the import refusal | **Decided (owner, 2026-12-21, FO4a's task 7 cold read):** a move's new place counts as the folder does (§2.5) |
 
 ## 5. Steps
 
