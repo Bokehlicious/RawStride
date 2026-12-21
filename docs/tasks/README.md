@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T643](T643-folder-drag-in-plain-rust.md) | The folder drag, in plain Rust | Open |
 
 ## Writing a task (owner and reviewer)
 

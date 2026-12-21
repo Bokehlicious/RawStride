@@ -649,3 +649,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T640](T640-folder-choice-window.md) | The folder choice window: favourites and recent folders as targets, each refused one with a short reason, the folder dialog (ADR 0035 FO4a) |
 | [T641](T641-close-button-in-the-preview.md) | A close button at the right end of the preview's title line: closes the preview as G does, off while a dialog is open (issue 20) |
 | [T642](T642-move-folder-to-in-the-menus.md) | Move Folder To… in the six folder menus: the folder choice window opened, the move run with its following and Ctrl+Z, link targets refused, the new place in the catalog wait and import refusal (ADR 0035 FO4a) |
+| [T643](T643-folder-drag-in-plain-rust.md) | The folder drag in plain Rust: the start threshold and click verdict, the target checked once per change and again at the release, the hover-open, the edge scroll, Esc and a lost button-up (ADR 0035 FO4a) |
