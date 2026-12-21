@@ -931,6 +931,7 @@ pub enum Command {
     /// T293).
     MetadataTemplate,
     CloseTab,
+    RenameFolder,
     Settings,
     Quit,
     SelectAll,
@@ -1382,6 +1383,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::Import, ctrl(Key::I)),
             item(Command::MetadataTemplate, None),
             item(Command::CloseTab, ctrl(Key::W)),
+            item(Command::RenameFolder, None),
             MenuEntry::Separator,
             item(Command::Settings, None),
             MenuEntry::Separator,

@@ -212,7 +212,8 @@ pub use folder_change::{
 #[cfg(windows)]
 pub use folder_change_text::refusal_text;
 pub use folder_change_text::{
-    catalog_not_followed_text, catalog_wait_text, import_running_text, name_error_text,
+    FolderText, catalog_not_followed_text, catalog_wait_text, folder_text, import_running_text,
+    name_error_text,
 };
 pub use grid::{
     DEFAULT_THUMBNAIL_SIZE, GridKeyAction, LoupeKeyAction, MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE,
@@ -247,6 +248,8 @@ pub use keymap::{
     FixedKey, KEYS_FILE, KeyAction, KeyGroup, KeyMap, KeyRefusal, KeyView, fixed_key, is_fixed,
     is_modifier_key, keys_path, load_key_map, save_key_map,
 };
+#[cfg(windows)]
+pub use library_catalog::folder_spelling;
 pub use location_text::{
     camera_shown_again_text, location_coordinates, location_line, location_section_text,
     location_source_text, no_added_position_text, position_unreadable_text,

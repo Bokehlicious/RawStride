@@ -157,6 +157,8 @@ Every other property already uses IPTC's English name in both languages.
 | – | Folders, Favorites, Recent | the Library's sections in the left column (ADR 0017 U4-Q7); added by T135. Each section has a band with "+" to expand or "−" to collapse it. Folders and Recent have a "…" menu (U17-Q1, U17-Q2, T361). The inspector and preview column use the same band without the "…" menu (U17-Q10, T363). |
 | – | Add to Favorites / Remove from Favorites / Clear Recent Folders | the right-click menus of a folder in the tree, a folder tab, a favorite and the Recent section, and the File menu item (U4-Q3, U4-Q4); added by T135. Clear Recent Folders is also on the Recent band's "…" menu (U17-Q2, T361). A recent folder's right-click menu includes Add to Favorites (U17-Q9, T363). |
 | – | Refresh | the Folders band's "…" menu item that reads the drives again (U17-Q2, T361). F5 over the left column also reads the drives again. F5 elsewhere is Reload Folder (U4-Q1, T135). |
+| – | Rename Folder… | File and the right-click menus of a folder, folder tab, favorite, recent folder or connected catalog folder (ADR 0035 FO-Q1, FO-Q26, T638) |
+| – | Rename Folder / New name / Rename | the window, field and button for changing a folder's name (FO-Q3, T638) |
 | – | Reload Folder | the File menu item and F5 elsewhere than over the left column: the active tab's folder listed and read again (ADR 0026 F1); added by T241 |
 | – | {letter}: (no disk) | an empty card reader or DVD drive in the folder tree (U4-Q1); added by T135 |
 | – | Folder not found | the hover text of a favorite or recent folder that no longer exists, and an expand that fails because the folder is gone; added by T135 |

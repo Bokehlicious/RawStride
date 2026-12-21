@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T638](T638-rename-folder-menus-and-run.md) | Rename Folder… in the menus, and the run | Open |
 
 ## Writing a task (owner and reviewer)
 

@@ -859,6 +859,7 @@ pub fn command_text(command: Command) -> String {
         Command::Import => "Import…".to_owned(),
         Command::MetadataTemplate => "Metadata Template…".to_owned(),
         Command::CloseTab => "Close Tab".to_owned(),
+        Command::RenameFolder => "Rename Folder…".to_owned(),
         Command::Settings => "Settings…".to_owned(),
         Command::Quit => "Exit".to_owned(),
         Command::SelectAll => "Mark All".to_owned(),
@@ -1305,6 +1306,7 @@ mod tests {
                 "Import…",
                 "Metadata Template…",
                 "Close Tab",
+                "Rename Folder…",
                 "Settings…",
                 "Exit",
                 "Undo Move",
@@ -1408,6 +1410,8 @@ mod tests {
             // Metadata Template… has no key (T293).
             None,
             Some("Ctrl+W"),
+            // Rename Folder… has no key (T638).
+            None,
             None,
             Some("Alt+F4"),
             Some("Ctrl+Z"),

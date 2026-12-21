@@ -260,19 +260,16 @@ impl ExifReader {
     }
 
     /// Defer reads under this folder without waiting for a running read.
-    #[allow(dead_code)] // FO4a task 4 uses this.
     pub fn hold_folder(&self, folder: &Path) {
         self.requests.hold_folder(folder);
     }
 
     /// Whether a read in the held folder is still running.
-    #[allow(dead_code)] // FO4a task 4 uses this.
     pub fn folder_busy(&self) -> bool {
         self.requests.folder_busy()
     }
 
     /// Resume deferred reads.
-    #[allow(dead_code)] // FO4a task 4 uses this.
     pub fn end_folder_hold(&self) {
         self.requests.end_folder_hold();
     }

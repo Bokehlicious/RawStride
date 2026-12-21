@@ -133,7 +133,7 @@ pub fn catalog_place(folder: &Path) -> Result<CatalogPlace, PlaceRefusal> {
 }
 
 #[cfg(windows)]
-fn disk_spelling(root: &str, path: &str) -> Result<String, PlaceRefusal> {
+pub(crate) fn disk_spelling(root: &str, path: &str) -> Result<String, PlaceRefusal> {
     use std::io;
 
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;

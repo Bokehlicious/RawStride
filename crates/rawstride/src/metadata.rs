@@ -560,6 +560,10 @@ pub(crate) struct MetadataCache {
     /// The answers of the moves and the moves back since `main.rs` last took them, in the order
     /// they came (ADR 0017 U9b, T173).
     moves: Vec<MoveAnswer>,
+    #[cfg(windows)]
+    folder_answer: Option<Result<PathBuf, rawstride_metadata::folder::Refusal>>,
+    #[cfg(windows)]
+    folder_worker_stopped: bool,
     /// The answers of the delete requests since `main.rs` last took them, in the order they came
     /// (ADR 0018 B3, T188).
     deletes: Vec<DeleteAnswer>,
@@ -1240,6 +1244,10 @@ impl MetadataCache {
                 Ok(event) => self.apply(event, failures),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
+                    #[cfg(windows)]
+                    {
+                        self.folder_worker_stopped = true;
+                    }
                     let message = submit_error(SubmitError::Stopped);
                     if let Some((_, paths)) = self.filter_read.take() {
                         self.filter_answers
@@ -2206,6 +2214,37 @@ impl MetadataCache {
         std::mem::take(&mut self.written)
     }
 
+    /// Old answers must not mark the new listing as read, even for a case-only rename.
+    #[cfg(windows)]
+    pub(crate) fn forget_folder_reads(&mut self, old: &Path) {
+        let keep = |path: &Path| !rawstride::at_or_under(path, old);
+        self.capture_rereads.retain(|_, path| keep(path));
+        self.pending_capture_rereads.retain(|path| keep(path));
+        for paths in self
+            .export_reads
+            .values_mut()
+            .chain(self.added_reads.values_mut())
+        {
+            paths.retain(|path| keep(path));
+        }
+        if let Some((_, paths)) = &mut self.filter_read {
+            paths.retain(|path| keep(path));
+        }
+        self.filter_answers.retain(|(path, _)| keep(path));
+        self.prune(keep);
+    }
+
+    // Only one folder change can be outstanding. Drain its answer before reporting a disconnect.
+    #[cfg(windows)]
+    pub(crate) fn take_folder_answer(
+        &mut self,
+    ) -> Result<Option<Result<PathBuf, rawstride_metadata::folder::Refusal>>, TryRecvError> {
+        if self.folder_answer.is_none() && self.folder_worker_stopped {
+            return Err(TryRecvError::Disconnected);
+        }
+        Ok(self.folder_answer.take())
+    }
+
     /// The answers of the moves and the moves back since the last call, in the order they came
     /// (ADR 0017 U9b, T173).
     pub(crate) fn take_moves(&mut self) -> Vec<MoveAnswer> {
@@ -2490,13 +2529,17 @@ impl MetadataCache {
             WorkerEvent::RatingsRead { .. } => {}
             WorkerEvent::CatalogValuesRead { .. } => {}
             WorkerEvent::FilterValuesRead { id, values } => {
-                if self
-                    .filter_read
-                    .as_ref()
-                    .is_some_and(|(sent, _)| *sent == id)
-                {
-                    self.filter_read = None;
-                    self.filter_answers.extend(values);
+                if let Some((_, paths)) = self.filter_read.take_if(|(sent, _)| *sent == id) {
+                    if paths.len() == values.len() {
+                        self.filter_answers.extend(values);
+                    } else {
+                        let requested: HashSet<_> = paths.into_iter().collect();
+                        self.filter_answers.extend(
+                            values
+                                .into_iter()
+                                .filter(|(path, _)| requested.contains(path)),
+                        );
+                    }
                 }
             }
             WorkerEvent::PositionsRead {
@@ -2608,9 +2651,10 @@ impl MetadataCache {
                     }
                 }
             }
-            // The folder changes (T635): handled by FO4a's later tasks.
             #[cfg(windows)]
-            WorkerEvent::FolderChanged { .. } | WorkerEvent::FolderChangeUndone { .. } => {}
+            WorkerEvent::FolderChanged { result, .. } => self.folder_answer = Some(result),
+            #[cfg(windows)]
+            WorkerEvent::FolderChangeUndone { .. } => {}
             // The moves (T170): `main.rs` takes their answers with `take_moves` (T173).
             WorkerEvent::Moved { id, image, result } => {
                 self.moves.push(MoveAnswer::Moved { id, image, result });

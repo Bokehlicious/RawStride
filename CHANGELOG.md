@@ -9,6 +9,14 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Added
+
+- Rename Folder…: in the File menu and the right-click menu of a folder in the tree, a folder tab,
+  a favorite, a recent folder and a catalog folder on a connected disk. The new name is checked as
+  you type, and Rename stays greyed with the reason while it is not allowed. Open tabs, favorites,
+  recent folders, the import's folders and template, and the catalog follow the folder to its new
+  name. If Windows refuses, nothing is changed and the status line and the Tasks list say why.
+
 ### Fixed
 
 - The RAW/JPEG button in the status bar, the R key and View ▸ RAW ↔ JPEG are off while the current

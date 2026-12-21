@@ -189,6 +189,7 @@ use rawstride::{
     FieldValues, ValueChoice, ValueList, field_values_path, load_field_values, save_field_values,
     value_choices,
 };
+use rawstride::{FolderText, at_or_under, folder_text};
 use rawstride::{FolderWatcher, WatchEvent};
 use rawstride::{
     HISTOGRAM_BINS, HistogramPanel, HistogramScale, HistogramText, histogram_panel, histogram_text,
@@ -254,6 +255,8 @@ use rawstride_imagecheck::RawImageCheck;
 use rawstride_map::{
     CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme, WorldPoint, to_lat_lon,
 };
+#[cfg(windows)]
+use rawstride_metadata::{FolderAction, folder::Refusal};
 
 /// Starts the street map's tile worker (ADR 0028 L9, T590): [`MapTiles::start`] in the program,
 /// a fake network in the tests.
@@ -2357,6 +2360,72 @@ fn wb_on(frame: &WhiteBalanceState) -> bool {
     frame.mode != WbMode::Shot
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderPhase {
+    Editing,
+    Catalog,
+    Writes,
+    Readers(Instant),
+    Watches(Instant),
+    Sent,
+}
+
+#[derive(Debug)]
+struct FolderRun {
+    old: PathBuf,
+    #[cfg(windows)]
+    action: rawstride_metadata::FolderAction,
+    phase: FolderPhase,
+}
+
+impl FolderRun {
+    fn window(&self) -> bool {
+        matches!(self.phase, FolderPhase::Editing | FolderPhase::Catalog)
+    }
+
+    fn holding(&self) -> bool {
+        matches!(
+            self.phase,
+            FolderPhase::Readers(_) | FolderPhase::Watches(_) | FolderPhase::Sent
+        )
+    }
+}
+
+#[cfg(windows)]
+fn check_folder_cwd(old: &Path, cwd: &Path) -> Result<(), String> {
+    if at_or_under(cwd, old)
+        || cwd
+            .canonicalize()
+            .ok()
+            .zip(old.canonicalize().ok())
+            .is_some_and(|(cwd, source)| at_or_under(&cwd, &source))
+    {
+        return Err(folder_text(FolderText::StartedInside(old)));
+    }
+    Ok(())
+}
+
+fn running_import(form: &ImportForm) -> rawstride::RunningImport<'_> {
+    rawstride::RunningImport {
+        destination: Path::new(form.dest.trim()),
+        backup: form.backup_on.then(|| Path::new(form.backup.trim())),
+    }
+}
+
+fn rename_item(ui: &mut egui::Ui, reason: Option<FolderText<'_>>) -> bool {
+    let button = egui::Button::new(command_text(Command::RenameFolder));
+    let response = ui.add_enabled(reason.is_none(), button);
+    if let Some(reason) = reason {
+        response.on_disabled_hover_text(folder_text(reason));
+        false
+    } else if response.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
 /// The images of one batch of moves: `(image, target folder, rating to restore)`, absolute paths
 /// (ADR 0017 U9b, T172, T174).
 type MoveImages = Vec<(PathBuf, PathBuf, Option<Rating>)>;
@@ -3242,6 +3311,14 @@ struct Loupe {
     template_io: Option<TemplateIo>,
     message: Option<String>,
     catalog_unavailable_shown: Option<String>,
+    folder_run: Option<FolderRun>,
+    folder_timeout: Duration,
+    folder_catalog: HashMap<u64, (PathBuf, CatalogChange)>,
+    // Keep the resolved volume and both spellings: a second rename may precede opening.
+    deferred_folder_changes: Vec<(PathBuf, CatalogChange)>,
+    index_after_folder_changes: bool,
+    #[cfg(test)]
+    watches_started: HashSet<PathBuf>,
     /// The moves to subfolders, their undo list and the batch or undo that runs (T174).
     moves: Moves,
     /// Where a delete to the Recycle Bin is (ADR 0018 §2.10, B4, T189); one at a time.
@@ -5835,7 +5912,7 @@ impl Loupe {
     }
 
     fn poll_catalog(&mut self) {
-        let writes = self.catalog.poll_with_reports();
+        let mut writes = self.catalog.poll_with_reports();
         for error in writes.thumbnail_errors {
             if let Some(notice) = self.catalog_index.thumbnail_failed(error) {
                 self.add_catalog_index_notice(notice);
@@ -5845,6 +5922,40 @@ impl Loupe {
         let mut images_changed = false;
         let mut open_last_import = false;
         for (number, result) in writes.batches {
+            if let Some((new, change)) = self.folder_catalog.remove(&number) {
+                self.catalog_places = None;
+                if let Err(error) = &result {
+                    // This batch has its own human-readable error below. Do not report it
+                    // again as a general write failure or stop unrelated indexing.
+                    if let Some(index) = writes.errors.iter().position(|other| other == error) {
+                        writes.errors.remove(index);
+                    }
+                    self.folder_catalog_error(&new, error);
+                } else if let CatalogChange::FollowFolderMove {
+                    volume_key,
+                    from,
+                    to,
+                } = change
+                {
+                    self.library_catalog
+                        .catalog_folder_moved(&volume_key, &from, &to);
+                    self.tabs.catalog_folder_moved(&volume_key, &from, &to);
+                    // A moved scope needs a fresh query even in the hidden set. A follow
+                    // alone merges into the old listing and can keep the old paths.
+                    for (_, search) in self.tabs.catalog_tabs_mut() {
+                        if search.moved {
+                            Self::queue_catalog_query(
+                                search,
+                                &mut self.catalog_query_deferred,
+                                &mut self.catalog_query_dirty,
+                            );
+                        }
+                    }
+                    self.refresh_import_catalog_roots();
+                    images_changed = true;
+                }
+                self.catalog_folders_changed(vec![new]);
+            }
             // An import that stays in Catalog: Last Import once its `BeginImport` is in, while
             // Catalog is shown; after an error it is not opened (ADR 0030 K-Q129, T622). Checked
             // again below that it never switches the set.
@@ -5906,6 +6017,10 @@ impl Loupe {
                 .as_ref()
                 .is_ok_and(|report| report.upserted > 0 || report.removed > 0);
         }
+        if self.index_after_folder_changes && self.folder_catalog.is_empty() {
+            self.index_after_folder_changes = false;
+            self.start_catalog_index(None, false);
+        }
         if refresh {
             self.request_library_catalog();
         }
@@ -5939,7 +6054,12 @@ impl Loupe {
                 }
                 self.catalog_places = None;
                 self.catalog_volumes_write_pending = self.catalog.see_volumes(&read_drives());
-                self.start_catalog_index(None, false);
+                // A stored root can itself have been renamed during opening. Start the
+                // check from the committed roots so it never reports the old one missing.
+                self.index_after_folder_changes = !self.folder_catalog.is_empty();
+                if !self.index_after_folder_changes {
+                    self.start_catalog_index(None, false);
+                }
             }
             if let Some(text) = catalog_state_text(self.catalog.state()) {
                 self.tasks.add_error(&text, ClockTime::now());
@@ -6350,6 +6470,9 @@ impl Loupe {
     }
 
     fn catalog_opened(&mut self) {
+        for (new, change) in std::mem::take(&mut self.deferred_folder_changes) {
+            self.send_folder_follow(new, change);
+        }
         self.catalog
             .start_thumbnail_reader(self.monitor_profile.profile.clone(), self.thumb_generation);
         self.clear_catalog_unavailable_message();
@@ -6608,6 +6731,7 @@ impl Loupe {
             || !self.catalog_query_queue.is_empty()
             || !self.catalog_query_dirty.is_empty()
             || self.catalog_follow_after_write.is_some()
+            || !self.folder_catalog.is_empty()
             || self.catalog.state() != &CatalogState::Open
         {
             return;
@@ -7102,6 +7226,11 @@ impl Loupe {
         action: CatalogCommand,
         paths: Vec<PathBuf>,
     ) -> Option<Vec<PathBuf>> {
+        // Check when the user gives the command. An already accepted rating or turn
+        // may still be waiting for details when the folder reaches Writes.
+        if self.refuse_writes(&paths) {
+            return None;
+        }
         let Some(tab) = self.tabs.active() else {
             return Some(paths);
         };
@@ -8737,6 +8866,16 @@ impl Loupe {
     /// The import itself, with the template read at Start (`None`: no template): the dialog's
     /// start, the eject preparation, the watcher and the worker's run.
     fn run_import(&mut self, template: Option<TemplateFile>) {
+        if let Some(run) = self.folder_run.as_ref().filter(|run| run.holding())
+            && let Some(dialog) = &self.import_dialog
+            && rawstride::before_change(&run.old, Some(running_import(dialog.form())), &[])
+                == rawstride::BeforeChange::ImportRunning
+        {
+            let reason = folder_text(FolderText::Import);
+            self.import_submit_error = Some(reason.clone());
+            self.message = Some(reason);
+            return;
+        }
         let request = self.import_dialog.as_mut().and_then(ImportDialog::start);
         let Some(DialogRequest::Run { form }) = request else {
             return;
@@ -8801,7 +8940,12 @@ impl Loupe {
             self.editor_files_read
                 .retain(|folder| self.editor_files.iter().any(|(cached, _)| cached == folder));
         }
-        let wanted = self.tabs.folders_to_watch(self.ejecting_drive.as_deref());
+        let mut wanted = self.tabs.folders_to_watch(self.ejecting_drive.as_deref());
+        if let Some(old) = self.changing_folder() {
+            wanted.retain(|folder| !at_or_under(folder, old));
+        }
+        #[cfg(test)]
+        self.watches_started.retain(|path| wanted.contains(path));
         if wanted != self.watched_folders {
             self.folder_watcher.set_folders(wanted.clone());
             self.watched_folders = wanted;
@@ -9203,6 +9347,10 @@ impl Loupe {
     fn poll_folder_watcher(&mut self) {
         let mut changed = Vec::new();
         while let Some(event) = self.folder_watcher.try_recv() {
+            #[cfg(test)]
+            if let WatchEvent::Started(folder) = &event {
+                self.watches_started.insert(folder.clone());
+            }
             match event {
                 // The watch started after the tab's listing: a file may have come in between
                 // (T249), so it counts as a change.
@@ -9226,6 +9374,12 @@ impl Loupe {
 
     /// `disk_listing_held` with the program's state (T251).
     fn disk_listing_held(&self, folder: &Path) -> bool {
+        if self
+            .changing_folder()
+            .is_some_and(|old| at_or_under(folder, old))
+        {
+            return true;
+        }
         disk_listing_held(
             self.moves.busy(),
             self.delete.busy(),
@@ -10562,6 +10716,12 @@ impl Loupe {
         if let Some(tab) = self.tabs.active_mut() {
             tab.changed_on_disk = false;
             tab.unwatched = false;
+        }
+        if self
+            .changing_folder()
+            .is_some_and(|old| at_or_under(&folder, old))
+        {
+            return;
         }
         self.folder_watcher.watch_again(&folder);
         // While an import runs, the images it has not shown yet are left out (T260).
@@ -12662,6 +12822,11 @@ impl Loupe {
     /// one image), refused as the keys refuse it. Not part of the form's edits, and the tab is not
     /// refiltered until the window moves or closes (U10c-Q4).
     fn rate_window(&mut self, window: &mut MetadataWindow, action: RatingKey) {
+        if (action == RatingKey::Reject && self.refuse_during_change(FolderText::Reject))
+            || self.refuse_writes([&window.path])
+        {
+            return;
+        }
         if self.refuse_missing_window(window) {
             return;
         }
@@ -12732,6 +12897,9 @@ impl Loupe {
                 WriteOutcome::FieldErrors
             }
             Ok(edits) => {
+                if self.refuse_writes([&window.path]) {
+                    return None;
+                }
                 if self.refuse_missing_window(window) {
                     return None;
                 }
@@ -13314,7 +13482,10 @@ impl Loupe {
                             WindowBody::Form(state) => state.form.written_values(),
                             WindowBody::Loading | WindowBody::ReadError(_) => Vec::new(),
                         };
-                        let started = self.metadata.start_batch(
+                        let started = !self.refuse_writes(
+                            std::iter::once(&window.path)
+                                .chain(others.iter().map(|(path, _)| path)),
+                        ) && self.metadata.start_batch(
                             &window.path,
                             this_image,
                             others,
@@ -14016,6 +14187,7 @@ impl Loupe {
     /// delete (T189), the last two also while they wait for another dialog to close.
     fn dialog_open(&self) -> bool {
         self.other_dialog_open()
+            || self.folder_run.as_ref().is_some_and(FolderRun::window)
             || matches!(self.delete, DeleteStep::Confirming(_))
             || self.remove_missing_question.is_some()
             || self.move_volume_question.is_some()
@@ -14309,6 +14481,7 @@ impl Loupe {
             A::MovePicked | A::UndoMove | A::Delete => {
                 if !self.dialog_open() {
                     match action {
+                        A::MovePicked if self.refuse_during_change(FolderText::Pick) => {}
                         A::MovePicked => self.run_command(ctx, Command::MovePicked),
                         A::UndoMove => self.undo_move(),
                         _ => self.run_command(ctx, Command::DeleteToRecycleBin),
@@ -15772,6 +15945,9 @@ impl Loupe {
     /// U9-Q6, T174), the images to move: those now rejected that have a `_rejected` target, each
     /// with its rating before the key. An X that clears a reject moves nothing.
     fn rate(&mut self, action: RatingKey) -> (Option<Option<usize>>, MoveImages) {
+        if action == RatingKey::Reject && self.refuse_during_change(FolderText::Reject) {
+            return (None, Vec::new());
+        }
         let paths = self.writable_targets();
         if paths.is_empty() {
             return (None, Vec::new());
@@ -15903,10 +16079,464 @@ impl Loupe {
         ctx.request_repaint();
     }
 
+    fn folder_blocked(&self) -> Option<FolderText<'static>> {
+        if self.moves.busy() {
+            Some(FolderText::ImagesMoving)
+        } else if self.delete.busy() {
+            Some(FolderText::Deleting)
+        } else if self.folder_run.is_some() {
+            Some(FolderText::Busy)
+        } else {
+            None
+        }
+    }
+
+    fn file_rename_reason(&self) -> Option<FolderText<'static>> {
+        if self
+            .tabs
+            .active()
+            .and_then(|tab| tab.folder.as_ref())
+            .is_none()
+        {
+            Some(FolderText::NoFolder)
+        } else {
+            self.folder_blocked()
+        }
+    }
+
+    fn changing_folder(&self) -> Option<&Path> {
+        self.folder_run
+            .as_ref()
+            .filter(|run| !run.window())
+            .map(|run| run.old.as_path())
+    }
+
+    fn refuse_during_change(&mut self, reason: FolderText<'_>) -> bool {
+        if self.changing_folder().is_none() {
+            return false;
+        }
+        self.message = Some(folder_text(reason));
+        true
+    }
+
+    fn refuse_writes<'a>(&mut self, paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
+        if let Some(old) = self.changing_folder()
+            && paths.into_iter().any(|path| at_or_under(path, old))
+        {
+            self.message = Some(folder_text(FolderText::Writing));
+            return true;
+        }
+        false
+    }
+
+    fn open_rename(&mut self, folder: PathBuf) {
+        if self.dialog_open() || self.folder_blocked().is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let Some(old) = rawstride::folder_spelling(&folder) else {
+                self.folder_error(rawstride::refusal_text(&folder, &Refusal::Missing));
+                return;
+            };
+            let name = old
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.folder_run = Some(FolderRun {
+                old,
+                action: FolderAction::Rename(name),
+                phase: FolderPhase::Editing,
+            });
+        }
+    }
+
+    fn folder_error(&mut self, message: String) {
+        self.tasks.add_error(&message, ClockTime::now());
+        self.message = Some(message);
+    }
+
+    #[cfg(windows)]
+    fn draw_rename(&mut self, ctx: &egui::Context) {
+        let Some(run) = self.folder_run.as_mut().filter(|run| run.window()) else {
+            return;
+        };
+        let waiting = run.phase == FolderPhase::Catalog;
+        let mut cancel = false;
+        let mut rename = false;
+        let modal = egui::Modal::new(egui::Id::unique("rename-folder")).show(ctx, |ui| {
+            ui.set_max_width(DELETE_WINDOW_WIDTH);
+            ui.heading(folder_text(FolderText::Title));
+            let mut reason = None;
+            if waiting {
+                ui.label(rawstride::catalog_wait_text(&run.old));
+            } else if let FolderAction::Rename(name) = &mut run.action {
+                let label = ui.label(folder_text(FolderText::Name));
+                with_field_border(ui, |ui| ui.text_edit_singleline(name)).labelled_by(label.id);
+                reason = rawstride_metadata::folder::check(
+                    &run.old,
+                    rawstride_metadata::folder::Change::Rename(name),
+                )
+                .err()
+                .map(|error| rawstride::refusal_text(&run.old, &error));
+                if let Some(text) = &reason {
+                    ui.colored_label(ui.visuals().error_fg_color, text);
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if !waiting {
+                    rename = ui
+                        .add_enabled(
+                            reason.is_none(),
+                            egui::Button::new(folder_text(FolderText::Rename)),
+                        )
+                        .clicked();
+                }
+                cancel = ui.button(folder_text(FolderText::Cancel)).clicked();
+            });
+        });
+        if cancel || modal.should_close() {
+            self.folder_run = None;
+        } else if rename {
+            run.phase = FolderPhase::Catalog;
+            self.advance_folder(ctx);
+        }
+    }
+
+    #[cfg(windows)]
+    fn before_folder(&mut self, old: &Path) -> rawstride::BeforeChange {
+        // Quiet checks and post-write reads do not identify their disk in progress.
+        let busy = self.catalog_index.running()
+            || self.catalog_index.needs_poll()
+            || self.catalog_index.progress().is_some();
+        let roots: Vec<_> = if busy {
+            self.catalog_places()
+                .map(|places| {
+                    places
+                        .roots
+                        .iter()
+                        .map(|root| folder_on_letter(root.letter, &root.path))
+                        .collect()
+                })
+                .unwrap_or_else(|| vec![old.to_owned()])
+        } else {
+            Vec::new()
+        };
+        let import = self
+            .import_dialog
+            .as_ref()
+            .filter(|dialog| dialog.cancel())
+            .map(|dialog| running_import(dialog.form()))
+            .or_else(|| {
+                self.import_destination
+                    .as_deref()
+                    .map(|destination| rawstride::RunningImport {
+                        destination,
+                        backup: None,
+                    })
+            });
+        rawstride::before_change(old, import, &roots)
+    }
+
+    #[cfg(windows)]
+    fn hold_readers(&self, old: &Path) {
+        self.core.hold_folder(old, at_or_under);
+        self.second_core.hold_folder(old, at_or_under);
+        self.thumb_worker.hold_folder(old, at_or_under);
+        self.histogram_reader.hold_folder(old);
+        self.exif_reader.hold_folder(old);
+        self.capture_reader.hold_folder(old);
+        self.orientation_reader.hold_folder(old);
+    }
+
+    #[cfg(windows)]
+    fn readers_busy(&self) -> bool {
+        self.core.folder_busy()
+            || self.second_core.folder_busy()
+            || self.thumb_worker.folder_busy()
+            || self.histogram_reader.folder_busy()
+            || self.exif_reader.folder_busy()
+            || self.capture_reader.folder_busy()
+            || self.orientation_reader.folder_busy()
+    }
+
+    #[cfg(windows)]
+    fn release_readers(&self) {
+        self.core.end_folder_hold();
+        self.second_core.end_folder_hold();
+        self.thumb_worker.end_folder_hold();
+        self.histogram_reader.end_folder_hold();
+        self.exif_reader.end_folder_hold();
+        self.capture_reader.end_folder_hold();
+        self.orientation_reader.end_folder_hold();
+    }
+
+    /// One step per frame. Keep the old path locked through the whole follow-up,
+    /// then release the readers and recompute watches from both sets of tabs.
+    #[cfg(windows)]
+    fn advance_folder(&mut self, ctx: &egui::Context) {
+        let Some(run) = self.folder_run.as_ref() else {
+            return;
+        };
+        if run.phase == FolderPhase::Editing {
+            return;
+        }
+        ctx.request_repaint_after(MOVE_POLL_INTERVAL);
+        let old = run.old.clone();
+        let action = run.action.clone();
+        let phase = run.phase;
+        let next = match self.folder_step(ctx, &old, &action, phase) {
+            Ok(next) => next,
+            Err(reason) => {
+                self.folder_error(reason);
+                None
+            }
+        };
+        if phase != FolderPhase::Catalog && next == Some(FolderPhase::Catalog) {
+            self.message = None;
+        }
+        if phase == FolderPhase::Catalog && next == Some(FolderPhase::Writes) {
+            self.message = Some(folder_text(match action {
+                FolderAction::Rename(_) => FolderText::Renaming(&old),
+                FolderAction::MoveTo(_) => FolderText::Moving(&old),
+            }));
+        }
+        if let Some(phase) = next {
+            if let Some(run) = &mut self.folder_run {
+                run.phase = phase;
+            }
+        } else {
+            self.folder_run = None;
+        }
+        if phase != FolderPhase::Catalog && matches!(next, None | Some(FolderPhase::Catalog)) {
+            self.release_readers();
+        }
+        self.follow_tab_folders();
+    }
+
+    #[cfg(windows)]
+    fn folder_step(
+        &mut self,
+        ctx: &egui::Context,
+        old: &Path,
+        action: &FolderAction,
+        phase: FolderPhase,
+    ) -> Result<Option<FolderPhase>, String> {
+        use FolderPhase::*;
+        use rawstride::BeforeChange;
+        // The metadata poll earlier in the frame also pumps queued ratings and turns.
+        if matches!(phase, Catalog | Watches(_)) {
+            if let Watches(start) = phase
+                && !self.folder_watcher.wait_until_applied(Duration::ZERO)
+            {
+                if start.elapsed() >= self.folder_timeout {
+                    return Err(folder_text(FolderText::Watching(old)));
+                }
+                return Ok(Some(phase));
+            }
+            match self.before_folder(old) {
+                BeforeChange::ImportRunning => return Err(rawstride::import_running_text(old)),
+                BeforeChange::CatalogWork => return Ok(Some(Catalog)),
+                BeforeChange::Go => {}
+            }
+            if self.moves.busy() || self.delete.busy() {
+                return Ok(Some(Catalog));
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                check_folder_cwd(old, &cwd)?;
+            }
+        }
+        match phase {
+            Editing => Ok(Some(Editing)),
+            Catalog => Ok(Some(Writes)),
+            Writes => {
+                if self.catalog_detail_states.values().any(|state| {
+                    state.commands.iter().any(|(action, command)| {
+                        matches!(action, CatalogCommand::Rate(_) | CatalogCommand::Turn(_))
+                            && command.paths.iter().any(|path| at_or_under(path, old))
+                    })
+                }) {
+                    return Ok(Some(Writes));
+                }
+                let mut pending = false;
+                self.metadata
+                    .for_each_pending_write(|path| pending |= at_or_under(path, old));
+                if pending
+                    || self
+                        .metadata
+                        .waiting_orientations()
+                        .iter()
+                        .any(|path| at_or_under(path, old))
+                {
+                    return Ok(Some(Writes));
+                }
+                self.hold_readers(old);
+                Ok(Some(Readers(Instant::now())))
+            }
+            Readers(start) => {
+                if !self.readers_busy() {
+                    return Ok(Some(Watches(Instant::now())));
+                }
+                if start.elapsed() >= self.folder_timeout {
+                    return Err(folder_text(FolderText::Reading(old)));
+                }
+                Ok(Some(phase))
+            }
+            Watches(_) => {
+                match self
+                    .metadata_worker
+                    .change_folder(old.to_owned(), action.clone())
+                {
+                    Ok(_) => Ok(Some(Sent)),
+                    Err(rawstride_metadata::SubmitError::QueueFull) => Ok(Some(phase)),
+                    Err(error) => Err(rawstride::refusal_text(
+                        old,
+                        &Refusal::Other(metadata::submit_error(error)),
+                    )),
+                }
+            }
+            Sent => {
+                let new = match self.metadata.take_folder_answer() {
+                    Ok(None) => return Ok(Some(Sent)),
+                    Ok(Some(answer)) => {
+                        answer.map_err(|error| rawstride::refusal_text(old, &error))?
+                    }
+                    Err(_) => {
+                        let new = match action {
+                            FolderAction::Rename(name) => old.with_file_name(name),
+                            FolderAction::MoveTo(target) => {
+                                target.join(old.file_name().unwrap_or_default())
+                            }
+                        };
+                        match (old.try_exists(), new.try_exists()) {
+                            (Ok(false), Ok(true)) if new.is_dir() => new,
+                            (Ok(true), Ok(false)) => {
+                                return Err(rawstride::refusal_text(
+                                    old,
+                                    &Refusal::Other(worker_stopped_text().into()),
+                                ));
+                            }
+                            _ => return Err(folder_text(FolderText::Unknown(old, &new))),
+                        }
+                    }
+                };
+                self.folder_succeeded(ctx, old, &new, action);
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn folder_succeeded(
+        &mut self,
+        ctx: &egui::Context,
+        old: &Path,
+        new: &Path,
+        action: &FolderAction,
+    ) {
+        let moved = self.tabs.follow_folder_move(old, new, &|folder| {
+            list_folder(folder).ok().map(|(files, _)| files)
+        });
+        for failure in moved.failed {
+            self.tasks
+                .add_error(&folder_text(FolderText::Reopen(&failure)), ClockTime::now());
+        }
+        for id in self.tabs.catalog_tabs_after_folder_move(old) {
+            self.catalog_follow_deferred.remove(&id);
+        }
+        self.metadata.forget_folder_reads(old);
+        self.capture_reads
+            .capture_in_flight
+            .retain(|p| !at_or_under(p, old));
+        self.capture_reads
+            .capture_reasked
+            .retain(|p| !at_or_under(p, old));
+        self.capture_reads
+            .discard
+            .retain(|p, _| !at_or_under(p, old));
+        if moved.active
+            && !self.load_tab(false)
+            && let Some(error) = &self.message
+        {
+            self.tasks.add_error(error, ClockTime::now());
+        }
+        if let FolderAction::MoveTo(target) = action {
+            for error in self.relist_tabs(ctx, std::slice::from_ref(target)) {
+                self.tasks.add_error(error.text(), ClockTime::now());
+            }
+        }
+        self.follow_sort(ctx);
+        self.library.favourites.folder_moved(old, new);
+        self.library.recent.folder_moved(old, new);
+        self.moves.undo.folder_moved(old, new);
+        rawstride::follow_import_form(&mut self.last_form, old, new);
+        if let Some(dialog) = &mut self.import_dialog {
+            dialog.folder_moved(old, new, Instant::now());
+        }
+        if let Some(template) = &mut self.settings.shell.import_template
+            && let Some(path) = rawstride::followed_path(template, old, new)
+        {
+            *template = path;
+        }
+        if let Some(path) = &self.settings_path
+            && let Err(error) =
+                save_settings_with_library(path, &self.settings, &self.library.saved())
+        {
+            self.tasks.add_error(
+                &folder_text(FolderText::Save(&error.to_string())),
+                ClockTime::now(),
+            );
+        }
+        self.library_action(LibraryAction::Refresh);
+        self.follow_folder_in_catalog(old, new);
+        self.message = Some(folder_text(match action {
+            FolderAction::Rename(_) => FolderText::Renamed(old, new),
+            FolderAction::MoveTo(_) => FolderText::Moved(old, new),
+        }));
+    }
+
+    fn follow_folder_in_catalog(&mut self, old: &Path, new: &Path) {
+        // A folder outside the kinds of volumes the catalog supports needs no follow.
+        let Ok(place) = catalog_place(new) else {
+            return;
+        };
+        let Some(change) = rawstride::catalog_follow_change(old, &place) else {
+            self.catalog_folders_changed(vec![new.to_owned()]);
+            return;
+        };
+        if self.catalog.state() == &CatalogState::Open {
+            self.send_folder_follow(new.to_owned(), change);
+        } else {
+            self.deferred_folder_changes.push((new.to_owned(), change));
+        }
+    }
+
+    fn send_folder_follow(&mut self, new: PathBuf, change: CatalogChange) {
+        match self.catalog.write(vec![change.clone()]) {
+            Ok(number) => {
+                self.folder_catalog.insert(number, (new, change));
+            }
+            Err(error) => {
+                self.folder_catalog_error(&new, &error);
+                self.catalog_folders_changed(vec![new]);
+            }
+        }
+    }
+
+    fn folder_catalog_error(&mut self, new: &Path, error: &CatalogError) {
+        let text = rawstride::catalog_not_followed_text(new, error)
+            .unwrap_or_else(|| catalog_write_error_text(error));
+        self.tasks.add_error(&text, ClockTime::now());
+    }
+
     /// P or Image ▸ Move to Picked (ADR 0017 §2.6, U9-Q6, T174): with the setting on, the key's
     /// targets with a `_picked` target are moved there, with no rating change; with it off,
     /// nothing.
     fn move_picked(&mut self) {
+        if self.refuse_during_change(FolderText::Pick) {
+            return;
+        }
         if !self.settings.shell.move_to_subfolders {
             return;
         }
@@ -15967,6 +16597,9 @@ impl Loupe {
     /// by `follow_moves`. While a batch or an undo runs or waits, the status line says so and
     /// nothing is queued (U9-Q11, T183); nothing to undo shows so.
     fn undo_move(&mut self) {
+        if self.refuse_during_change(FolderText::Undo) {
+            return;
+        }
         // Nothing is moved back while a delete is under way (ADR 0018 §2.10, T189 point 7).
         if self.delete.busy() {
             self.message = Some(delete_running_text().to_owned());
@@ -16493,6 +17126,9 @@ impl Loupe {
     /// otherwise the key's targets (`key_targets`, B-Q2) are prepared by `follow_deletes`, and the
     /// active tab's folder is kept. No targets, nothing.
     fn delete_images(&mut self) {
+        if self.refuse_during_change(FolderText::Delete) {
+            return;
+        }
         if self.moves.busy() {
             self.message = Some(delete_while_moving_text().to_owned());
             return;
@@ -16525,6 +17161,9 @@ impl Loupe {
     /// image in the tab's whole list (a filter hides none), `no_rejected_text`. Otherwise the
     /// rejected images are prepared as Delete's targets are, with `delete_rejected` set.
     fn delete_rejected(&mut self) {
+        if self.refuse_during_change(FolderText::Delete) {
+            return;
+        }
         if self.moves.busy() {
             self.message = Some(delete_while_moving_text().to_owned());
             return;
@@ -17263,6 +17902,9 @@ impl Loupe {
         longitude: f64,
         keep_other: bool,
     ) {
+        if self.refuse_writes(targets.iter().map(|target| &target.path)) {
+            return;
+        }
         if !start_position_batch_on(
             &mut self.metadata,
             &mut self.pins_after_write,
@@ -17621,6 +18263,9 @@ impl Loupe {
     /// Position for Marked's: while the editor's write or a batch runs nothing is written and the
     /// status line says so.
     fn start_remove_write(&mut self, removed: &[RemovedImage]) {
+        if self.refuse_writes(removed.iter().map(|image| &image.path)) {
+            return;
+        }
         let (images, written) = remove_batch(removed);
         if !start_batch_with_pins(
             &mut self.metadata,
@@ -18241,6 +18886,9 @@ impl Loupe {
                     for (path, _) in &mut submission.rows {
                         *path = resolve_path(&cwd, path);
                     }
+                    if self.refuse_writes(submission.rows.iter().map(|(path, _)| path)) {
+                        return;
+                    }
                     if self
                         .metadata
                         .start_capture_batch(submission.rows, &mut self.metadata_worker)
@@ -18294,6 +18942,7 @@ impl Loupe {
             Command::UpdateCatalog | Command::ReadCatalogAgain => {
                 self.catalog.state() == &CatalogState::Open && !self.catalog_index.counting()
             }
+            Command::RenameFolder => self.file_rename_reason().is_none(),
             Command::CloseTab
             | Command::NextTab
             | Command::PreviousTab
@@ -18463,6 +19112,11 @@ impl Loupe {
             }
             Command::Import => self.open_import(),
             Command::MetadataTemplate => self.open_template_window(None, false),
+            Command::RenameFolder => {
+                if let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) {
+                    self.open_rename(folder);
+                }
+            }
             Command::CloseTab => self.tab_action(TabAction::Close),
             Command::NextTab => self.tab_action(TabAction::Next),
             Command::PreviousTab => self.tab_action(TabAction::Previous),
@@ -18700,6 +19354,9 @@ impl Loupe {
         if targets.is_empty() {
             return;
         }
+        if self.refuse_writes(&targets) {
+            return;
+        }
         let question = TemplateText::ApplyQuestion {
             name: name.clone(),
             images: targets.len(),
@@ -18875,6 +19532,9 @@ impl Loupe {
                 .as_ref()
                 .map(|summary| summary.retry.clone())
                 .unwrap_or_default();
+            if self.refuse_writes(rows.iter().map(|(path, _)| path)) {
+                return;
+            }
             // The failed images only, each with the change and path it was sent with; the new
             // batch has no left-out images. Refused, the window stays open.
             if self
@@ -19140,6 +19800,12 @@ impl Loupe {
         if matches!(item.command, Command::LibraryMode(_))
             && self.catalog.state() == &CatalogState::Off
         {
+            return;
+        }
+        if item.command == Command::RenameFolder {
+            if rename_item(ui, self.file_rename_reason()) {
+                commands.push(item.command);
+            }
             return;
         }
         let mut button = egui::Button::new(command_text(item.command));
@@ -19551,6 +20217,7 @@ impl Loupe {
             }
             LibraryAction::MoveVolume { volume_key } => self.move_catalog_volume(&volume_key),
             LibraryAction::RefreshCatalog => self.request_library_catalog(),
+            LibraryAction::Rename(folder) => self.open_rename(folder),
             LibraryAction::AddFavourite(folder) => {
                 if self.library.favourites.add(folder) {
                     self.save_library();
@@ -19638,6 +20305,7 @@ impl Loupe {
                 let active_folder = active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
                 let active_kind = self.active_catalog_kind();
                 let catalog = CatalogLibraryView {
+                    rename_blocked: self.folder_blocked(),
                     state: self.catalog.state(),
                     mode: self.tabs.mode(),
                     switch_held: self.library_mode_held() || self.dialog_open(),
@@ -19975,6 +20643,8 @@ impl Loupe {
         self.follow_deletes(&ctx);
         let writes = std::mem::take(&mut self.own_writes);
         self.catalog_after_write(writes);
+        #[cfg(windows)]
+        self.advance_folder(&ctx);
         // "Open in {name}" starts its program once the images' writes are done (ADR 0019 §2.4,
         // T202).
         self.follow_open(&ctx);
@@ -20040,6 +20710,7 @@ impl Loupe {
         let mut selected = None;
         // A folder tab's right-click menu: "Add to Favourites" (U4-Q3, T135).
         let mut favourite = None;
+        let mut rename = None;
         // The preview shows no folder tabs (U3-Q1, T111).
         let mode_before = self.tabs.active().map(|tab| tab.mode);
         if mode_before != Some(ViewMode::Loupe) {
@@ -20055,6 +20726,9 @@ impl Loupe {
                             }
                             if let Some(folder) = tabs.get(index).and_then(|t| t.folder.as_ref()) {
                                 tab.context_menu(|ui| {
+                                    if rename_item(ui, self.folder_blocked()) {
+                                        rename = Some(folder.clone());
+                                    }
                                     if ui
                                         .button(library_text(LibraryText::AddToFavourites))
                                         .clicked()
@@ -20067,6 +20741,9 @@ impl Loupe {
                         }
                     });
                 });
+        }
+        if let Some(folder) = rename {
+            self.open_rename(folder);
         }
         if let Some(folder) = favourite {
             self.library_action(LibraryAction::AddFavourite(folder));
@@ -20112,6 +20789,29 @@ impl Loupe {
             self.key_map_action(&ctx, KeyAction::SearchCatalog, false, false, key_anchor);
         }
         for (key, ctrl, shift, alt, repeat) in key_actions {
+            if let Some(run) = self.folder_run.as_ref().filter(|run| run.window()) {
+                // While waiting there is no text field. Ratings remain available (FO-Q30).
+                let view = if self.in_preview() {
+                    KeyView::Preview
+                } else {
+                    KeyView::Sheet
+                };
+                if run.phase == FolderPhase::Catalog
+                    && let Some(action) = self.key_map.action_of(
+                        KeyChord {
+                            key,
+                            ctrl,
+                            shift,
+                            alt,
+                        },
+                        view,
+                    )
+                    && action.rating_key().is_some()
+                {
+                    self.key_map_action(&ctx, action, self.in_preview(), repeat, key_anchor);
+                }
+                continue;
+            }
             if let Some(window) = &mut self.capture_window {
                 if key == egui::Key::Escape {
                     window.escape = true;
@@ -25114,6 +25814,7 @@ enum LibraryAction {
     MoveVolume {
         volume_key: String,
     },
+    Rename(PathBuf),
     AddFavourite(PathBuf),
     RemoveFavourite(PathBuf),
     ClearRecent,
@@ -25365,6 +26066,7 @@ fn draw_library_band(
 }
 
 struct CatalogLibraryView<'a> {
+    rename_blocked: Option<FolderText<'static>>,
     state: &'a CatalogState,
     mode: LibraryMode,
     switch_held: bool,
@@ -25463,7 +26165,14 @@ fn draw_library(
                     .max_height(height * TREE_HEIGHT_SHARE)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        draw_tree(ui, library, catalog.active_folder, &colours, actions)
+                        draw_tree(
+                            ui,
+                            library,
+                            catalog.active_folder,
+                            &colours,
+                            catalog.rename_blocked,
+                            actions,
+                        )
                     })
                     .inner
             }
@@ -25476,7 +26185,7 @@ fn draw_library(
                 draw_folder_list(
                     ui,
                     list,
-                    &library.favourites,
+                    (&library.favourites, catalog.rename_blocked),
                     section,
                     height * LIST_HEIGHT_SHARE,
                     &colours,
@@ -25629,18 +26338,39 @@ fn draw_catalog_rows(
                 None => LibraryAction::ToggleCatalogRow(row.id.clone()),
             });
         }
-        if row.not_found_root
-            && let CatalogRowId::Folder { volume_key, path } = &row.id
+        if let CatalogRowId::Folder { volume_key, path } = &row.id
+            && (whole_row.secondary_clicked() || whole_row.context_menu_opened())
         {
-            whole_row.context_menu(|ui| {
-                if ui.button(catalog_text(CatalogText::LocateFolder)).clicked() {
-                    actions.push(LibraryAction::LocateFolder {
-                        volume_key: volume_key.clone(),
-                        path: path.clone(),
-                    });
-                    ui.close();
-                }
-            });
+            // Read the drives once per opening, not on every frame of the popup.
+            let key = id.with("connected-folder");
+            let folder = if whole_row.secondary_clicked() {
+                let folder = row.id.connected_folder();
+                ui.data_mut(|data| data.insert_temp(key, folder.clone()));
+                folder
+            } else {
+                ui.data(|data| data.get_temp::<Option<PathBuf>>(key))
+                    .flatten()
+            };
+            if let Some(folder) = folder {
+                whole_row.context_menu(|ui| {
+                    if rename_item(ui, catalog.rename_blocked) {
+                        actions.push(LibraryAction::Rename(folder));
+                    }
+                });
+            } else if row.not_found_root {
+                whole_row.context_menu(|ui| {
+                    if ui.button(catalog_text(CatalogText::LocateFolder)).clicked() {
+                        actions.push(LibraryAction::LocateFolder {
+                            volume_key: volume_key.clone(),
+                            path: path.clone(),
+                        });
+                        ui.close();
+                    }
+                });
+            }
+            if !whole_row.context_menu_opened() {
+                ui.data_mut(|data| data.remove::<Option<PathBuf>>(key));
+            }
         }
         if row.not_connected_disk
             && let CatalogRowId::Disk(volume_key) = &row.id
@@ -25907,6 +26637,7 @@ fn draw_tree(
     library: &Library,
     active: Option<&str>,
     colours: &Palette,
+    rename_blocked: Option<FolderText<'static>>,
     actions: &mut Vec<LibraryAction>,
 ) -> bool {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -26004,6 +26735,9 @@ fn draw_tree(
             actions.push(LibraryAction::Open(node.path.clone()));
         }
         whole_row.context_menu(|ui| {
+            if node.drive.is_none() && rename_item(ui, rename_blocked) {
+                actions.push(LibraryAction::Rename(node.path.clone()));
+            }
             if ui
                 .button(library_text(LibraryText::AddToFavourites))
                 .clicked()
@@ -26027,7 +26761,7 @@ fn can_add_recent_to_favourites(exists: bool, is_favourite: bool) -> bool {
 fn draw_folder_list(
     ui: &mut egui::Ui,
     list: &FolderList,
-    favourite_list: &FolderList,
+    (favourite_list, rename_blocked): (&FolderList, Option<FolderText<'static>>),
     section: LibrarySection,
     max_height: f32,
     colours: &Palette,
@@ -26111,6 +26845,14 @@ fn draw_folder_list(
                     actions.push(LibraryAction::Open(entry.path.clone()));
                 }
                 item.context_menu(|ui| {
+                    let reason = if entry.exists {
+                        rename_blocked
+                    } else {
+                        Some(FolderText::Missing)
+                    };
+                    if rename_item(ui, reason) {
+                        actions.push(LibraryAction::Rename(entry.path.clone()));
+                    }
                     if !favourites
                         && ui
                             .add_enabled(
@@ -27226,6 +27968,8 @@ impl eframe::App for Loupe {
         self.draw_template_window(&ctx);
         self.draw_filter_window(&ctx);
         self.draw_capture_window(&ctx);
+        #[cfg(windows)]
+        self.draw_rename(&ctx);
         self.draw_delete_window(&ctx);
         self.draw_position_question(&ctx);
         self.draw_remove_position_question(&ctx);
@@ -28018,6 +28762,13 @@ fn prepare_loupe(
             template_io,
             message: None,
             catalog_unavailable_shown: None,
+            folder_run: None,
+            folder_timeout: Duration::from_secs(10),
+            folder_catalog: HashMap::new(),
+            deferred_folder_changes: Vec::new(),
+            index_after_folder_changes: false,
+            #[cfg(test)]
+            watches_started: HashSet::new(),
             moves: Moves::default(),
             delete: DeleteStep::Idle,
             delete_folder: None,
@@ -34924,6 +35675,363 @@ mod tests {
             })
         }
 
+        #[cfg(windows)]
+        mod rename_folder {
+            use super::*;
+            use crate::{FolderAction, FolderPhase, FolderText, Refusal, folder_text};
+            use egui::PointerButton::{Primary, Secondary};
+            use rawstride::RatingKey;
+
+            fn sheet(name: &str) -> (egui::Context, Loupe, PathBuf) {
+                let old = rawstride::folder_spelling(&folder(name, &[])).unwrap();
+                let ctx = egui::Context::default();
+                let journal = crate::Journal::open(&old.with_file_name("journal")).unwrap();
+                let (mut loupe, _) = contact_sheet_with_journal(&ctx, &old, Some(journal));
+                loupe.folder_timeout = Duration::from_secs(120);
+                loupe.load_active_tab();
+                (ctx, loupe, old)
+            }
+
+            pub(super) fn wait(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                what: &str,
+                ready: impl Fn(&Loupe) -> bool,
+            ) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !ready(loupe) {
+                    loupe.poll_folder_watcher();
+                    let failures = loupe.metadata.poll(&mut loupe.metadata_worker);
+                    assert!(failures.is_empty(), "{what}: {failures:?}");
+                    loupe.advance_folder(ctx);
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for {what}: {:?}, status {:?}, watches {:?}, writes {}, read error {:?}",
+                        loupe.folder_run,
+                        loupe.message,
+                        loupe.watches_started,
+                        loupe.metadata.pending_writes(),
+                        loupe.metadata.read_error()
+                    );
+                    std::thread::yield_now();
+                }
+            }
+
+            pub(super) fn modal(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                events: Vec<egui::Event>,
+            ) -> Vec<egui::epaint::ClippedShape> {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900., 650.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| loupe.draw_rename(ui.ctx()),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            }
+
+            pub(super) fn button(ctx: &egui::Context, loupe: &mut Loupe, label: &str) {
+                modal(ctx, loupe, vec![]);
+                let pos = visible_menu_label(&modal(ctx, loupe, vec![]), label)
+                    .unwrap_or_else(|| panic!("missing button {label}"));
+                for pressed in [true, false] {
+                    modal(
+                        ctx,
+                        loupe,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            }
+
+            pub(super) fn edit(ctx: &egui::Context, loupe: &mut Loupe, name: &str) {
+                loupe.run_command(ctx, Command::RenameFolder);
+                let run = loupe.folder_run.as_mut().unwrap();
+                assert_eq!(run.phase, FolderPhase::Editing);
+                run.action = FolderAction::Rename(name.into());
+            }
+
+            pub(super) fn assert_open(loupe: &Loupe, old: &Path) {
+                let run = loupe.folder_run.as_ref().unwrap();
+                assert_eq!(run.old, old);
+                assert_eq!(run.phase, FolderPhase::Editing);
+                assert_eq!(
+                    run.action,
+                    FolderAction::Rename(old.file_name().unwrap().to_str().unwrap().into())
+                );
+            }
+
+            #[test]
+            fn file_and_tab_menus_show_the_current_name_and_file_needs_a_folder() {
+                for (name, button_kind) in [("rename-file", Primary), ("rename-tab", Secondary)] {
+                    let (ctx, mut loupe, old) = sheet(name);
+                    let label = if button_kind == Primary {
+                        "File".to_owned()
+                    } else {
+                        loupe.tabs.titles()[0].clone()
+                    };
+                    let pos = menu_label_position(&ctx, &mut loupe, &label);
+                    click(&ctx, &mut loupe, pos, button_kind);
+                    draw_frame(&ctx, &mut loupe, vec![]);
+                    let pos = menu_label_position(&ctx, &mut loupe, "Rename Folder…");
+                    click(&ctx, &mut loupe, pos, Primary);
+                    assert_open(&loupe, &old);
+                    button(&ctx, &mut loupe, "Cancel");
+                    loupe.tabs = Tabs::default();
+                    assert!(!loupe.command_enabled(Command::RenameFolder));
+                    drop(loupe);
+                    remove_folder(&old);
+                }
+            }
+
+            #[test]
+            fn invalid_reserved_and_taken_names_disable_rename_but_case_can_change() {
+                let (ctx, mut loupe, old) = sheet("rename-names");
+                std::fs::create_dir(old.with_file_name("Taken")).unwrap();
+                edit(&ctx, &mut loupe, "bad?");
+                for (name, refusal) in [
+                    (
+                        "bad?",
+                        Refusal::InvalidName(
+                            rawstride_metadata::folder::NameError::ForbiddenCharacter,
+                        ),
+                    ),
+                    (
+                        "CON",
+                        Refusal::InvalidName(rawstride_metadata::folder::NameError::Reserved),
+                    ),
+                    ("Taken", Refusal::Taken),
+                ] {
+                    loupe.folder_run.as_mut().unwrap().action = FolderAction::Rename(name.into());
+                    button(&ctx, &mut loupe, "Rename");
+                    assert_eq!(
+                        loupe.folder_run.as_ref().unwrap().phase,
+                        FolderPhase::Editing
+                    );
+                    let reason = rawstride::refusal_text(&old, &refusal);
+                    assert!(
+                        visible_menu_label(&modal(&ctx, &mut loupe, vec![]), &reason).is_some(),
+                        "{reason}"
+                    );
+                }
+                loupe.folder_run.as_mut().unwrap().action =
+                    FolderAction::Rename("Rename-Names".into());
+                button(&ctx, &mut loupe, "Rename");
+                assert_eq!(
+                    loupe.folder_run.as_ref().unwrap().phase,
+                    FolderPhase::Writes
+                );
+                wait(&ctx, &mut loupe, "case-only rename", |l| {
+                    l.folder_run.is_none()
+                });
+                assert_eq!(
+                    rawstride::folder_spelling(&old).unwrap(),
+                    old.with_file_name("Rename-Names")
+                );
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn rename_follows_marks_in_both_sets_saves_paths_and_watches_again() {
+                let (ctx, mut loupe, old) = sheet("rename-paths");
+                let sub = old.join("day");
+                std::fs::create_dir(&sub).unwrap();
+                std::fs::copy(old.join("a.jpg"), sub.join("c.jpg")).unwrap();
+                loupe.tabs.active_mut().unwrap().selection.all(&[1]);
+                loupe.tabs.switch_mode();
+                loupe
+                    .tabs
+                    .open_new(sub.clone(), vec![sub.join("c.jpg")], 0)
+                    .unwrap();
+                loupe.tabs.active_mut().unwrap().selection.all(&[0]);
+                loupe.tabs.switch_mode();
+                loupe.library.favourites.add(old.clone());
+                loupe.library.recent.record(sub.clone());
+                loupe.last_form.dest = sub.display().to_string();
+                loupe.settings.shell.import_template = Some(sub.join("t.txt"));
+                let settings = old.with_file_name("settings.txt");
+                loupe.settings_path = Some(settings.clone());
+                loupe.follow_tab_folders();
+                wait(&ctx, &mut loupe, "Started for both tabs", |l| {
+                    l.watches_started.contains(&old) && l.watches_started.contains(&sub)
+                });
+                edit(&ctx, &mut loupe, "After");
+                button(&ctx, &mut loupe, "Rename");
+                let new = old.with_file_name("After");
+                assert_eq!(loupe.message, Some(folder_text(FolderText::Renaming(&old))));
+                wait(&ctx, &mut loupe, "rename answer", |l| {
+                    l.folder_run.is_none()
+                });
+                assert_eq!(
+                    loupe.message,
+                    Some(folder_text(FolderText::Renamed(&old, &new)))
+                );
+                assert!(!old.exists() && new.join("day/c.jpg").is_file());
+                for (folder, index) in [(&new, 1), (&new.join("day"), 0)] {
+                    let tab = loupe
+                        .tabs
+                        .tabs_all()
+                        .find(|t| t.folder.as_ref() == Some(folder))
+                        .unwrap();
+                    assert!(tab.selection.is_marked(index));
+                }
+                let (saved, library, errors) = rawstride::load_settings_and_library(&settings);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(library.favourites, std::slice::from_ref(&new));
+                assert_eq!(library.recent, [new.join("day")]);
+                assert_eq!(saved.shell.import_template, Some(new.join("day/t.txt")));
+                assert_eq!(Path::new(&loupe.last_form.dest), new.join("day"));
+                assert!(!loupe.readers_busy());
+                // A request under the old path would stay deferred if the hold were still set.
+                let probe = old.join("probe.jpg");
+                assert!(loupe.capture_reader.request(probe.clone()));
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    if let Some(answer) = loupe.capture_reader.try_recv()
+                        && answer.path == probe
+                    {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "capture reader did not resume for {probe:?}, busy: {}",
+                        loupe.readers_busy()
+                    );
+                    std::thread::yield_now();
+                }
+                wait(&ctx, &mut loupe, "Started on both new paths", |l| {
+                    l.watches_started.contains(&new) && l.watches_started.contains(&new.join("day"))
+                });
+                drop(loupe);
+                remove_folder(&new);
+            }
+
+            pub(super) fn assert_written(file: PathBuf) {
+                let ratings = rawstride_metadata::ExifTool::start()
+                    .unwrap()
+                    .read_ratings(std::slice::from_ref(&file))
+                    .unwrap();
+                assert_eq!(ratings[&file].stars, Some(4));
+            }
+
+            #[test]
+            fn rating_queued_before_rename_is_written_first() {
+                let (ctx, mut loupe, old) = sheet("rename-rating");
+                wait(&ctx, &mut loupe, "ratings", |l| l.metadata.ratings_ready());
+                loupe
+                    .metadata
+                    .set_rating(&old.join("a.jpg"), RatingKey::Stars(4))
+                    .unwrap();
+                edit(&ctx, &mut loupe, "Rated");
+                button(&ctx, &mut loupe, "Rename");
+                wait(&ctx, &mut loupe, "rating then rename", |l| {
+                    l.folder_run.is_none()
+                });
+                assert_written(old.with_file_name("Rated").join("a.jpg"));
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn file_without_delete_sharing_refuses_and_restarts_the_old_watch() {
+                use std::os::windows::fs::OpenOptionsExt;
+                let (ctx, mut loupe, old) = sheet("rename-open");
+                loupe.follow_tab_folders();
+                wait(&ctx, &mut loupe, "old Started", |l| {
+                    l.watches_started.contains(&old)
+                });
+                let held = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(3)
+                    .open(old.join("a.jpg"))
+                    .unwrap();
+                edit(&ctx, &mut loupe, "Blocked");
+                button(&ctx, &mut loupe, "Rename");
+                assert!(!loupe.watches_started.contains(&old));
+                wait(&ctx, &mut loupe, "refusal", |l| l.folder_run.is_none());
+                let text = rawstride::refusal_text(&old, &Refusal::OpenFileOrPermissionDenied);
+                assert_eq!(loupe.message.as_ref(), Some(&text));
+                assert!(loupe.tasks.errors().any(|e| e.text == text));
+                assert!(old.is_dir() && !old.with_file_name("Blocked").exists());
+                wait(&ctx, &mut loupe, "Started again", |l| {
+                    l.watches_started.contains(&old)
+                });
+                drop(held);
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn running_import_refuses_its_destination() {
+                let (ctx, mut loupe, old) = sheet("rename-import");
+                loupe.import_destination = Some(old.clone());
+                edit(&ctx, &mut loupe, "Blocked");
+                button(&ctx, &mut loupe, "Rename");
+                assert_eq!(loupe.message, Some(rawstride::import_running_text(&old)));
+                assert!(
+                    loupe.folder_run.is_none()
+                        && old.exists()
+                        && !old.with_file_name("Blocked").exists()
+                );
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn running_change_refuses_image_commands_and_writes() {
+                let (ctx, mut loupe, old) = sheet("rename-keys");
+                edit(&ctx, &mut loupe, "Blocked");
+                loupe.folder_run.as_mut().unwrap().phase = FolderPhase::Sent;
+                for (key, modifiers, reason) in [
+                    (egui::Key::X, egui::Modifiers::NONE, FolderText::Reject),
+                    (egui::Key::P, egui::Modifiers::NONE, FolderText::Pick),
+                    (egui::Key::Delete, egui::Modifiers::NONE, FolderText::Delete),
+                    (egui::Key::Z, egui::Modifiers::CTRL, FolderText::Undo),
+                    (egui::Key::Num4, egui::Modifiers::NONE, FolderText::Writing),
+                ] {
+                    press(&ctx, &mut loupe, key, modifiers);
+                    assert_eq!(loupe.message, Some(folder_text(reason)), "{key:?}");
+                    assert!(!loupe.moves.busy() && !loupe.delete.busy());
+                    assert_eq!(loupe.metadata.pending_writes(), 0);
+                }
+                drop(loupe);
+                remove_folder(&old);
+            }
+
+            #[test]
+            fn working_directory_is_refused_without_changing_it() {
+                let old = folder("rename-cwd", &[]);
+                let inside = old.join("inside");
+                std::fs::create_dir(&inside).unwrap();
+                let original = std::env::current_dir().unwrap();
+                for cwd in [&old, &inside] {
+                    assert_eq!(
+                        crate::check_folder_cwd(&old, cwd),
+                        Err(folder_text(FolderText::StartedInside(&old)))
+                    );
+                }
+                assert_eq!(crate::check_folder_cwd(&inside, &old), Ok(()));
+                assert_eq!(std::env::current_dir().unwrap(), original);
+                assert!(inside.is_dir());
+                remove_folder(&old);
+            }
+        }
+
         mod map_view {
             use super::*;
             use crate::{
@@ -40798,6 +41906,7 @@ mod tests {
                                 &self.loupe.library,
                                 &self.loupe.settings.shell,
                                 CatalogLibraryView {
+                                    rename_blocked: self.loupe.folder_blocked(),
                                     state: self.loupe.catalog.state(),
                                     mode: self.loupe.tabs.mode(),
                                     switch_held: self.loupe.library_mode_held()
@@ -40890,6 +41999,172 @@ mod tests {
                     output.textures_delta.clear();
                     output.shapes
                 }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn rename_folder_outside_catalog_volumes_is_silent() {
+                let mut window = Window::new("rename-no-volume");
+                window.open();
+                // catalog_place rejects a UNC path before any disk access.
+                window.loupe.follow_folder_in_catalog(
+                    Path::new(r"\\server\share\Before"),
+                    Path::new(r"\\server\share\After"),
+                );
+                assert!(window.loupe.tasks.errors().next().is_none());
+                assert!(window.loupe.folder_catalog.is_empty());
+                assert!(window.loupe.deferred_folder_changes.is_empty());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn rename_folder_from_tree_favorite_recent_and_connected_catalog_row() {
+                for name in [
+                    "rename-tree",
+                    "rename-favorite",
+                    "rename-recent",
+                    "rename-catalog",
+                ] {
+                    let mut window = Window::new(name);
+                    let old = if name == "rename-catalog" {
+                        let child = window.dir.0.join(name);
+                        std::fs::create_dir(&child).unwrap();
+                        child
+                    } else {
+                        window.dir.0.clone()
+                    };
+                    let place = rawstride::catalog_place(&old).unwrap();
+                    let loupe = &mut window.loupe;
+                    loupe.settings.shell.library_folders = ColumnState::Open;
+                    loupe.settings.shell.library_recent = ColumnState::Open;
+                    loupe.settings.shell.library_favourites = ColumnState::Open;
+                    match name {
+                        "rename-tree" => {
+                            let drive = Drive::new(place.letter, DriveKind::Fixed, None);
+                            let root = drive.root();
+                            loupe.library.tree = FolderTree::from_drives(&[drive]);
+                            loupe.library.tree.toggle(&root, &|_| Ok(vec![old.clone()]));
+                        }
+                        "rename-favorite" => {
+                            loupe.library.favourites.add(old.clone());
+                        }
+                        "rename-recent" => loupe.library.recent.record(old.clone()),
+                        _ => {
+                            window.open();
+                            window.click_library_row("Catalog");
+                            window.loupe.settings.shell.library_catalog = ColumnState::Open;
+                            window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
+                                LibrarySummary {
+                                    folders: vec![],
+                                    months: vec![],
+                                    undated: false,
+                                    missing: 0,
+                                    unreadable: 0,
+                                },
+                                vec![RootRow {
+                                    volume_key: place.volume_key.clone(),
+                                    label: place.label,
+                                    last_letter: Some(place.letter),
+                                    last_seen: None,
+                                    path: place.path,
+                                }],
+                                &read_drives(),
+                                Path::is_dir,
+                            )));
+                            window
+                                .loupe
+                                .library_catalog
+                                .toggle(CatalogRowId::Disk(place.volume_key));
+                        }
+                    }
+                    let shapes = window.library_frame(vec![]);
+                    let pos = visible_menu_label(&shapes, name)
+                        .unwrap_or_else(|| panic!("missing row {name}"));
+                    for pressed in [true, false] {
+                        window.library_frame(vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]);
+                    }
+                    // The open menu keeps the result from the click even if a folder
+                    // disappears for a frame. Restore it before selecting the item.
+                    if name == "rename-catalog" {
+                        std::fs::rename(&old, old.with_file_name("away")).unwrap();
+                    }
+                    window.library_frame(vec![]);
+                    let pos = visible_menu_label(&window.library_frame(vec![]), "Rename Folder…")
+                        .unwrap_or_else(|| panic!("missing menu for {name}"));
+                    if name == "rename-catalog" {
+                        std::fs::rename(old.with_file_name("away"), &old).unwrap();
+                    }
+                    for pressed in [true, false] {
+                        window.library_frame(pointer_event(pos, pressed));
+                    }
+                    super::rename_folder::assert_open(&window.loupe, &old);
+                }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn rename_folder_catalog_wait_allows_a_rating_and_cancel() {
+                use super::rename_folder::{assert_written, button, edit, modal, wait};
+                let mut window = Window::with_journal("rename-wait", true);
+                window.open();
+                let Window {
+                    ctx, loupe, dir, ..
+                } = &mut window;
+                let old = &dir.0;
+                let place = rawstride::catalog_place(old).unwrap();
+                let root = IndexRoot {
+                    volume_key: place.volume_key,
+                    label: place.label,
+                    letter: place.letter,
+                    path: place.path,
+                };
+                loupe.catalog_places = Some(crate::CatalogPlaces {
+                    built: Instant::now(),
+                    roots: vec![root.clone()],
+                    parents: Default::default(),
+                });
+                loupe.load_active_tab();
+                wait(ctx, loupe, "initial ratings", |l| {
+                    l.metadata.ratings_ready()
+                });
+                loupe.catalog_index.pause();
+                loupe.catalog_index.start(vec![root], false);
+                edit(ctx, loupe, "After");
+                button(ctx, loupe, "Rename");
+                assert_eq!(
+                    loupe.folder_run.as_ref().unwrap().phase,
+                    crate::FolderPhase::Catalog
+                );
+                modal(ctx, loupe, vec![]);
+                assert!(
+                    visible_menu_label(
+                        &modal(ctx, loupe, vec![]),
+                        &rawstride::catalog_wait_text(old)
+                    )
+                    .is_some()
+                );
+                let image = old.join("a.jpg");
+                super::press(ctx, loupe, egui::Key::Num4, egui::Modifiers::NONE);
+                assert_eq!(loupe.metadata.pending_writes(), 1);
+                wait(ctx, loupe, "rating in catalog wait", |l| {
+                    l.metadata.pending_writes() == 0
+                });
+                assert_written(image);
+                button(ctx, loupe, "Cancel");
+                assert!(
+                    loupe.folder_run.is_none()
+                        && old.is_dir()
+                        && !old.with_file_name("After").exists()
+                );
+                loupe.catalog_index.stop();
             }
 
             #[test]
@@ -42584,6 +43859,55 @@ mod tests {
                         assert!(self.loupe.catalog_index.running());
                         until(|| self.reads.calls.load(Relaxed) == 1);
                     }
+                }
+
+                #[cfg(windows)]
+                #[test]
+                fn rename_folder_while_opening_follows_the_stored_root_before_indexing() {
+                    use super::super::rename_folder::{button, edit, wait};
+                    let mut window = Window::new("rename-opening");
+                    let place = window.photos().unwrap();
+                    window.open();
+                    window.store(&place);
+                    let old = window.dir.0.join("Photos");
+                    let new = window.dir.0.join("After");
+                    let loupe = &mut window.loupe;
+                    assert!(loupe.catalog.turn_off().is_empty());
+                    loupe
+                        .tabs
+                        .open_in_active(old.clone(), vec![old.join("image.jpg")], 0)
+                        .unwrap();
+                    loupe.folder_timeout = Duration::from_secs(120);
+                    loupe.catalog.begin_turn_on();
+                    // The opening answer is taken only by poll_catalog, after the rename.
+                    edit(&window.ctx, loupe, "After");
+                    button(&window.ctx, loupe, "Rename");
+                    wait(&window.ctx, loupe, "rename during opening", |l| {
+                        l.folder_run.is_none()
+                    });
+                    assert_eq!(loupe.catalog.state(), &CatalogState::Opening);
+                    assert!(new.join("image.jpg").is_file() && !old.exists());
+                    super::wait_for_catalog_opened(loupe);
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while loupe.catalog.has_pending_writes() || loupe.catalog_index.running() {
+                        loupe.poll_catalog();
+                        assert!(
+                            Instant::now() < deadline,
+                            "waiting for root follow and startup check: {} writes, indexing {}, {} follows",
+                            loupe.catalog.pending_writes(),
+                            loupe.catalog_index.running(),
+                            loupe.folder_catalog.len()
+                        );
+                        std::thread::yield_now();
+                    }
+                    assert!(
+                        loupe.tasks.errors().next().is_none(),
+                        "{:?}",
+                        loupe.tasks.errors().collect::<Vec<_>>()
+                    );
+                    let roots = loupe.catalog.roots().unwrap();
+                    assert_eq!(roots.len(), 1);
+                    assert_eq!(roots[0].path, catalog_place(&new).unwrap().path);
                 }
 
                 #[test]
@@ -50983,6 +52307,40 @@ mod tests {
                             .catalog_detail_states
                             .get(&search_state.id)
                             .map_or(0, |state| state.commands.len())
+                    }
+
+                    #[cfg(windows)]
+                    #[test]
+                    fn rename_folder_waits_for_a_rating_accepted_before_details_arrive() {
+                        use crate::{FolderAction, FolderPhase, FolderRun};
+                        const COUNT: usize = 300;
+                        let mut search =
+                            connected_made_up_hits("rename-wait-rating", COUNT).unwrap();
+                        let last = search.tab().files.path(COUNT - 1).unwrap();
+                        search.press(egui::Key::A, egui::Modifiers::CTRL);
+                        search.press(egui::Key::Num3, egui::Modifiers::NONE);
+                        assert_eq!(catalog_commands_waiting(&search), 1);
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        assert_eq!(loupe.metadata.pending_writes(), 0);
+                        loupe.folder_run = Some(FolderRun {
+                            old: last.parent().unwrap().to_owned(),
+                            action: FolderAction::Rename("After".into()),
+                            phase: FolderPhase::Writes,
+                        });
+                        loupe.advance_folder(ctx);
+                        assert_eq!(
+                            loupe.folder_run.as_ref().unwrap().phase,
+                            FolderPhase::Writes
+                        );
+                        wait_for_catalog_commands(&mut search);
+                        let Window { ctx, loupe, .. } = &mut search.window;
+                        assert_eq!(loupe.metadata.pending_rating_writes(), COUNT);
+                        assert_eq!(loupe.metadata.current_rating(&last).stars, Some(3));
+                        loupe.advance_folder(ctx);
+                        assert_eq!(
+                            loupe.folder_run.as_ref().unwrap().phase,
+                            FolderPhase::Writes
+                        );
                     }
 
                     #[test]

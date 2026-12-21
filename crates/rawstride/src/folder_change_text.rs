@@ -109,6 +109,67 @@ pub fn catalog_wait_text(folder: &Path) -> String {
     )
 }
 
+/// Labels, progress and errors of the shell's folder command (ADR 0035 FO4a).
+#[derive(Clone, Copy, Debug)]
+pub enum FolderText<'a> {
+    Title,
+    Name,
+    Rename,
+    Cancel,
+    NoFolder,
+    Missing,
+    ImagesMoving,
+    Deleting,
+    Busy,
+    Writing,
+    Reject,
+    Pick,
+    Delete,
+    Undo,
+    Import,
+    Renaming(&'a Path),
+    Moving(&'a Path),
+    Renamed(&'a Path, &'a Path),
+    Moved(&'a Path, &'a Path),
+    Reading(&'a Path),
+    Watching(&'a Path),
+    StartedInside(&'a Path),
+    Unknown(&'a Path, &'a Path),
+    Reopen(&'a Path),
+    Save(&'a str),
+}
+
+pub fn folder_text(text: FolderText<'_>) -> String {
+    use FolderText::*;
+    match text {
+        Title => "Rename Folder".into(),
+        Name => "New name".into(),
+        Rename => "Rename".into(),
+        Cancel => "Cancel".into(),
+        NoFolder => "Open a folder tab first.".into(),
+        Missing => "The folder was not found.".into(),
+        ImagesMoving => "Wait for the image move or its undo to finish.".into(),
+        Deleting => "Wait for the deletion to finish.".into(),
+        Busy => "A folder rename or move is already waiting or in progress.".into(),
+        Writing => "Cannot write to images in a folder being renamed or moved.".into(),
+        Reject => "Cannot reject images while a folder is being renamed or moved.".into(),
+        Pick => "Cannot move images to Picked while a folder is being renamed or moved.".into(),
+        Delete => "Cannot delete images while a folder is being renamed or moved.".into(),
+        Undo => "Cannot undo a move while a folder is being renamed or moved.".into(),
+        Import => "Cannot import while the destination, the backup folder or a folder inside or above either one is being renamed or moved.".into(),
+        Renaming(path) => format!("Renaming {}…", path.display()),
+        Moving(path) => format!("Moving {}…", path.display()),
+        Renamed(old, new) => format!("Renamed {} to {}.", old.display(), new.display()),
+        Moved(old, new) => format!("Moved {} to {}.", old.display(), new.display()),
+        Reading(path) => format!("{} could not be renamed or moved because RawStride is probably still reading a file in it.", path.display()),
+        Watching(path) => format!("RawStride could not stop watching {} in time to rename or move it.", path.display()),
+        StartedInside(path) => format!("{} cannot be renamed or moved because RawStride started in that folder or a folder inside it.", path.display()),
+        Unknown(old, new) => format!("Metadata writing stopped and RawStride could not confirm the state of {} and {}.", old.display(), new.display()),
+        Reopen(path) => format!("RawStride could not reopen {} after the folder was renamed or moved.", path.display()),
+        Save(reason) => format!("RawStride could not save the updated folder paths: {reason}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

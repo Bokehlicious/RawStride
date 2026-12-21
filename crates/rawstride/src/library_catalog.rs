@@ -42,6 +42,44 @@ pub struct CatalogRow {
     children: Vec<CatalogRow>,
 }
 
+impl CatalogRowId {
+    /// Drive letters can change between the library query and opening the menu.
+    pub fn connected_folder(&self) -> Option<PathBuf> {
+        let Self::Folder { volume_key, path } = self else {
+            return None;
+        };
+        let drives = crate::library::read_drives();
+        let RootState::Connected(letter) = root_state(volume_key, path, &drives, Path::is_dir)
+        else {
+            return None;
+        };
+        let folder = folder_on_letter(letter, path);
+        let place = crate::catalog_volumes::catalog_place(&folder).ok()?;
+        (place.volume_key == *volume_key).then_some(folder)
+    }
+}
+
+/// Read each component without resolving a junction among the parents.
+#[cfg(windows)]
+pub fn folder_spelling(folder: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(folder).ok()?;
+    let root = absolute.ancestors().last()?;
+    let rest = absolute.strip_prefix(root).ok()?.to_str()?;
+    // disk_spelling supplies its own verbatim prefix, including for network shares.
+    let text = root.to_str()?;
+    let unc;
+    let lookup = if let Some(verbatim) = text.strip_prefix(r"\\?\") {
+        verbatim
+    } else if let Some(share) = text.strip_prefix(r"\\") {
+        unc = format!(r"UNC\{share}");
+        &unc
+    } else {
+        text
+    };
+    let spelling = crate::catalog_volumes::disk_spelling(lookup, rest).ok()?;
+    Some(root.join(spelling))
+}
+
 impl CatalogRow {
     fn new(id: CatalogRowId, text: String, kind: Option<CatalogKind>) -> Self {
         Self {
