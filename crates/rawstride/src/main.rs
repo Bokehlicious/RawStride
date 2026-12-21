@@ -2370,6 +2370,47 @@ enum FolderPhase {
     Sent,
 }
 
+type TargetCheck = dyn Fn(&Path) -> Option<String>;
+
+struct FolderChoice {
+    text: rawstride::FolderChoiceText,
+    start: Option<PathBuf>,
+    check: Box<TargetCheck>,
+    targets: Vec<rawstride::FolderTarget>,
+    favourites: usize,
+    listed: usize,
+    selected: Option<usize>,
+    reveal: Option<usize>,
+}
+
+impl FolderChoice {
+    fn picked(&mut self, path: PathBuf) {
+        let entry = rawstride::library::ListEntry {
+            name: rawstride::library::display_name(&path),
+            path,
+            exists: false,
+        };
+        let mut target = rawstride::FolderTarget::new(entry, Path::is_dir, &self.check);
+        let allowed = target.allowed();
+        self.targets.truncate(self.listed);
+        let index = if let Some((index, row)) = self
+            .targets
+            .iter_mut()
+            .enumerate()
+            .find(|(_, row)| row.matches(&target.entry.path))
+        {
+            target.entry.name.clone_from(&row.entry.name);
+            *row = target;
+            index
+        } else {
+            self.targets.push(target);
+            self.listed
+        };
+        self.reveal = Some(index);
+        self.selected = allowed.then_some(index);
+    }
+}
+
 #[derive(Debug)]
 struct FolderRun {
     /// The folder's path before the change; for an undo, its current path (the step's new path).
@@ -3334,6 +3375,8 @@ struct Loupe {
     message: Option<String>,
     catalog_unavailable_shown: Option<String>,
     folder_run: Option<FolderRun>,
+    folder_choice: Option<FolderChoice>,
+    chosen_folder: Option<PathBuf>,
     folder_timeout: Duration,
     folder_catalog: HashMap<u64, (PathBuf, CatalogChange)>,
     // Keep the resolved volume and both spellings: a second rename may precede opening.
@@ -14230,7 +14273,8 @@ impl Loupe {
     /// `other_dialog_open` without the question of Set Position for Marked (ADR 0028 L5-Q3,
     /// T593), which counts in both and is shown only while none of these is open.
     fn dialog_beside_position_open(&self) -> bool {
-        (self.capture_summary.is_some() && !self.capture_summary_waits())
+        self.folder_choice.is_some()
+            || (self.capture_summary.is_some() && !self.capture_summary_waits())
             || self.metadata_window.is_some()
             || self.template_window.is_some()
             || self.filter_window.is_some()
@@ -16149,6 +16193,117 @@ impl Loupe {
             return true;
         }
         false
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)] // Called only by tests until the menu command in FO4a task 7.
+    fn open_move_folder(&mut self, source: PathBuf) -> bool {
+        use rawstride_metadata::folder::{Change, check};
+        if self.dialog_open() || self.folder_blocked().is_some() {
+            return false;
+        }
+        self.chosen_folder = None;
+        // A move to itself or its parent returns before the card check. Previewing a
+        // rename to the existing name checks the source volume even with empty lists.
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("folder");
+        if let Err(error) = check(&source, Change::Rename(name))
+            && error != Refusal::Taken
+        {
+            self.folder_error(rawstride::refusal_text(&source, &error));
+            return false;
+        }
+        let text = rawstride::move_folder_text(&source);
+        let start = source.parent().map(Path::to_owned);
+        let reason = move |target: &Path| {
+            check(&source, Change::MoveTo(target))
+                .err()
+                .map(|error| rawstride::folder_target_reason(&error).to_owned())
+        };
+        let favourites = self.library.favourites.entries();
+        let targets = rawstride::folder_targets(
+            favourites,
+            self.library.recent.entries(),
+            Path::is_dir,
+            &reason,
+        );
+        self.folder_choice = Some(FolderChoice {
+            text,
+            start,
+            check: Box::new(reason),
+            favourites: favourites.len(),
+            listed: targets.len(),
+            targets,
+            selected: None,
+            reveal: None,
+        });
+        true
+    }
+
+    fn draw_folder_choice(&mut self, ctx: &egui::Context) {
+        let Some(choice) = &mut self.folder_choice else {
+            return;
+        };
+        let colours = palette(self.settings.shell.theme);
+        let mut cancel = false;
+        let mut confirm = false;
+        let mut browse = false;
+        let modal = egui::Modal::new(egui::Id::unique("folder-choice")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+            ui.heading(choice.text.title);
+            ui.label(&choice.text.description);
+            egui::ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.55)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (index, row) in choice.targets.iter().enumerate() {
+                        if index == 0 && choice.favourites > 0 {
+                            ui.strong(library_text(LibraryText::Favourites));
+                        }
+                        if index == choice.favourites && index < choice.listed {
+                            ui.strong(library_text(LibraryText::Recent));
+                        }
+                        let response =
+                            draw_folder_target(ui, row, choice.selected == Some(index), &colours);
+                        if choice.reveal == Some(index) {
+                            response.scroll_to_me(Some(egui::Align::Center));
+                            choice.reveal = None;
+                        }
+                        if row.allowed() && response.clicked() {
+                            choice.selected = Some(index);
+                        }
+                    }
+                });
+            browse = ui.button(choice.text.browse).clicked();
+            ui.horizontal_wrapped(|ui| {
+                confirm = ui
+                    .add_enabled(
+                        choice.selected.is_some(),
+                        egui::Button::new(choice.text.confirm),
+                    )
+                    .clicked();
+                cancel = ui.button(choice.text.cancel).clicked();
+            });
+        });
+        if cancel || modal.should_close() {
+            self.folder_choice = None;
+        } else if confirm {
+            self.chosen_folder = choice
+                .selected
+                .and_then(|i| choice.targets.get(i))
+                .map(|row| row.entry.path.clone());
+            self.folder_choice = None;
+        } else if browse
+            && let Some(path) = pick_folder(
+                choice.text.dialog_title,
+                NO_FOLDER_TEXT,
+                choice.start.as_ref(),
+            )
+        {
+            choice.picked(path);
+        }
     }
 
     fn open_rename(&mut self, folder: PathBuf) {
@@ -20928,6 +21083,9 @@ impl Loupe {
             self.key_map_action(&ctx, KeyAction::SearchCatalog, false, false, key_anchor);
         }
         for (key, ctrl, shift, alt, repeat) in key_actions {
+            if self.folder_choice.is_some() {
+                continue;
+            }
             if let Some(run) = self.folder_run.as_ref().filter(|run| run.window()) {
                 // While waiting there is no text field. Ratings remain available (FO-Q30).
                 let view = if self.in_preview() {
@@ -26893,6 +27051,71 @@ fn can_add_recent_to_favourites(exists: bool, is_favourite: bool) -> bool {
     exists && !is_favourite
 }
 
+fn draw_folder_target(
+    ui: &mut egui::Ui,
+    target: &rawstride::FolderTarget,
+    selected: bool,
+    colours: &Palette,
+) -> egui::Response {
+    let entry = &target.entry;
+    let allowed = target.allowed();
+    let (_, rect) = ui.allocate_space(egui::vec2(
+        ui.available_width(),
+        ui.spacing().interact_size.y,
+    ));
+    let id = ui.make_persistent_id(("folder-target", &entry.path));
+    let sense = if allowed {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let item = ui.interact(rect, id, sense);
+    item.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::ListItem,
+            ui.is_enabled() && allowed,
+            selected,
+            &entry.name,
+        )
+    });
+    paint_folder_row(ui, rect, selected, allowed && item.hovered(), colours);
+    let (square, name_x) = icon_and_name_x(rect.left() + 4.0, rect);
+    let icon = LibraryIcon::Folder;
+    ui.painter().extend(icon_shapes(
+        icon,
+        square,
+        icon_colour(icon, !allowed, selected, colours),
+    ));
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id.with("name"))
+            .max_rect(rect.with_min_x(name_x.min(rect.right())))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let (pos, galley, _) = egui::Label::new(entry.name.as_str())
+        .truncate()
+        .selectable(false)
+        .sense(egui::Sense::hover())
+        .layout_in_ui(&mut label_ui);
+    let colour = if selected {
+        colours.selection_text
+    } else if allowed {
+        colours.text
+    } else {
+        colours.weak_text
+    };
+    ui.painter().galley(pos, galley, colour);
+    library_focus_outline(ui, &item, colours, selected);
+    if let Some(reason) = &target.reason {
+        ui.colored_label(ui.visuals().error_fg_color, reason);
+    }
+    if entry.exists {
+        item.on_hover_text(entry.path.display().to_string())
+    } else {
+        item.on_hover_text(library_text(LibraryText::FolderNotFound))
+    }
+}
+
 /// The favourites or the recent folders (U4-Q3, U4-Q4): each by a folder's icon (U19-Q8) and its
 /// name with the full path as hover text; one that no longer exists is greyed, its icon dimmed,
 /// with "Folder not found" and cannot be opened.
@@ -28109,6 +28332,7 @@ impl eframe::App for Loupe {
         self.draw_capture_window(&ctx);
         #[cfg(windows)]
         self.draw_rename(&ctx);
+        self.draw_folder_choice(&ctx);
         self.draw_delete_window(&ctx);
         self.draw_position_question(&ctx);
         self.draw_remove_position_question(&ctx);
@@ -28902,6 +29126,8 @@ fn prepare_loupe(
             message: None,
             catalog_unavailable_shown: None,
             folder_run: None,
+            folder_choice: None,
+            chosen_folder: None,
             folder_timeout: Duration::from_secs(10),
             folder_catalog: HashMap::new(),
             deferred_folder_changes: Vec::new(),
@@ -35812,6 +36038,194 @@ mod tests {
                 }
                 _ => None,
             })
+        }
+
+        #[cfg(windows)]
+        mod folder_choice {
+            use super::*;
+            use crate::Refusal;
+            use std::fs;
+
+            struct Window {
+                ctx: egui::Context,
+                loupe: Loupe,
+                source: PathBuf,
+            }
+
+            impl Window {
+                fn new(name: &str) -> Self {
+                    let ctx = egui::Context::default();
+                    let dir = folder(name, &[]);
+                    let (mut loupe, _) = contact_sheet(&ctx, &dir);
+                    loupe.library.favourites.clear();
+                    loupe.library.recent.clear();
+                    let source = dir.join("Source");
+                    fs::create_dir(&source).unwrap();
+                    Self { ctx, loupe, source }
+                }
+
+                fn open(&mut self) {
+                    assert!(self.loupe.open_move_folder(self.source.clone()));
+                    assert!(self.loupe.dialog_open());
+                    self.frame(vec![]);
+                }
+
+                fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+                    let mut output = self.ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(900., 800.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| self.loupe.draw_folder_choice(ui.ctx()),
+                    );
+                    output.textures_delta.clear();
+                    output.shapes
+                }
+
+                fn label(&mut self, label: &str) -> egui::Pos2 {
+                    self.frame(vec![]);
+                    visible_menu_label(&self.frame(vec![]), label)
+                        .unwrap_or_else(|| panic!("missing {label}"))
+                }
+
+                fn click_at(&mut self, pos: egui::Pos2) {
+                    for pressed in [true, false] {
+                        self.frame(vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]);
+                    }
+                }
+
+                fn click(&mut self, label: &str) {
+                    let pos = self.label(label);
+                    self.click_at(pos);
+                }
+
+                fn finish(self) {
+                    drop(self.loupe);
+                    remove_folder(self.source.parent().unwrap());
+                }
+            }
+
+            #[test]
+            fn refused_rows_cannot_enable_move_and_an_allowed_row_needs_confirmation() {
+                let mut w = Window::new("choice-rows");
+                let parent = w.source.parent().unwrap().to_owned();
+                let taken = parent.join("Taken");
+                let allowed = parent.join("Allowed");
+                fs::create_dir_all(taken.join("Source")).unwrap();
+                fs::create_dir(&allowed).unwrap();
+                fs::create_dir(w.source.join("Child")).unwrap();
+                let refused = [
+                    (w.source.clone(), Refusal::Itself),
+                    (w.source.join("Child"), Refusal::Inside),
+                    (parent, Refusal::CurrentParent),
+                    (taken, Refusal::Taken),
+                ];
+                for (path, _) in &refused {
+                    assert!(w.loupe.library.favourites.add(path.clone()));
+                }
+                w.loupe.library.favourites.add(allowed.clone());
+                w.open();
+                w.label("Favorites");
+                for (path, reason) in refused {
+                    w.label(rawstride::folder_target_reason(&reason));
+                    w.click(&rawstride::library::display_name(&path));
+                    assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, None);
+                    w.click("Move");
+                    assert!(w.loupe.dialog_open());
+                    assert!(w.loupe.chosen_folder.is_none());
+                }
+                w.click("Allowed");
+                assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, Some(4));
+                assert!(w.loupe.chosen_folder.is_none());
+                w.click("Move");
+                assert!(!w.loupe.dialog_open());
+                assert_eq!(w.loupe.chosen_folder, Some(allowed));
+                w.finish();
+            }
+
+            #[test]
+            fn picked_folder_is_shown_and_checked_again_only_on_pick() {
+                let mut w = Window::new("choice-picked");
+                let picked = w.source.with_file_name("Picked");
+                fs::create_dir(&picked).unwrap();
+                w.open();
+                w.loupe
+                    .folder_choice
+                    .as_mut()
+                    .unwrap()
+                    .picked(picked.clone());
+                w.label("Picked");
+                assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, Some(0));
+                fs::create_dir(picked.join("Source")).unwrap();
+                w.label("Picked");
+                assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, Some(0));
+                w.loupe.folder_choice.as_mut().unwrap().picked(picked);
+                w.label("Picked");
+                w.label(rawstride::folder_target_reason(&Refusal::Taken));
+                w.click("Move");
+                assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, None);
+                w.finish();
+            }
+
+            #[test]
+            fn cancel_escape_and_backdrop_discard_the_selection() {
+                let mut w = Window::new("choice-cancel");
+                let target = w.source.with_file_name("RecentTarget");
+                fs::create_dir(&target).unwrap();
+                w.loupe.library.recent.record(target);
+                for action in 0..3 {
+                    w.open();
+                    w.label("Recent");
+                    w.click("RecentTarget");
+                    assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, Some(0));
+                    match action {
+                        0 => w.click("Cancel"),
+                        1 => {
+                            w.frame(vec![egui::Event::Key {
+                                key: egui::Key::Escape,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }]);
+                        }
+                        _ => w.click_at(egui::pos2(5., 5.)),
+                    }
+                    assert!(!w.loupe.dialog_open(), "{action}");
+                    assert!(w.loupe.chosen_folder.is_none());
+                }
+                w.finish();
+            }
+
+            #[test]
+            fn another_dialog_blocks_opening_and_a_gone_source_reports_the_refusal() {
+                let mut w = Window::new("choice-blocked");
+                w.loupe.open_rename(w.source.clone());
+                assert!(w.loupe.dialog_open());
+                assert!(!w.loupe.open_move_folder(w.source.clone()));
+                assert!(w.loupe.folder_choice.is_none());
+                super::rename_folder::button(&w.ctx, &mut w.loupe, "Cancel");
+                fs::remove_dir(&w.source).unwrap();
+                assert!(!w.loupe.open_move_folder(w.source.clone()));
+                assert!(!w.loupe.dialog_open());
+                assert_eq!(
+                    w.loupe.message,
+                    Some(rawstride::refusal_text(&w.source, &Refusal::Missing))
+                );
+                w.finish();
+            }
         }
 
         #[cfg(windows)]

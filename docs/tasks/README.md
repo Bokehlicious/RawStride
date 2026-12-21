@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T640](T640-folder-choice-window.md) | The folder choice window | Open |
 
 ## Writing a task (owner and reviewer)
 

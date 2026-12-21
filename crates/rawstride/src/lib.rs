@@ -40,6 +40,8 @@ pub mod filter_window;
 pub mod focus;
 mod folder_change;
 mod folder_change_text;
+mod folder_choice;
+mod folder_choice_text;
 mod grid;
 mod histogram;
 mod http;
@@ -215,6 +217,10 @@ pub use folder_change_text::{
     FolderText, catalog_not_followed_text, catalog_wait_text, folder_text, import_running_text,
     name_error_text,
 };
+pub use folder_choice::{FolderTarget, folder_targets};
+#[cfg(windows)]
+pub use folder_choice_text::folder_target_reason;
+pub use folder_choice_text::{FolderChoiceText, move_folder_text};
 pub use grid::{
     DEFAULT_THUMBNAIL_SIZE, GridKeyAction, LoupeKeyAction, MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE,
     Navigation, THUMBNAIL_SIZE_STEP, anchored_offset, clamp_thumbnail_size, columns,
