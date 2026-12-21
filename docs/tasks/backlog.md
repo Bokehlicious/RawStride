@@ -33,6 +33,13 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     and nothing written before the user accepts.
   - *Which fields:* Location Created, the older City and Country fields, or both.
 
+- **Deleting a folder** (owner, 2026-12-21; left out of ADR 0035, §6). A folder deleted from
+  RawStride to the Recycle Bin, as images are (ADR 0018). Taken up after FO4a and FO4b; FO4a's
+  holds, watches and following of tabs, favourites, the catalog and the undo list can be reused.
+  To decide in an amendment to ADR 0035 or ADR 0018, with a walkthrough first: the question
+  before it; a folder holding files other than images; whether Ctrl+Z restores it from the
+  Recycle Bin; a memory card or a drive without a Recycle Bin.
+
 - **Stars set in the camera shown** (owner, 2026-12-20; found by T630's cold read). Sony ARW and
   Canon CR3 files carry the stars set in the camera. Today the contact sheet, the catalog and the
   filters read the sidecar only (`rawstride-metadata` `read_folder_values`), while the metadata
