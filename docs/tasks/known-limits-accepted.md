@@ -863,6 +863,14 @@ under the headings below; not asked about again unless seen in use.
   catalog is turned off, a catalog tab still open goes on showing the exports from its last search
   until it is searched again, as its hidden exports and marks do (T569). (T573, 2026-12-14.) Accepted for good, 2026-12-14 (owner, at the sort after K8c's hand check).
 
+## Renaming and moving folders (ADR 0035)
+
+- **Ctrl+Z can rename another folder that took the name.** *You notice:* after RawStride renames
+  or moves a folder, if you rename that folder again in File Explorer and give another folder its
+  new name, Ctrl+Z in RawStride renames or moves that other folder back. The undo list holds paths
+  only, for the running session. ADR 0035 FO-Q32 (owner, 2026-12-21, T639's cold read). Accepted
+  for good, 2026-12-21.
+
 ## Canon CR3 (ADR 0036)
 
 - **A RAW burst file shows one image.** *You notice:* a CR3 that holds a whole RAW burst (many

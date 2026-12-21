@@ -183,6 +183,14 @@
   session only), as for a same-drive move of images (ADR 0021 N-Q16) (FO-Q13). An undo that Windows
   refuses (a file is open, the old name has been taken since) is shown and leaves the folder where
   it is; the step is removed from the list, as for images (decided, owner, 2026-12-20, FO-Q27).
+- **While catalog work runs on the disk** (§2.5), Ctrl+Z on a folder step is refused with a
+  sentence saying it can be undone when the catalog has finished; the step stays on the list and
+  nothing waits to run by itself later (decided, owner, 2026-12-21, FO-Q31).
+- **A folder renamed outside RawStride** after the change, with another folder given its new name
+  since: Ctrl+Z acts on the folder now at that path; accepted as a known limit, the undo list
+  being for the running session only (decided, owner, 2026-12-21, FO-Q32).
+- **The status lines say it is an undo:** "Renamed … back to …" and "Moved … back to …"; the menu
+  item stays "Undo Move" (decided, owner, 2026-12-21, FO-Q33).
 - A move to another drive is not undone (the source is in the Recycle Bin or, after the question
   of §2.3, deleted; as ADR 0021 N-Q16).
 
@@ -259,6 +267,9 @@
 | FO-Q28 | A tab on the moved folder | **Decided (owner, 2026-12-21, writing FO4a's task 2):** opened again on the new path; marking, current image and filter follow by file name; ratings, metadata and thumbnails read again (§2.6). Proposed by the reviewer because making every per-path cache follow (in about ten shell modules) would not fit one task; the cost is a reload like F5 after a rename |
 | FO-Q29 | The import's backup folder | **Decided (owner, 2026-12-21, FO4a's task 2 cold read):** as the destination: refused while an import runs (itself, a folder inside it, a folder holding it), and its path follows afterwards (§2.5, §2.6). The import writes into it as into the destination, so a rename during an import would split the backup between two folders |
 | FO-Q30 | A change waiting for catalog work | **Decided (owner, 2026-12-21, FO4a's task 4 cold read):** the window stays open with the waiting line and Cancel; nothing is locked while it waits; the folder's images are refused for writes, X, P, Delete and Ctrl+Z only while the change itself runs (§2.5). The cost: the window stays open during the wait |
+| FO-Q31 | A folder undo during catalog work | **Decided (owner, 2026-12-21, FO4a's task 5 cold read):** refused with its sentence, the step kept on the list; it never waits to run by itself (§2.7). The cost: Ctrl+Z right after a change inside a catalog folder is often refused until the catalog's check of it ends |
+| FO-Q32 | A folder changed outside RawStride before Ctrl+Z | **Decided (owner, 2026-12-21, FO4a's task 5 cold read):** accepted as a known limit: Ctrl+Z acts on whatever folder is at the step's new path (§2.7) |
+| FO-Q33 | The undo's status lines | **Decided (owner, 2026-12-21, FO4a's task 5 cold read):** "Renamed … back to …", "Moved … back to …"; the menu item stays "Undo Move" (§2.7) |
 
 ## 5. Steps
 
