@@ -120,6 +120,11 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
      folder given on the command line) makes the catalog not follow, without a word. The old path
      given to it is spelled as on disk in every part, read before the request while the folder
      still exists.
+   - Cold read of T637: reads held back by the holds run on the old paths when the holds end and
+     can only answer "no value" (no capture time, no orientation, an Info error); after a success
+     they are dropped by path, and the sort asks again for the new paths. The Info section keeps
+     one read in flight (`inspector.rs:415`), so it waits while that read is held. T637's
+     `allow(dead_code)` on `ExifReader`'s hold method is removed here.
    - Chain review: RawStride started inside the folder (its working directory, `main.rs:16133`)
      makes Windows refuse; this case is found and said, or the working directory is set elsewhere
      at start with relative paths still resolved.
