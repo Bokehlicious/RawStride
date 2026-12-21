@@ -19,6 +19,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Ctrl+Z (Edit ▸ Undo Move) renames the folder back, in the same undo list as image moves, and
   everything follows it back; while the catalog is checking that disk, Ctrl+Z says so and can be
   pressed again later.
+- An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;
+  its tooltip names the key.
 
 ### Fixed
 

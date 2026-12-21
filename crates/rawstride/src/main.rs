@@ -174,9 +174,10 @@ use rawstride::{EmbeddedOrientationReader, ROTATION_UNSUPPORTED_TEXT, ReaderStop
 use rawstride::{ExportPicture, changed_pictures};
 use rawstride::{
     ExposureButton, ExposureKeys, FixedKey, KeyAction, KeyChord, KeyMap, KeyView,
-    clipping_text_with_key, error_text_with_key, exposure_button_hover, exposure_button_label,
-    fixed_key, keys_path, load_key_map, menu_key, mode_label_with_key, preview_text_with_key,
-    raw_jpeg_disabled_hover, sharpen_button_label, sharpening_values_text,
+    clipping_text_with_key, close_preview_hover, close_preview_label, error_text_with_key,
+    exposure_button_hover, exposure_button_label, fixed_key, keys_path, load_key_map, menu_key,
+    mode_label_with_key, preview_text_with_key, raw_jpeg_disabled_hover, sharpen_button_label,
+    sharpening_values_text,
 };
 use rawstride::{
     FILMSTRIP_CELL_WIDTH, FILMSTRIP_IMAGE_HEIGHT, FILMSTRIP_LABEL_HEIGHT, FILMSTRIP_MARGIN,
@@ -15265,11 +15266,20 @@ impl Loupe {
 
     /// The preview (ADR 0017 §2.2, U3-Q1, T111): only the title line (today's loupe status line
     /// with the RAW/JPEG control), the image area, the preview's right column and the filmstrip
-    /// under both; `H` leaves the title line and the image.
+    /// under both; `H` leaves the title line and the image. The title line ends in a close button
+    /// at the window's right edge (T641), and the rest of the line wraps left of it.
     fn draw_preview(&mut self, ui: &mut egui::Ui, blocked: bool, commands: &mut Vec<Command>) {
         let parts = preview_parts(&self.settings.shell);
         egui::Panel::top("preview-title").show(ui, |ui| {
-            self.draw_status_bar(ui, blocked, commands, None);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if self.draw_close_preview_button(ui, blocked).clicked() {
+                    // As G, through the same command (T641).
+                    commands.push(Command::ToggleView);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    self.draw_status_bar(ui, blocked, commands, None);
+                });
+            });
         });
         if parts.filmstrip {
             egui::Panel::bottom("filmstrip")
@@ -20458,6 +20468,23 @@ impl Loupe {
                 }
             }
         });
+    }
+
+    /// The preview's close button (T641): the small "×" of the update notice's kind, centred in a
+    /// slot of the title line's row height so that it sits on the line's first row. Disabled while
+    /// a dialog holds the program, as the line's other buttons.
+    fn draw_close_preview_button(&self, ui: &mut egui::Ui, blocked: bool) -> egui::Response {
+        let hover = close_preview_hover(self.key_map.first_key(KeyAction::Preview));
+        let row = egui::vec2(0.0, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(
+            row,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.add_enabled(!blocked, egui::Button::new(close_preview_label()).small())
+                    .on_hover_text(hover)
+            },
+        )
+        .inner
     }
 
     fn draw_mode_button(&self, ui: &mut egui::Ui, blocked: bool, mode: &str) -> egui::Response {
@@ -62479,6 +62506,312 @@ mod tests {
             assert!(!relisted.changed());
             assert_eq!(names(&tab), ["a.jpg", "b.jpg", "c.jpg"]);
             remove_folder(&dir);
+        }
+
+        // --- The close button at the right end of the preview's title line (T641) ---
+
+        mod close_preview_button {
+            use super::*;
+            use rawstride::{SettingsPage, close_preview_hover, close_preview_label};
+
+            /// One frame: the steps of `App::ui` that bear on T641, in `ui`'s order. The preview
+            /// alone, or the menu bar, the command bar, the status bar (with the update notice's
+            /// click) and the contact sheet; then the commands run and the status line moves on
+            /// to the next frame. A dialog's own window is not drawn, so a click reaches the
+            /// title line's button and tests the button itself.
+            fn program_frame(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                width: f32,
+                events: Vec<egui::Event>,
+            ) -> Vec<egui::epaint::ClippedShape> {
+                let blocked = loupe.dialog_open();
+                let mut commands = Vec::new();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 700.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if loupe.in_preview() {
+                            loupe.draw_preview(ui, blocked, &mut commands);
+                        } else {
+                            egui::Panel::top("menu-bar").show(ui, |ui| {
+                                ui.add_enabled_ui(!blocked, |ui| {
+                                    loupe.draw_menu_bar(ui, &mut commands, &mut None, &mut None);
+                                });
+                            });
+                            egui::Panel::top("command-bar").show(ui, |ui| {
+                                ui.add_enabled_ui(!loupe.dialog_open(), |ui| {
+                                    loupe.draw_command_bar(ui, &mut commands);
+                                });
+                            });
+                            let mut click = None;
+                            egui::Panel::bottom("status-bar").show(ui, |ui| {
+                                loupe.draw_status_bar(ui, blocked, &mut commands, Some(&mut click));
+                            });
+                            egui::CentralPanel::default()
+                                .show(ui, |ui| loupe.draw(ui, &mut commands, false));
+                        }
+                    },
+                );
+                for command in commands {
+                    loupe.run_command(ctx, command);
+                }
+                if loupe.next_status != loupe.status_bar {
+                    loupe.status_bar = loupe.next_status.clone();
+                }
+                output.textures_delta.clear();
+                output.shapes
+            }
+
+            /// A click: the pointer moves there and the button is pressed, then released, each in a
+            /// frame of the program.
+            fn click_at(ctx: &egui::Context, loupe: &mut Loupe, width: f32, pos: egui::Pos2) {
+                for pressed in [true, false] {
+                    program_frame(
+                        ctx,
+                        loupe,
+                        width,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            }
+
+            fn press_key(ctx: &egui::Context, loupe: &mut Loupe, width: f32, key: egui::Key) {
+                let events = [true, false]
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        pressed,
+                        repeat: false,
+                        physical_key: None,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .to_vec();
+                program_frame(ctx, loupe, width, events);
+            }
+
+            /// The preview of the folder's second image, its title line drawn with the status
+            /// line of the frame before.
+            fn preview_of_second(ctx: &egui::Context, dir: &Path, width: f32) -> Loupe {
+                let (mut loupe, paths) = contact_sheet(ctx, dir);
+                loupe
+                    .tabs
+                    .open_in_active(dir.to_owned(), paths.to_vec(), 1)
+                    .unwrap();
+                assert!(loupe.switch_mode(ViewMode::Loupe).is_some());
+                program_frame(ctx, &mut loupe, width, Vec::new());
+                loupe
+            }
+
+            /// The drawn close button's frame (the smallest filled rectangle around its text), and
+            /// the other shapes of the same title line (those with its clip rectangle) except that
+            /// frame and the panel's background.
+            fn title_line(shapes: &[egui::epaint::ClippedShape]) -> (egui::Rect, Vec<egui::Rect>) {
+                let (close, clip) = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == close_preview_label() => {
+                            Some((text.visual_bounding_rect(), shape.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .expect("the title line has the close button");
+                let button = shapes
+                    .iter()
+                    .filter(|shape| shape.clip_rect == clip)
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill.a() > 0 && rect.rect.contains(close.center()) =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("the close button's frame");
+                let others = shapes
+                    .iter()
+                    .filter(|shape| shape.clip_rect == clip)
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() != close_preview_label() => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        egui::Shape::Rect(rect)
+                            if rect.fill.a() > 0 && !rect.rect.contains(close.center()) =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (button, others)
+            }
+
+            fn text_center(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+                visible_menu_label(shapes, label).unwrap_or_else(|| panic!("expected {label}"))
+            }
+
+            /// The state G leaves the program in when it closes the preview: the view, the current
+            /// image and the scroll to it.
+            fn left_preview(loupe: &Loupe) -> (ViewMode, usize, Option<usize>) {
+                let tab = loupe.tabs.active().unwrap();
+                assert_eq!(loupe.scroll_request, tab.position());
+                (tab.mode, tab.current, loupe.scroll_request)
+            }
+
+            #[test]
+            fn a_click_on_the_close_button_leaves_the_preview_as_g_does() {
+                let dir = folder("close-preview-click", &[]);
+                let width = 1000.0;
+                let ctx = mode_context();
+                let mut loupe = preview_of_second(&ctx, &dir, width);
+                let shapes = program_frame(&ctx, &mut loupe, width, Vec::new());
+                let close = check_control(&ctx, &shapes, close_preview_label(), true);
+                let key = loupe.key_map.first_key(KeyAction::Preview);
+                assert!(key.is_some());
+                // The hover text names the key.
+                program_frame(
+                    &ctx,
+                    &mut loupe,
+                    width,
+                    vec![egui::Event::PointerMoved(close)],
+                );
+                let shapes = program_frame(&ctx, &mut loupe, width, Vec::new());
+                text_center(&shapes, &close_preview_hover(key));
+                click_at(&ctx, &mut loupe, width, close);
+                assert!(!loupe.in_preview());
+                let clicked = left_preview(&loupe);
+                assert_eq!(clicked.0, ViewMode::Grid);
+                assert_eq!(clicked.1, 1);
+                drop(loupe);
+
+                let ctx = mode_context();
+                let mut loupe = preview_of_second(&ctx, &dir, width);
+                press_key(&ctx, &mut loupe, width, egui::Key::G);
+                assert!(!loupe.in_preview());
+                assert_eq!(left_preview(&loupe), clicked);
+                drop(loupe);
+                remove_folder(&dir);
+            }
+
+            #[test]
+            fn the_close_button_keeps_the_right_edge_of_the_first_row_in_a_narrow_window() {
+                let dir = folder("close-preview-place", &[]);
+                for width in [1000.0, 320.0] {
+                    let ctx = mode_context();
+                    let mut loupe = preview_of_second(&ctx, &dir, width);
+                    let shapes = program_frame(&ctx, &mut loupe, width, Vec::new());
+                    let (close, others) = title_line(&shapes);
+                    assert!(!others.is_empty());
+                    // At the window's right edge (inside the panel's margin), past every other
+                    // control of the line.
+                    assert!(width - close.right() <= 10.0, "{width}: {close:?}");
+                    for other in &others {
+                        assert!(!other.intersects(close), "{width}: {other:?} {close:?}");
+                        assert!(other.right() < close.left(), "{width}: {other:?} {close:?}");
+                    }
+                    // On the first row, beside the RAW/JPEG control.
+                    let mode = text_center(
+                        &shapes,
+                        loupe.status_bar.mode.as_deref().expect("the mode control"),
+                    );
+                    assert!(
+                        (close.center().y - mode.y).abs() < 2.0,
+                        "{close:?} {mode:?}"
+                    );
+                    let bottom = others.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
+                    if width < 500.0 {
+                        // The rest of the line wrapped left of the button.
+                        assert!(bottom > close.bottom() + 8.0, "{bottom} {close:?}");
+                    } else {
+                        assert!(bottom < close.bottom() + 8.0, "{bottom} {close:?}");
+                    }
+                    drop(loupe);
+                }
+                remove_folder(&dir);
+            }
+
+            #[test]
+            fn a_click_on_the_close_button_closes_the_compare_with_the_preview() {
+                let dir = folder("close-preview-compare", &[]);
+                let width = 1000.0;
+                let ctx = mode_context();
+                let (mut loupe, _) = comparing(&ctx, &dir);
+                program_frame(&ctx, &mut loupe, width, Vec::new());
+                let shapes = program_frame(&ctx, &mut loupe, width, Vec::new());
+                let close = text_center(&shapes, close_preview_label());
+                click_at(&ctx, &mut loupe, width, close);
+                assert!(!loupe.in_preview());
+                // The compare closes in the program's next frame (`follow_compare`).
+                program_frame(&ctx, &mut loupe, width, Vec::new());
+                assert!(loupe.compare.is_none());
+                let tab = loupe.tabs.active().unwrap();
+                assert_eq!(tab.mode, ViewMode::Grid);
+                assert_eq!(tab.current, 1);
+                drop(loupe);
+                remove_folder(&dir);
+            }
+
+            #[test]
+            fn the_close_button_is_disabled_while_a_dialog_is_open() {
+                let dir = folder("close-preview-dialog", &[]);
+                let width = 1000.0;
+                let ctx = mode_context();
+                let mut loupe = preview_of_second(&ctx, &dir, width);
+                loupe.open_settings_window(SettingsPage::ExternalPrograms);
+                assert!(loupe.dialog_open());
+                program_frame(&ctx, &mut loupe, width, Vec::new());
+                let shapes = program_frame(&ctx, &mut loupe, width, Vec::new());
+                let close = check_control(&ctx, &shapes, close_preview_label(), false);
+                click_at(&ctx, &mut loupe, width, close);
+                program_frame(&ctx, &mut loupe, width, Vec::new());
+                assert!(loupe.in_preview());
+                assert_eq!(loupe.tabs.active().unwrap().current, 1);
+                drop(loupe);
+                remove_folder(&dir);
+            }
+
+            #[test]
+            fn the_contact_sheets_status_bar_has_no_close_button() {
+                let dir = folder("close-preview-sheet", &[]);
+                let width = 1000.0;
+                let ctx = mode_context();
+                let (mut loupe, _) = contact_sheet(&ctx, &dir);
+                program_frame(&ctx, &mut loupe, width, Vec::new());
+                let shapes = program_frame(&ctx, &mut loupe, width, Vec::new());
+                assert!(!loupe.in_preview());
+                let line = loupe.status_bar.line.clone();
+                let status_clip = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == line => {
+                            Some(shape.clip_rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("the status bar's line");
+                assert!(!shapes.iter().any(|shape| {
+                    shape.clip_rect == status_clip
+                        && matches!(&shape.shape, egui::Shape::Text(text)
+                            if text.galley.text() == close_preview_label())
+                }));
+                assert!(visible_menu_label(&shapes, close_preview_label()).is_none());
+                drop(loupe);
+                remove_folder(&dir);
+            }
         }
     }
 }

@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T641](T641-close-button-in-the-preview.md) | A close button at the right end of the preview's title line | Open |
 
 ## Writing a task (owner and reviewer)
 

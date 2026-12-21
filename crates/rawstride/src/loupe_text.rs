@@ -287,6 +287,21 @@ pub fn mode_label_with_key(mode: Source, key: Option<KeyChord>) -> String {
     }
 }
 
+/// The text of the button at the right end of the preview's title line that closes the preview
+/// (T641).
+pub fn close_preview_label() -> &'static str {
+    "×"
+}
+
+/// The hover text of [`close_preview_label`]'s button (T641): "Close the preview (G)." with the key
+/// the key map gives the Preview action, "Close the preview." when it has no key.
+pub fn close_preview_hover(key: Option<KeyChord>) -> String {
+    match key.map(key_text) {
+        Some(key) => format!("Close the preview ({key})."),
+        None => "Close the preview.".to_string(),
+    }
+}
+
 /// The text of the button that turns sharpening on and off, beside the RAW/JPEG control (ADR 0027
 /// W3-Q5, T323): "USM (U)" with the key the key map gives the action, "USM" when it has no key.
 pub fn sharpen_button_label(key: Option<KeyChord>) -> String {
@@ -639,6 +654,25 @@ mod tests {
             error_text_with_key(&other, Source::Raw, None),
             "The file cannot be shown: boom"
         );
+    }
+
+    /// The preview's close button (T641): its "×", and its hover text with the key the default
+    /// map gives the Preview action, with a moved key, and without the parentheses when the action
+    /// has no key.
+    #[test]
+    fn the_close_preview_texts_show_the_maps_key() {
+        use crate::keymap::{KeyAction, KeyMap};
+        assert_eq!(close_preview_label(), "×");
+        let default = KeyMap::default().first_key(KeyAction::Preview);
+        assert_eq!(close_preview_hover(default), "Close the preview (G).");
+        let shift_g = Some(KeyChord {
+            key: egui::Key::G,
+            ctrl: false,
+            shift: true,
+            alt: false,
+        });
+        assert_eq!(close_preview_hover(shift_g), "Close the preview (Shift+G).");
+        assert_eq!(close_preview_hover(None), "Close the preview.");
     }
 
     fn tiff_frame(status: Status, mode: Source) -> Frame {

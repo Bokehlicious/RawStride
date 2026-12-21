@@ -647,3 +647,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T638](T638-rename-folder-menus-and-run.md) | Rename Folder… in the menus, and the run: the window, the order before the change, what follows it, the refusals (ADR 0035 FO4a) |
 | [T639](T639-ctrl-z-for-a-folder.md) | Ctrl+Z for a folder: a folder step in the undo list, its undo run without a window, the refusals (ADR 0035 FO4a) |
 | [T640](T640-folder-choice-window.md) | The folder choice window: favourites and recent folders as targets, each refused one with a short reason, the folder dialog (ADR 0035 FO4a) |
+| [T641](T641-close-button-in-the-preview.md) | A close button at the right end of the preview's title line: closes the preview as G does, off while a dialog is open (issue 20) |

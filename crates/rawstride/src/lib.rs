@@ -262,12 +262,13 @@ pub use location_text::{
     remove_position_camera_hover, remove_position_label, remove_position_question,
 };
 pub use loupe_text::{
-    ExposureButton, PROFILE_UNUSABLE_TEXT, READING_RATINGS_TEXT, compare_side_text, error_text,
-    error_text_with_key, export_shown_text, exposure_button_hover, exposure_button_label,
-    failed_cell_text, indicator_text, marked_text, mode_label, mode_label_with_key, no_export_text,
-    no_match_text, no_preview_text, offline_loupe_status_text, offline_side_text, position_text,
-    raw_jpeg_disabled_hover, reading_metadata_text, sharpen_button_label, source_text, status_line,
-    unreadable_images_text, zoom_text,
+    ExposureButton, PROFILE_UNUSABLE_TEXT, READING_RATINGS_TEXT, close_preview_hover,
+    close_preview_label, compare_side_text, error_text, error_text_with_key, export_shown_text,
+    exposure_button_hover, exposure_button_label, failed_cell_text, indicator_text, marked_text,
+    mode_label, mode_label_with_key, no_export_text, no_match_text, no_preview_text,
+    offline_loupe_status_text, offline_side_text, position_text, raw_jpeg_disabled_hover,
+    reading_metadata_text, sharpen_button_label, source_text, status_line, unreadable_images_text,
+    zoom_text,
 };
 pub use map_clusters::{BuiltClusters, MapClusters};
 pub use map_state::{
