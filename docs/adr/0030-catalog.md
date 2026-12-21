@@ -822,6 +822,44 @@ once if their value was never read, a narrow exception to K-Q139's "No file is r
 The links themselves are counted from the listing at every change check, without reading any
 image.
 
+### 5.10 Smart collections: the groundwork for K10 (2026-12-21; the proposals not decided)
+
+A smart collection is a saved search, not a saved set of images: it keeps its conditions, and its
+images are found in the catalog, so an image enters or leaves it as its values change.
+
+**Decided by the owner, 2026-12-21:**
+
+- Smart collections are a section of their own in the library, beside the Catalog section and not
+  inside it (changes §3.7 and step K10's first text).
+- The user gives each saved search a name of their own.
+
+**The reviewer's proposals, written in at the owner's request, not decided.** They are settled with
+K10's walkthrough and questions:
+
+- **The section:** Smart Collections, below Catalog and collapsible, shown only in the mode Catalog
+  (K-Q124). Each row shows the name and the number of images that match now.
+- **Opening:** a click opens the collection as a catalog tab, as All Photos does.
+- **Creating:** a plus sign at the section's heading, and a command that saves the shown catalog
+  tab's search and filter. The conditions are edited in the "Filter…" window.
+- **Right-click menu:** edit the conditions, rename, remove. Removing a collection removes only the
+  saved search, never an image.
+- **Storage:** a small file of its own beside the program's settings, holding only names and
+  conditions, not in the catalog. A catalog that is rebuilt or started anew then loses no
+  collection, and §2's principle holds. The cost: one more file to back up.
+- **The numbers** are counted again when the catalog changes; the time this takes with many
+  collections is measured on a large catalog.
+
+**Open questions for K10:**
+
+- Whether a collection can match when any of its conditions does; today every row must match
+  (ADR 0022 §2.3), so this extends the filter model.
+- Whether collections can be placed in groups, and their order in the section.
+- Whether a condition can hold a moving date, such as last year or the last 30 days.
+- An empty name, and a name already used.
+- A search made in a folder's or a month's tab: whether the collection keeps that limit or
+  searches the whole catalog.
+- Searching on edits and exports (K-Q62, `backlog.md`).
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
@@ -838,7 +876,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K7** | The drift check and the keyword report | K4 |
 | **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13); the finished picture as the thumbnail, in folder and catalog tabs (owner, 2026-12-14); in three parts K8a–K8c (§5.9) | K6, ADR 0029 P4 |
 | **K9** | Folders \| Catalog: the switch, each mode's tabs, no cap (K-Q124–K-Q133, owner, 2026-12-13) | K8 |
-| **K10** | Smart collections: saved searches over the catalog (owner, 2026-12-14); questions and a walkthrough first | K9 |
+| **K10** | Smart collections: named saved searches over the catalog, in a library section of their own (owner, 2026-12-14 and 2026-12-21, §5.10); questions and a walkthrough first | K9 |
 
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.
