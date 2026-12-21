@@ -101,6 +101,13 @@
   never deletes permanently.
 - Refused for both: a target inside the folder itself; a target that already holds a folder of
   the same name (no merging, FO-Q6).
+- **The window's targets** (decided, owner, 2026-12-21, FO-Q34–FO-Q36): a target not allowed is
+  greyed with a short reason of its own on a wrapped line under it ("This is the folder itself.",
+  "Already holds a folder named Summer.", "Another drive: comes in a later version." and so on),
+  not the long sentence of §2.8 (FO-Q34). A folder that cannot be moved at all (a memory card, a
+  drive's root, a link, gone) opens no window; the status line says why, as for Rename Folder
+  (FO-Q35). The targets are checked on disk when the window opens, only those that exist; a
+  sleeping network drive among them can make the window open slowly, which is accepted (FO-Q36).
 
 ### 2.4 Dragging (decided, FO-Q17–FO-Q20)
 
@@ -270,6 +277,9 @@
 | FO-Q31 | A folder undo during catalog work | **Decided (owner, 2026-12-21, FO4a's task 5 cold read):** refused with its sentence, the step kept on the list; it never waits to run by itself (§2.7). The cost: Ctrl+Z right after a change inside a catalog folder is often refused until the catalog's check of it ends |
 | FO-Q32 | A folder changed outside RawStride before Ctrl+Z | **Decided (owner, 2026-12-21, FO4a's task 5 cold read):** accepted as a known limit: Ctrl+Z acts on whatever folder is at the step's new path (§2.7) |
 | FO-Q33 | The undo's status lines | **Decided (owner, 2026-12-21, FO4a's task 5 cold read):** "Renamed … back to …", "Moved … back to …"; the menu item stays "Undo Move" (§2.7) |
+| FO-Q34 | A target's reason in Move Folder To…'s window | **Decided (owner, 2026-12-21, FO4a's task 6 cold read):** a short reason of its own on a wrapped line under the target (§2.3) |
+| FO-Q35 | A folder that cannot be moved at all | **Decided (owner, 2026-12-21, FO4a's task 6 cold read):** no window; the status line says why (§2.3) |
+| FO-Q36 | The window's check of its targets | **Decided (owner, 2026-12-21, FO4a's task 6 cold read):** only targets that exist, when the window opens; a slow opening with a sleeping network drive accepted (§2.3) |
 
 ## 5. Steps
 

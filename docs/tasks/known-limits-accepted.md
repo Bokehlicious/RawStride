@@ -870,6 +870,10 @@ under the headings below; not asked about again unless seen in use.
   new name, Ctrl+Z in RawStride renames or moves that other folder back. The undo list holds paths
   only, for the running session. ADR 0035 FO-Q32 (owner, 2026-12-21, T639's cold read). Accepted
   for good, 2026-12-21.
+- **Move Folder To… can open slowly.** *You notice:* with a network drive that has gone to sleep
+  among your favourites or recent folders, the Move Folder window can take a moment to open, since
+  each target is checked on disk then. ADR 0035 FO-Q36 (owner, 2026-12-21, T640's cold read).
+  Accepted for good, 2026-12-21.
 
 ## Canon CR3 (ADR 0036)
 
