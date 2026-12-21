@@ -159,6 +159,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Refresh | the Folders band's "…" menu item that reads the drives again (U17-Q2, T361). F5 over the left column also reads the drives again. F5 elsewhere is Reload Folder (U4-Q1, T135). |
 | – | Rename Folder… | File and the right-click menus of a folder, folder tab, favorite, recent folder or connected catalog folder (ADR 0035 FO-Q1, FO-Q26, T638) |
 | – | Rename Folder / New name / Rename | the window, field and button for changing a folder's name (FO-Q3, T638) |
+| – | Move Folder To… | File and the right-click menus of a folder, folder tab, favorite, recent folder or connected catalog folder. A destination reached through a link is disabled with “This folder is reached through a link.” (ADR 0035 FO-Q1, FO-Q26, FO-Q37, T642) |
 | – | Move Folder / Choose Folder… / Choose a Destination Folder / Move | the window for choosing a destination, its folder dialog button, the dialog title and the confirmation button (ADR 0035 FO-Q4, FO-Q34, T640) |
 | – | Reload Folder | the File menu item and F5 elsewhere than over the left column: the active tab's folder listed and read again (ADR 0026 F1); added by T241 |
 | – | {letter}: (no disk) | an empty card reader or DVD drive in the folder tree (U4-Q1); added by T135 |

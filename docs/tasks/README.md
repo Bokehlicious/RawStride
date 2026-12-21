@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T642](T642-move-folder-to-in-the-menus.md) | Move Folder To… in the menus | Open |
 
 ## Writing a task (owner and reviewer)
 

@@ -113,6 +113,8 @@ pub fn catalog_wait_text(folder: &Path) -> String {
 #[derive(Clone, Copy, Debug)]
 pub enum FolderText<'a> {
     Title,
+    #[cfg(windows)]
+    TargetRefused(&'a Path, &'a Path, &'a Refusal),
     Name,
     Rename,
     Cancel,
@@ -151,6 +153,13 @@ pub fn folder_text(text: FolderText<'_>) -> String {
     use FolderText::*;
     match text {
         Title => "Rename Folder".into(),
+        #[cfg(windows)]
+        TargetRefused(source, target, reason) => format!(
+            "{} could not be moved to {}: {}",
+            source.display(),
+            target.display(),
+            crate::folder_target_reason(reason)
+        ),
         Name => "New name".into(),
         Rename => "Rename".into(),
         Cancel => "Cancel".into(),

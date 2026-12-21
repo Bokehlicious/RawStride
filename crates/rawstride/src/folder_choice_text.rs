@@ -28,6 +28,7 @@ pub fn move_folder_text(source: &Path) -> FolderChoiceText {
 pub fn folder_target_reason(refusal: &rawstride_metadata::folder::Refusal) -> &'static str {
     use rawstride_metadata::folder::Refusal::*;
     match refusal {
+        Link => "This folder is reached through a link.",
         Itself => "This is the folder being moved.",
         Inside => "This folder is inside the folder being moved.",
         CurrentParent => "The folder is already here.",
@@ -58,6 +59,7 @@ mod tests {
     fn each_target_refusal_has_its_own_sentence() {
         use rawstride_metadata::folder::Refusal::*;
         let reasons = [
+            Link,
             Itself,
             Inside,
             CurrentParent,
@@ -71,6 +73,7 @@ mod tests {
         assert_eq!(
             reasons,
             [
+                "This folder is reached through a link.",
                 "This is the folder being moved.",
                 "This folder is inside the folder being moved.",
                 "The folder is already here.",

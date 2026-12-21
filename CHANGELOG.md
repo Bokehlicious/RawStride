@@ -19,6 +19,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Ctrl+Z (Edit ▸ Undo Move) renames the folder back, in the same undo list as image moves, and
   everything follows it back; while the catalog is checking that disk, Ctrl+Z says so and can be
   pressed again later.
+- Move Folder To…: beside Rename Folder… in the same menus. A window offers your favorites and
+  recent folders and a button for choosing any folder; a folder it cannot go to is greyed with the
+  reason (the folder itself or one inside it, its current place, a memory card, a folder already
+  holding one of that name, a folder reached through a link, another drive, which comes in a later
+  version). The folder moves within the drive as a rename does: tabs, favorites, recent folders,
+  the import's folders and the catalog follow, and Ctrl+Z moves it back.
 - An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;
   its tooltip names the key.
 
