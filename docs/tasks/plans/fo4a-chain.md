@@ -43,12 +43,14 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
      and builds the inverse change itself through `apply`, since `FolderChange` cannot be rewritten
      after a later rename of a parent (`folder.rs:79`, `folder.rs:241`).
 2. **What follows a moved folder, in plain Rust** (a new shell module and its text module). The user
-   notices nothing yet. From the old and new path: the open tabs' folders and files, marking,
-   current image and caches under the old path; favourites and recent folders; the import's
-   destination folder and metadata template file (FO-Q25); the image steps of the undo list that
+   notices nothing yet. From the old and new path: which open tabs are opened again on the new
+   path, with their marking, current image and filter carried by file name, their ratings,
+   metadata and thumbnails read again (FO-Q28, owner, 2026-12-21: making every per-path cache
+   follow would not fit one task); favourites and recent folders; the import's
+   destination folder, backup folder and metadata template file (FO-Q25, FO-Q29); the image steps of the undo list that
    point into the folder; the catalog's `FollowFolderMove` and whether the new place is read
-   afterwards. The shell-state refusals (§2.5): while an import runs, its destination, a folder
-   inside it and a folder holding it are refused (FO-Q23); any catalog work on that disk — the
+   afterwards. The shell-state refusals (§2.5): while an import runs, its destination and backup
+   folder, a folder inside one and a folder holding one are refused (FO-Q23, FO-Q29); any catalog work on that disk — the
    check, indexing, reads after a write — makes the command wait (FO-Q9, FO-Q24). One sentence per
    `Refusal` and per catalog refusal (§2.8). Protects the files: a path is only rewritten when it
    lies at or under the old folder, compared as Windows compares paths.
@@ -106,7 +108,7 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
      starts task 3's holds and waits frame by frame, without blocking, until no file under the
      folder is open, with a time limit, then sends the request; the status line says the folder is
      being renamed meanwhile. The holds end after a refusal at once; after a success only when the
-     tabs' files, view cores and thumbnails have the new paths (task 2); and also when the worker's
+     tabs under the folder are opened again on the new path (task 2, FO-Q28); and also when the worker's
      answer is lost. A refusal after a hold that timed out names RawStride's own reading as the
      likely cause, not another program.
    - Review of T635: a move's answer is the target joined with the folder's name **as sent**,

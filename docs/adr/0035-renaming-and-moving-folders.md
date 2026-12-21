@@ -126,7 +126,8 @@
   `DCIM` at its root (ADR 0018 §2.6, ADR 0021 N-Q13).
 - **A drive's root**, and a folder that is the import's destination while an import runs (FO-Q8);
   also a folder inside the destination or holding it, since the import writes into dated
-  subfolders (decided, owner, 2026-12-20, FO-Q23).
+  subfolders (decided, owner, 2026-12-20, FO-Q23). The import's backup folder is refused in the
+  same way, itself, a folder inside it and one holding it (decided, owner, 2026-12-21, FO-Q29).
 - **A folder that is itself a link** (a junction or a folder symbolic link) is refused; it is
   renamed or moved in File Explorer (decided, owner, 2026-12-20, FO-Q22).
 - **A folder that holds a catalog folder, or lies inside one, on a disk whose catalog check is
@@ -149,11 +150,13 @@
   before the first file is copied, and is removed when the source is in the Recycle Bin, deleted
   after the question of §2.3, or kept by its answer No (FO-Q12).
 - **After a success, everything RawStride keeps follows to the new path** (FO-Q11):
-  - every open tab on the folder or a folder inside it: its files, marking, current image,
-    ratings, metadata cache and thumbnails follow (as ADR 0021 N-Q15), and its watch starts again
-    on the new path; a tab open on the target folder is listed again;
+  - every open tab on the folder or a folder inside it is opened again on the new path, as when
+    the folder is opened: its marking, current image and filter follow by file name, its ratings,
+    metadata and thumbnails are read again from the files, and its watch starts again on the new
+    path (decided, owner, 2026-12-21, FO-Q28); a tab open on the target folder is listed again;
   - favourites and recent folders on the folder or inside it, in `settings.txt`; also the import's
-    destination folder and its metadata template file (decided, owner, 2026-12-20, FO-Q25);
+    destination folder and its metadata template file (decided, owner, 2026-12-20, FO-Q25), and
+    its backup folder (decided, owner, 2026-12-21, FO-Q29);
   - the catalog: within one drive, the rows of the folder and its subfolders are moved without
     reading the images again (K-Q91's function, built for this or in K6d, whichever comes first),
     and a catalog folder renamed itself gets its new path in the catalog's `roots` table. To another
@@ -250,6 +253,8 @@
 | FO-Q25 | The import's kept paths | **Decided (owner, 2026-12-20, FO4a's chain review):** the import's destination folder and metadata template file follow, as favourites do (§2.6) |
 | FO-Q26 | The catalog tree's menu | **Decided (owner, 2026-12-20, FO4a's chain review):** "Rename Folder…" and "Move Folder To…" also there, on a folder found on disk (§2.1) |
 | FO-Q27 | A folder undo that Windows refuses | **Decided (owner, 2026-12-20, FO4a's chain review):** shown, and the step removed from the list, as for images (§2.7) |
+| FO-Q28 | A tab on the moved folder | **Decided (owner, 2026-12-21, writing FO4a's task 2):** opened again on the new path; marking, current image and filter follow by file name; ratings, metadata and thumbnails read again (§2.6). Proposed by the reviewer because making every per-path cache follow (in about ten shell modules) would not fit one task; the cost is a reload like F5 after a rename |
+| FO-Q29 | The import's backup folder | **Decided (owner, 2026-12-21, FO4a's task 2 cold read):** as the destination: refused while an import runs (itself, a folder inside it, a folder holding it), and its path follows afterwards (§2.5, §2.6). The import writes into it as into the destination, so a rename during an import would split the backup between two folders |
 
 ## 5. Steps
 
