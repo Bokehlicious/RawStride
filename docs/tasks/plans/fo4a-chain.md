@@ -162,3 +162,8 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
    marked as a hovered row (rule 14), the pointer shows a target not allowed; a drop on another
    drive refused with the line that it comes later; Ctrl+Z undoes it. Protects the files: a click
    still opens the folder; the move runs as 4.
+   - Cold read of T643 (task 8): the tree, catalog, favourite and recent rows sense clicks only
+     (`Sense::click()`, `main.rs:26759`, `27164`, `27242`, `27336`) and must sense drags too; a
+     folder is opened only on task 8's click verdict, never also on egui's `clicked()`, so one
+     release never both opens and drops. The drop starts the run as T642's `start_chosen_move`
+     does (the target spelled as on disk, checked again).
